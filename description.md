@@ -1,0 +1,1 @@
+Project setup: journals stay local, merge driver for JSON/TOML, CLAUDE.md

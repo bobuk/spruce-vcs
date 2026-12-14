@@ -1,0 +1,7 @@
+format = 1
+name = "project-setup-journals-stay-local-merge"
+author = "Grigory Bakunov"
+created = "2026-12-14T20:51:42Z"
+base = "2a45f2ac0dc270c231e143bacb65ace4c92ed32e"
+status = "open"
+head = "2a45f2ac0dc270c231e143bacb65ace4c92ed32e"
