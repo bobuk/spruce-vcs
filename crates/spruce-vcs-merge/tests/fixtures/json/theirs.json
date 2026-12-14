@@ -1,0 +1,14 @@
+{
+  "name": "app",
+  "version": "1.1.0",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest",
+    "dev": "tsx watch src"
+  },
+  "dependencies": {
+    "express": "^4.19.0",
+    "zod": "^3.22.0",
+    "drizzle-orm": "^0.30.0"
+  }
+}

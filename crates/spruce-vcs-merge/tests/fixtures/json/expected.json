@@ -1,0 +1,16 @@
+{
+  "name": "app",
+  "version": "1.1.0",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest",
+    "lint": "eslint .",
+    "dev": "tsx watch src"
+  },
+  "dependencies": {
+    "express": "^4.19.0",
+    "zod": "^3.22.0",
+    "pino": "^9.0.0",
+    "drizzle-orm": "^0.30.0"
+  }
+}
