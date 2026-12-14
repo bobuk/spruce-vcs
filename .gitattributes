@@ -21,3 +21,5 @@ go.sum merge=spruce-lock
 *.rb merge=spruce-code
 *.rake merge=spruce-code
 *.gemspec merge=spruce-code
+*.json merge=spruce-code
+*.toml merge=spruce-code
