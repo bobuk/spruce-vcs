@@ -5,7 +5,8 @@ message = ""                # message of checkpoint commits; empty = no message,
 
 [journal]
 enabled = true              # record every agent step into refs/spruce/journal/<session>
-push = "all"                # all | none
+push = "none"               # all | metadata | none; none: this repository is public, journals (prompts, replies,
+                            # transcripts) stay on the machine that recorded them
 snapshots = true            # snapshot the working tree after each step (enables `spruce restore --step N`)
 record_messages = true      # agent text replies
 record_thinking = false     # agent reasoning blocks

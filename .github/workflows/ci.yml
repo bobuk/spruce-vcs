@@ -25,6 +25,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null # what the code does must not depend on a user's git config
 
   msrv:
     runs-on: ubuntu-latest
