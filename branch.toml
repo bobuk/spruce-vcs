@@ -3,9 +3,11 @@ name = "project-setup-journals-stay-local-merge"
 author = "Grigory Bakunov"
 created = "2026-12-14T20:51:42Z"
 base = "2a45f2ac0dc270c231e143bacb65ace4c92ed32e"
-status = "open"
+status = "merged"
 head = "8fca9220b3cc5f2683b7b0d74084ff57a21d1ca7"
 ready_head = "8fca9220b3cc5f2683b7b0d74084ff57a21d1ca7"
+merged_as = "cd506f007887302120cedf6c5cd02f82839f7195"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
