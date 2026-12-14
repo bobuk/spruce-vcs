@@ -1,4 +1,4 @@
-# Working on spruce
+# Working on spruce (for coding agents and people)
 
 spruce is developed with spruce: every change is a task branch, squash-merged into `main`.
 
