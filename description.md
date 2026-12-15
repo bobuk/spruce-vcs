@@ -1,0 +1,1 @@
+spruce ls and cat --remote
