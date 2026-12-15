@@ -124,7 +124,10 @@ Without an agent, the same flow is `spruce start "<summary>"` → edit → `spru
 **Task branches.** `spruce start "<summary>"` creates a branch from the head of `origin/main`, named after the
 summary (`--name` to choose; without a summary `<user>-<6 hex>`). Branches always start from `main`; there are no
 stacks. Locally `main` is never checked out — you are either on a task branch or detached at `main`
-(`spruce switch --detach`). `main` changes only through `spruce merge`.
+(`spruce switch --detach`). `main` changes only through `spruce merge`. A name may hold `/` (`feature/x`, or
+`cm/<ticket>` made by another program and adopted); git cannot keep a branch next to a folder of branches with its
+name (`cm` and `cm/x`), so such a name is refused (`name_clash`, naming the other branch; merged and closed branches
+keep their name). Names made from a summary never contain `/`.
 
 **Checkpoints.** `spruce commit` records all changes (`git add -A`) as a commit with an empty message
 (`checkpoint.message`). There is no staging area, no stash, no rebase and no amend; history of a branch is never
@@ -412,7 +415,7 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `journal.auto_start` | `true` | Start a task branch when an agent changes files outside of one. |
 | `journal.checkpoint_on_stop` | `true` | Checkpoint and push at the end of every agent turn. |
 | `journal.warn_conflicts` | `true` | Right after an agent edits a file, tell it when another open task's version of that file would conflict with its own. |
-| `worktree.dir` | `"../{repo}-{branch}"` | Worktree location template (`{repo}` = main worktree directory name, `{branch}` with `/` → `-`). |
+| `worktree.dir` | `"../{repo}-{branch}"` | Worktree location template (`{repo}` = main worktree directory name, `{branch}` with `/` → `~`, which no branch name can contain: `cm/t1` → `cm~t1`). |
 | `worktree.copy` | `["target", "node_modules"]` | Ignored directories cloned copy-on-write into new worktrees. Tracked paths are never copied. |
 | `worktree.fsmonitor` | `true` | Enable git's built-in `core.fsmonitor` (macOS) and `core.untrackedCache` unless already set. |
 | `worktree.auto_pull` | `true` | After `spruce merge`, merge the new `main` into clean worktrees of other open branches when it merges cleanly (never leaves a conflict), and push them if they were in sync with the remote. A worktree busy at that moment gets it at the end of its agent's turn, right after the turn's checkpoint (with `journal.checkpoint_on_stop`); the agent's next prompt is told what came in, or, when main would conflict, where (once per state of `main`). |

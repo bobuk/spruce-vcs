@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+<<<<<<< HEAD
 **`spruce branch wait`.** `branch wait [NAME] [--for EVENTS] [--timeout S] [--from STATE]` blocks until something
 happens to a task branch: `merged`, `closed`, `review` (the default), `ready`, `pushed`, `main`. It polls with one
 `git ls-remote` per interval and fetches only when the branch, its metadata or main changed; `--json` prints the
@@ -9,6 +10,17 @@ event, the new state and what to run next (`spruce review`, `spruce pull`, the n
 of an earlier wait so that nothing in between is missed; exit 3 on timeout. Library: `spruce_vcs_core::branch_wait`
 (`mark watch` now shares its polling loop, `util::poll`).
 
+||||||| 2c14aaa
+=======
+**Branch names with `/`.** `feature/x`, `cm/<ticket>`: every command that takes a new branch name accepts them
+(`start --name`, `worktree add`, `split --name`, `revert --name`, `branch adopt` and `Repo::branch_adopt`, stacks),
+and the rest of the cycle works on them (commit, push, finish, merge, close, reopen, switch, `why`, op log). A
+worktree directory gets `~` for `/` (`app-cm~t1`), so `cm/t1` and `cm-t1` never share one. The viewer's
+`/branch/<name>` takes the rest of the path (links encode `/` as `%2F`). git cannot keep `cm` next to `cm/x`: such a
+name is refused with `name_clash` (exit 2, `clashes_with` in `--json`), merged and closed branches included; a name
+made from a summary gets a suffix instead. Names starting with `<remote>/` or `refs/` are refused (`bad_name`).
+
+>>>>>>> 9f0cafcd33b70ee5ad4f93aa039097f7abb87951
 **`spruce mark follow` and `spruce mark watch`.** `mark follow NAME --check CMD --run CMD` moves a mark along `main`
 by itself: it fetches, checks the head of `main` (`check: pass|fail <sha>` in the mark's history; a failed commit is
 not checked again until `main` moves), moves the mark and deploys; a failed deploy pauses the mark and rolls it back.
