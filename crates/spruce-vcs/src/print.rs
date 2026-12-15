@@ -62,3 +62,31 @@ fn print_next(next: &[String], c: bool) {
         }
     }
 }
+
+/// Where `spruce mark follow` reports: events on stdout (one JSON line each with `--json`); the output of its
+/// commands streamed as it comes, to stderr with `--json` (stdout then carries only JSON).
+pub struct FollowSink {
+    pub json: bool,
+}
+
+impl spruce_vcs_core::mark_follow::Sink for FollowSink {
+    fn event(&mut self, data: &Value, human: &str) {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let _ = if self.json { writeln!(out, "{data}") } else { writeln!(out, "{human}") };
+        let _ = out.flush();
+    }
+
+    fn output(&mut self, line: &[u8], stderr: bool) {
+        use std::io::Write;
+        if stderr || self.json {
+            let mut e = std::io::stderr().lock();
+            let _ = e.write_all(line);
+            let _ = e.flush();
+        } else {
+            let mut o = std::io::stdout().lock();
+            let _ = o.write_all(line);
+            let _ = o.flush();
+        }
+    }
+}
