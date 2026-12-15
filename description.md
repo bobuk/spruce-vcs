@@ -1,0 +1,1 @@
+Journal: keep a session from prune
