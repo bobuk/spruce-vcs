@@ -3,9 +3,11 @@ name = "restore-step-paths"
 author = "Grigory Bakunov"
 created = "2026-12-15T19:27:34Z"
 base = "453bc4794573b4e18f5843181ee6dd95b9ea36c2"
-status = "open"
+status = "merged"
 head = "5decfc9d5f1020d8597a2729a585af576587526f"
 ready_head = "5decfc9d5f1020d8597a2729a585af576587526f"
+merged_as = "483d0baddb520b1ad2b033ef1a819e5eaf77b339"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
