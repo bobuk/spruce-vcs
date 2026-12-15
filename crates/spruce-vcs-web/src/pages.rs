@@ -382,6 +382,12 @@ fn session_row(repo: &Repo, s: &str, e: &Event) -> String {
         e.seq,
         ago(&e.time),
         pill("plain", &e.kind)
+            + if e.keep {
+                pill("plain", "kept").replace("<span ", "<span title=\"journal prune never deletes it\" ")
+            } else {
+                String::new()
+            }
+            .as_str()
     )
 }
 
@@ -858,6 +864,8 @@ fn session(repo: &Repo, id: &str) -> Page {
         .collect::<Vec<_>>()
         .join(" ");
     let agent = evs.first().map(|(_, e)| e.agent.clone()).unwrap_or_default();
+    let kept =
+        if evs.iter().any(|(_, e)| e.keep) { "<span title=\"journal prune never deletes it\">kept</span>" } else { "" };
     let mut chat = String::new();
     for (_, e) in &evs {
         let link = format!("/journal/{}/{}", enc(&s), e.seq);
@@ -894,7 +902,7 @@ fn session(repo: &Repo, id: &str) -> Page {
     let started = evs.first().map(|(_, e)| ago(&e.time)).unwrap_or_default();
     let body = format!(
         "<div class=\"head\"><div class=\"crumbs\"><a href=\"/journal\">Journal</a> / {}</div><h1>{}</h1>\
-         <div class=\"line\"><code>{}</code><span>{}</span><span>{} steps</span><span>started {started}</span>{blinks}</div></div>\
+         <div class=\"line\"><code>{}</code><span>{}</span><span>{} steps</span><span>started {started}</span>{kept}{blinks}</div></div>\
          {}<section class=\"card\"><div class=\"chat\" style=\"padding-top:16px\">{chat}</div></section>",
         esc(&s[..s.len().min(8)]),
         esc(&first_prompt(repo, &s).unwrap_or_else(|| "Session".into())),

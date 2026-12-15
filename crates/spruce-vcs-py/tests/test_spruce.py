@@ -225,3 +225,11 @@ def test_command_errors(local_repo):
     with pytest.raises(spruce.SpruceError) as e:
         repo.switch("no-such")
     assert e.value.code == 2
+
+
+def test_journal_keep(local_repo):
+    repo = local_repo
+    first = repo.journal_record("versions", "version", "v1", data={"n": 1}, keep=True)
+    later = repo.journal_record("versions", "version", "v2", data={"n": 2})
+    assert first["keep"] and later["keep"]
+    assert not repo.journal_record("other", "prompt", "hi").get("keep")  # absent when not kept

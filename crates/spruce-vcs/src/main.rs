@@ -510,7 +510,7 @@ enum JournalCmd {
     /// Number of sessions and events, and the size of journal objects
     Stats,
     /// Record an event (for agents and programs without built-in hooks). With STEP (a JSON file, or `-` for stdin)
-    /// the step is `{session, kind, summary, agent, data, worktree, exclude, branch, time}`
+    /// the step is `{session, kind, summary, agent, data, worktree, exclude, branch, time, keep}`
     Record {
         /// A step as JSON: a file, or `-` for stdin
         step: Option<PathBuf>,
@@ -527,6 +527,9 @@ enum JournalCmd {
         data: Option<String>,
         #[arg(long)]
         no_snapshot: bool,
+        /// Keep the session: `journal prune` never deletes it (later steps carry the mark too)
+        #[arg(long)]
+        keep: bool,
     },
 }
 
@@ -868,7 +871,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                     serde_json::json!({ "event": journal::brief(&e) }),
                 ))
             }
-            JournalCmd::Record { step: None, kind, session, agent, summary, data, no_snapshot } => {
+            JournalCmd::Record { step: None, kind, session, agent, summary, data, no_snapshot, keep } => {
                 let kind = kind.unwrap_or_default();
                 let session = session.or_else(|| std::env::var("SPRUCE_SESSION").ok());
                 let data = match data.as_deref() {
@@ -876,7 +879,10 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                     Some("-") => serde_json::from_str(&read_text(Path::new("-"))?)?,
                     Some(s) => serde_json::from_str(s)?,
                 };
-                journal::record_cmd(repo, kind, session, agent, summary, data, no_snapshot)
+                let mut r = journal::Rec::new(&kind, &summary, data);
+                r.snapshot = !no_snapshot;
+                r.keep = keep;
+                journal::record_cmd(repo, session, agent, r)
             }
         },
         Cmd::Op { cmd } => match cmd.unwrap_or(OpCmd::Log { n: None }) {

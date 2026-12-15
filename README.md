@@ -266,12 +266,12 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce journal show N [--session ID]` | One step in full. |
 | `spruce journal diff N [--session ID] [--stat]` | What step N changed in the working tree. |
 | `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Re-import prompts and replies the journal lacks from the agent transcript and recount token usage. |
-| `spruce journal prune [--older-than 30d] [--dry-run] [--remote]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. |
+| `spruce journal prune [--older-than 30d] [--dry-run] [--remote]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. |
 | `spruce journal stats` | Number of sessions and events, and the size of journal objects. |
 | `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
 | `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. |
-| `spruce journal record --type T [--session ID] [--agent NAME] [--summary S] [--data JSON\|-] [--no-snapshot]` | Record an event — for agents without built-in hooks. |
-| `spruce journal record [--session ID] STEP\|-` | Record one step given as JSON (a file, or `-` for stdin): `{"session", "kind", "summary", "agent", "data": {…}, "worktree", "exclude": [...], "branch", "time"}`. `worktree` (relative to the current directory) is snapshotted without the `exclude` paths; without it no snapshot is taken. Several writers may record into one session at once. |
+| `spruce journal record --type T [--session ID] [--agent NAME] [--summary S] [--data JSON\|-] [--no-snapshot] [--keep]` | Record an event — for agents without built-in hooks. `--keep` marks the session kept: `journal prune` never deletes it, and every later step carries the mark (for programs whose journal is their history, not a trace of finished work). |
+| `spruce journal record [--session ID] STEP\|-` | Record one step given as JSON (a file, or `-` for stdin): `{"session", "kind", "summary", "agent", "data": {…}, "worktree", "exclude": [...], "branch", "time", "keep"}`. `worktree` (relative to the current directory) is snapshotted without the `exclude` paths; without it no snapshot is taken. Several writers may record into one session at once. |
 
 ### Worktrees and agents
 

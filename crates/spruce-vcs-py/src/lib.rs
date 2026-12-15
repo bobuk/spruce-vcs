@@ -263,8 +263,9 @@ impl Repo {
         call(py, || self.inner.journal(session))
     }
 
-    /// Append a step to a session's journal; with `worktree`, snapshot its files (minus `exclude`). Returns the event.
-    #[pyo3(signature = (session, kind, summary, data=None, agent=None, worktree=None, exclude=None, branch=None, time=None))]
+    /// Append a step to a session's journal; with `worktree`, snapshot its files (minus `exclude`). `keep`: mark the
+    /// session kept, so `journal prune` never deletes it (later steps carry the mark). Returns the event.
+    #[pyo3(signature = (session, kind, summary, data=None, agent=None, worktree=None, exclude=None, branch=None, time=None, keep=false))]
     #[allow(clippy::too_many_arguments)]
     fn journal_record<'py>(
         &self,
@@ -278,13 +279,14 @@ impl Repo {
         exclude: Option<Vec<String>>,
         branch: Option<String>,
         time: Option<String>,
+        keep: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let data = match from_py(py, data)? {
             serde_json::Value::Null => serde_json::json!({}),
             v => v,
         };
-        let step =
-            Step { session, kind, summary, agent, data, worktree, exclude: exclude.unwrap_or_default(), branch, time };
+        let exclude = exclude.unwrap_or_default();
+        let step = Step { session, kind, summary, agent, data, worktree, exclude, branch, time, keep };
         call(py, || self.inner.journal_record(step))
     }
 

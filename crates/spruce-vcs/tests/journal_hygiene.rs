@@ -357,3 +357,42 @@ fn redaction_in_events_and_transcript() {
     assert_eq!(code, 2, "{v}");
     assert_eq!(v["error"]["kind"], "bad_redact_pattern");
 }
+
+#[test]
+fn prune_spares_kept_sessions() {
+    let env = Env::new();
+    let a = env.root.join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::write(a.join("README.md"), "hi\n").unwrap();
+    env.ok(&a, &["init", "--local-main"]);
+    let data = json!({ "n": 1 }).to_string();
+    env.ok(&a, &["journal", "record", "--type", "version", "--session", "s-kept", "--data", &data, "--keep"]);
+    // the mark is sticky: a later step without --keep still carries it
+    record(&env, &a, "s-kept", "version", "v2");
+    record(&env, &a, "s-plain", "prompt", "just a question");
+
+    let v = env.ok(&a, &["journal", "--session", "s-kept"]);
+    assert_eq!(v["keep"], true, "{v:#}");
+    assert!(v["events"].as_array().unwrap().iter().all(|e| e["keep"] == true), "{v:#}");
+    let s = env.ok(&a, &["journal", "sessions"]);
+    let keep: Vec<(String, bool)> = s["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["session"].as_str().unwrap().to_string(), r["keep"].as_bool().unwrap()))
+        .collect();
+    assert!(keep.contains(&("s-kept".into(), true)) && keep.contains(&("s-plain".into(), false)), "{keep:?}");
+
+    let v = env.ok(&a, &["journal", "prune", "--older-than", "0s"]);
+    assert_eq!(names(&v, "pruned"), ["s-plain"], "{v:#}");
+    assert_eq!(v["kept"][0]["reason"], "marked keep");
+    assert_eq!(sessions(&env, &a), ["s-kept"]);
+
+    // a step given as JSON can set it too
+    let step = json!({ "session": "s-json", "kind": "version", "summary": "v1", "keep": true }).to_string();
+    let f = env.root.join("step.json");
+    std::fs::write(&f, step).unwrap();
+    env.ok(&a, &["journal", "record", f.to_str().unwrap()]);
+    let v = env.ok(&a, &["journal", "prune", "--older-than", "0s", "--dry-run"]);
+    assert_eq!(names(&v, "pruned"), Vec::<String>::new(), "{v:#}");
+}

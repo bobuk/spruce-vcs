@@ -31,6 +31,7 @@
       {
         "branch": "null|string",
         "changed": "bool",
+        "keep": "bool",
         "seq": "number",
         "snapshot": "string",
         "summary": "string",
@@ -38,6 +39,7 @@
         "type": "string"
       }
     ],
+    "keep": "bool",
     "ok": "bool",
     "recommended_next_commands": [
       "string"
@@ -51,6 +53,7 @@
       {
         "agent": "string",
         "branch": "string",
+        "keep": "bool",
         "last": "string",
         "session": "string",
         "steps": "number"
