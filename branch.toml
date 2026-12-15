@@ -1,0 +1,7 @@
+format = 1
+name = "branch-wait"
+author = "Grigory Bakunov"
+created = "2026-12-15T23:29:33Z"
+base = "2c14aaa70eb0d524906e93f15b994a3a7ae2968d"
+status = "open"
+head = "2c14aaa70eb0d524906e93f15b994a3a7ae2968d"
