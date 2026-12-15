@@ -6,6 +6,7 @@
 //! recommended next commands) and print nothing.
 
 pub mod api;
+pub mod branch_wait;
 pub mod config;
 pub mod error;
 pub mod git;
