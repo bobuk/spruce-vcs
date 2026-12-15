@@ -167,6 +167,17 @@ step: which task (and its description's first line), which file and which declar
 return ten\") also changes app.py: merging it with yours would conflict in def a"). Each conflict is told once per
 session; `journal.warn_conflicts = false` turns it off.
 
+**Marks — deploy pointers.** A mark is a named pointer to a commit on `main` (`prod`, `staging`) for deploys:
+`spruce mark create prod` puts it at the head of `main`, `spruce mark move prod` moves it forward after the next
+landing, `git checkout marks/prod` checks out what it points to. It moves only forward along `main`; going back is an
+explicit `spruce mark rollback prod <commit> --reason ...`. `spruce mark pause` keeps it from moving forward (an
+incident, a freeze) until `spruce mark resume`, and `spruce mark log prod "deployed to eu-1"` keeps a free-form
+record of what was done with it at its current commit. Every change is a commit of the mark's history
+(`refs/spruce/marks/<name>`: `mark.toml`, the event as the message, the target as the second parent) pushed together
+with `refs/marks/<name>` (the target itself) in one compare-and-swap push, retried when another clone changed the mark
+meanwhile; `spruce verify` reports a mark that went back without a rollback or whose `refs/marks/<name>` was moved
+with plain git. Running a check and a deploy for every move (`mark follow`) is still to come.
+
 **Refs layout.**
 
 ```
@@ -174,6 +185,8 @@ refs/heads/main                   code of main; changes only through `spruce mer
 refs/heads/<branch>               code of an open task branch (plain git)
 refs/spruce/branches/<branch>     branch metadata history: branch.toml, description.md, ready
 refs/spruce/journal/<session>     agent journal: one commit per step, snapshots as second parents
+refs/spruce/marks/<mark>          mark history: mark.toml, one commit per event, the target as second parent
+refs/marks/<mark>                 the commit the mark points to (`git checkout marks/<mark>`)
 .spruce/config.toml (in main)     repository policy, see Configuration
 <git dir>/spruce/config.toml      personal overrides (not committed)
 ```
@@ -257,7 +270,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce op log [-n N]` / `spruce op show N` | The operation log of this clone: every spruce operation that moved refs (start, commit, push, pull, finish, merge, close, reopen, review, adopt, …), with each ref's commit before and after. Kept in `refs/spruce/oplog`, never pushed. The viewer shows it at `/ops`. |
 | `spruce op undo [N] [--force]` | Put back every ref operation N moved (default: the newest one not undone yet). Refused (exit 5) when one of them moved since; `--force` puts local refs back anyway. A branch checked out in a worktree moves with it (`git reset --keep`; the worktree must be clean). Main on the remote is never rewound: undoing a merge lands a revert as its own task (`undo-op-N`) and reopens the branch, so `spruce verify` stays clean; with a local main, main is simply moved back. An undo is an operation too: undo it to redo. |
 | `spruce log [-n N]` | Commits on main, newest first (default 20): the task branch each lands, and who landed it (`Spruce-Merged-By`, else the committer). |
-| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main; landings by agents, by unknown identities and by external agents that act for no listed person are violations. Exit 1 on violations (the JSON lists every landing with its lander's role). Run it in CI. |
+| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main; landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI. |
 | `spruce why PATH:LINE [--rev REV]` | Which task, agent step and prompt produced a line (also `spruce why PATH --line N`). |
 | `spruce why PATH [--rev REV]` | Every task (and its prompts) behind a file. |
 | `spruce journal [-n N] [--session ID]` | Steps of the latest session of this branch (same as `spruce journal list`). |
@@ -272,6 +285,28 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. |
 | `spruce journal record --type T [--session ID] [--agent NAME] [--summary S] [--data JSON\|-] [--no-snapshot] [--keep]` | Record an event — for agents without built-in hooks. `--keep` marks the session kept: `journal prune` never deletes it, and every later step carries the mark (for programs whose journal is their history, not a trace of finished work). |
 | `spruce journal record [--session ID] STEP\|-` | Record one step given as JSON (a file, or `-` for stdin): `{"session", "kind", "summary", "agent", "data": {…}, "worktree", "exclude": [...], "branch", "time", "keep"}`. `worktree` (relative to the current directory) is snapshotted without the `exclude` paths; without it no snapshot is taken. Several writers may record into one session at once. |
+
+### Marks (deploy pointers)
+
+A mark's events are commits of `refs/spruce/marks/<name>` (message `create <sha>`, `move <old>..<new>`,
+`rollback <old>..<new>[: reason]`, `pause[: reason]`, `resume`, `log: <text>`); each change pushes it together with
+`refs/marks/<name>` in one compare-and-swap push. COMMIT is any revision; `main`, `main~2` mean main where it lives.
+
+| Command | What it does |
+|---|---|
+| `spruce mark list` | Every mark: its target, the target's title, how many commits of `main` it is behind, paused. Also plain `spruce mark` and `spruce marks`. |
+| `spruce mark show NAME` | One mark and its events, newest first: time, who, event, the target at that event. |
+| `spruce mark create NAME [--at COMMIT] [--paths P...]` | Create a mark at COMMIT (default: the head of `main`), which must be on `main` (`not_on_main`, exit 2). `--paths`: what the mark cares about (relative to the current directory; for the coming `mark follow`). The name must be one valid ref name component (`bad_mark_name`); an existing one is refused (`mark_exists`, exit 2). |
+| `spruce mark move NAME [COMMIT]` | Move the mark forward to COMMIT (default: the head of `main`). Its target must be an ancestor of COMMIT (`not_forward`, exit 5: use `rollback`), COMMIT must be on `main`; the same commit is a no-op (`changed: false`). Refused while the mark is paused (`mark_paused`, exit 5). |
+| `spruce mark rollback NAME COMMIT [--reason R]` | Move the mark back to COMMIT, a strict ancestor of its target on `main` (`not_backward`, exit 5). Allowed while paused. |
+| `spruce mark pause NAME [--reason R]` | Keep the mark from moving forward until it is resumed. |
+| `spruce mark resume NAME` | Let it move again. |
+| `spruce mark log NAME TEXT...` | Add an entry to the mark's log at its current target ("deployed to eu-1", "smoke tests passed"). |
+| `spruce mark delete NAME` | Delete the mark: both refs, in one compare-and-swap push (`spruce op undo` brings it back). |
+
+Every command but `list` and `show` is recorded in the operation log. An unknown mark is `unknown_mark` (exit 2), an
+unknown COMMIT `unknown_commit` (exit 2); a mark that keeps changing on the remote after eight attempts is
+`remote_moved` (exit 5).
 
 ### Worktrees and agents
 
@@ -597,7 +632,8 @@ The typed methods on `Repo` are the API for programs:
 |---|---|
 | Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)`, `branch_ready(name, head, description)`, `branch_merged(name, merged_as, merged_by)` |
 | Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push` |
-| History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`) |
+| History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
+| Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |
 | Worktrees | `prepare_worktree(dir, rules)` (dependencies cloned or installed per language) |
 
 `spruce_vcs_core::ops::*` are the CLI's commands (they return data plus a human summary); `spruce_vcs_core::trailers(&BranchMeta)`
@@ -645,5 +681,6 @@ MIT, see [LICENSE](LICENSE). Changes between releases: [CHANGELOG.md](CHANGELOG.
 
 ## Roadmap
 
-See `SPEC.md` (in Russian): `spruce verify` and a validating server mode (server-side rules), deploy marks, Windows
-support.
+See `SPEC.md` (in Russian): a validating server mode (server-side rules), `mark follow` / `mark watch` (run a check
+and a deploy for every move of a mark, roll back and pause on failure), marks in the viewer and in the Python
+bindings, Windows support. Done: `spruce verify`, deploy marks (`spruce mark`).

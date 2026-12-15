@@ -101,6 +101,58 @@
     "ok": "bool",
     "recommended_next_commands": []
   },
+  "mark list": {
+    "marks": [
+      {
+        "author": "string",
+        "behind": "number",
+        "created": "string",
+        "name": "string",
+        "paths": [
+          "string"
+        ],
+        "paused": "bool",
+        "paused_reason": "string",
+        "target": "string",
+        "title": "string"
+      }
+    ],
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ]
+  },
+  "mark show": {
+    "events": [
+      {
+        "author": "string",
+        "commit": "string",
+        "kind": "string",
+        "message": "string",
+        "paused": "bool",
+        "target": "string",
+        "text": "null|string",
+        "time": "string"
+      }
+    ],
+    "mark": {
+      "author": "string",
+      "behind": "number",
+      "created": "string",
+      "name": "string",
+      "paths": [
+        "string"
+      ],
+      "paused": "bool",
+      "paused_reason": "string",
+      "target": "string",
+      "title": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ]
+  },
   "op log": {
     "ok": "bool",
     "ops": [
@@ -157,6 +209,38 @@
     ],
     "status": "string",
     "unresolved_conflicts": []
+  },
+  "verify": {
+    "before_spruce": "number",
+    "landings": [
+      {
+        "author": "string",
+        "branch": "string",
+        "commit": "string",
+        "head": "string",
+        "journals": [
+          "string"
+        ],
+        "merged_by": "string",
+        "merged_by_source": "string",
+        "on_behalf_of": "null",
+        "role": "null",
+        "time": "string",
+        "title": "string",
+        "violations": []
+      }
+    ],
+    "marks": [
+      {
+        "name": "string",
+        "target": "string",
+        "violations": []
+      }
+    ],
+    "ok": "bool",
+    "people": "bool",
+    "recommended_next_commands": [],
+    "violations": "number"
   },
   "why": {
     "ok": "bool",

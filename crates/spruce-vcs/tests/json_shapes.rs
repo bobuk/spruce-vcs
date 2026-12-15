@@ -127,6 +127,13 @@ fn json_shapes_are_stable_and_documented() {
     take("log", &["log"]);
     take("why", &["why", "hello.txt"]);
     take("why line", &["why", "hello.txt:1"]);
+    env.ok(&dir, &["mark", "create", "prod", "--at", "main~1", "--paths", "src"]);
+    env.ok(&dir, &["mark", "move", "prod"]);
+    env.ok(&dir, &["mark", "log", "prod", "deployed"]);
+    env.ok(&dir, &["mark", "pause", "prod", "--reason", "freeze"]);
+    take("mark list", &["mark", "list"]);
+    take("mark show", &["mark", "show", "prod"]);
+    take("verify", &["verify"]);
     take("op log", &["op", "log"]);
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();

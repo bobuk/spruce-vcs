@@ -1,7 +1,7 @@
 # spruce `--json` output
 
 `spruce --json <command>` prints one JSON object on stdout. This page documents the output of the commands that
-programs build on: `status`, `branch list`, `journal`, `log`, `why`, and `serve`. Their fields are an interface: new
+programs build on: `status`, `branch list`, `journal`, `log`, `verify`, `mark`, `why`, and `serve`. Their fields are an interface: new
 fields may be added, existing ones are not renamed, removed or given another type. Read fields by name and ignore
 those you do not know. `crates/spruce-vcs/tests/json_shapes.rs` checks the shapes against
 `crates/spruce-vcs/tests/snapshots/json-shapes.json` and checks that this page names every field.
@@ -140,6 +140,68 @@ On a task branch:
 | `commits[].merged_by_source` | string | `trailer` or `committer`. |
 | `commits[].journals` | array of string | Journal sessions of the task (`Spruce-Journal`). |
 
+## `spruce verify`
+
+Exit 0 without violations; with violations exit 1, `ok` is `false`, `error.kind` is `violations`, and the fields
+below are next to `error`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `violations` | number | Violations of landings and marks together. |
+| `people` | bool | `.spruce/people.toml` exists on main (otherwise landers are not checked). |
+| `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
+| `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null) and `violations` (array of `kind`, `message`). |
+| `marks` | array of object | Every mark, and every `refs/marks/*` without metadata, by name. |
+| `marks[].name` | string | The mark. |
+| `marks[].target` | string | The target in its `mark.toml` (for `no_meta`: what `refs/marks/<name>` points to). |
+| `marks[].violations` | array of object | `kind` and `message`. Kinds: `move_not_forward` (a `move` to a commit that does not descend from the previous target), `rollback_not_back` (a `rollback` that does not go back), `silent_move` (another event changed the target), `ref_mismatch` / `ref_missing` (`refs/marks/<name>` is not the target: moved with plain git), `target_off_main`, `no_meta` (`refs/marks/<name>` without `refs/spruce/marks/<name>`). |
+
+## `spruce mark`
+
+A mark as every `spruce mark` command gives it (`mark`, or `marks[]` in `list`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `mark.name` | string | The mark. |
+| `mark.target` | string | The commit on main it points to (`refs/marks/<name>`). |
+| `mark.title` | string | First line of the target's message. |
+| `mark.behind` | number | First-parent commits of main after the target (0: at the head of main). |
+| `mark.paused` | bool | Paused: `move` is refused until `resume`. |
+| `mark.paused_reason` | string or null | Why. |
+| `mark.paths` | array of string | Paths the mark cares about (`create --paths`); empty: everything. |
+| `mark.created` | string | When it was created. |
+| `mark.author` | string | Who created it (`Name <email>`). |
+
+`mark list` (also plain `spruce mark`, `spruce marks`): `marks`, an array of the above, sorted by name.
+`mark create`: `mark`. `mark delete`: `deleted` (the name) and `target` (where it pointed).
+
+`mark move`, `rollback`, `pause`, `resume` and `log`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `mark` | object | The mark after the change. |
+| `from` | string | Its target before. |
+| `to` | string | Its target after. |
+| `changed` | bool | Something was written (`false`: a move to the target it already has, a pause of a paused mark, a resume of a running one). |
+| `text` | string | `log` only: the entry. |
+
+`mark show NAME`: `mark` and its events:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `events` | array of object | Newest first, down to its creation. |
+| `events[].commit` | string | The event's commit in `refs/spruce/marks/<name>`. |
+| `events[].time` | string | When. |
+| `events[].author` | string | Who (`Name <email>`). |
+| `events[].kind` | string | `create`, `move`, `rollback`, `pause`, `resume` or `log`. |
+| `events[].message` | string | The commit message: `create <sha>`, `move <old>..<new>`, `rollback <old>..<new>[: reason]`, `pause[: reason]`, `resume`, `log: <text>`. |
+| `events[].target` | string | The target after the event. |
+| `events[].paused` | bool | Paused after the event. |
+| `events[].text` | string or null | The log entry, or the reason of a rollback or pause. |
+
+Errors: `bad_mark_name`, `mark_exists`, `unknown_mark`, `unknown_commit`, `not_on_main`, `no_main`, `no_text` (exit 2);
+`not_forward`, `not_backward` (with `target` and `requested`), `mark_paused`, `remote_moved` (exit 5).
+
 ## `spruce lock` / `spruce unlock` / `spruce locks`
 
 | Field | Type | Meaning |
@@ -210,13 +272,13 @@ Operations of this clone that moved refs, newest first (`spruce op show N` gives
 |---|---|---|
 | `ops` | array of object | Operations, newest first (default 20). |
 | `ops[].seq` | number | Its number: 1, 2, 3, … in the order they ran. |
-| `ops[].op` | string | `start`, `commit`, `push`, `pull`, `finish`, `ready`, `merge`, `close`, `reopen`, `adopt`, `merged`, `review`, `desc`, `switch`, `revert`, `undo`, … |
+| `ops[].op` | string | `start`, `commit`, `push`, `pull`, `finish`, `ready`, `merge`, `close`, `reopen`, `adopt`, `merged`, `review`, `desc`, `switch`, `revert`, `undo`, `mark create`, `mark move`, `mark rollback`, `mark pause`, `mark resume`, `mark log`, `mark delete`, … |
 | `ops[].args` | array of string | Its command line (library calls: the method and its main arguments; the viewer: `(viewer)` and the action). |
 | `ops[].actor` | string | `Name <email>` of whoever ran it. |
 | `ops[].time` | string | When it ran. |
 | `ops[].branch` | string or null | Branch checked out then. |
 | `ops[].refs` | array of object | Refs it moved. |
-| `ops[].refs[].ref` | string | Ref name (`refs/heads/x`, `refs/spruce/branches/x`, …). |
+| `ops[].refs[].ref` | string | Ref name (`refs/heads/x`, `refs/spruce/branches/x`, `refs/marks/x`, …). |
 | `ops[].refs[].scope` | string | `local` (this repository) or `remote` (the ref on the remote). |
 | `ops[].refs[].before` | string or null | Commit before; `null`: the ref did not exist. |
 | `ops[].refs[].after` | string or null | Commit after; `null`: the operation deleted it. |

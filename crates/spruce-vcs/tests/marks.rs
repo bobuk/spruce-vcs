@@ -83,7 +83,10 @@ fn marks_move_forward_roll_back_pause_log_and_delete() {
 
     // move: forward only, same commit a no-op
     let v = env.ok(&b, &["mark", "move", "prod"]);
-    assert_eq!((v["from"].as_str(), v["to"].as_str(), v["changed"].as_bool()), (Some(&*first), Some(&*second), Some(true)));
+    assert_eq!(
+        (v["from"].as_str(), v["to"].as_str(), v["changed"].as_bool()),
+        (Some(&*first), Some(&*second), Some(true))
+    );
     assert_eq!(remote_ref(&env, &remote, "refs/marks/prod"), second);
     let v = env.ok(&a, &["mark", "move", "prod"]);
     assert_eq!(v["changed"], json!(false));
@@ -203,7 +206,10 @@ fn verify_catches_marks_moved_behind_spruces_back() {
     env.git(&b, &["push", "-q", "origin", &format!("+{second}:refs/marks/prod"), &format!("{first}:refs/marks/rogue")]);
     // a forged `move` that goes back
     let c = forge(&env, &b, "back", &first, &format!("move {second}..{first}"));
-    env.git(&b, &["push", "-q", "origin", &format!("+{c}:refs/spruce/marks/back"), &format!("+{first}:refs/marks/back")]);
+    env.git(
+        &b,
+        &["push", "-q", "origin", &format!("+{c}:refs/spruce/marks/back"), &format!("+{first}:refs/marks/back")],
+    );
     // a mark on a commit that is not on main
     env.ok(&b, &["start", "--name", "side", "side"]);
     std::fs::write(b.join("side.txt"), "side").unwrap();

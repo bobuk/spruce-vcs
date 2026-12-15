@@ -485,7 +485,10 @@ pub fn verify(repo: &Repo) -> Result<Vec<Checked>> {
                 match e.kind.as_str() {
                     "move" if !repo.git.is_ancestor(&p.target, &e.target) => v.push(violation(
                         "move_not_forward",
-                        format!("event {} moved it from {from} to {to}, which does not descend from it", short(&e.commit)),
+                        format!(
+                            "event {} moved it from {from} to {to}, which does not descend from it",
+                            short(&e.commit)
+                        ),
                     )),
                     "rollback" if !repo.git.is_ancestor(&e.target, &p.target) => v.push(violation(
                         "rollback_not_back",
@@ -639,13 +642,24 @@ pub fn show_cmd(repo: &Repo, name: &str) -> Result<Out> {
     if !m.paths.is_empty() {
         human.push_str(&format!("\npaths: {}", m.paths.join(", ")));
     }
-    human.push_str(&format!("\ncreated {} by {}\n", m.created.get(..16).unwrap_or(&m.created).replace('T', " "), m.author));
+    human.push_str(&format!(
+        "\ncreated {} by {}\n",
+        m.created.get(..16).unwrap_or(&m.created).replace('T', " "),
+        m.author
+    ));
     for e in &evs {
         let what = match (e.kind.as_str(), &e.text) {
             ("move" | "rollback", t) => {
-                let (from, to) = e.message.split_whitespace().nth(1).and_then(|r| r.split_once("..")).unwrap_or(("", ""));
+                let (from, to) =
+                    e.message.split_whitespace().nth(1).and_then(|r| r.split_once("..")).unwrap_or(("", ""));
                 let to = to.split(':').next().unwrap_or(to);
-                format!("{} {}..{}{}", e.kind, short(from), short(to), t.as_ref().map(|t| format!(": {t}")).unwrap_or_default())
+                format!(
+                    "{} {}..{}{}",
+                    e.kind,
+                    short(from),
+                    short(to),
+                    t.as_ref().map(|t| format!(": {t}")).unwrap_or_default()
+                )
             }
             (k, Some(t)) => format!("{k}: {t}"),
             (k, None) => k.to_string(),
@@ -695,7 +709,10 @@ mod tests {
         assert_eq!(parse_event("pause: freeze"), ("pause".into(), Some("freeze".into())));
         assert_eq!(parse_event("pause"), ("pause".into(), None));
         assert_eq!(parse_event("resume\n"), ("resume".into(), None));
-        assert_eq!(parse_event("log: deployed: v1\nsecond line"), ("log".into(), Some("deployed: v1\nsecond line".into())));
+        assert_eq!(
+            parse_event("log: deployed: v1\nsecond line"),
+            ("log".into(), Some("deployed: v1\nsecond line".into()))
+        );
     }
 
     #[test]
