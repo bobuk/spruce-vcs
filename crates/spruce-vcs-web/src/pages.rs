@@ -20,7 +20,8 @@ pub fn route(repo: &Repo, segs: &[String], query: &str) -> Page {
         ["marks"] => super::marks::list_page(repo),
         ["mark", name] => super::marks::page(repo, name),
         ["branches"] => branches(repo, query),
-        ["branch", name] => branch(repo, name, query),
+        // a branch name may hold `/` (`cm/t1`): links encode it as %2F, a typed path takes the rest of the segments
+        ["branch", rest @ ..] if !rest.is_empty() => branch(repo, &rest.join("/"), query),
         ["commit", sha] => commit(repo, sha),
         ["journal"] => sessions(repo),
         ["journal", id] | ["session", id] => session(repo, id),
