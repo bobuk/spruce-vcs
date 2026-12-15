@@ -350,6 +350,8 @@ For a file:
 | `tasks[].commit` | string | Landing commit. |
 | `tasks[].title` | string | Its title. |
 | `tasks[].branch` | string | Task branch. |
+| `tasks[].branch_from` | string or null | How the branch was found; the values are the same as `branch_from` for a line. |
+| `tasks[].merge_commit` | string or null | Full sha of the merge commit that landed it on main, or null. |
 | `tasks[].time` | string | When it landed. |
 | `tasks[].prompts` | array of object | Prompts of the task's journal: `session`, `seq`, `time`, `text`. |
 
@@ -363,6 +365,8 @@ For a line:
 | `commit` | string | Commit that last changed it. |
 | `title` | string | That commit's title. |
 | `branch` | string | Its task branch. |
+| `branch_from` | string or null | How `branch` was found: `commit` (the commit's own `Spruce-Branch` trailer, as a `spruce merge` squash writes it), `merge` (the trailers of the merge commit that brought the commit onto main: `git merge --no-ff`, a Merge button, a merge train), `metadata` (branch metadata: the branch recorded as landed by that merge or commit, or a branch whose base..head holds the commit), `current_branch` (the current branch: an uncommitted line, or a checkpoint no branch holds). Null when there is no branch. |
+| `merge_commit` | string or null | Full sha of the merge commit on main's first-parent chain that brought the commit in, or null when the commit sits on that chain itself (a squash landing or a direct commit). |
 | `step` | object | The journal step that wrote the line: `session`, `seq`, `time`, `type`, `summary`, and `prompt` (`seq`, `time`, `text`: the prompt it answered). |
 
 ## `spruce ls [--remote URL|NAME] [-r] [REV] [PATH]`
