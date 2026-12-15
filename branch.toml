@@ -3,9 +3,11 @@ name = "marks-follow"
 author = "Grigory Bakunov"
 created = "2026-12-15T22:57:29Z"
 base = "eb0618914e0aa2f2cf10148f72d6c6792278ccbc"
-status = "open"
+status = "merged"
 head = "129cfcacfdccd572d759c43bf09798e879a80e45"
 ready_head = "129cfcacfdccd572d759c43bf09798e879a80e45"
+merged_as = "b0cac52dde4877ef921ca7508aa9f18db9efc99b"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
