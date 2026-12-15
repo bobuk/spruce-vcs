@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+**Deploy marks.** `spruce mark create|move|rollback|pause|resume|log|show|list|delete`: a mark is a named pointer to
+a commit on `main` (`prod`, `staging`) that moves only forward; going back is an explicit `rollback`, `pause` keeps it
+from moving, `log` records what was done with it at its commit. Its history is `refs/spruce/marks/<name>` (one commit
+per event, `mark.toml`, the target as second parent), pushed together with `refs/marks/<name>` (so
+`git checkout marks/prod` works) in one compare-and-swap push, retried when another clone changed it. Works with a
+local `main`, with and without a remote. Every change is in the operation log (`spruce op undo` puts both refs back).
+Library: `Repo::mark_*` and `spruce_vcs_core::marks`. `mark follow` / `watch`, the viewer and the Python bindings
+come next.
+
+**`spruce verify` checks marks.** A `move` that does not go forward, a `rollback` that does not go back, a target
+changed by another event, `refs/marks/<m>` moved with plain git or without metadata, a target that is not on `main`:
+each is a violation (exit 1), listed under `marks` in the JSON.
+
+**Compare-and-swap pushes really are.** Every metadata, lock-table and mark update is pushed with a lease on the old
+value; the refspecs carried a `+` as well, and with it two pushes racing from different clones could both succeed, the
+later one silently dropping the earlier one's change (measured with git 2.50). The `+` is gone (a matching lease alone
+allows the update), and a push that loses the race inside the remote (`cannot lock ref`) is retried like a stale
+lease instead of failing as `remote_rejected`.
+
 ## 0.2.0
 
 **Python bindings on PyPI.** `pip install spruce-vcs`: abi3 wheels (Python 3.9+) for manylinux x86_64/aarch64 and

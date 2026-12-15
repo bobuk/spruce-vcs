@@ -11,7 +11,7 @@ mod transcripts;
 use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree};
-use spruce_vcs_core::{Options, Out, Repo, journal, journal_prune, lockmerge, search, usage, why};
+use spruce_vcs_core::{Options, Out, Repo, journal, journal_prune, lockmerge, marks, search, usage, why};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -239,6 +239,12 @@ enum Cmd {
     },
     /// List file locks
     Locks,
+    /// Marks: named deploy pointers to commits on main (`spruce mark` / `spruce marks` alone lists them)
+    #[command(alias = "marks")]
+    Mark {
+        #[command(subcommand)]
+        cmd: Option<MarkCmd>,
+    },
     /// Move a task's changes to some paths into a new task: NEW gets them on the same base, NAME keeps the rest
     Split {
         /// The task to split
@@ -308,7 +314,8 @@ enum Cmd {
         n: Option<usize>,
     },
     /// Check main: every commit a spruce landing with merged metadata, landed by a person or an external agent
-    /// from .spruce/people.toml (exit 1 on violations)
+    /// from .spruce/people.toml; and every mark: moved only forward, its ref matching its metadata, on main (exit 1
+    /// on violations)
     Verify,
     /// Full-text search over the agent journal: prompts, replies, tool calls (newest first)
     Search {
@@ -381,6 +388,49 @@ enum OpCmd {
         #[arg(long)]
         force: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum MarkCmd {
+    /// Every mark: target, its title, how far behind main, paused
+    List,
+    /// One mark and its events, newest first
+    Show { name: String },
+    /// Create a mark at COMMIT (default: the head of main); it must be on main
+    Create {
+        name: String,
+        #[arg(long, value_name = "COMMIT")]
+        at: Option<String>,
+        /// Paths the mark cares about (for `mark follow`)
+        #[arg(long, num_args = 1..)]
+        paths: Vec<String>,
+    },
+    /// Move a mark forward to COMMIT (default: the head of main); refused when that is not ahead of it, or the mark
+    /// is paused
+    Move { name: String, commit: Option<String> },
+    /// Move a mark back to COMMIT, an ancestor of its target
+    Rollback {
+        name: String,
+        commit: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Keep a mark from moving forward until it is resumed
+    Pause {
+        name: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Let a paused mark move again
+    Resume { name: String },
+    /// Add an entry to a mark's log: what was done with it at its current target
+    Log {
+        name: String,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
+    /// Delete a mark (both refs)
+    Delete { name: String },
 }
 
 #[derive(Subcommand)]
@@ -736,6 +786,13 @@ fn op_name(cmd: &Cmd) -> Option<&'static str> {
         Cmd::Branch { cmd: Some(BranchCmd::Adopt { .. }) } => "adopt",
         Cmd::Branch { cmd: Some(BranchCmd::Merged { .. }) } => "merged",
         Cmd::Switch { .. } => "switch",
+        Cmd::Mark { cmd: Some(MarkCmd::Create { .. }) } => "mark create",
+        Cmd::Mark { cmd: Some(MarkCmd::Move { .. }) } => "mark move",
+        Cmd::Mark { cmd: Some(MarkCmd::Rollback { .. }) } => "mark rollback",
+        Cmd::Mark { cmd: Some(MarkCmd::Pause { .. }) } => "mark pause",
+        Cmd::Mark { cmd: Some(MarkCmd::Resume { .. }) } => "mark resume",
+        Cmd::Mark { cmd: Some(MarkCmd::Log { .. }) } => "mark log",
+        Cmd::Mark { cmd: Some(MarkCmd::Delete { .. }) } => "mark delete",
         Cmd::Agent { cmd: AgentCmd::Run { .. } } => "start",
         _ => return None,
     })
@@ -834,6 +891,17 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         Cmd::Lock { paths, reason } => spruce_vcs_core::locks::lock_cmd(repo, paths, reason),
         Cmd::Unlock { paths, force } => spruce_vcs_core::locks::unlock_cmd(repo, paths, force),
         Cmd::Locks => spruce_vcs_core::locks::list_cmd(repo),
+        Cmd::Mark { cmd } => match cmd.unwrap_or(MarkCmd::List) {
+            MarkCmd::List => marks::list_cmd(repo),
+            MarkCmd::Show { name } => marks::show_cmd(repo, &name),
+            MarkCmd::Create { name, at, paths } => marks::create_cmd(repo, &name, at.as_deref(), &paths),
+            MarkCmd::Move { name, commit } => marks::move_cmd(repo, &name, commit.as_deref()),
+            MarkCmd::Rollback { name, commit, reason } => marks::rollback_cmd(repo, &name, &commit, reason.as_deref()),
+            MarkCmd::Pause { name, reason } => marks::pause_cmd(repo, &name, reason.as_deref()),
+            MarkCmd::Resume { name } => marks::resume_cmd(repo, &name),
+            MarkCmd::Log { name, text } => marks::log_cmd(repo, &name, &text.join(" ")),
+            MarkCmd::Delete { name } => marks::delete_cmd(repo, &name),
+        },
         Cmd::Split { branch, paths, name, summary } => {
             spruce_vcs_core::ops::split::split(repo, branch, paths, name, summary.join(" "))
         }

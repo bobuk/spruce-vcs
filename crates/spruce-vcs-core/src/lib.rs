@@ -15,6 +15,7 @@ pub mod journal_sync;
 pub mod landing;
 pub mod lockmerge;
 pub mod locks;
+pub mod marks;
 pub mod meta;
 pub mod oplog;
 pub mod ops;
@@ -34,6 +35,7 @@ pub mod why;
 
 pub use api::{Adopt, Step};
 pub use error::{Error, ErrorKind, Result};
+pub use marks::Mark;
 pub use meta::{BranchMeta, trailers};
 pub use output::Out;
 pub use repo::{Identity, JournalPush, Main, MainMode, Options, Repo};

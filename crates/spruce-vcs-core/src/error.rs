@@ -19,7 +19,8 @@ pub enum ErrorKind {
     Git { status: i32, stderr: String },
     /// 2: bad arguments or the wrong state for the operation.
     Usage,
-    /// 2: something that does not exist; says what: `branch`, `session`, `step`, `snapshot`, `journal`, `commit`.
+    /// 2: something that does not exist; says what: `branch`, `session`, `step`, `snapshot`, `journal`, `commit`,
+    /// `mark`.
     NotFound(String),
     /// 3: another process holds a lock; retry.
     Locked,

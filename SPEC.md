@@ -116,8 +116,10 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 - сообщение = событие (`start`, `push <sha>`, `desc`, `ready`, `close: reason`, `merge <sha>`), автор = кто сделал;
   можно подписывать (ssh signing).
 
-**Мета-коммит марки** (`refs/spruce/marks/<mark>`): `mark.toml` (target, paths, paused), второй родитель = target.
-События: `move`, `rollback`, `pause`, `resume`, `log: <text>`, `check: pass/fail`.
+**Мета-коммит марки** (`refs/spruce/marks/<mark>`): `mark.toml` (`format`, `name`, `target`, `paths`, `paused`,
+`paused_reason`, `created`, `author`); родители: предыдущий мета-коммит + target (первый — только target).
+События (сообщение коммита): `create <sha>`, `move <old>..<new>`, `rollback <old>..<new>[: reason]`, `pause[: reason]`,
+`resume`, `log: <text>`; позже — `check: pass/fail` (`mark follow`).
 
 **Чекпоинты ветки** — коммиты с пустым сообщением (`--allow-empty-message`).
 **Squash-коммит в main** — сообщение = описание ветки + трейлеры `Spruce-Branch: <name>`, `Spruce-Head: <sha>`.
@@ -318,7 +320,9 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
    `finish`, `merge` (+dry-run), `close/reopen`, `branch list/show`, `conflict`, `switch`, `worktree`, exit codes, skill.
    Журнал агента: `journal record`, хуки Claude Code, снимки, `journal`, `restore --step`.
 2. `verify`, `revert`, `branch wait/review`, `ls/cat --remote`, `sparse`, `log` с трейлерами.
-3. Marks + `mark follow`.
+3. Marks + `mark follow`. Сделано (2026-12-16): `spruce mark create/move/rollback/pause/resume/log/show/list/delete`,
+   мета-коммиты `refs/spruce/marks/<m>` + `refs/marks/<m>` одним CAS-push, проверка марок в `verify`, op log/undo.
+   Осталось: `mark follow` / `mark watch`, марки во viewer и в Python-биндингах.
 4. `hook install` / `serve` (уровень 1), people/owners/approve, подписи.
 5. Чанки для больших файлов, веб-UI в `serve`.
 

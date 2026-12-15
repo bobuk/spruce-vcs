@@ -1,4 +1,5 @@
-//! Landings on main: `log` lists them, `verify` checks them against the branch metadata and `.spruce/people.toml`.
+//! Landings on main: `log` lists them, `verify` checks them against the branch metadata and `.spruce/people.toml`
+//! (and checks the marks, see `marks::verify`).
 
 use crate::error::Result;
 use crate::meta::{self, Status};
@@ -53,6 +54,9 @@ pub struct Report {
     pub before_spruce: usize,
     /// Whether `.spruce/people.toml` exists (without it landers are not checked).
     pub people: bool,
+    /// Every mark (and every `refs/marks/*` without metadata), with its violations.
+    pub marks: Vec<crate::marks::Checked>,
+    /// Violations of landings and of marks.
     pub violations: usize,
 }
 
@@ -161,6 +165,8 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         }
         checked.push(Checked { landing: l.clone(), role, on_behalf_of: sponsor, violations: v });
     }
-    let violations = checked.iter().map(|c| c.violations.len()).sum();
-    Ok(Report { checked, before_spruce: before, people: people.is_some(), violations })
+    let marks = crate::marks::verify(repo)?;
+    let violations = checked.iter().map(|c| c.violations.len()).sum::<usize>()
+        + marks.iter().map(|m| m.violations.len()).sum::<usize>();
+    Ok(Report { checked, before_spruce: before, people: people.is_some(), marks, violations })
 }

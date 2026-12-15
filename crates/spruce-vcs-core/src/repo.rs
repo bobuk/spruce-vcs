@@ -537,9 +537,12 @@ impl Repo {
         for u in updates {
             args.push(format!("--force-with-lease={}:{}", u.dst, u.expect.clone().unwrap_or_default()));
         }
+        // no `+` on the refspecs: a matching lease alone allows a non-fast-forward update or a delete, while a
+        // forced refspec lets two racing pushes that leased the same value both succeed (the later one silently
+        // overwrites the earlier: measured with git 2.50 on a local remote)
         for u in updates {
             args.push(match &u.src {
-                Some(s) => format!("+{s}:{}", u.dst),
+                Some(s) => format!("{s}:{}", u.dst),
                 None => format!(":{}", u.dst),
             });
         }

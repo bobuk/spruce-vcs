@@ -42,6 +42,13 @@ pub fn verify(repo: &Repo) -> Result<Out> {
             human.push_str(&format!("     {}: {}\n", v.kind, v.message));
         }
     }
+    for m in &r.marks {
+        let flag = if m.violations.is_empty() { "ok " } else { "!! " };
+        human.push_str(&format!("{flag}mark {} at {}\n", m.name, short(&m.target)));
+        for v in &m.violations {
+            human.push_str(&format!("     {}: {}\n", v.kind, v.message));
+        }
+    }
     if r.before_spruce > 0 {
         human.push_str(&format!("({} older commit(s) from before spruce not checked)\n", r.before_spruce));
     }
@@ -49,10 +56,11 @@ pub fn verify(repo: &Repo) -> Result<Out> {
         human.push_str("(no .spruce/people.toml on main: landers are not checked)\n");
     }
     let data = json!({ "ok": r.violations == 0, "violations": r.violations, "people": r.people,
-                       "before_spruce": r.before_spruce, "landings": r.checked });
+                       "before_spruce": r.before_spruce, "landings": r.checked, "marks": r.marks });
     if r.violations > 0 {
         return Err(Error::new(GENERAL, "violations", format!("{} violation(s)\n{}", r.violations, human.trim_end()))
             .data(data));
     }
-    Ok(Out::new(human + &format!("{} landing(s), no violations", r.checked.len()), data))
+    let marks = if r.marks.is_empty() { String::new() } else { format!(", {} mark(s)", r.marks.len()) };
+    Ok(Out::new(human + &format!("{} landing(s){marks}, no violations", r.checked.len()), data))
 }
