@@ -124,3 +124,34 @@ class Repo:
         step: Optional[int] = None,
         session: Optional[str] = None,
     ) -> JSON: ...
+
+    # Marks: named deploy pointers to commits on main (`prod`, `staging`), like `spruce mark ...`. Each returns the
+    # command's `--json` document; every one but `mark_list` and `mark_show` is recorded in the operation log
+    # (`op_undo` puts both refs back). COMMIT arguments are any revision; `main`, `main~2` mean main where it lives.
+    # Errors: `unknown_mark` / `unknown_commit` (not_found), `bad_mark_name`, `mark_exists`, `not_on_main` (usage),
+    # `not_forward`, `not_backward`, `mark_paused` (conflict).
+    def mark_list(self) -> JSON:
+        """Every mark: `{"marks": [mark, ...]}`; a mark is `name`, `target`, `title` (of the target), `behind` (commits
+        of main after it), `paused`, `paused_reason`, `paths`, `created`, `author`."""
+    def mark_show(self, name: str) -> JSON:
+        """One mark and its history: `{"mark": mark, "events": [...]}`, newest first; an event is `commit`, `time`,
+        `author`, `kind` (create | move | rollback | pause | resume | log), `message`, `target`, `paused`, `text`."""
+    def mark_create(self, name: str, at: Optional[str] = None, paths: Optional[Sequence[str]] = None) -> JSON:
+        """Create a mark at `at` (default: the head of main), which must be on main. `paths`: what the mark cares
+        about. Returns `{"mark": mark}`."""
+    def mark_move(self, name: str, commit: Optional[str] = None) -> JSON:
+        """Move a mark forward to `commit` (default: the head of main). Its target must be an ancestor of it; the
+        same commit is a no-op (`changed: False`); refused while paused. Returns `{"mark", "from", "to",
+        "changed"}`."""
+    def mark_rollback(self, name: str, commit: str, reason: Optional[str] = None) -> JSON:
+        """Move a mark back to `commit`, a strict ancestor of its target (allowed while paused). Returns
+        `{"mark", "from", "to", "changed"}`."""
+    def mark_pause(self, name: str, reason: Optional[str] = None) -> JSON:
+        """Keep a mark from moving forward until it is resumed (a paused mark: `changed: False`)."""
+    def mark_resume(self, name: str) -> JSON:
+        """Let a paused mark move again (a mark that is not paused: `changed: False`)."""
+    def mark_log(self, name: str, text: str) -> JSON:
+        """Add an entry to a mark's log at its current target ("deployed to eu-1"). Returns `{"mark", "from", "to",
+        "changed", "text"}`."""
+    def mark_delete(self, name: str) -> JSON:
+        """Delete a mark (both refs). Returns `{"deleted": name, "target": ...}`."""

@@ -46,6 +46,20 @@ if p["conflicts"]:                     # committed with markers: fix the files, 
     repo.resolve()
 ```
 
+Marks (named deploy pointers to commits on main, like `spruce mark ...`): `mark_list`, `mark_show`, `mark_create`,
+`mark_move`, `mark_rollback`, `mark_pause`, `mark_resume`, `mark_log`, `mark_delete`, with the CLI's arguments. Each
+returns the command's `--json` document; every one but `mark_list` and `mark_show` goes into the operation log:
+
+```python
+repo.mark_create("prod")                     # at the head of main
+...                                           # land more work
+repo.mark_move("prod")                        # {"ok": True, "from": "...", "to": "...", "changed": True, "mark": {...}}
+repo.mark_log("prod", "deployed to eu-1")
+repo.mark_rollback("prod", "main~1", reason="broke login")
+repo.mark_pause("prod", reason="incident")     # mark_move raises SpruceError (slug "mark_paused") until mark_resume
+print(repo.mark_show("prod")["events"])       # newest first
+```
+
 Build and install into the current environment (Python 3.9+, Rust, git 2.38+):
 
 ```sh
