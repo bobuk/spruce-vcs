@@ -45,8 +45,65 @@ jobs:
           name: ${{ matrix.target }}
           path: dist/*.tar.gz*
 
+  # Python bindings: one abi3 wheel per platform (Python 3.9+), plus the source distribution
+  wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64
+            os: ubuntu-22.04
+            manylinux: auto
+          - target: aarch64
+            os: ubuntu-22.04-arm
+            manylinux: auto
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'off' }}
+          args: --release --locked --out dist -m crates/spruce-vcs-py/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}
+          path: dist/*.whl
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist -m crates/spruce-vcs-py/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  # PyPI by trusted publishing (no token): the project `spruce-vcs` trusts this workflow in the `pypi` environment
+  pypi:
+    needs: [wheels, sdist, release]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{wheel-*,sdist}"
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
   release:
-    needs: build
+    needs: [build, wheels, sdist]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
