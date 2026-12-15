@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**`spruce branch wait`.** `branch wait [NAME] [--for EVENTS] [--timeout S] [--from STATE]` blocks until something
+happens to a task branch: `merged`, `closed`, `review` (the default), `ready`, `pushed`, `main`. It polls with one
+`git ls-remote` per interval and fetches only when the branch, its metadata or main changed; `--json` prints the
+event, the new state and what to run next (`spruce review`, `spruce pull`, the next wait). `--from` takes the `state`
+of an earlier wait so that nothing in between is missed; exit 3 on timeout. Library: `spruce_vcs_core::branch_wait`
+(`mark watch` now shares its polling loop, `util::poll`).
+
 **`spruce mark follow` and `spruce mark watch`.** `mark follow NAME --check CMD --run CMD` moves a mark along `main`
 by itself: it fetches, checks the head of `main` (`check: pass|fail <sha>` in the mark's history; a failed commit is
 not checked again until `main` moves), moves the mark and deploys; a failed deploy pauses the mark and rolls it back.

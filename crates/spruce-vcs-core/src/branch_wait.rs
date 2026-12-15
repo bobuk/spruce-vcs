@@ -91,7 +91,9 @@ impl State {
             Error::new(
                 USAGE,
                 "bad_state",
-                format!("'{token}' is not a wait state (META.HEAD.MAIN: full commit ids or -, as printed by `branch wait`)"),
+                format!(
+                    "'{token}' is not a wait state (META.HEAD.MAIN: full commit ids or -, as printed by `branch wait`)"
+                ),
             )
         };
         let parts: Vec<&str> = token.trim().split('.').collect();
