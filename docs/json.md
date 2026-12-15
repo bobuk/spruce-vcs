@@ -193,14 +193,47 @@ A mark as every `spruce mark` command gives it (`mark`, or `marks[]` in `list`):
 | `events[].commit` | string | The event's commit in `refs/spruce/marks/<name>`. |
 | `events[].time` | string | When. |
 | `events[].author` | string | Who (`Name <email>`). |
-| `events[].kind` | string | `create`, `move`, `rollback`, `pause`, `resume` or `log`. |
-| `events[].message` | string | The commit message: `create <sha>`, `move <old>..<new>`, `rollback <old>..<new>[: reason]`, `pause[: reason]`, `resume`, `log: <text>`. |
+| `events[].kind` | string | `create`, `move`, `rollback`, `pause`, `resume`, `log` or `check`. |
+| `events[].message` | string | The commit message: `create <sha>`, `move <old>..<new>`, `rollback <old>..<new>[: reason]`, `pause[: reason]`, `resume`, `log: <text>`, `check: pass <sha>`, `check: fail <sha>`. |
 | `events[].target` | string | The target after the event. |
 | `events[].paused` | bool | Paused after the event. |
-| `events[].text` | string or null | The log entry, or the reason of a rollback or pause. |
+| `events[].text` | string or null | The log entry, the reason of a rollback or pause, or a check's result (`pass <sha>`, `fail <sha>`). |
 
 Errors: `bad_mark_name`, `mark_exists`, `unknown_mark`, `unknown_commit`, `not_on_main`, `no_main`, `no_text` (exit 2);
 `not_forward`, `not_backward` (with `target` and `requested`), `mark_paused`, `remote_moved` (exit 5).
+
+### `spruce mark follow`
+
+With `--json`, stdout is JSON lines: one per event, then the result (with `--once`) or the error that stopped it, each
+on one line. The commands' own output goes to stderr. Every event has `event` and `mark`:
+
+| `event` | Fields | When |
+|---|---|---|
+| `check` | `commit`, `previous` | `--check` starts on the candidate (`commit`); `previous` is the mark's target. |
+| `check_pass`, `check_fail` | `commit`, `code` | It ended (`code`: its exit code, -1 when killed by a signal). |
+| `move` | `from`, `to`, `ran` | The mark moved; `ran: false` when `main` changed none of its paths (nothing runs). |
+| `run` | `commit`, `previous` | `--run` starts. |
+| `run_ok`, `run_fail` | `commit`, `code` | It ended. |
+| `rollback` | `from`, `to`, `reason` | After a failed deploy: the mark was paused and rolled back. |
+| `step` | `for` (`check` / `run`), `commit`, `step` | A command printed `::step NAME`; logged in the mark. |
+| `up_to_date`, `paused`, `held` | `target`, `commit`, `reason` | Without `--once`, when the state changes: the mark is at `main`; it is paused (`reason`); the head of `main` (`commit`) failed its check before. |
+| `error` | `code`, `kind`, `message` | Without `--once`: an iteration failed (offline, a race); it goes on. |
+
+The result of `--once` (on failures, next to `error`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `outcome` | string | `deployed`, `moved` or `up_to_date` (`ok: true`, exit 0); failures: `check_failed` / `held` (`check_failed`, exit 1), `paused` (`mark_paused`, exit 5), `run_failed` (exit 5). |
+| `mark` | object | The mark afterwards. |
+| `from` | string | Its target before. |
+| `commit` | string or null | The candidate (the head of `main`), when there was one. |
+| `code` | number or null | Exit code of the command that failed. |
+| `recorded_before` | bool | `check_failed` only: the check failed in an earlier run (nothing ran now). |
+
+### `spruce mark watch`
+
+`mark` (the mark now), `before` (`target`, `paused`: what it was compared with) and `changed` (`target`, `paused`, or
+both). On timeout: `timeout` (exit 3) with `mark`. An unknown mark is `unknown_mark` (exit 2).
 
 ## `spruce lock` / `spruce unlock` / `spruce locks`
 
