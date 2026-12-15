@@ -3,9 +3,11 @@ name = "names-with-slash"
 author = "Grigory Bakunov"
 created = "2026-12-15T23:29:16Z"
 base = "2c14aaa70eb0d524906e93f15b994a3a7ae2968d"
-status = "open"
+status = "merged"
 head = "0c11e8e032975d5de5f4b57dcc21767083c05dc4"
 ready_head = "0c11e8e032975d5de5f4b57dcc21767083c05dc4"
+merged_as = "9f0cafcd33b70ee5ad4f93aa039097f7abb87951"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
