@@ -3,9 +3,11 @@ name = "marks-viewer"
 author = "Grigory Bakunov"
 created = "2026-12-15T22:57:47Z"
 base = "eb0618914e0aa2f2cf10148f72d6c6792278ccbc"
-status = "open"
+status = "merged"
 head = "94d295e436bb547a4f527d60abc6b69e82632025"
 ready_head = "94d295e436bb547a4f527d60abc6b69e82632025"
+merged_as = "489b40eed8268c234579794a648616539462b122"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
