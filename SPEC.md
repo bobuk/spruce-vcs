@@ -321,8 +321,9 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
    Журнал агента: `journal record`, хуки Claude Code, снимки, `journal`, `restore --step`.
 2. `verify`, `revert`, `branch wait/review`, `ls/cat --remote`, `sparse`, `log` с трейлерами.
 3. Marks + `mark follow`. Сделано (2026-12-16): `spruce mark create/move/rollback/pause/resume/log/show/list/delete`,
-   мета-коммиты `refs/spruce/marks/<m>` + `refs/marks/<m>` одним CAS-push, проверка марок в `verify`, op log/undo.
-   Осталось: `mark follow` / `mark watch`, марки во viewer и в Python-биндингах.
+   мета-коммиты `refs/spruce/marks/<m>` + `refs/marks/<m>` одним CAS-push, проверка марок в `verify`, op log/undo;
+   `mark follow` / `mark watch`, марки во viewer (`/marks`, `/mark/<m>`) и в Python-биндингах. Не сделано:
+   `follow --match/--jobs`, вебхуки.
 4. `hook install` / `serve` (уровень 1), people/owners/approve, подписи.
 5. Чанки для больших файлов, веб-UI в `serve`.
 

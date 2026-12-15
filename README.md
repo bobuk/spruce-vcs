@@ -706,6 +706,5 @@ MIT, see [LICENSE](LICENSE). Changes between releases: [CHANGELOG.md](CHANGELOG.
 
 ## Roadmap
 
-See `SPEC.md` (in Russian): a validating server mode (server-side rules), `mark follow` / `mark watch` (run a check
-and a deploy for every move of a mark, roll back and pause on failure), marks in the viewer and in the Python
-bindings, Windows support. Done: `spruce verify`, deploy marks (`spruce mark`).
+See `SPEC.md` (in Russian): a validating server mode (server-side rules), Windows support. Done: `spruce verify`,
+deploy marks (`spruce mark`, `mark follow` / `watch`, in the viewer and from Python).
