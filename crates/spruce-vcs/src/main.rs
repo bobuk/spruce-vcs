@@ -395,9 +395,7 @@ enum MarkCmd {
     /// Every mark: target, its title, how far behind main, paused
     List,
     /// One mark and its events, newest first
-    Show {
-        name: String,
-    },
+    Show { name: String },
     /// Create a mark at COMMIT (default: the head of main); it must be on main
     Create {
         name: String,
@@ -409,10 +407,7 @@ enum MarkCmd {
     },
     /// Move a mark forward to COMMIT (default: the head of main); refused when that is not ahead of it, or the mark
     /// is paused
-    Move {
-        name: String,
-        commit: Option<String>,
-    },
+    Move { name: String, commit: Option<String> },
     /// Move a mark back to COMMIT, an ancestor of its target
     Rollback {
         name: String,
@@ -426,9 +421,8 @@ enum MarkCmd {
         #[arg(long)]
         reason: Option<String>,
     },
-    Resume {
-        name: String,
-    },
+    /// Let a paused mark move again
+    Resume { name: String },
     /// Add an entry to a mark's log: what was done with it at its current target
     Log {
         name: String,
@@ -436,9 +430,7 @@ enum MarkCmd {
         text: Vec<String>,
     },
     /// Delete a mark (both refs)
-    Delete {
-        name: String,
-    },
+    Delete { name: String },
 }
 
 #[derive(Subcommand)]
