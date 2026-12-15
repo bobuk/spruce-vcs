@@ -1,0 +1,1 @@
+restore --step N -- PATH: roll back only some paths
