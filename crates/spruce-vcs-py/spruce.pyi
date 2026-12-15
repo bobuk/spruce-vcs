@@ -22,6 +22,18 @@ class SpruceError(Exception):
     """Suggested next commands."""
     data: Any
 
+def init(
+    path: _Path,
+    remote: Optional[str] = None,
+    create_remote: Optional[_Path] = None,
+    local_main: bool = False,
+    name: Optional[str] = None,
+    email: Optional[str] = None,
+    signing_key: Optional[str] = None,
+) -> JSON:
+    """Set up spruce in `path`, like `spruce init`; `local_main`: no remote needed. Returns its `--json` document.
+    The lock-file merge driver is not configured (it runs the CLI): `spruce merge-driver install`."""
+
 class Repo:
     """A spruce repository: any directory inside one of its worktrees."""
 
@@ -32,6 +44,7 @@ class Repo:
         email: Optional[str] = None,
         signing_key: Optional[str] = None,
         journal_push: Optional[Literal["none", "metadata", "all"]] = None,
+        agent: Optional[str] = None,
     ) -> None: ...
     @property
     def root(self) -> str: ...
@@ -76,3 +89,37 @@ class Repo:
     def op_undo(self, n: Optional[int] = None, force: bool = False) -> JSON: ...
     def prepare_worktree(self, path: _Path, rules: Optional[Sequence[str]] = None) -> JSON: ...
     def journal_push(self) -> JSON: ...
+
+    # Commands: what the CLI does. Each returns the command's `--json` document (`ok`, its fields,
+    # `recommended_next_commands`) and is recorded in the operation log like the CLI's.
+    def start(
+        self,
+        summary: str = "",
+        name: Optional[str] = None,
+        on: Optional[str] = None,
+        from_step: Optional[int] = None,
+        session: Optional[str] = None,
+        worktree: bool = False,
+        dir: Optional[_Path] = None,
+    ) -> JSON: ...
+    def commit(self, paths: Optional[Sequence[str]] = None, push: bool = False, no_verify: bool = False) -> JSON: ...
+    def push(self, force: bool = False) -> JSON: ...
+    def pull(self, continue_: bool = False, abort: bool = False) -> JSON: ...
+    def resolve(self, paths: Optional[Sequence[str]] = None) -> JSON: ...
+    def status(self) -> JSON: ...
+    def desc(self, text: Optional[str] = None, append: bool = False) -> JSON: ...
+    def ready(self, off: bool = False) -> JSON: ...
+    def finish(self, description: Optional[str] = None) -> JSON: ...
+    def merge(
+        self, branch: Optional[str] = None, dry_run: bool = False, offline: bool = False, stack: bool = False
+    ) -> JSON: ...
+    def close(self, names: Optional[Sequence[str]] = None, reason: Optional[str] = None) -> JSON: ...
+    def reopen(self, name: str) -> JSON: ...
+    def switch(self, name: Optional[str] = None, detach: bool = False) -> JSON: ...
+    def restore(
+        self,
+        paths: Optional[Sequence[str]] = None,
+        source: Optional[str] = None,
+        step: Optional[int] = None,
+        session: Optional[str] = None,
+    ) -> JSON: ...
