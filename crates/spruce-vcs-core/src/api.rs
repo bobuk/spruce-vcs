@@ -45,6 +45,8 @@ pub struct Step {
     pub branch: Option<String>,
     /// RFC 3339 time; default: now.
     pub time: Option<String>,
+    /// Keep the session from `journal prune` (sticky: later steps carry it too).
+    pub keep: bool,
 }
 
 impl Repo {
@@ -65,6 +67,7 @@ impl Repo {
         let mut r = journal::Rec::new(&step.kind, &step.summary, step.data);
         r.branch = step.branch;
         r.time = step.time;
+        r.keep = step.keep;
         let dir = step.worktree.as_ref().map(|d| if d.is_absolute() { d.clone() } else { self.cwd.join(d) });
         let snap = dir.as_deref().map(|d| journal::SnapshotOf { dir: d, exclude: &step.exclude });
         let agent = step.agent.unwrap_or_else(|| "external".into());

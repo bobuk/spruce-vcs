@@ -94,6 +94,8 @@ On a task branch:
 | `events[].branch` | string or null | Task branch at the time. |
 | `events[].changed` | bool | The working tree changed in this step. |
 | `events[].snapshot` | string | The working-tree snapshot commit, when one was taken (absent otherwise). |
+| `events[].keep` | bool | The session was marked kept by this step or an earlier one. |
+| `keep` | bool | The session is kept: `journal prune` never deletes it. |
 
 `spruce journal sessions`:
 
@@ -105,6 +107,7 @@ On a task branch:
 | `sessions[].steps` | number | Number of steps. |
 | `sessions[].last` | string | Time of the last step. |
 | `sessions[].agent` | string | Agent that wrote it (`claude-code`, …). |
+| `sessions[].keep` | bool | Kept: `journal prune` never deletes it (`journal record --keep`). |
 
 `spruce journal show [--session S] N`:
 

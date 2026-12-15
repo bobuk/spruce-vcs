@@ -76,11 +76,12 @@ fn evaluate(repo: &Repo, remote: bool, limit_ms: i64) -> Vec<Verdict> {
     let mut status: BTreeMap<String, Option<Status>> = BTreeMap::new();
     refs.into_iter()
         .map(|(session, (local, tracking))| {
-            let (mut branches, mut last, mut events) = (BTreeSet::new(), (i64::MIN, String::new()), 0);
+            let (mut branches, mut last, mut events, mut kept) = (BTreeSet::new(), (i64::MIN, String::new()), 0, false);
             for (r, _) in local.iter().chain(&tracking) {
                 let evs = journal::read_events_at(repo, r).unwrap_or_default();
                 events = events.max(evs.len());
                 for (_, e) in evs {
+                    kept |= e.keep;
                     if let Some(b) = e.branch.filter(|b| *b != repo.main) {
                         branches.insert(b);
                     }
@@ -90,8 +91,8 @@ fn evaluate(repo: &Repo, remote: bool, limit_ms: i64) -> Vec<Verdict> {
                     }
                 }
             }
-            let mut keep = None;
-            for b in &branches {
+            let mut keep = kept.then(|| "marked keep".to_string());
+            for b in branches.iter().filter(|_| keep.is_none()) {
                 let st = *status
                     .entry(b.clone())
                     .or_insert_with(|| meta::read(&repo.git, b).ok().flatten().map(|(m, _)| m.status));

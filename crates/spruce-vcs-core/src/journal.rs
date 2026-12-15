@@ -49,6 +49,10 @@ pub struct Event {
     pub tree: Option<String>,
     #[serde(default)]
     pub changed: bool,
+    /// The session is kept: `journal prune` never deletes it. Sticky: once a step sets it, every later step of the
+    /// session carries it, so the newest event tells.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
 }
 
 pub struct Rec {
@@ -60,6 +64,8 @@ pub struct Rec {
     pub attach: Vec<(String, Vec<u8>)>,
     /// Branch to attribute the event to instead of the current one (e.g. from a transcript).
     pub branch: Option<String>,
+    /// Mark the session kept (see [`Event::keep`]).
+    pub keep: bool,
 }
 
 impl Rec {
@@ -72,6 +78,7 @@ impl Rec {
             time: None,
             attach: vec![],
             branch: None,
+            keep: false,
         }
     }
 
@@ -304,6 +311,7 @@ pub fn append(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<Snap
             snapshot: snapshot.clone(),
             tree: tree.clone(),
             changed,
+            keep: r.keep || tip_ev.as_ref().is_some_and(|e| e.keep),
         };
         let mut entries =
             vec![("event.json".to_string(), repo.write_blob(serde_json::to_string_pretty(&ev)?.as_bytes())?)];
@@ -554,7 +562,7 @@ fn event_line(e: &Event) -> String {
 
 pub fn brief(e: &Event) -> Value {
     json!({ "seq": e.seq, "time": e.time, "type": e.kind, "summary": e.summary, "branch": e.branch,
-            "changed": e.changed, "snapshot": e.snapshot })
+            "changed": e.changed, "snapshot": e.snapshot, "keep": e.keep })
 }
 
 pub fn list_cmd(repo: &Repo, session: Option<String>, n: Option<usize>) -> Result<Out> {
@@ -562,15 +570,19 @@ pub fn list_cmd(repo: &Repo, session: Option<String>, n: Option<usize>) -> Resul
     let evs = read_events(repo, &s)?;
     let skip = n.map(|n| evs.len().saturating_sub(n)).unwrap_or(0);
     let shown: Vec<&Event> = evs.iter().skip(skip).map(|(_, e)| e).collect();
-    let mut human = format!("session {s}\n");
+    let keep = evs.last().is_some_and(|(_, e)| e.keep);
+    let mut human = format!("session {s}{}\n", if keep { "  (kept)" } else { "" });
     for e in &shown {
         human.push_str(&event_line(e));
         human.push('\n');
     }
-    Ok(Out::new(human, json!({ "session": s, "events": shown.iter().map(|e| brief(e)).collect::<Vec<_>>() }))
-        .next("spruce journal show <N>")
-        .next("spruce journal diff <N>")
-        .next("spruce restore --step <N>"))
+    Ok(Out::new(
+        human,
+        json!({ "session": s, "keep": keep, "events": shown.iter().map(|e| brief(e)).collect::<Vec<_>>() }),
+    )
+    .next("spruce journal show <N>")
+    .next("spruce journal diff <N>")
+    .next("spruce restore --step <N>"))
 }
 
 pub fn sessions_cmd(repo: &Repo) -> Result<Out> {
@@ -578,11 +590,12 @@ pub fn sessions_cmd(repo: &Repo) -> Result<Out> {
     let mut human = String::new();
     for (s, e) in &all {
         human.push_str(&format!(
-            "{s}  {:<24} {:>4} steps  {}  {}\n",
+            "{s}  {:<24} {:>4} steps  {}  {}{}\n",
             e.branch.clone().unwrap_or_else(|| "-".into()),
             e.seq,
             e.time,
-            e.agent
+            e.agent,
+            if e.keep { "  (kept)" } else { "" }
         ));
     }
     if all.is_empty() {
@@ -590,7 +603,9 @@ pub fn sessions_cmd(repo: &Repo) -> Result<Out> {
     }
     let rows: Vec<Value> = all
         .iter()
-        .map(|(s, e)| json!({ "session": s, "branch": e.branch, "steps": e.seq, "last": e.time, "agent": e.agent }))
+        .map(|(s, e)| {
+            json!({ "session": s, "branch": e.branch, "steps": e.seq, "last": e.time, "agent": e.agent, "keep": e.keep })
+        })
         .collect();
     Ok(Out::new(human, json!({ "sessions": rows })))
 }
@@ -651,20 +666,11 @@ pub fn diff_cmd(repo: &Repo, step: u64, session: Option<String>, stat: bool) -> 
     Ok(Out::new(human, json!({ "from": from, "to": to, "diff": d.diff })))
 }
 
-pub fn record_cmd(
-    repo: &Repo,
-    kind: String,
-    session: Option<String>,
-    agent: String,
-    summary: String,
-    data: Value,
-    no_snapshot: bool,
-) -> Result<Out> {
+/// `spruce journal record` without a step file: `r` is the event to record (kind, summary, data, snapshot, keep).
+pub fn record_cmd(repo: &Repo, session: Option<String>, agent: String, r: Rec) -> Result<Out> {
     let session = session
         .map(|s| sanitize_session(&s))
         .ok_or_else(|| Error::new(USAGE, "no_session", "pass --session or set SPRUCE_SESSION"))?;
-    let mut r = Rec::new(&kind, &summary, data);
-    r.snapshot = !no_snapshot;
     let e = record(repo, &session, &agent, r)?;
     Ok(Out::new(format!("recorded step {} in {session}", e.seq), json!({ "event": brief(&e) })))
 }
