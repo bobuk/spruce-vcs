@@ -11,6 +11,10 @@ local `main`, with and without a remote. Every change is in the operation log (`
 Library: `Repo::mark_*` and `spruce_vcs_core::marks`. `mark follow` / `watch`, the viewer and the Python bindings
 come next.
 
+**Marks from Python.** `Repo.mark_list`, `mark_show`, `mark_create`, `mark_move`, `mark_rollback`, `mark_pause`,
+`mark_resume`, `mark_log`, `mark_delete`: the arguments of `spruce mark ...`, the same `--json` documents, errors as
+`SpruceError`; every change is recorded in the operation log (`op_undo` brings a deleted mark back).
+
 **`spruce verify` checks marks.** A `move` that does not go forward, a `rollback` that does not go back, a target
 changed by another event, `refs/marks/<m>` moved with plain git or without metadata, a target that is not on `main`:
 each is a violation (exit 1), listed under `marks` in the JSON.

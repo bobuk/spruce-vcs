@@ -664,6 +664,10 @@ print([b["name"] for b in repo.branches()], repo.why("src/app.py", 10)["branch"]
 ```
 
 Methods return dicts and lists and raise `spruce.SpruceError` (`kind`, `code`, `slug`, `message`, `next`, `data`).
+The CLI's task commands (`start`, `commit`, `finish`, `merge`, ...) and marks (`mark_create`, `mark_move`,
+`mark_rollback`, `mark_pause`, `mark_resume`, `mark_log`, `mark_show`, `mark_list`, `mark_delete`) are methods of
+`Repo` too: each returns the command's `--json` document, and those that change something are recorded in the
+operation log like the CLI's.
 Build: `uvx maturin build --release -m crates/spruce-vcs-py/Cargo.toml -o dist`; tests: `crates/spruce-vcs-py/run-tests.sh`.
 The crate is not in the workspace's default members, so `cargo build` / `cargo test` do not need Python.
 

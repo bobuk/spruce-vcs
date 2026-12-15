@@ -640,7 +640,8 @@ impl Repo {
     ) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("mark rollback", &[("reason", reason.clone())], &[name.clone(), commit.clone()]);
         run_out(py, || {
-            self.inner.op("mark rollback", &args, || marks::rollback_cmd(&self.inner, &name, &commit, reason.as_deref()))
+            self.inner
+                .op("mark rollback", &args, || marks::rollback_cmd(&self.inner, &name, &commit, reason.as_deref()))
         })
     }
 
