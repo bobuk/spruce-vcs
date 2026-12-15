@@ -11,7 +11,9 @@ mod transcripts;
 use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree};
-use spruce_vcs_core::{Options, Out, Repo, journal, journal_prune, lockmerge, mark_follow, marks, search, usage, why};
+use spruce_vcs_core::{
+    Options, Out, Repo, journal, journal_prune, lockmerge, mark_follow, marks, remote_read, search, usage, why,
+};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -312,6 +314,27 @@ enum Cmd {
     Log {
         #[arg(short)]
         n: Option<usize>,
+    },
+    /// List files of a revision (default main): of this repository, or with --remote of any git repository without
+    /// cloning it. REV: main, a task branch, a mark (marks/prod), a tag, a commit; one argument REV:PATH works too
+    Ls {
+        /// A git URL, a local path, or a remote of this repository (origin); works outside any repository
+        #[arg(long, value_name = "URL|NAME")]
+        remote: Option<String>,
+        /// Everything below PATH, not just its own entries
+        #[arg(short, long)]
+        recursive: bool,
+        rev: Option<String>,
+        path: Option<String>,
+    },
+    /// Print a file of a revision as raw bytes: of this repository, or with --remote of any git repository without
+    /// cloning it. REV:PATH, or PATH alone for main; --json gives the text, or base64 for a binary file
+    Cat {
+        /// A git URL, a local path, or a remote of this repository (origin); works outside any repository
+        #[arg(long, value_name = "URL|NAME")]
+        remote: Option<String>,
+        /// REV:PATH (main:src/lib.rs, marks/prod:Cargo.toml, a1b2c3d:README.md) or PATH
+        spec: String,
     },
     /// Check main: every commit a spruce landing with merged metadata, landed by a person or an external agent
     /// from .spruce/people.toml; and every mark: moved only forward, its ref matching its metadata, on main (exit 1
@@ -777,11 +800,63 @@ fn run(cmd: Cmd) -> Result<Out> {
             Ok(Out::new(human, serde_json::json!({ "configured": true, "attributes_added": added })))
         }
         Cmd::Completions { shell } => Ok(completions(shell)),
+        Cmd::Ls { remote, recursive, rev, path } => {
+            let (rev, path) = match (rev, path) {
+                (Some(spec), None) if spec.contains(':') => {
+                    let (r, p) = remote_read::split_spec(&spec);
+                    (r.map(String::from), p.to_string())
+                }
+                (rev, path) => (rev, path.unwrap_or_default()),
+            };
+            with_source(remote, |src| remote_read::ls_cmd(src, rev.as_deref(), &path, recursive))
+        }
+        Cmd::Cat { remote, spec } => {
+            let (rev, path) = remote_read::split_spec(&spec);
+            with_source(remote, |src| remote_read::cat_cmd(src, rev, path))
+        }
         Cmd::Agent { cmd: AgentCmd::Install { agent, local, global, absolute } } => {
             agent::install(agent, local, global, absolute)
         }
         Cmd::Agent { cmd: AgentCmd::Uninstall { agent, local, global } } => agent::uninstall(agent, local, global),
         cmd => run_in(&open_repo()?, cmd),
+    }
+}
+
+/// Where `--remote` reads are cached: `$SPRUCE_CACHE_DIR`, else `$XDG_CACHE_HOME/spruce`, else
+/// `~/Library/Caches/spruce` on macOS and `~/.cache/spruce` elsewhere; then `remote/`.
+fn remote_cache_root() -> PathBuf {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = || var("HOME").unwrap_or_else(std::env::temp_dir);
+    let base =
+        var("SPRUCE_CACHE_DIR").or_else(|| var("XDG_CACHE_HOME").map(|d| d.join("spruce"))).unwrap_or_else(|| {
+            if cfg!(target_os = "macos") { home().join("Library/Caches/spruce") } else { home().join(".cache/spruce") }
+        });
+    base.join("remote")
+}
+
+/// What `ls` and `cat` read: with `--remote`, its cache (a repository here is only asked for the remote's URL);
+/// else this repository.
+fn with_source<T>(remote: Option<String>, f: impl FnOnce(&remote_read::Source) -> Result<T>) -> Result<T> {
+    match remote {
+        Some(arg) => {
+            let repo = open_repo().ok();
+            let url = remote_read::remote_url(repo.as_ref(), &arg, &cwd());
+            let env = repo.map(|r| r.opts.git_env.clone()).unwrap_or_default();
+            f(&remote_read::Source::Remote(remote_read::Remote::open(&remote_cache_root(), &url, env)?))
+        }
+        None => f(&remote_read::Source::Repo(&open_repo()?)),
+    }
+}
+
+/// `spruce cat` without `--json`: the file's bytes on stdout, as they are.
+fn cat_raw(remote: Option<String>, spec: &str) -> Result<()> {
+    use std::io::Write;
+    let (rev, path) = remote_read::split_spec(spec);
+    let file = with_source(remote, |src| src.cat(rev, path))?;
+    let mut out = std::io::stdout().lock();
+    match out.write_all(&file.data).and_then(|_| out.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
+        _ => Ok(()),
     }
 }
 
@@ -843,7 +918,12 @@ fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
 fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
     let abs = |p: Option<PathBuf>| p.map(|p| cwd().join(p));
     match cmd {
-        Cmd::Init { .. } | Cmd::Clone { .. } | Cmd::Completions { .. } | Cmd::MergeDriver { .. } => {
+        Cmd::Init { .. }
+        | Cmd::Clone { .. }
+        | Cmd::Completions { .. }
+        | Cmd::MergeDriver { .. }
+        | Cmd::Ls { .. }
+        | Cmd::Cat { .. } => {
             unreachable!("handled in run")
         }
         Cmd::Start { summary, name, on, from_step, session, worktree, dir } => {
@@ -1159,6 +1239,15 @@ fn main() {
     }
     if let Cmd::Agent { cmd: AgentCmd::Flush { session, transcript, delay } } = &cli.cmd {
         let _ = agent::flush_cmd(session.clone(), transcript.clone(), *delay);
+        std::process::exit(0);
+    }
+    if let Cmd::Cat { remote, spec } = &cli.cmd
+        && !cli.json
+    {
+        if let Err(e) = cat_raw(remote.clone(), spec) {
+            print::print_err(&e, false, cli.color);
+            std::process::exit(e.code());
+        }
         std::process::exit(0);
     }
     // `mark follow --json` prints one JSON line per event: its result is one line too

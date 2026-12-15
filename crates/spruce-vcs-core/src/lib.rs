@@ -25,6 +25,7 @@ pub mod overlap;
 pub mod people;
 pub mod prepare;
 pub mod redact;
+pub mod remote_read;
 pub mod repo;
 pub mod review;
 pub mod revisions;

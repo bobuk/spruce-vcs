@@ -265,6 +265,28 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce serve status` | Whether a viewer is running for this repository. |
 | `spruce serve stop` | Stop it. |
 
+### Reading files without a clone
+
+For an agent that needs one file of another repository, or of a branch it does not have.
+
+| Command | What it does |
+|---|---|
+| `spruce ls [--remote URL\|NAME] [-r] [REV] [PATH]` | Entries of a directory at a revision (default: the root of main): mode, type, size, path; a file's own entry when PATH is a file; `-r` lists every file below. One argument `REV:PATH` works too. |
+| `spruce cat [--remote URL\|NAME] REV:PATH` | A file's bytes on stdout, as they are (binary-safe); `PATH` alone reads main. With `--json`: the text, or base64 for a binary file. |
+
+REV is `main`, a task branch by name, a mark (`marks/prod`), a tag, `HEAD` or a commit id. Without `--remote` they
+read this repository as it is (no fetch): main as spruce sees it, a task branch as you have it, else as published.
+`--remote` takes any git URL, a local path, or the name of a remote of this repository (`origin`), and works outside
+any repository. The remote is read through a cache: a bare partial clone (`--filter=blob:none`) per URL under
+`~/Library/Caches/spruce/remote/` on macOS, `$XDG_CACHE_HOME/spruce/remote/` (or `~/.cache/spruce/remote/`)
+elsewhere, `$SPRUCE_CACHE_DIR/remote/` when that is set. Each call asks the remote for its refs, fetches just the ref
+it needs when the cache lacks that commit (commits and trees only), and fetches the files it reads on demand (`ls`
+fetches the files it lists, for their sizes); a commit given by its full id that the cache already has is read
+offline. Concurrent calls wait on a lock file next to the cache. Errors: an unknown ref (`unknown_ref`) or path
+(`unknown_path`) exit 2, an unreachable remote exits 6. The server must allow partial fetches
+(`uploadpack.allowFilter`, as GitHub and GitLab do) for blobs to come on demand; otherwise the fetched ref comes
+with its files. The cache can be deleted at any time.
+
 ### History and the agent journal
 
 | Command | What it does |
@@ -656,6 +678,7 @@ The typed methods on `Repo` are the API for programs:
 | History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
 | Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |
 | Worktrees | `prepare_worktree(dir, rules)` (dependencies cloned or installed per language) |
+| Reading files | `spruce_vcs_core::remote_read`: `Source::Repo(&repo)` or `Source::Remote(Remote::open(cache_root, url, git_env)?)`, then `resolve(rev)`, `ls(rev, path, recursive)`, `cat(rev, path)`; `remote_url` turns a `--remote` argument into a URL |
 
 `spruce_vcs_core::ops::*` are the CLI's commands (they return data plus a human summary); `spruce_vcs_core::trailers(&BranchMeta)`
 gives the trailers a landing commit made by another program should carry. Long-lived readers can use

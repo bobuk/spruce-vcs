@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**`spruce ls` and `spruce cat`: reading files without a clone.** `spruce ls [--remote URL|NAME] [-r] [REV] [PATH]`
+lists a directory at a revision (mode, type, size, path); `spruce cat [--remote URL|NAME] REV:PATH` prints a file's
+bytes (binary-safe; `--json`: the text, or base64). REV is `main`, a task branch, a mark (`marks/prod`), a tag or a
+commit. Without `--remote` they read this repository; with it any git URL, local path or remote name, also outside
+any repository, through a cache of bare partial clones (`--filter=blob:none`, one per URL, under the platform's
+cache directory or `$SPRUCE_CACHE_DIR`): only the needed ref is fetched, files come on demand, concurrent calls take
+a lock. Unknown ref or path exit 2, network exit 6. Library: `spruce_vcs_core::remote_read`.
+
 **`spruce mark follow` and `spruce mark watch`.** `mark follow NAME --check CMD --run CMD` moves a mark along `main`
 by itself: it fetches, checks the head of `main` (`check: pass|fail <sha>` in the mark's history; a failed commit is
 not checked again until `main` moves), moves the mark and deploys; a failed deploy pauses the mark and rolls it back.
