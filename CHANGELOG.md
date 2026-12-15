@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**`spruce mark follow` and `spruce mark watch`.** `mark follow NAME --check CMD --run CMD` moves a mark along `main`
+by itself: it fetches, checks the head of `main` (`check: pass|fail <sha>` in the mark's history; a failed commit is
+not checked again until `main` moves), moves the mark and deploys; a failed deploy pauses the mark and rolls it back.
+A mark with `paths` moves without running anything when `main` did not touch them. The commands get `SPRUCE_MARK`,
+`SPRUCE_COMMIT`, `SPRUCE_PREVIOUS`, `SPRUCE_MARK_PATHS`, `SPRUCE_EVENT`, run in the root of the working tree, and
+`::step NAME` lines in their output become log entries of the mark. `--once` runs one iteration for cron and tests
+(exit 0 moved or nothing to do, 1 check failed, 5 paused or deploy failed); `--json` prints one line per event.
+`mark watch NAME [--timeout S] [--from COMMIT]` blocks until the mark moves or is paused (exit 3 on timeout), for
+agents waiting on a deploy. Library: `spruce_vcs_core::mark_follow`.
+
 **Deploy marks.** `spruce mark create|move|rollback|pause|resume|log|show|list|delete`: a mark is a named pointer to
 a commit on `main` (`prod`, `staging`) that moves only forward; going back is an explicit `rollback`, `pause` keeps it
 from moving, `log` records what was done with it at its commit. Its history is `refs/spruce/marks/<name>` (one commit

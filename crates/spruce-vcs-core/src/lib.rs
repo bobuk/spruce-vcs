@@ -15,6 +15,7 @@ pub mod journal_sync;
 pub mod landing;
 pub mod lockmerge;
 pub mod locks;
+pub mod mark_follow;
 pub mod marks;
 pub mod meta;
 pub mod oplog;

@@ -176,7 +176,9 @@ record of what was done with it at its current commit. Every change is a commit 
 (`refs/spruce/marks/<name>`: `mark.toml`, the event as the message, the target as the second parent) pushed together
 with `refs/marks/<name>` (the target itself) in one compare-and-swap push, retried when another clone changed the mark
 meanwhile; `spruce verify` reports a mark that went back without a rollback or whose `refs/marks/<name>` was moved
-with plain git. Running a check and a deploy for every move (`mark follow`) is still to come.
+with plain git. `spruce mark follow prod --check ./check.sh --run ./deploy.sh` moves the mark by itself: it checks
+each new head of `main`, moves the mark when the check passes, deploys, and rolls back and pauses the mark when the
+deploy fails; `spruce mark watch prod` blocks until the mark moves or is paused (for agents waiting on a deploy).
 
 **Refs layout.**
 
@@ -289,22 +291,37 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 ### Marks (deploy pointers)
 
 A mark's events are commits of `refs/spruce/marks/<name>` (message `create <sha>`, `move <old>..<new>`,
-`rollback <old>..<new>[: reason]`, `pause[: reason]`, `resume`, `log: <text>`); each change pushes it together with
+`rollback <old>..<new>[: reason]`, `pause[: reason]`, `resume`, `log: <text>`, `check: pass|fail <sha>`); each change
+pushes it together with
 `refs/marks/<name>` in one compare-and-swap push. COMMIT is any revision; `main`, `main~2` mean main where it lives.
 
 | Command | What it does |
 |---|---|
 | `spruce mark list` | Every mark: its target, the target's title, how many commits of `main` it is behind, paused. Also plain `spruce mark` and `spruce marks`. |
 | `spruce mark show NAME` | One mark and its events, newest first: time, who, event, the target at that event. |
-| `spruce mark create NAME [--at COMMIT] [--paths P...]` | Create a mark at COMMIT (default: the head of `main`), which must be on `main` (`not_on_main`, exit 2). `--paths`: what the mark cares about (relative to the current directory; for the coming `mark follow`). The name must be one valid ref name component (`bad_mark_name`); an existing one is refused (`mark_exists`, exit 2). |
+| `spruce mark create NAME [--at COMMIT] [--paths P...]` | Create a mark at COMMIT (default: the head of `main`), which must be on `main` (`not_on_main`, exit 2). `--paths`: what the mark cares about (relative to the current directory; `mark follow` runs only when `main` changed one of them). The name must be one valid ref name component (`bad_mark_name`); an existing one is refused (`mark_exists`, exit 2). |
 | `spruce mark move NAME [COMMIT]` | Move the mark forward to COMMIT (default: the head of `main`). Its target must be an ancestor of COMMIT (`not_forward`, exit 5: use `rollback`), COMMIT must be on `main`; the same commit is a no-op (`changed: false`). Refused while the mark is paused (`mark_paused`, exit 5). |
 | `spruce mark rollback NAME COMMIT [--reason R]` | Move the mark back to COMMIT, a strict ancestor of its target on `main` (`not_backward`, exit 5). Allowed while paused. |
 | `spruce mark pause NAME [--reason R]` | Keep the mark from moving forward until it is resumed. |
 | `spruce mark resume NAME` | Let it move again. |
 | `spruce mark log NAME TEXT...` | Add an entry to the mark's log at its current target ("deployed to eu-1", "smoke tests passed"). |
 | `spruce mark delete NAME` | Delete the mark: both refs, in one compare-and-swap push (`spruce op undo` brings it back). |
+| `spruce mark follow NAME --run CMD [--check CMD] [--interval SECS] [--once]` | Move the mark along `main` by itself (a local runner; run it under a supervisor or from cron with `--once`). Every `--interval` seconds (default 30) it fetches and takes the head of `main` as the candidate. A paused mark waits. When the mark has `--paths` and `main` changed none of them since its target, the mark moves to the candidate without running anything (what it deploys is unchanged). Otherwise `--check` runs: a failure is recorded in the mark's history as `check: fail <sha>` and the mark stays; that commit is not checked again until `main` moves (or the mark is paused and resumed). A pass is recorded as `check: pass <sha>`, the mark moves, and `--run` (the deploy) runs. A failed deploy pauses the mark and rolls it back to where it was, the reason (`run failed (exit N) at <sha>`) in both events. |
+| `spruce mark watch NAME [--timeout SECS] [--interval SECS] [--from COMMIT]` | Block until the mark's target or paused state changes, polling with a fetch every `--interval` seconds (default 5), then print the mark. `--from COMMIT`: wait for a target other than COMMIT, so a move that happened before the watch began counts. Exit 3 (`timeout`) after `--timeout` seconds: retry. |
 
-Every command but `list` and `show` is recorded in the operation log. An unknown mark is `unknown_mark` (exit 2), an
+`--check` and `--run` are shell commands (`sh -c`) run in the root of the working tree `mark follow` was started
+in, whatever is checked out there: the candidate is in the environment, and a command that needs its files checks it
+out itself (`git worktree add`, `git archive "$SPRUCE_COMMIT"`). Environment: `SPRUCE_MARK`, `SPRUCE_COMMIT` (the
+candidate), `SPRUCE_PREVIOUS` (the mark's target before), `SPRUCE_MARK_PATHS` (the mark's paths, one per line),
+`SPRUCE_EVENT` (`check` or `run`). Their output is streamed as it comes; a line `::step NAME` in it becomes a log entry
+of the mark (`step: NAME (run <sha>)`). With `--json`, stdout carries one JSON line per event and the commands' output
+goes to stderr. `--once` runs one iteration and says what happened in its exit code: 0 the mark moved (`deployed`,
+`moved`) or is at `main` (`up_to_date`); 1 the check failed (`check_failed`, also when the head of `main` failed its
+check before: `recorded_before`); 5 the mark is paused (`mark_paused`) or the deploy failed and the mark was rolled back
+and paused (`run_failed`).
+
+Every command but `list`, `show`, `follow` and `watch` is recorded in the operation log (the changes `follow` makes
+are in the mark's history). An unknown mark is `unknown_mark` (exit 2), an
 unknown COMMIT `unknown_commit` (exit 2); a mark that keeps changing on the remote after eight attempts is
 `remote_moved` (exit 5).
 

@@ -11,7 +11,7 @@ mod transcripts;
 use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree};
-use spruce_vcs_core::{Options, Out, Repo, journal, journal_prune, lockmerge, marks, search, usage, why};
+use spruce_vcs_core::{Options, Out, Repo, journal, journal_prune, lockmerge, mark_follow, marks, search, usage, why};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -431,6 +431,38 @@ enum MarkCmd {
     },
     /// Delete a mark (both refs)
     Delete { name: String },
+    /// Move a mark along main by itself: fetch, run --check on the head of main, move the mark, run --run (the
+    /// deploy); a failed deploy rolls the mark back and pauses it. Commands run with `sh -c` in the root of the
+    /// working tree; the candidate is in $SPRUCE_COMMIT
+    Follow {
+        name: String,
+        /// The deploy: a shell command run after the mark moved to the candidate
+        #[arg(long, value_name = "CMD")]
+        run: String,
+        /// A shell command run on the candidate before the mark moves; a failure keeps the mark where it is
+        #[arg(long, value_name = "CMD")]
+        check: Option<String>,
+        /// Seconds between iterations
+        #[arg(long, value_name = "SECS", default_value_t = 30)]
+        interval: u64,
+        /// One iteration; the exit code says what happened (0 moved or nothing to do, 1 check failed, 5 paused or
+        /// deploy failed)
+        #[arg(long)]
+        once: bool,
+    },
+    /// Wait until a mark's target or paused state changes, then print it (exit 3 on timeout)
+    Watch {
+        name: String,
+        /// Give up after SECS (exit 3, `timeout`)
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+        /// Seconds between fetches
+        #[arg(long, value_name = "SECS", default_value_t = 5)]
+        interval: u64,
+        /// Wait for a target other than COMMIT (default: the mark's target now)
+        #[arg(long, value_name = "COMMIT")]
+        from: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -901,6 +933,21 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             MarkCmd::Resume { name } => marks::resume_cmd(repo, &name),
             MarkCmd::Log { name, text } => marks::log_cmd(repo, &name, &text.join(" ")),
             MarkCmd::Delete { name } => marks::delete_cmd(repo, &name),
+            MarkCmd::Follow { name, run, check, interval, once } => {
+                let o = mark_follow::FollowOpts {
+                    name,
+                    run,
+                    check,
+                    interval: std::time::Duration::from_secs(interval.max(1)),
+                    once,
+                };
+                let mut sink = print::FollowSink { json: JSON.load(std::sync::atomic::Ordering::Relaxed) };
+                mark_follow::follow_cmd(repo, &o, &mut sink)
+            }
+            MarkCmd::Watch { name, timeout, interval, from } => {
+                let secs = std::time::Duration::from_secs;
+                mark_follow::watch_cmd(repo, &name, timeout.map(secs), secs(interval.max(1)), from.as_deref())
+            }
         },
         Cmd::Split { branch, paths, name, summary } => {
             spruce_vcs_core::ops::split::split(repo, branch, paths, name, summary.join(" "))
@@ -1114,10 +1161,17 @@ fn main() {
         let _ = agent::flush_cmd(session.clone(), transcript.clone(), *delay);
         std::process::exit(0);
     }
+    // `mark follow --json` prints one JSON line per event: its result is one line too
+    let lines = cli.json && matches!(&cli.cmd, Cmd::Mark { cmd: Some(MarkCmd::Follow { .. }) });
     match run(cli.cmd) {
+        Ok(out) if lines => println!("{}", spruce_vcs_core::output::ok_json(&out)),
         Ok(out) => print::print_ok(&out, cli.json, cli.color),
         Err(e) => {
-            print::print_err(&e, cli.json, cli.color);
+            if lines {
+                println!("{}", spruce_vcs_core::output::err_json(&e));
+            } else {
+                print::print_err(&e, cli.json, cli.color);
+            }
             std::process::exit(e.code());
         }
     }

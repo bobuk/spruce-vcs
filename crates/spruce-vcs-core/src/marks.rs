@@ -5,7 +5,8 @@
 //! Two refs per mark, always updated together in one compare-and-swap push:
 //! - `refs/spruce/marks/<name>`: the history, one commit per event. Tree: `mark.toml` ([`Mark`]); parents:
 //!   [previous meta commit, target] (the first one: [target]); message = the event: `create <sha>`,
-//!   `move <old>..<new>`, `rollback <old>..<new>[: reason]`, `pause[: reason]`, `resume`, `log: <text>`.
+//!   `move <old>..<new>`, `rollback <old>..<new>[: reason]`, `pause[: reason]`, `resume`, `log: <text>`,
+//!   `check: pass|fail <sha>` (written by `mark follow`, [`crate::mark_follow`]).
 //! - `refs/marks/<name>`: the target itself, so `git checkout marks/<name>` works.
 //!
 //! The functions here are the library API (`Repo::mark_*` in `api.rs` wrap them in the operation log); the `*_cmd`
@@ -54,14 +55,14 @@ pub struct Event {
     pub time: String,
     /// `Name <email>`.
     pub author: String,
-    /// `create`, `move`, `rollback`, `pause`, `resume`, `log` (or another word written by a newer spruce).
+    /// `create`, `move`, `rollback`, `pause`, `resume`, `log`, `check` (or another word written by a newer spruce).
     pub kind: String,
     /// The whole commit message.
     pub message: String,
     /// The target after the event.
     pub target: String,
     pub paused: bool,
-    /// The log entry, or the reason of a rollback or pause.
+    /// The log entry, the reason of a rollback or pause, or a check's result (`pass <sha>`, `fail <sha>`).
     pub text: Option<String>,
 }
 
@@ -154,7 +155,7 @@ fn parse_event(msg: &str) -> (String, Option<String>) {
     let kind: String = msg.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
     let text = match kind.as_str() {
         "log" => msg.strip_prefix("log:").map(|t| t.trim().to_string()),
-        "rollback" | "pause" => msg.split_once(": ").map(|(_, r)| r.trim().to_string()),
+        "rollback" | "pause" | "check" => msg.split_once(": ").map(|(_, r)| r.trim().to_string()),
         _ => None,
     };
     (kind, text.filter(|t| !t.is_empty()))
@@ -210,7 +211,7 @@ fn main_head(repo: &Repo) -> Result<String> {
 }
 
 /// A commit id from a revision; `main`, `main~2`, `main^` mean main where it lives (also on the remote).
-fn resolve(repo: &Repo, rev: &str) -> Result<String> {
+pub fn resolve(repo: &Repo, rev: &str) -> Result<String> {
     let on_main = rev
         .strip_prefix(repo.main.as_str())
         .filter(|rest| rest.is_empty() || rest.starts_with(['~', '^']))
@@ -661,6 +662,10 @@ pub fn show_cmd(repo: &Repo, name: &str) -> Result<Out> {
                     t.as_ref().map(|t| format!(": {t}")).unwrap_or_default()
                 )
             }
+            ("check", Some(t)) => match t.split_once(' ') {
+                Some((result, commit)) => format!("check: {result} {}", short(commit)),
+                None => format!("check: {t}"),
+            },
             (k, Some(t)) => format!("{k}: {t}"),
             (k, None) => k.to_string(),
         };
@@ -708,6 +713,7 @@ mod tests {
         assert_eq!(parse_event("rollback a..b"), ("rollback".into(), None));
         assert_eq!(parse_event("pause: freeze"), ("pause".into(), Some("freeze".into())));
         assert_eq!(parse_event("pause"), ("pause".into(), None));
+        assert_eq!(parse_event("check: fail abc"), ("check".into(), Some("fail abc".into())));
         assert_eq!(parse_event("resume\n"), ("resume".into(), None));
         assert_eq!(
             parse_event("log: deployed: v1\nsecond line"),
