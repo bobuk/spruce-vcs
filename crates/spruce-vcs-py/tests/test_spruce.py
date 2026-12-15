@@ -126,3 +126,102 @@ def test_branch_split(repo_dir):
     assert repo.branch("t4-d")["split_from"] == "t4"
     run(repo_dir, "lock", "e.txt", "--reason", "mine")
     assert [(l["path"], l["branch"], l["reason"]) for l in repo.locks()] == [("e.txt", "t4", "mine")]
+
+
+IDENT = {"name": "Py Test", "email": "py@example.com"}
+
+
+@pytest.fixture
+def local_repo(tmp_path, monkeypatch):
+    """A repository made from Python only: local main, no remote, no CLI."""
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    out = spruce.init(tmp_path / "m", local_main=True, **IDENT)
+    assert out["ok"] and out["main_mode"] == "local" and out["remote"] is None
+    return spruce.Repo(tmp_path / "m", agent="pytest", **IDENT)
+
+
+def test_task_lifecycle(local_repo):
+    repo = local_repo
+    root = Path(repo.root)
+    s = repo.start("Threaded lid", name="lid")
+    assert s["ok"] and s["branch"] == "lid" and s["recommended_next_commands"]
+    (root / "lid.txt").write_text("M60 thread\n")
+    c = repo.commit()
+    assert c["committed"] and c["files"] == 1
+    assert repo.commit()["committed"] is False
+    assert repo.desc()["description"] == "Threaded lid"
+    assert repo.desc("Threaded lid", append=False)["description"] == "Threaded lid"
+    assert repo.desc("- M60 thread", append=True)["description"] == "Threaded lid\n\n- M60 thread"
+    st = repo.status()
+    assert st["branch"] == "lid" and st["status"] == "open" and st["changes"] == []
+    f = repo.finish()
+    assert f["ready"] and f["head"] == c["commit"]
+    dry = repo.merge("lid", dry_run=True)
+    assert dry["ok"]
+    m = repo.merge("lid")
+    assert m["merged"] == "lid" and repo.branch("lid")["status"] == "merged"
+    assert repo.log(limit=1)[0]["title"] == "Threaded lid"
+    ops = [o["op"] for o in repo.op_log()]
+    assert ops[:5] == ["merge", "finish", "desc", "desc", "commit"], ops
+    assert repo.op_log()[0]["args"] == ["merge", "lid"]
+
+
+def test_switch_pull_conflict(local_repo):
+    repo = local_repo
+    root = Path(repo.root)
+    repo.start("Lid A", name="a")
+    (root / "lid.txt").write_text("A\n")
+    repo.commit()
+    repo.switch(detach=True)
+    repo.start("Lid B", name="b")
+    (root / "lid.txt").write_text("B\n")
+    repo.commit()
+    assert repo.switch("a")["ok"] and (root / "lid.txt").read_text() == "A\n"
+    repo.merge("a")
+    repo.switch("b")
+    p = repo.pull()
+    assert [c["path"] for c in p["conflicts"]] == ["lid.txt"] and "<<<<<<<" in (root / "lid.txt").read_text()
+    assert repo.status()["unresolved_conflicts"]
+    with pytest.raises(spruce.SpruceError):  # markers still there
+        repo.resolve()
+    (root / "lid.txt").write_text("A and B\n")
+    assert repo.resolve()["resolved"] == ["lid.txt"]
+    assert not repo.status()["unresolved_conflicts"]
+    repo.finish("Lid B on top of A")
+    repo.merge("b")
+    repo.switch(detach=True)
+    assert (root / "lid.txt").read_text() == "A and B\n"
+
+
+def test_close_reopen_restore(local_repo):
+    repo = local_repo
+    root = Path(repo.root)
+    repo.start("Try", name="t")
+    (root / "x.txt").write_text("one\n")
+    first = repo.commit()["commit"]
+    (root / "x.txt").write_text("two\n")
+    repo.commit()
+    r = repo.restore(["x.txt"], source=first)
+    assert r["source"] == first and (root / "x.txt").read_text() == "one\n"
+    e1 = repo.journal_record("s", "tool", "three", worktree=root)
+    (root / "x.txt").write_text("four\n")
+    repo.journal_record("s", "tool", "four", worktree=root)
+    back = repo.restore(step=e1["seq"], session="s")
+    assert back["step"] == e1["seq"] and (root / "x.txt").read_text() == "one\n"
+    assert repo.journal("s")[-1]["agent"] == "pytest"
+    repo.commit()
+    assert repo.close(["t"], reason="not needed")["ok"] and repo.branch("t")["status"] == "closed"
+    assert repo.reopen("t")["ok"] and repo.branch("t")["status"] == "open"
+
+
+def test_command_errors(local_repo):
+    repo = local_repo
+    with pytest.raises(ValueError):
+        repo.start("x", on="a", from_step=1)
+    with pytest.raises(spruce.SpruceError) as e:
+        repo.desc("no branch here")
+    assert e.value.kind == "usage", e.value.slug
+    with pytest.raises(spruce.SpruceError) as e:
+        repo.switch("no-such")
+    assert e.value.code == 2

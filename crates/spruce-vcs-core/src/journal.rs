@@ -707,7 +707,7 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64) -> Result<Restored> {
     let undo = record(
         repo,
         s,
-        "user",
+        repo.opts.agent.as_deref().unwrap_or("user"),
         Rec::new(
             "restore",
             &format!("restore to step {}", target.seq),

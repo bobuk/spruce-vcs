@@ -28,6 +28,24 @@ Methods mirror `spruce_vcs_core::Repo`: `branches`, `branch`, `branch_ready`, `b
 `spruce.pyi`), release the GIL while git works, and raise `spruce.SpruceError` with `kind`, `code` (the CLI exit
 code), `slug`, `message`, `next` and `data`.
 
+The commands of the CLI's task workflow are there too, without the binary: `spruce.init(path, local_main=True)`,
+and on `Repo`: `start`, `commit`, `push`, `pull`, `resolve`, `status`, `desc`, `ready`, `finish`, `merge`, `close`, `reopen`,
+`switch`, `restore`. Each returns the same document as the command's `--json` and goes into the operation log
+(`op_log`, `op_undo`) like the CLI's:
+
+```python
+spruce.init("lids", local_main=True, name="Build Bot", email="bot@example.com")
+repo = spruce.Repo("lids", name="Build Bot", email="bot@example.com")
+repo.start("Threaded lid", name="lid")
+...                                   # change files
+repo.commit()                         # {"ok": True, "committed": True, "commit": "...", ...}
+repo.finish("Threaded lid\n\n- M60 thread")
+repo.merge("lid")                     # squash into main; a person usually decides this
+p = repo.pull()                       # main into the current branch
+if p["conflicts"]:                     # committed with markers: fix the files, then
+    repo.resolve()
+```
+
 Build and install into the current environment (Python 3.9+, Rust, git 2.38+):
 
 ```sh
