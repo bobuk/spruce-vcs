@@ -7,6 +7,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use serde::Serialize;
+use spruce_vcs_core::marks;
 use spruce_vcs_core::ops::{branch as br, merge as mg, setup, work};
 use spruce_vcs_core::output::ok_json;
 use spruce_vcs_core::prepare::Rule;
@@ -585,6 +586,87 @@ impl Repo {
             Some(n) => run_out(py, || spruce_vcs_core::journal::restore_step(&self.inner, n, session, &paths)),
             None => run_out(py, || work::restore_paths(&self.inner, paths, source)),
         }
+    }
+
+    // ---------- marks: what `spruce mark ...` does, returning its `--json` document ----------
+
+    /// Every mark: target, the target's title, how far behind main, paused; like `spruce mark list`.
+    fn mark_list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        run_out(py, || marks::list_cmd(&self.inner))
+    }
+
+    /// One mark and its events, newest first, like `spruce mark show`.
+    fn mark_show<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
+        run_out(py, || marks::show_cmd(&self.inner, &name))
+    }
+
+    /// Create a mark at `at` (default: the head of main), which must be on main, like `spruce mark create`.
+    /// `paths`: what the mark cares about.
+    #[pyo3(signature = (name, at=None, paths=None))]
+    fn mark_create<'py>(
+        &self,
+        py: Python<'py>,
+        name: String,
+        at: Option<String>,
+        paths: Option<Vec<String>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let paths = paths.unwrap_or_default();
+        let mut args = op_args("mark create", &[("at", at.clone())], std::slice::from_ref(&name));
+        if !paths.is_empty() {
+            args.push("--paths".into());
+            args.extend(paths.iter().cloned());
+        }
+        run_out(py, || {
+            self.inner.op("mark create", &args, || marks::create_cmd(&self.inner, &name, at.as_deref(), &paths))
+        })
+    }
+
+    /// Move a mark forward to `commit` (default: the head of main), like `spruce mark move`.
+    #[pyo3(signature = (name, commit=None))]
+    fn mark_move<'py>(&self, py: Python<'py>, name: String, commit: Option<String>) -> PyResult<Bound<'py, PyAny>> {
+        let pos: Vec<String> = std::iter::once(name.clone()).chain(commit.clone()).collect();
+        let args = op_args("mark move", &[], &pos);
+        run_out(py, || self.inner.op("mark move", &args, || marks::move_cmd(&self.inner, &name, commit.as_deref())))
+    }
+
+    /// Move a mark back to `commit`, a strict ancestor of its target, like `spruce mark rollback`.
+    #[pyo3(signature = (name, commit, reason=None))]
+    fn mark_rollback<'py>(
+        &self,
+        py: Python<'py>,
+        name: String,
+        commit: String,
+        reason: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let args = op_args("mark rollback", &[("reason", reason.clone())], &[name.clone(), commit.clone()]);
+        run_out(py, || {
+            self.inner.op("mark rollback", &args, || marks::rollback_cmd(&self.inner, &name, &commit, reason.as_deref()))
+        })
+    }
+
+    /// Keep a mark from moving forward until it is resumed, like `spruce mark pause`.
+    #[pyo3(signature = (name, reason=None))]
+    fn mark_pause<'py>(&self, py: Python<'py>, name: String, reason: Option<String>) -> PyResult<Bound<'py, PyAny>> {
+        let args = op_args("mark pause", &[("reason", reason.clone())], std::slice::from_ref(&name));
+        run_out(py, || self.inner.op("mark pause", &args, || marks::pause_cmd(&self.inner, &name, reason.as_deref())))
+    }
+
+    /// Let a paused mark move again, like `spruce mark resume`.
+    fn mark_resume<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
+        let args = op_args("mark resume", &[], std::slice::from_ref(&name));
+        run_out(py, || self.inner.op("mark resume", &args, || marks::resume_cmd(&self.inner, &name)))
+    }
+
+    /// Add an entry to a mark's log at its current target, like `spruce mark log`.
+    fn mark_log<'py>(&self, py: Python<'py>, name: String, text: String) -> PyResult<Bound<'py, PyAny>> {
+        let args = op_args("mark log", &[], &[name.clone(), text.clone()]);
+        run_out(py, || self.inner.op("mark log", &args, || marks::log_cmd(&self.inner, &name, &text)))
+    }
+
+    /// Delete a mark (both refs), like `spruce mark delete`.
+    fn mark_delete<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
+        let args = op_args("mark delete", &[], std::slice::from_ref(&name));
+        run_out(py, || self.inner.op("mark delete", &args, || marks::delete_cmd(&self.inner, &name)))
     }
 }
 

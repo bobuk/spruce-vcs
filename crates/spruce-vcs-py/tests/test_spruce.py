@@ -255,3 +255,84 @@ def test_restore_step_paths(local_repo):
     assert (root / "lid" / "extra.py").exists() and r["paths"] == ["lid"]
     with pytest.raises(ValueError):
         repo.restore(["lid"], source="HEAD", step=1, session="models")
+
+
+def land(repo, name):
+    """Land a one-file task on main; return the commit."""
+    repo.start(name, name=name)
+    (Path(repo.root) / f"{name}.txt").write_text(name + "\n")
+    repo.finish(f"Task {name}")
+    return repo.merge(name)["commit"]
+
+
+def test_marks(local_repo):
+    repo = local_repo
+    first = land(repo, "one")
+    second = land(repo, "two")
+    assert repo.mark_list() == {"ok": True, "marks": [], "recommended_next_commands": ["spruce mark create <name>"]}
+
+    c = repo.mark_create("prod", at="main~1", paths=["api", "web/"])
+    assert c["ok"] and c["mark"]["target"] == first and c["mark"]["paths"] == ["api", "web"]
+    assert c["mark"]["behind"] == 1 and c["mark"]["title"] == "Task one"
+    assert repo.op_log()[0]["op"] == "mark create"
+    assert repo.op_log()[0]["args"] == ["mark", "create", "--at", "main~1", "prod", "--paths", "api", "web/"]
+    assert [m["name"] for m in repo.mark_list()["marks"]] == ["prod"]
+
+    m = repo.mark_move("prod")
+    assert (m["from"], m["to"], m["changed"]) == (first, second, True) and m["mark"]["behind"] == 0
+    assert repo.mark_move("prod", "main")["changed"] is False
+
+    p = repo.mark_pause("prod", reason="freeze")
+    assert p["changed"] and p["mark"]["paused"] and p["mark"]["paused_reason"] == "freeze"
+    assert repo.mark_pause("prod")["changed"] is False
+    r = repo.mark_rollback("prod", first, reason="broke login")
+    assert (r["from"], r["to"]) == (second, first)
+    with pytest.raises(spruce.SpruceError) as e:
+        repo.mark_move("prod")
+    assert e.value.slug == "mark_paused" and e.value.kind == "conflict" and e.value.code == 5
+    assert repo.mark_resume("prod")["changed"]
+    lg = repo.mark_log("prod", "deployed to eu-1")
+    assert lg["text"] == "deployed to eu-1" and lg["to"] == first
+
+    s = repo.mark_show("prod")
+    assert s["mark"]["name"] == "prod" and s["mark"]["target"] == first
+    kinds = [(e["kind"], e["text"]) for e in s["events"]]
+    assert kinds == [
+        ("log", "deployed to eu-1"),
+        ("resume", None),
+        ("rollback", "broke login"),
+        ("pause", "freeze"),
+        ("move", None),
+        ("create", None),
+    ], kinds
+    ops = [o["op"] for o in repo.op_log(limit=6)]
+    assert ops == ["mark log", "mark resume", "mark rollback", "mark pause", "mark move", "mark create"], ops
+    assert repo.op_log()[0]["args"] == ["mark", "log", "prod", "deployed to eu-1"]
+    assert all(m["violations"] == [] for m in repo.verify()["marks"])
+
+    d = repo.mark_delete("prod")
+    assert d["deleted"] == "prod" and d["target"] == first and repo.mark_list()["marks"] == []
+    repo.op_undo()
+    assert repo.mark_show("prod")["mark"]["target"] == first
+
+
+def test_mark_errors(local_repo):
+    repo = local_repo
+    first = land(repo, "one")
+    land(repo, "two")
+    repo.mark_create("prod", at=first)
+    for call, slug, kind in [
+        (lambda: repo.mark_create("prod"), "mark_exists", "usage"),
+        (lambda: repo.mark_create("bad name"), "bad_mark_name", "usage"),
+        (lambda: repo.mark_create("staging", at="nosuchrev"), "unknown_commit", "not_found"),
+        (lambda: repo.mark_show("nope"), "unknown_mark", "not_found"),
+        (lambda: repo.mark_rollback("prod", "main"), "not_backward", "conflict"),
+        (lambda: repo.mark_log("prod", "  "), "no_text", "usage"),
+    ]:
+        with pytest.raises(spruce.SpruceError) as e:
+            call()
+        assert (e.value.slug, e.value.kind) == (slug, kind), e.value.message
+    repo.mark_move("prod")
+    with pytest.raises(spruce.SpruceError) as e:
+        repo.mark_move("prod", first)
+    assert e.value.slug == "not_forward" and e.value.data["requested"] == first
