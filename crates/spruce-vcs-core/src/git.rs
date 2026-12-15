@@ -208,12 +208,17 @@ fn classify(args: &[&str], out: &Output) -> Error {
     let all = format!("{stderr}\n{stdout}");
     let cmd = args.first().copied().unwrap_or("");
     if matches!(cmd, "push" | "fetch" | "clone" | "ls-remote") {
-        if all.contains("[remote rejected]") {
+        // a compare-and-swap lost on the remote itself: another push updated (or created) the ref between our
+        // lease check and receive-pack locking it (`cannot lock ref '…': is at X but expected Y` / `reference
+        // already exists`, or its lock file was held): retryable like a stale lease
+        let lost_race = all.contains("[remote rejected]") && all.contains("cannot lock ref");
+        if all.contains("[remote rejected]") && !lost_race {
             return Error::new(GENERAL, "remote_rejected", msg);
         }
-        if ["stale info", "[rejected]", "fetch first", "non-fast-forward", "atomic push failed"]
-            .iter()
-            .any(|p| all.contains(p))
+        if lost_race
+            || ["stale info", "[rejected]", "fetch first", "non-fast-forward", "atomic push failed"]
+                .iter()
+                .any(|p| all.contains(p))
         {
             return Error::of(
                 ErrorKind::RefMoved { name: String::new(), expected: String::new(), actual: String::new() },
