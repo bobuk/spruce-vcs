@@ -80,7 +80,7 @@ pub fn mutate<T>(repo: &Repo, msg: &str, mut f: impl FnMut(&mut Table) -> Result
 }
 
 /// Paths relative to the repository root (given relative to the current directory).
-fn rel(repo: &Repo, paths: &[String]) -> Vec<String> {
+pub(crate) fn rel(repo: &Repo, paths: &[String]) -> Vec<String> {
     paths
         .iter()
         .map(|p| {

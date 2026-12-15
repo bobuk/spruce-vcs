@@ -139,7 +139,64 @@ impl Repo {
         crate::oplog::undo(self, n, force).map(|o| o.data)
     }
 
-    /// Check the landings on main against the branch metadata and `.spruce/people.toml`.
+    /// Every mark, sorted by name (as this clone knows them: no fetch).
+    pub fn marks(&self) -> Result<Vec<crate::marks::Mark>> {
+        Ok(crate::marks::list(self)?.into_iter().map(|(m, _)| m).collect())
+    }
+
+    /// One mark (no fetch).
+    pub fn mark(&self, name: &str) -> Result<crate::marks::Mark> {
+        crate::marks::read(self, name)?.map(|(m, _)| m).ok_or_else(|| crate::marks::not_found(name))
+    }
+
+    /// A mark's events, newest first.
+    pub fn mark_events(&self, name: &str) -> Result<Vec<crate::marks::Event>> {
+        crate::marks::events(self, name)
+    }
+
+    /// Create mark `name` at `at` (default: main's head; must be on main).
+    pub fn mark_create(&self, name: &str, at: Option<&str>, paths: &[String]) -> Result<crate::marks::Mark> {
+        let args = vec!["mark_create".to_string(), name.to_string()];
+        self.op("mark create", &args, || crate::marks::create(self, name, at, paths))
+    }
+
+    /// Move mark `name` forward to `to` (default: main's head). Refused when that is not ahead of it
+    /// (`not_forward`) or the mark is paused (`mark_paused`).
+    pub fn mark_move(&self, name: &str, to: Option<&str>) -> Result<crate::marks::Changed> {
+        let args = vec!["mark_move".to_string(), name.to_string()];
+        self.op("mark move", &args, || crate::marks::move_to(self, name, to))
+    }
+
+    /// Roll mark `name` back to `to`, a strict ancestor of its target.
+    pub fn mark_rollback(&self, name: &str, to: &str, reason: Option<&str>) -> Result<crate::marks::Changed> {
+        let args = vec!["mark_rollback".to_string(), name.to_string(), to.to_string()];
+        self.op("mark rollback", &args, || crate::marks::rollback(self, name, to, reason))
+    }
+
+    /// Pause mark `name`: it is not moved forward until resumed.
+    pub fn mark_pause(&self, name: &str, reason: Option<&str>) -> Result<crate::marks::Changed> {
+        let args = vec!["mark_pause".to_string(), name.to_string()];
+        self.op("mark pause", &args, || crate::marks::pause(self, name, reason))
+    }
+
+    pub fn mark_resume(&self, name: &str) -> Result<crate::marks::Changed> {
+        let args = vec!["mark_resume".to_string(), name.to_string()];
+        self.op("mark resume", &args, || crate::marks::resume(self, name))
+    }
+
+    /// Append a log entry to mark `name` at its current target.
+    pub fn mark_log(&self, name: &str, text: &str) -> Result<crate::marks::Changed> {
+        let args = vec!["mark_log".to_string(), name.to_string()];
+        self.op("mark log", &args, || crate::marks::log(self, name, text))
+    }
+
+    /// Delete mark `name` (both refs).
+    pub fn mark_delete(&self, name: &str) -> Result<crate::marks::Mark> {
+        let args = vec!["mark_delete".to_string(), name.to_string()];
+        self.op("mark delete", &args, || crate::marks::delete(self, name))
+    }
+
+    /// Check the landings on main against the branch metadata and `.spruce/people.toml`, and the marks.
     pub fn verify(&self) -> Result<crate::landing::Report> {
         crate::landing::verify(self)
     }
