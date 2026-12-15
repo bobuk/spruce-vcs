@@ -22,3 +22,7 @@ bindings come next, and the README Roadmap still lists "marks in the Python bind
 words. Not tested against a remote (the core handles remote vs local main; the CLI tests cover races). The core's
 `Repo::mark_*` record odd args (`mark_create`, name) in the op log; the bindings do not use them, left as is
 (outside this scope).
+
+Merged with main after the viewer and follow tasks landed: CHANGELOG conflict resolved (all three entries kept), the
+stale "come next" / roadmap / SPEC §11 lines about marks updated. Re-checked on the combined tree: fmt, clippy -D
+warnings, cargo test --workspace and run-tests.sh (14 passed) all clean.
