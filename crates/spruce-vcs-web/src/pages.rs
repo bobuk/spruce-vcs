@@ -8,7 +8,7 @@ use spruce_vcs_core::meta::{self, BranchMeta, Status};
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::util::{first_line, one_line, short};
 
-type Page = Result<Option<String>>;
+pub(super) type Page = Result<Option<String>>;
 
 pub fn route(repo: &Repo, segs: &[String], query: &str) -> Page {
     let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
@@ -17,6 +17,8 @@ pub fn route(repo: &Repo, segs: &[String], query: &str) -> Page {
         ["history"] => history(repo, query),
         ["ops"] => ops(repo),
         ["locks"] => locks(repo),
+        ["marks"] => super::marks::list_page(repo),
+        ["mark", name] => super::marks::page(repo, name),
         ["branches"] => branches(repo, query),
         ["branch", name] => branch(repo, name, query),
         ["commit", sha] => commit(repo, sha),
@@ -37,7 +39,7 @@ fn repo_name(repo: &Repo) -> String {
     repo.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into())
 }
 
-fn layout(repo: &Repo, active: &str, title: &str, body: String) -> Page {
+pub(super) fn layout(repo: &Repo, active: &str, title: &str, body: String) -> Page {
     Ok(Some(page(&repo_name(repo), active, title, &body)))
 }
 
@@ -398,12 +400,12 @@ pub(super) fn kind_class(kind: &str) -> String {
     format!("k-{k}")
 }
 
-fn card(title: &str, link: Option<(&str, &str)>, inner: String) -> String {
+pub(super) fn card(title: &str, link: Option<(&str, &str)>, inner: String) -> String {
     let link = link.map(|(href, label)| format!("<a href=\"{href}\">{}</a>", esc(label))).unwrap_or_default();
     format!("<section class=\"card\"><h2>{}{link}</h2>{inner}</section>", esc(title))
 }
 
-fn rows_or_empty(rows: Vec<String>, empty: &str) -> String {
+pub(super) fn rows_or_empty(rows: Vec<String>, empty: &str) -> String {
     if rows.is_empty() {
         format!("<div class=\"empty\">{}</div>", esc(empty))
     } else {
@@ -532,7 +534,8 @@ fn history(repo: &Repo, query: &str) -> Page {
     };
     let body = format!(
         "<div class=\"head\"><h1>History</h1><div class=\"line\">{} trunk · each lane is a task branch: it forks off, \
-         collects checkpoints and comes back as one squash commit · <a href=\"/ops\">operations</a></div></div>{}",
+         collects checkpoints and comes back as one squash commit · <a href=\"/ops\">operations</a> · \
+         <a href=\"/marks\">marks</a></div></div>{}",
         esc(&repo.main),
         card("Graph", None, graph::render(repo, Opts { main_limit: n, per_branch: 30 })? + &more)
     );
@@ -796,6 +799,7 @@ fn commit(repo: &Repo, sha: &str) -> Page {
         line.push_str(&format!("<span>parent <a href=\"/commit/{p}\"><code>{}</code></a></span>", short(p)));
     }
     line.push_str(&format!("<span><a href=\"/tree/{full}\">browse files</a></span>"));
+    line.push_str(&super::marks::badge_links(&super::marks::by_target(repo), &full));
     let mut links = String::new();
     for (k, v) in &trailers {
         let val = match k.as_str() {
