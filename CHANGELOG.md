@@ -11,6 +11,11 @@ local `main`, with and without a remote. Every change is in the operation log (`
 Library: `Repo::mark_*` and `spruce_vcs_core::marks`. `mark follow` / `watch`, the viewer and the Python bindings
 come next.
 
+**Marks in the viewer.** `spruce serve` has `/marks` (every mark: its target linked to the commit, how far behind
+`main`, paused and why; linked from History) and `/mark/<name>` (the state and every event: time, who, event, target,
+log entries included). Commits a mark points to carry a badge on the history graph, the overview's activity and the
+commit page. Read-only: nothing moves a mark from the web.
+
 **`spruce verify` checks marks.** A `move` that does not go forward, a `rollback` that does not go back, a target
 changed by another event, `refs/marks/<m>` moved with plain git or without metadata, a target that is not on `main`:
 each is a violation (exit 1), listed under `marks` in the JSON.

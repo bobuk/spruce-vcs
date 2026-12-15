@@ -233,6 +233,7 @@ pub fn render(repo: &Repo, o: Opts) -> Result<String> {
     let main_top = main_rows.iter().min().copied();
     let main_bottom = main_rows.iter().max().copied();
 
+    let marked = super::marks::by_target(repo);
     let mut html = String::from("<div class=\"graph\">");
     for (r, &i) in ord.iter().enumerate() {
         let n = &nodes[i];
@@ -345,13 +346,14 @@ pub fn render(repo: &Repo, o: Opts) -> Result<String> {
                 });
                 format!(
                     "<a class=\"g-row g-main\" href=\"/commit/{}\" style=\"height:{h}px\">{svg}\
-                     <div class=\"g-body\"><div class=\"g-title\">{}</div><div class=\"g-sub\"><code>{}</code><span>{}</span><span>{}</span>{tag}</div></div>\
+                     <div class=\"g-body\"><div class=\"g-title\">{}</div><div class=\"g-sub\"><code>{}</code><span>{}</span><span>{}</span>{tag}{}</div></div>\
                      <div class=\"g-side\">{}</div></a>",
                     c.sha,
                     esc(if c.subject.is_empty() { "(no message)" } else { &c.subject }),
                     short(&c.sha),
                     esc(&c.author),
                     ago(&c.time),
+                    super::marks::badges(&marked, &c.sha),
                     diffstat(&c.stat)
                 )
             }
