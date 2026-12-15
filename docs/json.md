@@ -27,7 +27,8 @@ On failure `ok` is `false`, the exit code is 1–8 (see the README) and the obje
 | `error.kind` | string | A stable identifier of the failure, e.g. `unknown_session`, `dirty`, `violations`. |
 | `error.message` | string | For people. |
 
-Some errors add fields next to `error` (for example `conflict_paths` on a conflict).
+Some errors add fields next to `error` (for example `conflict_paths` on a conflict, `clashes_with` on
+`name_clash`: the existing branch a new name cannot sit next to, as `cm` and `cm/x`).
 
 ## `spruce status`
 
