@@ -233,3 +233,25 @@ def test_journal_keep(local_repo):
     later = repo.journal_record("versions", "version", "v2", data={"n": 2})
     assert first["keep"] and later["keep"]
     assert not repo.journal_record("other", "prompt", "hi").get("keep")  # absent when not kept
+
+
+def test_restore_step_paths(local_repo):
+    repo = local_repo
+    root = Path(repo.root)
+    repo.start("Models", name="m")
+    (root / "lid").mkdir()
+    (root / "jar").mkdir()
+    (root / "lid" / "model.py").write_text("lid = 1\n")
+    (root / "jar" / "model.py").write_text("jar = 1\n")
+    v1 = repo.journal_record("models", "version", "v1", worktree=root)
+    (root / "lid" / "model.py").write_text("lid = 2\n")
+    (root / "lid" / "extra.py").write_text("x\n")
+    (root / "jar" / "model.py").write_text("jar = 2\n")
+    r = repo.restore_step("models", v1["seq"], paths=["lid"])
+    assert r["paths"] == ["lid"]
+    assert (root / "lid" / "model.py").read_text() == "lid = 1\n" and not (root / "lid" / "extra.py").exists()
+    assert (root / "jar" / "model.py").read_text() == "jar = 2\n"
+    r = repo.restore(step=r["undo_step"], session="models", paths=["lid"])
+    assert (root / "lid" / "extra.py").exists() and r["paths"] == ["lid"]
+    with pytest.raises(ValueError):
+        repo.restore(["lid"], source="HEAD", step=1, session="models")

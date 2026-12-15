@@ -843,7 +843,12 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             ConflictCmd::Take { path, ours, theirs } => work::conflict_take(repo, path, ours, theirs),
         },
         Cmd::Restore { paths, source, step, session } => match step {
-            Some(n) => journal::restore_step(repo, n, session),
+            Some(_) if source.is_some() => Err(spruce_vcs_core::Error::new(
+                spruce_vcs_core::error::USAGE,
+                "usage",
+                "give --source or --step, not both",
+            )),
+            Some(n) => journal::restore_step(repo, n, session, &paths),
             None => work::restore_paths(repo, paths, source),
         },
         Cmd::Undo { step, session, dry_run } => undo::undo(repo, step, session, dry_run),

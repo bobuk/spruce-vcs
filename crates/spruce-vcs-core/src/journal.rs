@@ -684,21 +684,45 @@ pub struct Restored {
     pub snapshot: String,
     /// The step recorded first with the tree as it was before: restore it to undo.
     pub undo_step: u64,
+    /// What was rolled back, relative to the worktree root; empty: the whole tree.
+    pub paths: Vec<String>,
 }
 
-pub fn restore_step(repo: &Repo, step: u64, session: Option<String>) -> Result<Out> {
+/// `spruce restore --step N [PATH...]`: the whole working tree, or only `paths` (relative to the current directory).
+pub fn restore_step(repo: &Repo, step: u64, session: Option<String>, paths: &[String]) -> Result<Out> {
     let s = resolve_session(repo, session)?;
-    let r = restore_to(repo, &s, step)?;
+    let r = restore_to(repo, &s, step, paths)?;
+    let what = if r.paths.is_empty() { "working tree".to_string() } else { r.paths.join(" ") };
     Ok(Out::new(
-        format!("working tree restored to step {} ({}) of {s}", r.step, short(&r.snapshot)),
-        json!({ "session": s, "step": r.step, "snapshot": r.snapshot, "undo_step": r.undo_step }),
+        format!("{what} restored to step {} ({}) of {s}", r.step, short(&r.snapshot)),
+        json!({ "session": s, "step": r.step, "snapshot": r.snapshot, "undo_step": r.undo_step, "paths": r.paths }),
     )
     .next(format!("spruce restore --step {}   # undo", r.undo_step))
     .next("spruce commit"))
 }
 
-/// Roll the working tree back to the snapshot of `step`, after recording the current tree as a step.
-pub fn restore_to(repo: &Repo, s: &str, step: u64) -> Result<Restored> {
+/// A path given relative to the current directory, made relative to the worktree root (lexically: it need not
+/// exist). Refused when it leads outside the worktree.
+fn root_relative(repo: &Repo, p: &str) -> Result<String> {
+    use std::path::Component;
+    let abs = if Path::new(p).is_absolute() { PathBuf::from(p) } else { repo.cwd.join(p) };
+    let mut parts: Vec<String> = vec![];
+    for c in abs.strip_prefix(&repo.root).unwrap_or(&abs).components() {
+        match c {
+            Component::Normal(n) => parts.push(n.to_string_lossy().into_owned()),
+            Component::ParentDir if parts.pop().is_some() => {}
+            Component::CurDir => {}
+            _ => return Err(Error::new(USAGE, "outside_worktree", format!("{p} is outside the worktree"))),
+        }
+    }
+    Ok(if parts.is_empty() { ".".into() } else { parts.join("/") })
+}
+
+/// Roll the working tree back to the snapshot of `step`, after recording the current tree as a step. With
+/// `paths` (relative to the current directory), only they are rolled back, exactly: files under them that the
+/// snapshot does not have are removed (ignored files are left alone), everything else stays as it is.
+pub fn restore_to(repo: &Repo, s: &str, step: u64, paths: &[String]) -> Result<Restored> {
+    let paths: Vec<String> = paths.iter().map(|p| root_relative(repo, p)).collect::<Result<_>>()?;
     if repo.merge_in_progress() {
         return Err(Error::new(USAGE, "merge_in_progress", "finish or abort the pull first"));
     }
@@ -717,13 +741,21 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64) -> Result<Restored> {
         Rec::new(
             "restore",
             &format!("restore to step {}", target.seq),
-            json!({ "to_step": target.seq, "snapshot": snap }),
+            json!({ "to_step": target.seq, "snapshot": snap, "paths": paths }),
         )
         .snap(),
     )?;
-    repo.git.run(&["add", "-A"])?;
-    repo.git.run(&["restore", &format!("--source={snap}"), "--staged", "--worktree", "--", ":/"])?;
-    Ok(Restored { session: s.to_string(), step: target.seq, snapshot: snap, undo_step: undo.seq })
+    // staging first makes files the snapshot lacks known to git, so the restore removes them
+    let specs: Vec<String> =
+        if paths.is_empty() { vec![":/".into()] } else { paths.iter().map(|p| format!(":(top,literal){p}")).collect() };
+    let mut add: Vec<String> = ["add", "-A", "--"].map(String::from).to_vec();
+    add.extend(specs.iter().cloned());
+    repo.git.run_owned(&add)?;
+    let mut restore: Vec<String> =
+        vec!["restore".into(), format!("--source={snap}"), "--staged".into(), "--worktree".into(), "--".into()];
+    restore.extend(specs);
+    repo.git.run_owned(&restore)?;
+    Ok(Restored { session: s.to_string(), step: target.seq, snapshot: snap, undo_step: undo.seq, paths })
 }
 
 /// A real user prompt (older journals may hold harness-injected `<...>` turns as prompts).

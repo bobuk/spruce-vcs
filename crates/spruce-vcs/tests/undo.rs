@@ -194,3 +194,45 @@ fn step_page_shows_the_undo_command() {
     assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
     assert!(resp.contains(&format!("spruce undo --step {s} --session s1")), "{resp}");
 }
+
+#[test]
+fn restore_step_only_some_paths() {
+    let env = Env::new();
+    let a = env.root.join("app");
+    std::fs::create_dir_all(a.join("models/lid")).unwrap();
+    std::fs::create_dir_all(a.join("models/jar")).unwrap();
+    std::fs::write(a.join("models/lid/model.py"), "lid = 1\n").unwrap();
+    std::fs::write(a.join("models/jar/model.py"), "jar = 1\n").unwrap();
+    env.ok(&a, &["init", "--local-main"]);
+    env.ok(&a, &["start", "Models"]);
+    let v1 = step(&env, &a, "v1");
+
+    // later: both models change, the lid gets a new file, an ignored build output appears
+    std::fs::write(a.join("models/lid/model.py"), "lid = 2\n").unwrap();
+    std::fs::write(a.join("models/lid/thread.py"), "pitch = 2\n").unwrap();
+    std::fs::write(a.join("models/jar/model.py"), "jar = 2\n").unwrap();
+    std::fs::write(a.join(".gitignore"), "out/\n").unwrap();
+    std::fs::create_dir_all(a.join("models/lid/out")).unwrap();
+    std::fs::write(a.join("models/lid/out/model.stl"), "mesh").unwrap();
+    step(&env, &a, "v2");
+
+    // only the lid goes back, exactly: its new file is removed, its ignored output and the jar stay
+    let v = env.ok(&a.join("models"), &["restore", "--step", &v1.to_string(), "lid"]);
+    assert_eq!(v["paths"], json!(["models/lid"]), "{v:#}");
+    assert_eq!(std::fs::read_to_string(a.join("models/lid/model.py")).unwrap(), "lid = 1\n");
+    assert!(!a.join("models/lid/thread.py").exists());
+    assert!(a.join("models/lid/out/model.stl").exists());
+    assert_eq!(std::fs::read_to_string(a.join("models/jar/model.py")).unwrap(), "jar = 2\n");
+    let undo = v["undo_step"].as_u64().unwrap();
+    assert_eq!(env.ok(&a, &["journal", "show", &undo.to_string()])["event"]["data"]["paths"], json!(["models/lid"]));
+
+    // and back: the undo step has the state from before the restore
+    env.ok(&a, &["restore", "--step", &undo.to_string(), "models/lid"]);
+    assert_eq!(std::fs::read_to_string(a.join("models/lid/thread.py")).unwrap(), "pitch = 2\n");
+    assert_eq!(std::fs::read_to_string(a.join("models/lid/model.py")).unwrap(), "lid = 2\n");
+
+    let (code, _) = env.spruce(&a, &["restore", "--step", "1", "--source", "HEAD", "models"]);
+    assert_eq!(code, 2);
+    let (code, v) = env.spruce(&a, &["restore", "--step", "1", "../elsewhere"]);
+    assert_eq!((code, v["error"]["kind"].as_str()), (2, Some("outside_worktree")), "{v:#}");
+}

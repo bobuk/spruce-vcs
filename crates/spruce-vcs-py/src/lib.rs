@@ -295,9 +295,18 @@ impl Repo {
         call(py, || self.inner.journal_diff(session, step))
     }
 
-    /// Roll the working tree back to a step's snapshot (recorded as a step itself, so it can be undone).
-    fn restore_step<'py>(&self, py: Python<'py>, session: &str, step: u64) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.restore_step(session, step))
+    /// Roll the working tree (or only `paths`, exactly) back to a step's snapshot; recorded as a step itself, so it
+    /// can be undone.
+    #[pyo3(signature = (session, step, paths=None))]
+    fn restore_step<'py>(
+        &self,
+        py: Python<'py>,
+        session: &str,
+        step: u64,
+        paths: Option<Vec<String>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let paths = paths.unwrap_or_default();
+        call(py, || self.inner.restore_step_paths(session, step, &paths))
     }
 
     /// Where line `line` of `path` came from: commit, task branch, the agent step and its prompt.
@@ -557,7 +566,8 @@ impl Repo {
     }
 
     /// Like `spruce restore`: put `paths` back as they are in `source` (default: the branch head); or, with
-    /// `step`, roll the working tree back to that journal step of `session` (recorded as a step, so it can be undone).
+    /// `step`, roll the working tree (or only `paths`, exactly) back to that journal step of `session` (recorded as
+    /// a step, so it can be undone).
     #[pyo3(signature = (paths=None, source=None, step=None, session=None))]
     fn restore<'py>(
         &self,
@@ -568,8 +578,11 @@ impl Repo {
         session: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let paths = paths.unwrap_or_default();
+        if step.is_some() && source.is_some() {
+            return Err(PyValueError::new_err("give source or step, not both"));
+        }
         match step {
-            Some(n) => run_out(py, || spruce_vcs_core::journal::restore_step(&self.inner, n, session)),
+            Some(n) => run_out(py, || spruce_vcs_core::journal::restore_step(&self.inner, n, session, &paths)),
             None => run_out(py, || work::restore_paths(&self.inner, paths, source)),
         }
     }
