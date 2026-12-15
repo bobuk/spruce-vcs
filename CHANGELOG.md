@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0
+
+**Python bindings on PyPI.** `pip install spruce-vcs`: abi3 wheels (Python 3.9+) for manylinux x86_64/aarch64 and
+macOS arm64/x86_64, built and published by the release workflow, and attached to the GitHub release.
+
+**The task workflow from Python.** `spruce.init` and `Repo.start`, `commit`, `push`, `pull` (with `continue_` /
+`abort`), `resolve`, `status`, `desc`, `ready`, `finish`, `merge`, `close`, `reopen`, `switch` and `restore`. They
+return the same documents as `--json` and are recorded in the operation log, so `spruce op undo` works on them.
+`Repo(..., agent=)` names the agent in the journal steps they record.
+
+**Kept journal sessions.** `spruce journal record --keep` (`journal_record(keep=True)`) marks a session that
+`journal prune` must never remove; `journal`, `sessions` and `serve` show the mark.
+
+**Restore a step for some paths.** `spruce restore --step N -- PATH…` (`restore_step(session, step, paths=)`) puts
+back only the named paths as they were at step N, exactly (files under them that the step did not have are removed),
+and records an undo step like a full restore. `--source` with `--step` is now a usage error.
+
 ## 0.1.0
 
 The first public release.
