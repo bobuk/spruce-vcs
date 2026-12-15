@@ -3,9 +3,11 @@ name = "journal-keep"
 author = "Grigory Bakunov"
 created = "2026-12-15T19:17:48Z"
 base = "42053193ce43b80dc63a90fe98e3edf3eb4cd80b"
-status = "open"
+status = "merged"
 head = "bd67181a09e5332fae06a4c71cd76373cbbd61a8"
 ready_head = "bd67181a09e5332fae06a4c71cd76373cbbd61a8"
+merged_as = "453bc4794573b4e18f5843181ee6dd95b9ea36c2"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
