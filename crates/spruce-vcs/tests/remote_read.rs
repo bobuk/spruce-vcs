@@ -160,7 +160,7 @@ fn remote_reads_outside_a_repository() {
     assert_eq!((code, v["error"]["kind"].as_str()), (6, Some("network")), "{v:#}");
     let (code, _) = raw(&env, &out, &cache, &["cat", "--remote", &gone, "main:README.md"]);
     assert_eq!(code, 6);
-    assert_eq!(caches(&cache), [dir.clone()], "a wrong URL leaves no cache behind");
+    assert_eq!(caches(&cache), std::slice::from_ref(&dir), "a wrong URL leaves no cache behind");
 
     // the cache is reused, not cloned again: what is in it survives, and a commit it has reads with the remote gone
     std::fs::write(dir.join("marker"), "x").unwrap();
