@@ -3,9 +3,11 @@ name = "marks-core"
 author = "Grigory Bakunov"
 created = "2026-12-15T22:16:36Z"
 base = "d71d7684ab339cfd88ab3c1fb0d0da40f81e3f73"
-status = "open"
+status = "merged"
 head = "a7e4145a86665961f392fbeb05906c7b9200d39b"
 ready_head = "a7e4145a86665961f392fbeb05906c7b9200d39b"
+merged_as = "eb0618914e0aa2f2cf10148f72d6c6792278ccbc"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
