@@ -3,9 +3,11 @@ name = "py-branch-commands"
 author = "Grigory Bakunov"
 created = "2026-12-15T19:02:25Z"
 base = "cd506f007887302120cedf6c5cd02f82839f7195"
-status = "open"
+status = "merged"
 head = "5611cec8e9294b141465a6e777f69342f3db5de1"
 ready_head = "5611cec8e9294b141465a6e777f69342f3db5de1"
+merged_as = "42053193ce43b80dc63a90fe98e3edf3eb4cd80b"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
