@@ -18,22 +18,17 @@ from moving, `log` records what was done with it at its commit. Its history is `
 per event, `mark.toml`, the target as second parent), pushed together with `refs/marks/<name>` (so
 `git checkout marks/prod` works) in one compare-and-swap push, retried when another clone changed it. Works with a
 local `main`, with and without a remote. Every change is in the operation log (`spruce op undo` puts both refs back).
-Library: `Repo::mark_*` and `spruce_vcs_core::marks`. `mark follow` / `watch`, the viewer and the Python bindings
-come next.
+Library: `Repo::mark_*` and `spruce_vcs_core::marks`.
 
-<<<<<<< HEAD
-**Marks from Python.** `Repo.mark_list`, `mark_show`, `mark_create`, `mark_move`, `mark_rollback`, `mark_pause`,
-`mark_resume`, `mark_log`, `mark_delete`: the arguments of `spruce mark ...`, the same `--json` documents, errors as
-`SpruceError`; every change is recorded in the operation log (`op_undo` brings a deleted mark back).
-
-||||||| eb06189
-=======
 **Marks in the viewer.** `spruce serve` has `/marks` (every mark: its target linked to the commit, how far behind
 `main`, paused and why; linked from History) and `/mark/<name>` (the state and every event: time, who, event, target,
 log entries included). Commits a mark points to carry a badge on the history graph, the overview's activity and the
 commit page. Read-only: nothing moves a mark from the web.
 
->>>>>>> b0cac52dde4877ef921ca7508aa9f18db9efc99b
+**Marks from Python.** `Repo.mark_list`, `mark_show`, `mark_create`, `mark_move`, `mark_rollback`, `mark_pause`,
+`mark_resume`, `mark_log`, `mark_delete`: the arguments of `spruce mark ...`, the same `--json` documents, errors as
+`SpruceError`; every change is recorded in the operation log (`op_undo` brings a deleted mark back).
+
 **`spruce verify` checks marks.** A `move` that does not go forward, a `rollback` that does not go back, a target
 changed by another event, `refs/marks/<m>` moved with plain git or without metadata, a target that is not on `main`:
 each is a violation (exit 1), listed under `marks` in the JSON.
