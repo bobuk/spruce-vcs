@@ -4,6 +4,7 @@
 mod control;
 mod graph;
 mod html;
+mod marks;
 mod overlap;
 mod pages;
 mod review;

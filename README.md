@@ -537,7 +537,7 @@ the remote is fetched every 30 s (`--fetch-interval`, `0` = never). One viewer r
 `spruce serve status` / `spruce serve stop` manage it.
 
 Links that stay valid, for tools to point at: `/branch/<name>`, `/journal/<session>`, `/journal/<session>/<n>`,
-`/why/<path>?line=<n>`, `/commit/<sha>` (older `/session/…` and `/why?path=…` links still work). The `--json` output of
+`/why/<path>?line=<n>`, `/commit/<sha>`, `/mark/<name>` (older `/session/…` and `/why?path=…` links still work). The `--json` output of
 `status`, `branch list`, `journal`, `log`, `why` and `serve` is documented field by field in
 [docs/json.md](docs/json.md); fields are only ever added.
 
@@ -549,6 +549,10 @@ Links that stay valid, for tools to point at: `/branch/<name>`, `/journal/<sessi
   the server listens on 127.0.0.1 by default.
 - **History** (`/history`, `/commit/<sha>`) — `main` as a list of tasks, with links from trailers to the branch and
   the journal.
+- **Marks** (`/marks`, `/mark/<name>`, linked from History) — every mark with its target, how far behind `main` it
+  is and whether it is paused (and why); a mark's page has its whole history, newest first: time, who, the event
+  (create, move, rollback, pause, resume, log entries) and the target at that event. Commits a mark points to carry a
+  badge on the history graph and the commit page. Read-only: marks move with `spruce mark`, never from the viewer.
 - **Journal** (`/journal`, `/session/<id>`, `/session/<id>/<step>`) — every session as a conversation: prompts,
   tool calls, replies; each step with its diff and the snapshot of the working tree.
 - **Files** (`/tree/<rev>/<path>`) — browse any revision or snapshot; click a line number to see where the line came
