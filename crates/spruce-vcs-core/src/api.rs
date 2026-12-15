@@ -287,7 +287,13 @@ impl Repo {
 
     /// Roll the working tree back to step `step`; the tree as it was is recorded as a new step first.
     pub fn restore_step(&self, session: &str, step: u64) -> Result<Restored> {
-        journal::restore_to(self, session, step)
+        journal::restore_to(self, session, step, &[])
+    }
+
+    /// Roll only `paths` (relative to [`Options::cwd`](crate::Options), default the worktree root) back to step
+    /// `step`, exactly: files under them the snapshot lacks are removed. The tree as it was is recorded first.
+    pub fn restore_step_paths(&self, session: &str, step: u64, paths: &[String]) -> Result<Restored> {
+        journal::restore_to(self, session, step, paths)
     }
 
     /// Where line `line` (1-based) of `path` came from: commit, task branch, agent step, prompt. `path` is

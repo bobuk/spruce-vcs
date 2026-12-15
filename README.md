@@ -222,7 +222,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce conflict explain [PATH...]` | Each conflict a pull left, with where both sides come from: the declaration it is in, and for ours and theirs the task, the first line of its description and the prompt of the agent step that wrote those lines (from `spruce why`). So an agent settling it keeps both intents, not only both texts. `spruce pull` suggests it when it leaves conflicts. |
 | `spruce conflict take PATH --ours \| --theirs` | Resolve a conflicted path with one side. |
 | `spruce restore PATHS... [-s REV]` | Discard changes to paths (from `HEAD`, or from REV). |
-| `spruce restore --step N [--session ID]` | Roll the whole working tree back to the snapshot after journal step N. |
+| `spruce restore --step N [--session ID] [PATHS...]` | Roll the whole working tree back to the snapshot after journal step N; with PATHS, only them, exactly (files under them the snapshot lacks are removed; ignored files stay). The tree as it was is recorded as a step first, so it can be undone the same way. |
 | `spruce undo --step N[..M] [--session ID] [--dry-run]` | Undo exactly what step N (or steps N..M) did and keep everything after it (3-way merge; exit code 5 leaves conflict markers). The undo is journaled, so it can be undone too. |
 | `spruce switch [NAME] [--detach]` | Switch to a branch (fetching it if needed), print the current one, or `--detach` to look at `main`. |
 | `spruce finish [--desc TEXT \| --desc-file F]` | Commit, push, set the description and mark ready — the last command of a task. |
