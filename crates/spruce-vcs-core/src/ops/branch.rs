@@ -1,4 +1,4 @@
-use super::{cleanup_local, validate_name, work};
+use super::{cleanup_local, work};
 use crate::error::{CONFLICT, DIRTY, Error, NETWORK, Result, USAGE};
 use crate::meta::{self, BranchMeta, Status, meta_ref};
 use crate::output::Out;
@@ -142,11 +142,17 @@ pub fn start_from(repo: &Repo, summary: &str, name: Option<String>, place: Place
         let s = slug(summary);
         if s.is_empty() { format!("{}-{}", slug(&user), rand_hex(6)) } else { s }
     });
-    validate_name(repo, &name)?;
+    super::check_name(repo, &name)?;
     if taken(repo, &name) {
         if explicit {
             return Err(Error::new(USAGE, "branch_exists", format!("branch '{name}' already exists"))
                 .next(format!("spruce switch {name}")));
+        }
+        name = format!("{name}-{}", rand_hex(4));
+    }
+    if let Some(other) = super::clash(repo, &name) {
+        if explicit {
+            return Err(super::clash_err(&name, &other));
         }
         name = format!("{name}-{}", rand_hex(4));
     }
@@ -511,6 +517,8 @@ pub fn list(repo: &Repo, all: bool, ready_only: bool) -> Result<Out> {
     let current = repo.current_branch();
     let overlaps = crate::overlap::all(repo).unwrap_or_default();
     let mut human = String::new();
+    // names like `cm/PROJ-1234` or `feature/x` run long: the column grows to fit them
+    let w = metas.iter().map(|m| m.name.chars().count()).max().unwrap_or(0).max(32);
     for m in &metas {
         let mark = if current.as_deref() == Some(m.name.as_str()) { "*" } else { " " };
         let state = if !m.conflicts.is_empty() && m.status == Status::Open {
@@ -521,7 +529,7 @@ pub fn list(repo: &Repo, all: bool, ready_only: bool) -> Result<Out> {
             m.status.as_str()
         };
         human.push_str(&format!(
-            "{mark} {:<32} {:<7} {:<12} {}{}{}\n",
+            "{mark} {:<w$} {:<7} {:<12} {}{}{}\n",
             m.name,
             state,
             m.author,

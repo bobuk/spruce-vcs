@@ -78,10 +78,16 @@ pub fn split(repo: &Repo, name: String, paths: Vec<String>, new: Option<String>,
     if new.is_empty() {
         new = format!("{name}-split");
     }
-    super::validate_name(repo, &new)?;
+    super::check_name(repo, &new)?;
     if super::branch::taken(repo, &new) {
         if explicit {
             return Err(Error::new(USAGE, "branch_exists", format!("branch '{new}' already exists")));
+        }
+        new = format!("{new}-{}", rand_hex(4));
+    }
+    if let Some(other) = super::clash(repo, &new) {
+        if explicit {
+            return Err(super::clash_err(&new, &other));
         }
         new = format!("{new}-{}", rand_hex(4));
     }
