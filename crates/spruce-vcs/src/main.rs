@@ -543,6 +543,24 @@ enum BranchCmd {
         #[arg(long)]
         stat: bool,
     },
+    /// Wait until something happens to a branch (default: merged, closed or a review), then print it; exit 3 on
+    /// timeout. Polls the remote with `git ls-remote` and fetches only when something changed
+    Wait {
+        /// The branch (default: the current one)
+        name: Option<String>,
+        /// What to wait for, comma-separated: merged, closed, review, ready, pushed, main, all
+        #[arg(long = "for", value_name = "EVENTS")]
+        events: Vec<String>,
+        /// Give up after SECS (exit 3, `timeout`)
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+        /// Seconds between polls
+        #[arg(long, value_name = "SECS", default_value_t = 5)]
+        interval: u64,
+        /// Compare with this state (the `state` an earlier wait printed), not with what this clone saw before
+        #[arg(long, value_name = "STATE")]
+        from: Option<String>,
+    },
     /// Print the trailers a landing commit of the branch should carry
     Trailers {
         name: String,
@@ -986,6 +1004,12 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                     None => repo.require_branch()?,
                 };
                 spruce_vcs_core::revisions::interdiff_cmd(repo, name, from, to, stat)
+            }
+            BranchCmd::Wait { name, events, timeout, interval, from } => {
+                use spruce_vcs_core::branch_wait::{Event, wait_cmd};
+                let secs = std::time::Duration::from_secs;
+                let want = Event::parse_list(&events)?;
+                wait_cmd(repo, name, &want, timeout.map(secs), secs(interval.max(1)), from.as_deref())
             }
             BranchCmd::Trailers { name, by } => {
                 let mut m = repo.branch(&name)?;

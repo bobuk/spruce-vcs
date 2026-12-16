@@ -27,7 +27,8 @@ On failure `ok` is `false`, the exit code is 1–8 (see the README) and the obje
 | `error.kind` | string | A stable identifier of the failure, e.g. `unknown_session`, `dirty`, `violations`. |
 | `error.message` | string | For people. |
 
-Some errors add fields next to `error` (for example `conflict_paths` on a conflict).
+Some errors add fields next to `error` (for example `conflict_paths` on a conflict, `clashes_with` on
+`name_clash`: the existing branch a new name cannot sit next to, as `cm` and `cm/x`).
 
 ## `spruce status`
 
@@ -274,6 +275,25 @@ merge conflicted (empty when none).
 
 `spruce start` reports `branch`, `base`, `head` (the first checkpoint when started from a journal step, else
 `base`), `parent` (`--on`: the branch it is stacked on) and `forked_from` (`--from-step`: `session`, `step`).
+
+## `spruce branch wait [NAME]`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | The branch. |
+| `event` | string | The first of `events`. |
+| `events` | array of string | What happened, in this order: `merged`, `closed`, `review`, `ready`, `pushed`, `main` (only those waited for). |
+| `comments` | array of object | `review`: the new review comments (`time`, `author`, `verdict`, `head`, `text`, as in `spruce review`); otherwise empty. |
+| `state` | string | The state now (`META.HEAD.MAIN`, full commit ids, `-` for a missing one): pass it as `--from` to the next wait. |
+| `before` | string | The state it was compared with. |
+| `branch` | object | The branch now, as in `spruce branch list` (`status`, `ready`, `head`, `merged_as`, `closed_reason`, …). |
+| `main` | string or null | The head of `main` now. |
+
+`recommended_next_commands`: `spruce review NAME` after a review, `spruce pull` after `pushed` or `main` (on the
+branch itself), `spruce status` after `merged`, `spruce branch show NAME` after `closed` or `ready`; while the branch is
+open, last, the wait to run next (`spruce branch wait NAME --from STATE`). On timeout: `timeout` (exit 3) with `name`,
+`waited_for`, `state`, `before`, `branch`, `main`, and that same next wait. Errors: `unknown_branch`, `bad_event`,
+`bad_state` (exit 2).
 
 ## `spruce branch revisions [NAME]` and `spruce branch interdiff`
 

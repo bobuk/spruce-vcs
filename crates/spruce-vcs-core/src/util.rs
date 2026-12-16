@@ -120,3 +120,24 @@ pub fn check_format(what: &str, commit: &str, found: u32, known: u32) -> crate::
     }
     Ok(())
 }
+
+/// Call `step` now and then every `interval` until it returns something, or until `timeout` (if any) has passed
+/// since the call (`None`). The last sleep is cut short so that the last step runs at the deadline.
+/// Shared by the waiting commands (`mark watch`, `branch wait`).
+pub fn poll<T>(
+    timeout: Option<std::time::Duration>,
+    interval: std::time::Duration,
+    mut step: impl FnMut() -> crate::error::Result<Option<T>>,
+) -> crate::error::Result<Option<T>> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(t) = step()? {
+            return Ok(Some(t));
+        }
+        let left = timeout.map(|t| t.saturating_sub(start.elapsed()));
+        if left == Some(std::time::Duration::ZERO) {
+            return Ok(None);
+        }
+        std::thread::sleep(left.map_or(interval, |l| l.min(interval)));
+    }
+}

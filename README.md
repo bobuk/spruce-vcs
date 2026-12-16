@@ -124,7 +124,10 @@ Without an agent, the same flow is `spruce start "<summary>"` → edit → `spru
 **Task branches.** `spruce start "<summary>"` creates a branch from the head of `origin/main`, named after the
 summary (`--name` to choose; without a summary `<user>-<6 hex>`). Branches always start from `main`; there are no
 stacks. Locally `main` is never checked out — you are either on a task branch or detached at `main`
-(`spruce switch --detach`). `main` changes only through `spruce merge`.
+(`spruce switch --detach`). `main` changes only through `spruce merge`. A name may hold `/` (`feature/x`, or
+`cm/<ticket>` made by another program and adopted); git cannot keep a branch next to a folder of branches with its
+name (`cm` and `cm/x`), so such a name is refused (`name_clash`, naming the other branch; merged and closed branches
+keep their name). Names made from a summary never contain `/`.
 
 **Checkpoints.** `spruce commit` records all changes (`git add -A`) as a commit with an empty message
 (`checkpoint.message`). There is no staging area, no stash, no rebase and no amend; history of a branch is never
@@ -258,6 +261,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce branch adopt NAME [--base REV] [--desc TEXT \| --desc-file F] [--external-id ID] [--push]` | Track a branch another program made: writes only its spruce metadata (base, description, `external_id`, an `adopt` event). No worktree, nothing checked out, nothing pushed unless `--push` (with main on the remote, unpublished metadata is dropped by the next fetch). |
 | `spruce branch revisions [NAME]` | Revisions of a task (like patchsets): every `finish` / `ready` at a new head records revision N (head, its base on main, time, a hash of the description). The last reviewed one is marked. |
 | `spruce branch interdiff [NAME] [--from A] [--to B] [--stat]` | What changed between two revisions (a number, `reviewed`, `head` or a commit). Default: the head of the last review (changes requested / approved), else the previous revision → the current head. When main moved in between, A's own changes are first replayed onto B's base, so main's changes don't show. The viewer's branch page lists revisions and "changes since the last review". |
+| `spruce branch wait [NAME] [--for EVENTS] [--timeout SECS] [--interval SECS] [--from STATE]` | Block until something happens to a branch (default: the current one), then print it. Events, comma-separated: `merged`, `closed` (the branch is in that state, also when it already was), `review` (a new comment, change request or approval), `ready` (the ready flag changed), `pushed` (the branch head moved), `main` (main moved), `all`; default `merged,closed,review`. Every `--interval` seconds (default 5) one `git ls-remote` asks for the branch, its metadata and main; it fetches only when one of them changed. The comparison is with what this clone saw before the call, or with `--from STATE`: the `state` an earlier wait printed, so nothing that happened between two waits is missed. Exit 3 (`timeout`) after `--timeout` seconds: retry with the `--from` it recommends. For agents after `spruce finish`. Library: `spruce_vcs_core::branch_wait`. |
 | `spruce branch trailers NAME [--by "Name <email>"]` | Print the trailers a landing commit made by another program should end with: `Spruce-Branch`, `Spruce-Head`, `Spruce-Author`, `Spruce-Merged-By`. Library: `spruce_vcs_core::trailers(&BranchMeta)`. |
 | `spruce branch merged NAME --commit SHA [--by "Name <email>"]` | Record that another program landed the branch on main as `SHA`: status `merged`, `merged_as`, `merged_by` (default: you). The commit must be on main. |
 | `spruce revert TARGET [--name NAME]` | Undo a merged task (branch name) or a commit on `main` through a new branch that a human merges. |
@@ -433,7 +437,7 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `journal.auto_start` | `true` | Start a task branch when an agent changes files outside of one. |
 | `journal.checkpoint_on_stop` | `true` | Checkpoint and push at the end of every agent turn. |
 | `journal.warn_conflicts` | `true` | Right after an agent edits a file, tell it when another open task's version of that file would conflict with its own. |
-| `worktree.dir` | `"../{repo}-{branch}"` | Worktree location template (`{repo}` = main worktree directory name, `{branch}` with `/` → `-`). |
+| `worktree.dir` | `"../{repo}-{branch}"` | Worktree location template (`{repo}` = main worktree directory name, `{branch}` with `/` → `~`, which no branch name can contain: `cm/t1` → `cm~t1`). |
 | `worktree.copy` | `["target", "node_modules"]` | Ignored directories cloned copy-on-write into new worktrees. Tracked paths are never copied. |
 | `worktree.fsmonitor` | `true` | Enable git's built-in `core.fsmonitor` (macOS) and `core.untrackedCache` unless already set. |
 | `worktree.auto_pull` | `true` | After `spruce merge`, merge the new `main` into clean worktrees of other open branches when it merges cleanly (never leaves a conflict), and push them if they were in sync with the remote. A worktree busy at that moment gets it at the end of its agent's turn, right after the turn's checkpoint (with `journal.checkpoint_on_stop`); the agent's next prompt is told what came in, or, when main would conflict, where (once per state of `main`). |
