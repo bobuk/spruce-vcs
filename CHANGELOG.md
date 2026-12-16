@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.1
+
 **A session's history with its changed paths, without git on a repeat: `journal_history`.** New public module
 `spruce_vcs_core::journal_history`: `Reader::open(clone, git_env)` finds the git dir and the common dir from the
 files (`.git`, a gitfile's `gitdir:`, `commondir`), with no `Repo::open`, no git process and no git config read;
