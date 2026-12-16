@@ -211,13 +211,15 @@ fn exclude_specs(p: &str) -> Vec<String> {
     let glob = |c: char| matches!(c, '*' | '?' | '[' | '\\');
     let p = p.trim_start_matches("./");
     let first = p.chars().next().unwrap_or('\\');
-    // `""` and `.` name the whole tree, as before
-    if glob(first) || p == "." || p.trim_end_matches('/') == "." {
+    let lit = p.trim_end_matches('/');
+    // `""`, `.` and `/` name the whole tree (or nothing): they stay as they were
+    if glob(first) || lit.is_empty() || lit == "." {
         return vec![format!(":(top,exclude){p}")];
     }
-    // `!`, `^` and `]` right after `[` open a negated set or close nothing: a backslash keeps them literal
-    let head = if matches!(first, '!' | '^' | ']') { format!("\\{first}") } else { format!("[{first}]") };
-    let lit = p.trim_end_matches('/');
+    // `!`, `^` and `]` right after `[` open a negated set or close nothing, and a bracket matches one byte (git's
+    // wildmatch is byte-wise): a backslash keeps those and a multi-byte character literal
+    let head =
+        if matches!(first, '!' | '^' | ']') || !first.is_ascii() { format!("\\{first}") } else { format!("[{first}]") };
     let mut esc = head.clone();
     for c in lit[first.len_utf8()..].chars() {
         if glob(c) {

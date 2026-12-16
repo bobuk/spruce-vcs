@@ -354,6 +354,10 @@ fn rewritten_excludes_keep_out_what_plain_ones_did() {
         "backslash/f",
         "lit*star/f",
         "litXstar/f",
+        "секрет/ключ.pem",
+        "секретно.txt",
+        "über/k",
+        "秘密/k",
         "src/main.rs",
     ];
     for f in files {
@@ -386,6 +390,11 @@ fn rewritten_excludes_keep_out_what_plain_ones_did() {
         "back\\slash",
         "lit*star",
         "lit*star/",
+        "секрет",
+        "секрет/",
+        "секрет*",
+        "über",
+        "秘密/**",
     ];
     let plain = |ex: &str| -> Vec<String> {
         let idx = tmp.path().join(format!("plain-{}.index", ex.len()));
@@ -402,5 +411,10 @@ fn rewritten_excludes_keep_out_what_plain_ones_did() {
         let mut got = files_in(&repo, e.snapshot.as_ref().unwrap());
         got.sort();
         assert_eq!(got, plain(ex), "exclude {ex:?}");
+    }
+    // entries that are only slashes keep their old form (and do not panic): the step goes as before
+    for (n, ex) in ["/", "///", ".//", "./"].iter().enumerate() {
+        let r = std::panic::catch_unwind(|| repo.journal_record(step("slash", n, Some(&root), &[ex])));
+        assert!(r.is_ok(), "exclude {ex:?} panicked");
     }
 }
