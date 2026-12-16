@@ -331,6 +331,52 @@ fn a_repeat_starts_no_git_and_one_new_step_at_most_three() {
 }
 
 #[test]
+fn a_repeat_with_a_metadata_copy_after_gc_starts_no_git() {
+    // both refs of a session (`journal.push = "metadata"`, or a fetched copy) and packed objects: the ref that is
+    // not read is looked at on every call too, and its tip comes from memory as well
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = make_repo(tmp.path());
+    let trace = tmp.path().join("trace.json");
+    record_session(&dir, &trace, "t-04-run-1", 7);
+    record_session(&dir, &trace, "t-04-run-2", 5);
+    let behind = git(&dir, &["rev-parse", "refs/spruce/journal/t-04-run-1~2"]);
+    git(&dir, &["update-ref", "refs/spruce/journal-meta/t-04-run-1", &behind]);
+    git(&dir, &["gc", "-q", "--prune=now"]);
+    assert!(!dir.join(".git/refs/spruce/journal-meta/t-04-run-1").exists(), "gc packs the refs");
+
+    let read_all = |reader: &Reader| -> Vec<(String, Vec<Value>)> {
+        let sessions = reader.sessions("t-04-run-").unwrap();
+        sessions.into_iter().map(|s| (s.clone(), norm(&reader.steps(&s).unwrap()))).collect()
+    };
+    let reader = Reader::open(&dir, git_env(&trace));
+    let (first, procs) = counted(&trace, || read_all(&reader));
+    assert!(procs.iter().any(|p| p.starts_with("cat-file")), "packed objects are read by git: {procs:?}");
+    assert_eq!(
+        first.iter().map(|(s, v)| (s.as_str(), v.len())).collect::<Vec<_>>(),
+        [("t-04-run-1", 7), ("t-04-run-2", 5)]
+    );
+
+    let (again, procs) = counted(&trace, || read_all(&reader));
+    assert_eq!(procs, Vec::<String>::new());
+    assert_eq!(again, first);
+    let (again, procs) = counted(&trace, || read_all(&Reader::open(&dir, git_env(&trace))));
+    assert_eq!(procs, Vec::<String>::new());
+    assert_eq!(again, first);
+
+    // the copy moves ahead of the full journal: read from the copy, then no git again
+    let tip = git(&dir, &["rev-parse", "refs/spruce/journal/t-04-run-1"]);
+    let repo = Repo::open(&dir, opts(&trace)).unwrap();
+    repo.journal_record(step("t-04-run-1", "message", 1, None)).unwrap();
+    let ahead = git(&dir, &["rev-parse", "refs/spruce/journal/t-04-run-1"]);
+    git(&dir, &["update-ref", "refs/spruce/journal-meta/t-04-run-1", &ahead]);
+    git(&dir, &["update-ref", "refs/spruce/journal/t-04-run-1", &tip]);
+    assert_eq!(reader.steps("t-04-run-1").unwrap().len(), 8);
+    let (steps, procs) = counted(&trace, || reader.steps("t-04-run-1").unwrap());
+    assert_eq!(procs, Vec::<String>::new());
+    assert_eq!(steps.len(), 8);
+}
+
+#[test]
 fn a_rewritten_journal_is_read_again() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = make_repo(tmp.path());

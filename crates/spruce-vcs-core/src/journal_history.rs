@@ -129,8 +129,8 @@ impl Reader {
         Ok(steps)
     }
 
-    /// The tip of each ref (`None`: no such ref, or no readable event): from memory when the ref still points
-    /// where it did, else from the loose objects, else from one `git cat-file --batch`.
+    /// The tip of each ref (`None`: no such ref, or no readable event): from memory when its commit was read
+    /// before, else from the loose objects, else from one `git cat-file --batch`.
     fn tips(&self, refs: &[String; 2]) -> Result<[Option<Tip>; 2]> {
         let files = self.files();
         let ids: [Option<Option<String>>; 2] = match &files {
@@ -145,13 +145,16 @@ impl Reader {
                 continue;
             };
             let Some(commit) = id else { continue };
-            let known = cache().lock().ok().and_then(|c| c.get(&(self.key.clone(), refs[i].clone())).cloned());
-            if let Some(k) = known.filter(|k| k.tip.commit == *commit) {
-                tips[i] = Some(k.tip);
+            let known = tip_cache().lock().ok().and_then(|c| c.get(&(self.key.clone(), commit.clone())).cloned());
+            if let Some(t) = known {
+                tips[i] = t;
                 continue;
             }
             match files.as_ref().and_then(|f| tip_from_files(f, commit)) {
-                Some(t) => tips[i] = t,
+                Some(t) => {
+                    self.remember_tip(commit, &t);
+                    tips[i] = t;
+                }
                 None => ask.push(i),
             }
         }
@@ -180,12 +183,29 @@ impl Reader {
             at += 1;
             tips[i] = match (commit, ev) {
                 (Some(commit), Some((blob, bytes))) => {
-                    serde_json::from_slice::<Event>(&bytes).ok().map(|event| Tip { commit, blob, event })
+                    let tip = serde_json::from_slice::<Event>(&bytes).ok().map(|event| Tip {
+                        commit: commit.clone(),
+                        blob,
+                        event,
+                    });
+                    self.remember_tip(&commit, &tip);
+                    tip
                 }
                 _ => None,
             };
         }
         Ok(tips)
+    }
+
+    /// Keeps the tip read for the journal commit `commit` (a commit's event never changes), for both refs of a
+    /// session: the one [`steps`](Self::steps) does not pick is looked at again on every call.
+    fn remember_tip(&self, commit: &str, tip: &Option<Tip>) {
+        if let Ok(mut c) = tip_cache().lock() {
+            if c.len() >= 4096 {
+                c.clear();
+            }
+            c.insert((self.key.clone(), commit.to_string()), tip.clone());
+        }
     }
 
     /// The steps of a journal `known` read before and `tip` grew: only the new events are read and diffed.
@@ -376,6 +396,15 @@ type Cache = HashMap<(PathBuf, String), Known>;
 /// Journals already read in this process: (common git dir, ref) → tip and steps.
 fn cache() -> &'static Mutex<Cache> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+type TipCache = HashMap<(PathBuf, String), Option<Tip>>;
+
+/// Journal tips already read in this process: (common git dir, journal commit) → its tip (`None`: no readable
+/// event).
+fn tip_cache() -> &'static Mutex<TipCache> {
+    static CACHE: OnceLock<Mutex<TipCache>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
