@@ -3,9 +3,11 @@ name = "cm/servespace-01"
 author = "CM"
 created = "2026-12-16T04:18:42Z"
 base = "fd47dc28ebccc76469c480536958f5e9341b9fa2"
-status = "open"
+status = "merged"
 head = "1355f162d2509f23d95a2c338f8de3ca1bb2443a"
 ready_head = "1355f162d2509f23d95a2c338f8de3ca1bb2443a"
+merged_as = "f2893f76f6f1d166df1dba4ab516a33aa5645729"
+merged_by = "CM"
 external_id = "servespace#01"
 
 [[revisions]]
