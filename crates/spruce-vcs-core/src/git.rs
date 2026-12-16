@@ -73,6 +73,15 @@ impl Git {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
     }
 
+    /// Like `run_input`, the raw bytes of stdout (binary-safe, nothing trimmed).
+    pub fn run_bytes(&self, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+        let out = self.output(args, input)?;
+        if !out.status.success() {
+            return Err(classify(args, &out));
+        }
+        Ok(out.stdout)
+    }
+
     pub fn run_owned(&self, args: &[String]) -> Result<String> {
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         self.run(&a)

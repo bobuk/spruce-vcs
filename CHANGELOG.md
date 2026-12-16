@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**`spruce ls` and `spruce cat`: reading files without a clone.** `spruce ls [--remote URL|NAME] [-r] [REV] [PATH]`
+lists a directory at a revision (mode, type, size, path); `spruce cat [--remote URL|NAME] REV:PATH` prints a file's
+bytes (binary-safe; `--json`: the text, or base64). REV is `main`, a task branch, a mark (`marks/prod`), a tag or a
+commit. Without `--remote` they read this repository; with it any git URL, local path or remote name, also outside
+any repository, through a cache of bare partial clones (`--filter=blob:none`, one per URL, under the platform's
+cache directory or `$SPRUCE_CACHE_DIR`): only the needed ref is fetched, files come on demand, concurrent calls take
+a lock. Unknown ref or path exit 2, network exit 6. Library: `spruce_vcs_core::remote_read`.
+
 **`spruce branch wait`.** `branch wait [NAME] [--for EVENTS] [--timeout S] [--from STATE]` blocks until something
 happens to a task branch: `merged`, `closed`, `review` (the default), `ready`, `pushed`, `main`. It polls with one
 `git ls-remote` per interval and fetches only when the branch, its metadata or main changed; `--json` prints the
