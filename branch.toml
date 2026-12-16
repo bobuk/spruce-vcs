@@ -3,9 +3,11 @@ name = "verify-accept"
 author = "Grigory Bakunov"
 created = "2026-12-16T00:46:53Z"
 base = "7d8de9d2bf86ded8ce1089476904b05bd746d3d4"
-status = "open"
+status = "merged"
 head = "5e37911407fee7f194163828daf66b3560344d24"
 ready_head = "5e37911407fee7f194163828daf66b3560344d24"
+merged_as = "d7de53c7d50b6b76c0299351cab057344aabfcd1"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
