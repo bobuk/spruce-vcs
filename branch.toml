@@ -1,0 +1,8 @@
+format = 1
+name = "cm/trainfast-01"
+author = "CM"
+created = "2026-12-16T20:40:29Z"
+base = "2e97a01acb49a1198725fbda5bf3ccefa031e952"
+status = "open"
+head = "5b348c7eff750c9c56b940fe9ade624c7f668261"
+external_id = "trainfast#01"
