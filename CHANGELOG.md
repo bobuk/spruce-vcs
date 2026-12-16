@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-<<<<<<< HEAD
 **Accepted exceptions in `spruce verify`.** `.spruce/verify.toml` on main lists commits whose violations were
 reviewed and accepted (`[[accept]]` with the full `commit`, a `reason`, optionally `kinds`): a commit landed around
 spruce no longer fails verify forever. Accepted violations are reported (`ok~` and the reason; `accepted` on the
@@ -11,8 +10,6 @@ nothing are `warnings` (`accept_not_checked`, `accept_nothing`, `accept_unused_k
 `bad_verify_toml` (exit 2). `ci/verify.sh` leaves accepted violations out of the job summary's table. This
 repository accepts the four commits CM landed in jj mode without trailers.
 
-||||||| 27920c5
-=======
 **Sparse worktrees.** `spruce clone URL --path DIR...` makes a partial clone (`--filter=blob:none`) with a cone-mode
 sparse checkout of those directories. `spruce sparse [list] | set DIR... | add DIR... | disable` changes the current
 worktree's paths (`set` refuses with exit 4, `dirty_outside`, when uncommitted changes would be left outside them).
@@ -27,7 +24,6 @@ that is not on disk reads the committed version. No `--shallow`: spruce needs
 the history (`why`, `verify`, merges, `revert`). Library: `spruce_vcs_core::sparse`, `setup::clone_paths`,
 `branch::start_with`.
 
->>>>>>> 71a5adfecb16a83d8dd96a814978372cd91087be
 **`spruce verify` in CI.** A GitHub Action in this repository (`uses: bobuk/spruce-vcs@<ref>`, inputs `version`
 and `working-directory`): it installs a spruce release (checked against its `.sha256`), fetches what CI checkouts
 leave out (the full history, `refs/spruce/branches/*`, `refs/spruce/marks/*`, `refs/marks/*`), runs `spruce verify
