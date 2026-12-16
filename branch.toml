@@ -3,9 +3,11 @@ name = "cm/lockhand-01"
 author = "CM"
 created = "2026-12-16T18:36:31Z"
 base = "e9fefcac8f5128da90867e182a6044fcb83b10ba"
-status = "open"
+status = "merged"
 head = "2d61cf50ead106f10689ac01a4eb478cafa83b6f"
 ready_head = "2d61cf50ead106f10689ac01a4eb478cafa83b6f"
+merged_as = "8ebd17c9d1c896ea80676651b548b942a8dad402"
+merged_by = "CM"
 external_id = "lockhand#01"
 
 [[revisions]]
