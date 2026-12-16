@@ -12,11 +12,3 @@ head = "fbfaee58cf468525810e626a789addf32bc1990c"
 base = "7d8de9d2bf86ded8ce1089476904b05bd746d3d4"
 time = "2026-12-16T00:58:56Z"
 desc = "c0baba6181089019"
-
-[[conflicts]]
-path = "CHANGELOG.md"
-base = "d087a5dd68ee97e55b519ad3eb6e921aad119b23"
-ours = "251666f97f2995afd749334d461f1fd9a6d90bcf"
-theirs = "56d654ae3f149c3f5258f58a56469e5c2ae6e5f9"
-markers = true
-with = "main"
