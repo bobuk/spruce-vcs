@@ -831,7 +831,7 @@ fn run(cmd: Cmd) -> Result<Out> {
             let mut out = setup::init(dir.clone(), remote, create_remote.map(|p| cwd().join(p)), &config, o)?;
             if !no_lock_driver {
                 let repo = open_at(&dir)?;
-                lock_driver_config(&repo)?;
+                lock_driver_config(&repo.git_dir)?;
                 // a new repository got the .gitattributes lines in its first commit; an existing one gets them now
                 let added = lockmerge::write_attributes(&repo.root)?;
                 out.data["lock_driver"] = serde_json::json!({ "configured": true, "attributes_added": added });
@@ -846,14 +846,28 @@ fn run(cmd: Cmd) -> Result<Out> {
             let mut out = setup::clone_paths(url, dest.clone(), &paths, options())?;
             let repo = open_at(&dest)?;
             if lockmerge::wanted(&repo.root) {
-                lock_driver_config(&repo)?;
+                lock_driver_config(&repo.git_dir)?;
                 out.data["lock_driver"] = serde_json::json!({ "configured": true });
             }
             Ok(out)
         }
+        Cmd::MergeDriver { cmd: MergeDriverCmd::Install { .. } } if git_dir_here(true).is_some() => {
+            // a bare repository (programs merging with `git merge-tree`): git config only, no work tree for
+            // .gitattributes
+            let git_dir = git_dir_here(true).unwrap_or_default();
+            lock_driver_config(&git_dir)?;
+            let human = "bare repository: lock-file and structural merge drivers configured in git config; no \
+                         .gitattributes written (there is no work tree)\ngive git the attributes from a tree: `git \
+                         -c attr.tree=<tree> merge-tree --write-tree A B` (or `git --attr-source=<tree> merge-tree \
+                         ...`)";
+            Ok(Out::new(
+                human.to_string(),
+                serde_json::json!({ "configured": true, "attributes_added": [], "bare": true }),
+            ))
+        }
         Cmd::MergeDriver { cmd: MergeDriverCmd::Install { no_attributes } } => {
             let repo = open_repo()?;
-            lock_driver_config(&repo)?;
+            lock_driver_config(&repo.git_dir)?;
             let added = if no_attributes { vec![] } else { lockmerge::write_attributes(&repo.root)? };
             let human = if added.is_empty() {
                 "lock-file and structural merge drivers configured".to_string()
@@ -863,7 +877,7 @@ fn run(cmd: Cmd) -> Result<Out> {
                     added.join("\n  ")
                 )
             };
-            Ok(Out::new(human, serde_json::json!({ "configured": true, "attributes_added": added })))
+            Ok(Out::new(human, serde_json::json!({ "configured": true, "attributes_added": added, "bare": false })))
         }
         Cmd::Completions { shell } => Ok(completions(shell)),
         Cmd::Ls { remote, recursive, rev, path } => {
@@ -926,10 +940,27 @@ fn cat_raw(remote: Option<String>, spec: &str) -> Result<()> {
     }
 }
 
-/// git config for the lock-file merge driver, running this spruce binary.
-fn lock_driver_config(repo: &Repo) -> Result<()> {
+/// git config for the lock-file and structural merge drivers in `git_dir`, running this spruce binary.
+fn lock_driver_config(git_dir: &Path) -> Result<()> {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("spruce"));
-    lockmerge::configure(repo, &exe)
+    lockmerge::configure_git_dir(git_dir, &exe)
+}
+
+/// The git dir git finds from here (`GIT_DIR` or the current directory), bare or not, without opening a work tree;
+/// with `bare_only`, only when the repository is bare.
+fn git_dir_here(bare_only: bool) -> Option<PathBuf> {
+    let out = std::process::Command::new(spruce_vcs_core::git::program())
+        .args(["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut lines = text.lines();
+    let bare = lines.next()? == "true";
+    let dir = lines.next().filter(|d| !d.is_empty())?;
+    (bare || !bare_only).then(|| PathBuf::from(dir))
 }
 
 /// The name a command is recorded under in the operation log; `None`: it moves no refs (or records itself).
@@ -1240,10 +1271,11 @@ fn completions(shell: clap_complete::Shell) -> Out {
 }
 
 /// `spruce merge-driver lock`: run by git; a note on stderr, the exit code says clean (0) or conflict (1).
+/// git may run it from `git merge-tree` in a bare repository: it works on the git dir alone.
 fn lock_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
-    let repo = open_repo().ok();
+    let git_dir = git_dir_here(false);
     let env: Vec<(String, String)> = std::env::vars().collect();
-    match lockmerge::merge(repo.as_ref(), base, ours, theirs, path, &env) {
+    match lockmerge::merge_at(git_dir.as_deref(), base, ours, theirs, path, &env) {
         Ok(r) => {
             let how = match (&r.tool, &r.note) {
                 (Some(t), _) => format!("regenerated with `{t}`"),
@@ -1273,7 +1305,11 @@ fn code_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
         eprintln!("spruce: {path}: cannot read the merge inputs");
         return 2;
     };
-    let mode = open_repo()
+    // `merge.structural` from .spruce/config.toml; a bare repository has none: builtin
+    let bare = git_dir_here(true).is_some();
+    let mode = (!bare)
+        .then(open_repo)
+        .and_then(|r| r.ok())
         .map(|r| spruce_vcs_merge::Mode::parse(&r.config.merge.structural))
         .unwrap_or(spruce_vcs_merge::Mode::Builtin);
     let r = spruce_vcs_merge::merge(path, &b, &o, &t, mode);

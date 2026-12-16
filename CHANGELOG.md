@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Merge drivers in bare repositories and under `git merge-tree`.** `spruce merge-driver install` in a bare
+repository writes only the git config (no `.gitattributes`, as with `--no-attributes`) instead of failing with
+`not_a_repo`. `spruce merge-driver lock` and `code` work when git runs them from `git merge-tree --write-tree` in a
+bare repository (attributes from `--attr-source` or `attr.tree`, lock sides from `SPRUCE_MERGE_OURS`/`THEIRS`): they
+use the git dir alone, and the lock driver's inner merge-tree sees the same attributes. README: "Merging through `git
+merge-tree`".
+
+- Library, added only: `lockmerge::configure_git_dir(git_dir, exe)` writes the four driver keys for a git dir, bare or
+  not (`configure(repo, exe)` now calls it); `lockmerge::merge_at(git_dir, ...)`, `merge` for a git dir. CM may adopt
+  `configure_git_dir` for its bare copies; nothing CM uses changed.
+- JSON: `merge-driver install` gains `bare` (`true` in a bare repository, else `false`).
+
 ## 0.3.0
 
 **Accepted exceptions in `spruce verify`.** `.spruce/verify.toml` on main lists commits whose violations were
