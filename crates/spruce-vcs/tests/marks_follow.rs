@@ -255,7 +255,7 @@ fn watch_waits_for_a_change() {
         .cmd(
             env!("CARGO_BIN_EXE_spruce"),
             &b,
-            &["--json", "mark", "watch", "prod", "--timeout", "60", "--interval", "1"],
+            &["--json", "mark", "watch", "prod", "--timeout", "60", "--interval", "1", "--from", &first],
         )
         .stdout(Stdio::piped())
         .spawn()
@@ -272,7 +272,7 @@ fn watch_waits_for_a_change() {
     let v = env.ok(&b, &["mark", "watch", "prod", "--from", &first, "--timeout", "5"]);
     assert_eq!(v["changed"], json!(["target"]));
 
-    // pause
+    // pause: there is no --from for the paused state, so the watch gets time to take its baseline
     let watch = env
         .cmd(
             env!("CARGO_BIN_EXE_spruce"),

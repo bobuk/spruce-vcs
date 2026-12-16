@@ -20,10 +20,16 @@ fn setup(env: &Env) -> (PathBuf, PathBuf) {
     (a, b)
 }
 
-/// `spruce --json branch wait ARGS...` in the background.
+/// `spruce --json branch wait ARGS...` in the background, from the state of a `--timeout 0` wait taken first: an
+/// event that comes before the background wait takes its own baseline is not missed, however slow the machine.
 fn spawn_wait(env: &Env, dir: &Path, args: &[&str]) -> Child {
+    let mut a = vec!["branch", "wait", "--interval", "1", "--timeout", "0"];
+    a.extend_from_slice(args);
+    let (_, v) = env.spruce(dir, &a);
+    let state = v["state"].as_str().unwrap_or_else(|| panic!("no state: {v:#}")).to_string();
     let mut a = vec!["--json", "branch", "wait", "--interval", "1", "--timeout", "60"];
     a.extend_from_slice(args);
+    a.extend_from_slice(&["--from", &state]);
     let c = env.cmd(env!("CARGO_BIN_EXE_spruce"), dir, &a).stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
     let child = c.unwrap();
     // let it take its baseline and poll once before anything happens

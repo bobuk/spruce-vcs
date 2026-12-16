@@ -254,19 +254,32 @@ pub fn title(repo: &Repo, commit: &str) -> String {
 /// Run `attempt` (fetch, write, compare-and-swap push) until it does not lose the race: only `remote_moved` is
 /// retried, any other result is returned at once. Pauses start at [`FIRST_PAUSE`] and double up to [`MAX_PAUSE`],
 /// each a random value inside its step so racing writers spread out. After `limit`: `busy` (exit 3).
-fn retry<T>(name: &str, limit: Duration, mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+fn retry<T>(name: &str, limit: Duration, attempt: impl FnMut() -> Result<T>) -> Result<T> {
     let start = Instant::now();
+    retry_with(name, limit, attempt, || start.elapsed(), std::thread::sleep, jitter)
+}
+
+/// The loop of [`retry`] with the clock given: `elapsed` is the time since the start, `sleep` pauses, `pick` chooses
+/// a pause inside a step. Tests pass a fake clock.
+fn retry_with<T>(
+    name: &str,
+    limit: Duration,
+    mut attempt: impl FnMut() -> Result<T>,
+    mut elapsed: impl FnMut() -> Duration,
+    mut sleep: impl FnMut(Duration),
+    pick: impl Fn(Duration) -> Duration,
+) -> Result<T> {
     let mut step = FIRST_PAUSE;
     loop {
         match attempt() {
             Err(e) if e.slug == "remote_moved" => {}
             other => return other,
         }
-        let spent = start.elapsed();
+        let spent = elapsed();
         if spent >= limit {
             return Err(busy(name, spent));
         }
-        std::thread::sleep(jitter(step).min(limit - spent));
+        sleep(pick(step).min(limit - spent));
         step = (step * 2).min(MAX_PAUSE);
     }
 }
@@ -759,44 +772,80 @@ mod tests {
         )
     }
 
+    /// `retry_with` on a fake clock: the sleep moves "now" forward and records the pause, the pause is the step.
+    fn fake<T>(limit: Duration, attempt: impl FnMut() -> Result<T>) -> (Result<T>, Vec<Duration>) {
+        use std::cell::{Cell, RefCell};
+        let now = Cell::new(Duration::ZERO);
+        let pauses = RefCell::new(Vec::new());
+        let r = retry_with(
+            "prod",
+            limit,
+            attempt,
+            || now.get(),
+            |d| {
+                now.set(now.get() + d);
+                pauses.borrow_mut().push(d);
+            },
+            |step| step,
+        );
+        (r, pauses.into_inner())
+    }
+
+    fn ms(v: &[u64]) -> Vec<Duration> {
+        v.iter().map(|&m| Duration::from_millis(m)).collect()
+    }
+
     #[test]
     fn retry_gives_up_with_busy_after_the_limit() {
-        let limit = Duration::from_millis(200);
-        let start = Instant::now();
         let mut n = 0;
-        let e = retry::<()>("prod", limit, || {
+        let (r, pauses) = fake::<()>(Duration::from_millis(200), || {
             n += 1;
             Err(moved())
-        })
-        .unwrap_err();
-        let spent = start.elapsed();
+        });
+        let e = r.unwrap_err();
         assert_eq!((e.code(), e.slug.as_str()), (LOCKED, "busy"));
         assert_eq!(e.message, "mark prod keeps changing on the remote; try again");
         assert_eq!(e.data["mark"], json!("prod"));
-        assert!(e.data["elapsed_ms"].as_u64().unwrap() >= 200, "{:?}", e.data);
+        assert_eq!(e.data["elapsed_ms"], json!(200), "{:?}", e.data);
         assert_eq!(e.next, ["spruce mark show prod"]);
-        // pauses 25, 50, 100, 200 ms (the last one cut to what is left): the largest step that fits is 200 ms
-        assert!(spent >= limit && spent <= limit + Duration::from_millis(200), "{spent:?}");
-        assert!(n >= 4, "{n} attempts");
+        // pauses 25, 50, 100, then 200 ms cut to the 25 ms that are left
+        assert_eq!(pauses, ms(&[25, 50, 100, 25]));
+        assert_eq!(n, 5, "{n} attempts");
+    }
+
+    #[test]
+    fn retry_steps_stop_growing_at_the_max_pause() {
+        let limit = Duration::from_secs(5);
+        let mut n = 0;
+        let (r, pauses) = fake::<()>(limit, || {
+            n += 1;
+            Err(moved())
+        });
+        assert_eq!(r.unwrap_err().slug, "busy");
+        // 25, 50, ... 800 ms (1575 ms), then 1 s steps, the last one cut to what is left of 5 s
+        assert_eq!(pauses, ms(&[25, 50, 100, 200, 400, 800, 1000, 1000, 1000, 425]));
+        assert!(pauses.iter().all(|&p| p <= MAX_PAUSE));
+        assert_eq!(pauses.iter().sum::<Duration>(), limit);
+        assert_eq!(n, pauses.len() + 1);
     }
 
     #[test]
     fn retry_returns_another_error_at_once() {
         let mut n = 0;
-        let e = retry::<()>("prod", Duration::from_secs(30), || {
+        let (r, pauses) = fake::<()>(PATIENCE, || {
             n += 1;
             Err(Error::new(USAGE, "mark_not_found", "no mark prod"))
-        })
-        .unwrap_err();
-        assert_eq!((e.slug.as_str(), n), ("mark_not_found", 1));
+        });
+        assert_eq!((r.unwrap_err().slug.as_str(), n), ("mark_not_found", 1));
+        assert_eq!(pauses, []);
         // a win after a lost race: the result of the winning attempt
         let mut n = 0;
-        let v = retry("prod", Duration::from_secs(30), || {
+        let (r, pauses) = fake(PATIENCE, || {
             n += 1;
             if n < 3 { Err(moved()) } else { Ok(n) }
-        })
-        .unwrap();
-        assert_eq!(v, 3);
+        });
+        assert_eq!(r.unwrap(), 3);
+        assert_eq!(pauses, ms(&[25, 50]));
     }
 
     #[test]
