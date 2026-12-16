@@ -5,4 +5,12 @@ created = "2026-12-16T21:48:56Z"
 base = "6ed2505f879a016a23352206e386752e48f9ab67"
 status = "open"
 head = "726dccb1f2e014529af171a6d1d678d4c25978cb"
+ready_head = "726dccb1f2e014529af171a6d1d678d4c25978cb"
 external_id = "relfast#01"
+
+[[revisions]]
+n = 1
+head = "726dccb1f2e014529af171a6d1d678d4c25978cb"
+base = "6ed2505f879a016a23352206e386752e48f9ab67"
+time = "2026-12-16T21:49:18Z"
+desc = "90b56eb9af276536"
