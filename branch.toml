@@ -3,9 +3,11 @@ name = "release-0-3-0"
 author = "Grigory Bakunov"
 created = "2026-12-16T01:08:16Z"
 base = "d7de53c7d50b6b76c0299351cab057344aabfcd1"
-status = "open"
+status = "merged"
 head = "6f7578e76e288e5df55fda4d45aa4235b1280019"
 ready_head = "6f7578e76e288e5df55fda4d45aa4235b1280019"
+merged_as = "05c2cd59c85690d9fb6fdf1b3542a9346e1a0505"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
