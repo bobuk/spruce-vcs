@@ -207,6 +207,7 @@
     "recommended_next_commands": [
       "string"
     ],
+    "sparse": "null",
     "status": "string",
     "unresolved_conflicts": []
   },
