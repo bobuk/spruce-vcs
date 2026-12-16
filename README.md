@@ -33,6 +33,7 @@ exit codes and suggests `recommended_next_commands`.
 - [Protecting main](#protecting-main)
 - [The viewer](#the-viewer)
 - [Worktrees and parallel agents](#worktrees-and-parallel-agents)
+- [Sparse worktrees](#sparse-worktrees)
 - [JSON output and exit codes](#json-output-and-exit-codes)
 - [Using spruce as a library](#using-spruce-as-a-library) (and [from Python](#from-python))
 - [License](#license)
@@ -211,7 +212,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | Command | What it does |
 |---|---|
 | `spruce init [PATH] [--remote URL \| --create-remote PATH] [--local-main] [--no-lock-driver]` | Set up spruce in a directory (runs `git init` if needed) and add refspecs. If the remote has no `main`, seed it: an empty repository gets a default `.spruce/config.toml` and an initial commit. Ends detached at `main`. `--create-remote` creates a bare repository and uses it as the remote. `--local-main` keeps `main` as a local branch (`main = "local"`): no remote is needed, merges move the local branch with compare-and-swap, fetch never moves it; with a remote, task branches and their metadata still go there, main does not. Also sets up the lock-file merge driver (below) unless `--no-lock-driver`: `.gitattributes` lines (in the initial commit of a new repository, else left for you to commit) and git config. |
-| `spruce clone URL [DEST]` | Clone a spruce repository and leave it detached at `main`; configures the lock-file merge driver when `.gitattributes` asks for it. |
+| `spruce clone URL [DEST] [--path DIR]...` | Clone a spruce repository and leave it detached at `main`; configures the lock-file merge driver when `.gitattributes` asks for it. With `--path`, a partial clone (`--filter=blob:none`) with a sparse checkout of those directories (see [Sparse worktrees](#sparse-worktrees)). |
 | `spruce merge-driver install [--no-attributes]` | Set up the lock-file and structural merge drivers in this repository: git config, and `.gitattributes` lines for every known lock file and source file type (commit them). |
 | `spruce merge-driver code O A B PATH` | The structural merge driver, run by git (`%O %A %B %P`) for source files: a line merge first, and where that conflicts a merge by declarations (see "Code merges by declarations"); exit 1 on a conflict. |
 | `spruce merge-driver lock O A B PATH` | The driver itself, run by git (`%O %A %B %P`): regenerates lock file PATH from the merged manifest; exit 1 on a conflict. |
@@ -223,8 +224,8 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 
 | Command | What it does |
 |---|---|
-| `spruce start [SUMMARY...] [--name NAME] [--worktree [--dir DIR]]` | Start a branch from the head of `main` and push it; `--worktree` puts it in a new worktree. |
-| `spruce status` | Where you are (branch, description, ready, ahead/behind, changes), review comments asking for changes, other open branches that touch the same files (and whether they conflict), and what to do next. |
+| `spruce start [SUMMARY...] [--name NAME] [--worktree [--dir DIR] [--path DIR... \| --full]]` | Start a branch from the head of `main` and push it; `--worktree` puts it in a new worktree, which checks out the sparse paths of this one (`--path`: these directories, `--full`: every file). |
+| `spruce status` | Where you are (branch, description, ready, ahead/behind, changes, sparse paths), review comments asking for changes, other open branches that touch the same files (and whether they conflict), and what to do next. |
 | `spruce commit [PATHS...] [--push] [--no-verify]` | Checkpoint all changes (or only PATHS); no staging, no message. `--no-verify` skips the pre-commit hook. |
 | `spruce desc [TEXT...] [--file F] [--append]` | Show or set the branch description (the future commit message on main). |
 | `spruce diff [--branch] [--stat] [-- GIT-DIFF-ARGS]` | Uncommitted changes; with `--branch` everything the branch contributes relative to `main`. |
@@ -356,9 +357,12 @@ unknown COMMIT `unknown_commit` (exit 2); a mark that keeps changing on the remo
 
 | Command | What it does |
 |---|---|
-| `spruce agent run TASK... [--name N] [--prompt-file F] [--detach \| --no-launch] [-- AGENT-ARGS]` | Start a branch in a new worktree and launch the agent (`agent.command`) there with the task. `--detach` runs `agent.headless` in the background with output to `<worktree git dir>/spruce/agent.log`; `--no-launch` only creates the worktree; `--prompt-file` gives the agent a longer brief while TASK names the branch. |
+| `spruce agent run TASK... [--name N] [--prompt-file F] [--path DIR... \| --full] [--detach \| --no-launch] [-- AGENT-ARGS]` | Start a branch in a new worktree and launch the agent (`agent.command`) there with the task. `--detach` runs `agent.headless` in the background with output to `<worktree git dir>/spruce/agent.log`; `--no-launch` only creates the worktree; `--prompt-file` gives the agent a longer brief while TASK names the branch. The worktree checks out the sparse paths of this one; `--path` / `--full` as in `spruce start`. |
 | `spruce worktree list` | Worktrees with branch, status and uncommitted changes (also plain `spruce worktree`). |
-| `spruce worktree add SUMMARY... [--name N] [--dir DIR]` | Same as `spruce start --worktree`. |
+| `spruce worktree add SUMMARY... [--name N] [--dir DIR] [--path DIR... \| --full]` | Same as `spruce start --worktree`. |
+| `spruce sparse list` | The directories this worktree checks out, `not sparse` when it has every file (also plain `spruce sparse`). |
+| `spruce sparse set DIR...` / `spruce sparse add DIR...` | Check out only these directories (relative to the root), or these too. `set` is refused (exit 4, `dirty_outside`) when uncommitted changes, untracked files included, would be left outside the new paths. A file is refused (`not_a_directory`); a directory the tree does not have yet is allowed (`missing` in `--json`). |
+| `spruce sparse disable` | Check out every file again. |
 | `spruce worktree remove [BRANCH\|PATH] [--force]` | Remove a worktree, keeping the branch; refuses with uncommitted or unpushed work unless `--force`. |
 | `spruce worktree prune [--dry-run]` | Remove clean worktrees of merged or closed branches. |
 | `spruce worktree prepare [PATH] [--rule R]...` | Make a worktree ready to build and test again by its language's rule (see below); `--rule` (uv, pip, node, bundler, go, cargo) replaces the configured or detected ones. Never fails: each step reports what it did. |
@@ -675,6 +679,35 @@ Journal snapshots leave out `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruf
 tracks files there (`journal.snapshot_ignore` changes the list). git's fsmonitor keeps `status` and journal snapshots
 cheap. Journal state is per worktree, so hooks of parallel agents
 do not race; branch metadata is updated with compare-and-swap pushes and retried.
+
+## Sparse worktrees
+
+An agent working on one part of a big repository does not need the rest on disk: a worktree with only the paths
+the task needs is made faster, and grep and file lists stay small.
+
+```sh
+spruce clone https://example.com/big.git --path services/billing --path libs/money   # partial clone + sparse checkout
+spruce agent run "Fix rounding in invoices"          # the new worktree has the same paths
+spruce agent run --path docs "Document the API"      # other paths
+spruce start --worktree --full "Repository-wide rename"
+spruce sparse add libs/tax                           # widen this worktree
+spruce sparse                                        # what is checked out
+```
+
+It is git's cone mode: the named directories, every file at the top level and the files directly in their parent
+directories (`services/billing` brings `services/*` files, not `services/other/`). Everything else stays in the
+index with the skip-worktree bit, so the work is still on the whole tree: a checkpoint keeps the files outside the
+paths as they are (and takes a file the agent writes there anyway), `pull` merges main's changes to them without
+checking them out (a conflict in one brings that file onto disk), `finish` and `merge` land the full tree, journal
+snapshots record it (files outside the paths unchanged, not deleted), and `restore --step` and `undo` change only
+what the steps changed. `spruce clone --path` makes a partial clone (`--filter=blob:none`): file contents outside
+the paths are fetched from the remote when something reads them (`why` on such a file, a merge that touches it, a
+lock-file regeneration). A local path as URL clones by hard links and ignores the filter (use `file://`).
+`status` shows the paths; new worktrees made from a sparse one inherit them.
+
+There is no `--shallow`: spruce reads history all the time (`why` walks it to the step that wrote a line, `verify`
+checks every landing on main, merges and stacks need merge bases, `revert` the merged task's commit). A partial
+clone already leaves out what is big (file contents) and keeps the history (commits and trees) intact.
 
 ## Colours
 

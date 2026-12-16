@@ -36,7 +36,7 @@ On a task branch:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `branch` | string or null | The current task branch; `null` when detached (then only `branch`, `head`, `at_main` and `changes` are given). |
+| `branch` | string or null | The current task branch; `null` when detached (then only `branch`, `head`, `at_main`, `changes` and `sparse` are given). |
 | `head` | string or null | HEAD commit. |
 | `at_main` | bool | Detached only: HEAD is the head of main. |
 | `published` | bool | The branch is on the remote (or main is local and there is nothing to publish). |
@@ -54,6 +54,7 @@ On a task branch:
 | `changes` | array of string | Uncommitted paths. |
 | `changes_requested` | array of object | Open review requests: `time`, `author`, `verdict`, `head`, `text`. |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
+| `sparse` | object or null | The worktree's sparse checkout: `cone` (bool: directories; `false`: hand-written patterns) and `paths`; `null` when it has every file. |
 
 ## `spruce branch list [--all] [--ready]`
 
@@ -370,6 +371,23 @@ For a line:
 | `branch_from` | string or null | How `branch` was found: `commit` (the commit's own `Spruce-Branch` trailer, as a `spruce merge` squash writes it), `merge` (the trailers of the merge commit that brought the commit onto main: `git merge --no-ff`, a Merge button, a merge train), `metadata` (branch metadata: the branch recorded as landed by that merge or commit, or a branch whose base..head holds the commit), `current_branch` (the current branch: an uncommitted line, or a checkpoint no branch holds). Null when there is no branch. |
 | `merge_commit` | string or null | Full sha of the merge commit on main's first-parent chain that brought the commit in, or null when the commit sits on that chain itself (a squash landing or a direct commit). |
 | `step` | object | The journal step that wrote the line: `session`, `seq`, `time`, `type`, `summary`, and `prompt` (`seq`, `time`, `text`: the prompt it answered). |
+
+## `spruce sparse` (`list`, `set`, `add`, `disable`)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `sparse` | bool | The worktree has a sparse checkout (after the command). |
+| `cone` | bool | It is in cone mode (directories). |
+| `paths` | array of string | The directories checked out, relative to the root (sorted); empty when not sparse. |
+| `missing` | array of string | `set`, `add`, `disable`: named directories the tree does not have (yet). |
+
+Errors: `dirty_outside` (exit 4: `set` would leave uncommitted changes outside the new paths, listed in `paths`),
+`not_a_directory` (exit 2: a file was named), `not_sparse` (exit 2: `add` in a worktree that has every file),
+`not_cone` (exit 2: `add` over hand-written patterns), `bad_path` (exit 2: absolute, `..` or the root).
+
+`spruce clone --path` adds `sparse` (as in `status`), `partial` (bool: a partial clone; `false` when the remote does
+not serve filters or the URL is a local path) and `missing`. `spruce start --worktree`, `worktree add` and `agent
+run` add `sparse` (as in `status`) for the new worktree.
 
 ## `spruce ls [--remote URL|NAME] [-r] [REV] [PATH]`
 

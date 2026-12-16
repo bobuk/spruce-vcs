@@ -178,6 +178,13 @@ fn contains_window(file: &str, w: &[String]) -> bool {
 
 /// Where line `line` of `path` came from. `rev`: a commit, or None for the working tree.
 pub fn line(repo: &Repo, rev: Option<&str>, path: &str, line: usize) -> Result<LineOrigin> {
+    // not on disk (outside a sparse worktree's cone, or deleted and not committed yet): the committed version
+    let rev = match rev {
+        None if !repo.root.join(path).exists() && repo.git.ok(&["cat-file", "-e", &format!("HEAD:{path}")]) => {
+            Some("HEAD")
+        }
+        r => r,
+    };
     let range = format!("{line},{line}");
     let mut args = vec!["blame", "--porcelain", "-L", &range];
     if let Some(r) = rev {
