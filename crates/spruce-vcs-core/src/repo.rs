@@ -170,10 +170,12 @@ impl Repo {
         let format = lines.next().unwrap_or_default().to_string();
         let overridden = opts.git_env.iter().any(|(k, _)| k == "GIT_OBJECT_DIRECTORY" || k == "GIT_INDEX_FILE");
         let odb = (format == "sha1" && !overridden).then(|| crate::git::Odb::new(common_dir.join("objects")));
-        let git = Git::with_envs(&root, base_env(&opts));
-        let cfg = |k: &str, d: &str| {
-            git.run(&["config", "--get", k]).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| d.into())
-        };
+        let mut git = Git::with_envs(&root, base_env(&opts));
+        if let Some(o) = &odb {
+            git = git.with_fast(crate::git::Fast::new(o.clone(), common_dir.clone()));
+        }
+        // with a fast handle the whole config is read once (it also tells `meta::write` about signing)
+        let cfg = |k: &str, d: &str| git.config_get(k).filter(|s| !s.is_empty()).unwrap_or_else(|| d.into());
         let mut config = Config::load(&root, &common_dir)?;
         let (remote, main, main_mode) = match &opts.main {
             Some(Main::Remote(rm)) => {

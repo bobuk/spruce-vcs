@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+**Fewer git processes on the slot-repeat path.** The sequence CM runs when it reuses a slot and writes the branch
+record (cm-git `write_adopt`: `Repo::open` with `Main::Local` and an `Identity`, `meta::read`, `local_head` twice,
+`Git::rev` of the base, `meta::write`, `Repo::update_local`, `prepare::detect`) starts 3 git processes instead of 11
+(`rev-parse` and `config` in `Repo::open`, `update-ref`). On a Linux machine (Ryzen 9 7950X3D, git 2.53) the
+`slot_repeat` example went from a median of 13.9 ms (p95 15.9 ms) to 4.0 ms (p95 4.4 ms).
+
+- `meta::write` / `write_with` write the blobs, the tree and the commit straight into the object store when the
+  repository is SHA-1 with no `GIT_OBJECT_DIRECTORY` / `GIT_INDEX_FILE` override, the author and committer are in the
+  environment (an `Identity` sets them) with no `GIT_*_DATE`, and the repository's config has no `commit.gpgsign`,
+  `user.signingkey` or `i18n.commitEncoding`; otherwise through git as before. The commit is the one `git
+  commit-tree` gives (same author, committer, time zone and message); the record format is unchanged.
+- `Git::rev` reads a full ref name under `refs/heads/`, `refs/remotes/` or `refs/spruce/` from the loose ref file,
+  then `packed-refs` (symbolic refs followed), and a full commit id from the object store, with no process; a ref in
+  neither file does not exist. Anything else (`HEAD`, short names, `x^`, other types), reftable repositories,
+  `GIT_NAMESPACE` and SHA-256 go to `git rev-parse` as before.
+- `Repo::open` reads the git config at most once, with `git config -l -z` (was one `git config --get` per key); `meta::write`
+  sees the signing settings of that read, so a `Repo` kept open does not notice a later change of them.
+
+CM must change nothing but the version: no public item, field or signature changed.
+
+Tip for CM: what is left on its side of the slot repeat is its own. `Spruce::publish` starts `git remote get-url`,
+`git rev-parse` and `git push` (three processes of a plain `Git`: `repo.git.rev` of the meta ref, now read from
+files, saves the second; the remote's URL could be read once at open), and `write_adopt` calls `local_head` twice
+(now free here, but one call is enough).
+
 ## 0.4.0
 
 **Journal steps from a ready tree.** `Step` has a new field `tree: Option<String>`: a tree id, a commit id or a ref

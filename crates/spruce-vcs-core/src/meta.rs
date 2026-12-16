@@ -210,24 +210,24 @@ pub fn write_with(
     extra: &[(String, String)],
 ) -> Result<String> {
     let m = &BranchMeta { format: FORMAT, ..m.clone() };
-    let toml_blob = git.hash_blob(toml::to_string(m)?.as_bytes())?;
-    let desc_blob = git.hash_blob(m.description.as_bytes())?;
-    let mut entries: Vec<(String, String)> =
-        vec![("branch.toml".into(), toml_blob), ("description.md".into(), desc_blob)];
-    entries.extend(extra.iter().cloned());
+    let toml = toml::to_string(m)?;
+    let files: [(String, &[u8]); 2] =
+        [("branch.toml".into(), toml.as_bytes()), ("description.md".into(), m.description.as_bytes())];
+    let mut entries: Vec<(String, String)> = extra.to_vec();
     if parents.len() >= 2 {
         for line in git.run(&["ls-tree", &parents[0]])?.lines() {
             let Some((info, name)) = line.split_once('\t') else { continue };
             let mut f = info.split_whitespace();
             if let (Some(_), Some("blob"), Some(sha)) = (f.next(), f.next(), f.next())
                 && !entries.iter().any(|(n, _)| n == name)
+                && !files.iter().any(|(n, _)| n == name)
             {
                 entries.push((name.to_string(), sha.to_string()));
             }
         }
     }
-    let tree = git.mktree(&entries)?;
-    git.commit_tree(&tree, parents, event)
+    // straight into the object store when the repository allows it (no git process), else through git
+    git.write_files_commit(&files, &entries, parents, event)
 }
 
 /// Ready means: marked ready at exactly the commit the remote branch points to now.
