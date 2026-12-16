@@ -5,4 +5,12 @@ created = "2026-12-16T19:50:51Z"
 base = "8ebd17c9d1c896ea80676651b548b942a8dad402"
 status = "open"
 head = "ab8249a1ee672d05da6d6e2e46bb7ae963a56b25"
+ready_head = "ab8249a1ee672d05da6d6e2e46bb7ae963a56b25"
 external_id = "jturn#01"
+
+[[revisions]]
+n = 1
+head = "ab8249a1ee672d05da6d6e2e46bb7ae963a56b25"
+base = "8ebd17c9d1c896ea80676651b548b942a8dad402"
+time = "2026-12-16T19:51:19Z"
+desc = "e3d10876ac8b4c23"
