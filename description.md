@@ -36,7 +36,7 @@ What
 
 Checked
 - `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`: clean.
-- `cargo test --workspace --no-fail-fast`: all pass (48 test binaries ok); json-shapes snapshot updated for the
+- `cargo test --workspace --no-fail-fast`: all pass (49 test binaries ok, also after `spruce pull` of main); json-shapes snapshot updated for the
   added `status.sparse` field.
 - New `crates/spruce-vcs/tests/sparse.rs` (4 tests, over a `file://` remote with `uploadpack.allowFilter`): clone
   `--path` (partial: missing blobs present, only the cone on disk), a full task cycle in the sparse worktree (a file
