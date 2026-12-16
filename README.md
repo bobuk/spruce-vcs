@@ -123,8 +123,8 @@ Without an agent, the same flow is `spruce start "<summary>"` → edit → `spru
 ## Core concepts
 
 **Task branches.** `spruce start "<summary>"` creates a branch from the head of `origin/main`, named after the
-summary (`--name` to choose; without a summary `<user>-<6 hex>`). Branches always start from `main`; there are no
-stacks. Locally `main` is never checked out — you are either on a task branch or detached at `main`
+summary (`--name` to choose; without a summary `<user>-<6 hex>`). Branches start from `main`, or from another open
+task with `--on` (a stack: it lands after its parent). Locally `main` is never checked out — you are either on a task branch or detached at `main`
 (`spruce switch --detach`). `main` changes only through `spruce merge`. A name may hold `/` (`feature/x`, or
 `cm/<ticket>` made by another program and adopted); git cannot keep a branch next to a folder of branches with its
 name (`cm` and `cm/x`), so such a name is refused (`name_clash`, naming the other branch; merged and closed branches
