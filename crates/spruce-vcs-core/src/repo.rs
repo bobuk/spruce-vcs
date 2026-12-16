@@ -50,6 +50,8 @@ pub struct Repo {
     ident: std::sync::OnceLock<String>,
     /// Ref changes of the operation running now (see [`Repo::op`]); `None` outside an operation.
     pub(crate) recorder: std::sync::Mutex<Option<Vec<crate::oplog::RefChange>>>,
+    /// The remote found configured during the operation running now (`has_remote` asks git once per operation).
+    pub(crate) remote_seen: std::sync::Mutex<Option<String>>,
 }
 
 /// Who acts: written as author and committer of every commit spruce makes.
@@ -222,6 +224,7 @@ impl Repo {
             odb,
             ident: std::sync::OnceLock::new(),
             recorder: std::sync::Mutex::new(None),
+            remote_seen: std::sync::Mutex::new(None),
         })
     }
 
@@ -306,24 +309,29 @@ impl Repo {
     }
 
     pub fn has_remote(&self) -> bool {
-        self.git.ok(&["remote", "get-url", &self.remote])
+        // inside an operation a remote, once seen, stays (spruce never removes one); outside, git is asked each time
+        let in_op = self.recorder.lock().is_ok_and(|r| r.is_some());
+        if in_op && self.remote_seen.lock().is_ok_and(|s| s.as_deref() == Some(self.remote.as_str())) {
+            return true;
+        }
+        // in an operation, a URL in the config read when the repository was opened is enough
+        let has = (in_op && self.git.config_has_remote_url(&self.remote) == Some(true))
+            || self.git.ok(&["remote", "get-url", &self.remote]);
+        if has
+            && in_op
+            && let Ok(mut s) = self.remote_seen.lock()
+        {
+            *s = Some(self.remote.clone());
+        }
+        has
     }
 
+    /// Everything spruce keeps on the remote: all branches, the metadata of every branch, marks, locks (and journals
+    /// when `journal.fetch` says so).
     pub fn fetch(&self) -> Result<()> {
-        if !self.has_remote() && self.is_local_main() {
-            return Ok(()); // everything is here
-        }
-        if !self.has_remote() {
-            return Err(Error::new(USAGE, "no_remote", format!("remote '{}' is not configured", self.remote))
-                .next("spruce init --remote <git-url>"));
-        }
         let heads = format!("+refs/heads/*:refs/remotes/{}/*", self.remote);
-        let mut args: Vec<String> = [
-            "fetch",
-            "--prune",
-            "--quiet",
-            &self.remote,
-            &heads,
+        let specs = [
+            heads.as_str(),
             "+refs/spruce/branches/*:refs/spruce/branches/*",
             "+refs/spruce/marks/*:refs/spruce/marks/*",
             "+refs/spruce/locks/*:refs/spruce/locks/*",
@@ -331,8 +339,39 @@ impl Repo {
         ]
         .map(String::from)
         .to_vec();
-        args.extend(crate::journal_sync::fetch_refspecs(self));
-        let journals = crate::journal_sync::before_fetch(self);
+        self.fetch_specs(specs, true)
+    }
+
+    /// The fetch of a change to one branch's metadata (`meta::mutate`): its metadata ref, the branch itself and, with
+    /// main on the remote, main; no other branches, marks, locks or journals. The refspecs are patterns (`<name>*`),
+    /// so a ref the remote lacks is no error and is pruned here, as `fetch` does (refs whose names only start with
+    /// these come along).
+    pub(crate) fn fetch_branch(&self, name: &str) -> Result<()> {
+        let r = &self.remote;
+        let mut specs = vec![
+            format!("+refs/spruce/branches/{name}*:refs/spruce/branches/{name}*"),
+            format!("+refs/heads/{name}*:refs/remotes/{r}/{name}*"),
+        ];
+        if !self.is_local_main() {
+            specs.push(format!("+refs/heads/{0}*:refs/remotes/{r}/{0}*", self.main));
+        }
+        self.fetch_specs(specs, false)
+    }
+
+    fn fetch_specs(&self, specs: Vec<String>, journals: bool) -> Result<()> {
+        if !self.has_remote() && self.is_local_main() {
+            return Ok(()); // everything is here
+        }
+        if !self.has_remote() {
+            return Err(Error::new(USAGE, "no_remote", format!("remote '{}' is not configured", self.remote))
+                .next("spruce init --remote <git-url>"));
+        }
+        let mut args: Vec<String> = ["fetch", "--prune", "--quiet", &self.remote].map(String::from).to_vec();
+        args.extend(specs);
+        if journals {
+            args.extend(crate::journal_sync::fetch_refspecs(self));
+        }
+        let journals = journals.then(|| crate::journal_sync::before_fetch(self));
         // agents in parallel worktrees (and parallel commands in one clone) fetch at the same time and collide on
         // local refs: a held ref lock, or a ref another fetch moved between reading it and locking it (`fetching
         // ref … failed: incorrect old value provided`); the other fetch brought the same refs, so trying again
@@ -342,7 +381,9 @@ impl Repo {
         loop {
             match self.git.run_owned(&args) {
                 Ok(_) => {
-                    crate::journal_sync::after_fetch(self, journals);
+                    if let Some(j) = journals {
+                        crate::journal_sync::after_fetch(self, j);
+                    }
                     return Ok(());
                 }
                 Err(e) if local_ref_race(&e.message) && start.elapsed() < FETCH_PATIENCE => {
@@ -601,12 +642,22 @@ impl Repo {
         }
         // the remote has the update: that is the result. The local copy can fail to follow when another command
         // in this clone holds the ref's lock (a concurrent fetch); it is a cache, the next fetch fixes it
-        for u in updates {
-            let local = self.local_ref_for(&u.dst);
-            let _ = match &u.src {
-                Some(s) => self.git.run(&["update-ref", &local, s]),
-                None => self.git.run(&["update-ref", "-d", &local]),
-            };
+        let script: String = updates
+            .iter()
+            .map(|u| match &u.src {
+                Some(s) => format!("update {} {s}\n", self.local_ref_for(&u.dst)),
+                None => format!("delete {}\n", self.local_ref_for(&u.dst)),
+            })
+            .collect();
+        if self.git.run_input(&["update-ref", "--stdin"], Some(script.as_bytes())).is_err() {
+            // one at a time: a ref another command holds stays behind, the others follow
+            for u in updates {
+                let local = self.local_ref_for(&u.dst);
+                let _ = match &u.src {
+                    Some(s) => self.git.run(&["update-ref", &local, s]),
+                    None => self.git.run(&["update-ref", "-d", &local]),
+                };
+            }
         }
         Ok(())
     }

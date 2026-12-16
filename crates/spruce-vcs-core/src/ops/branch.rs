@@ -351,8 +351,21 @@ pub fn ready(repo: &Repo, off: bool) -> Result<Out> {
 }
 
 pub fn mark_ready(repo: &Repo, b: &str, head: &str, new_desc: Option<String>) -> Result<BranchMeta> {
-    if let Some((m, _)) = meta::read(&repo.git, b)? {
-        crate::locks::check(repo, b, &crate::locks::branch_files(repo, &m, head))?;
+    let known = meta::read(&repo.git, b)?.map(|(m, _)| m);
+    mark_ready_known(repo, b, head, new_desc, known)
+}
+
+/// `mark_ready` with the branch's metadata as the caller read it (`None`: spruce does not track it), for the lock
+/// check before the change; the change itself fetches and reads it again.
+pub(crate) fn mark_ready_known(
+    repo: &Repo,
+    b: &str,
+    head: &str,
+    new_desc: Option<String>,
+    known: Option<BranchMeta>,
+) -> Result<BranchMeta> {
+    if let Some(m) = &known {
+        crate::locks::check_branch(repo, b, m, head)?;
     }
     meta::mutate(repo, b, "ready", |m| {
         if let Some(d) = &new_desc {

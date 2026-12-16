@@ -86,6 +86,11 @@ const FMT: &str = "%H%x1f%s%x1f%aI%x1f%cn <%ce>%x1f%(trailers:key=Spruce-Branch,
 /// First-parent commits of main, newest first (`limit`: at most that many).
 pub fn log(repo: &Repo, limit: Option<usize>) -> Result<Vec<Landing>> {
     let Some(main) = repo.main_head() else { return Ok(vec![]) };
+    log_from(repo, &main, limit)
+}
+
+/// `log` from commit `main`.
+fn log_from(repo: &Repo, main: &str, limit: Option<usize>) -> Result<Vec<Landing>> {
     let fmt = format!("--format={FMT}");
     let mut args = vec!["log", "--first-parent", &fmt];
     let n;
@@ -93,7 +98,7 @@ pub fn log(repo: &Repo, limit: Option<usize>) -> Result<Vec<Landing>> {
         n = format!("--max-count={l}");
         args.push(&n);
     }
-    args.push(&main);
+    args.push(main);
     let out = repo.git.run(&args)?;
     let opt = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
     Ok(out
@@ -170,9 +175,19 @@ fn apply_accepts(accepts: &crate::accept::Accepts, checked: &mut [Checked], befo
 
 /// Check every landing on main since the first spruce landing.
 pub fn verify(repo: &Repo) -> Result<Report> {
-    let all = log(repo, None)?;
-    let people = People::load(repo)?;
-    let accepts = crate::accept::Accepts::load(repo)?;
+    // main, its landings and the two files on it: three git processes
+    let main = repo.main_head();
+    let all = match &main {
+        Some(m) => log_from(repo, m, None)?,
+        None => vec![],
+    };
+    let files = match &main {
+        Some(m) => repo.git.read_many(&[format!("{m}:.spruce/people.toml"), format!("{m}:{}", crate::accept::PATH)])?,
+        None => vec![],
+    };
+    let text = |i: usize| files.get(i).cloned().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
+    let people = text(0).map(|t| People::parse(&t)).transpose()?;
+    let accepts = text(1).map(|t| crate::accept::Accepts::parse(&t)).transpose()?;
     let metas: std::collections::HashMap<String, meta::BranchMeta> =
         meta::list(&repo.git)?.into_iter().map(|(m, _)| (m.name.clone(), m)).collect();
     // newest first; everything after the oldest spruce landing is checked

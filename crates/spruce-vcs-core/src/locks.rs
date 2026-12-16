@@ -53,8 +53,11 @@ impl Table {
 
 /// The table as this clone knows it (after the last fetch), and its commit.
 pub fn read(repo: &Repo) -> Result<(Table, Option<String>)> {
-    let Some(c) = repo.git.rev(REF) else { return Ok((Table::default(), None)) };
-    let t = repo.git.show_file(&c, FILE).unwrap_or_default();
+    let Some(found) = repo.git.read_commit_files(REF, &[FILE], &[])? else {
+        return Ok((Table::default(), None));
+    };
+    let (c, files) = (found.commit, found.files);
+    let t = files[0].as_ref().map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
     let table = toml::from_str(&t).map_err(|e| Error::new(crate::error::INTEGRITY, "bad_locks", e.to_string()))?;
     Ok((table, Some(c)))
 }
@@ -251,6 +254,17 @@ pub fn check(repo: &Repo, branch: &str, files: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `check` of the files branch `m` changes up to `head` (`branch_files`); they are not even listed when no lock of
+/// another branch and no `[locks] required` pattern could refuse one.
+pub(crate) fn check_branch(repo: &Repo, branch: &str, m: &meta::BranchMeta, head: &str) -> Result<()> {
+    if repo.config.locks.required.is_empty()
+        && read(repo).is_ok_and(|(t, _)| t.locks.iter().all(|l| l.branch == branch))
+    {
+        return Ok(());
+    }
+    check(repo, branch, &branch_files(repo, m, head))
 }
 
 /// Files a branch changes since its base.

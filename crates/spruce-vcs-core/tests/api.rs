@@ -176,3 +176,140 @@ fn trailers_name_branch_head_and_lander() {
         "Spruce-Branch: t\nSpruce-Head: h2\nSpruce-Author: Ann\nSpruce-Merged-By: Q <q@x>\n"
     );
 }
+
+/// Plain git in `dir`, with no config of the machine.
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .envs(isolated())
+        .env("GIT_AUTHOR_NAME", "Tester")
+        .env("GIT_AUTHOR_EMAIL", "tester@example.com")
+        .env("GIT_COMMITTER_NAME", "Tester")
+        .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// The way CM works: main is a local branch, a bare remote holds the branches and their metadata. Branch `task`
+/// (one commit) is adopted and pushed. Returns the clone, the remote and the options.
+fn train_world(tmp: &Path) -> (std::path::PathBuf, std::path::PathBuf, Options) {
+    let (remote, work) = (tmp.join("remote.git"), tmp.join("work"));
+    std::fs::create_dir_all(&remote).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    git_in(&remote, &["init", "-q", "--bare", "-b", "main"]);
+    git_in(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("a.txt"), "a\n").unwrap();
+    git_in(&work, &["add", "-A"]);
+    git_in(&work, &["commit", "-q", "-m", "start"]);
+    git_in(&work, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    git_in(&work, &["push", "-q", "origin", "main"]);
+    git_in(&work, &["switch", "-q", "-c", "task"]);
+    std::fs::write(work.join("b.txt"), "b\n").unwrap();
+    git_in(&work, &["add", "-A"]);
+    git_in(&work, &["commit", "-q", "-m", "task work"]);
+    git_in(&work, &["switch", "-q", "--detach", "main"]);
+    let o = Options { main: Some(spruce_vcs_core::Main::Local("main".into())), ..opts("Train") };
+    let repo = Repo::open(&work, o.clone()).unwrap();
+    let a =
+        spruce_vcs_core::Adopt { name: "task".into(), description: "Do it".into(), push: true, ..Default::default() };
+    repo.branch_adopt(a).unwrap();
+    (work, remote, o)
+}
+
+#[test]
+fn branch_merged_wants_a_commit_on_main() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (work, remote, o) = train_world(tmp.path());
+    let repo = Repo::open(&work, o).unwrap();
+    let head = git_in(&work, &["rev-parse", "task"]);
+    let before = git_in(&remote, &["rev-parse", "refs/spruce/branches/task"]);
+    let e = repo.branch_merged("task", &head, None).unwrap_err();
+    assert_eq!(e.slug, "not_on_main", "{e:?}");
+    assert_eq!(e.code(), USAGE);
+    let e = repo.branch_merged("task", "no-such-commit", None).unwrap_err();
+    assert_eq!(e.slug, "unknown_commit", "{e:?}");
+    assert_eq!(git_in(&remote, &["rev-parse", "refs/spruce/branches/task"]), before, "nothing was written");
+    assert_eq!(repo.branch("task").unwrap().status, spruce_vcs_core::meta::Status::Open);
+}
+
+/// Another clone moves `task`'s metadata on the remote while the call runs: after its fetch (from this clone's
+/// `reference-transaction` hook, which git runs while the fetch updates the refs it brought), before its push. The
+/// push loses the compare-and-swap (`remote_moved`), the call fetches again and builds on the other clone's commit.
+fn race_once(work: &Path, other: &Path) {
+    let other_s = other.to_string_lossy();
+    let mark = work.join(".git/raced");
+    let script = format!(
+        "#!/bin/sh\n\
+         [ \"$1\" = committed ] || exit 0\n\
+         [ -e '{mark}' ] && exit 0\n\
+         grep -q refs/remotes/origin/task || exit 0\n\
+         touch '{mark}'\n\
+         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_TRACE2_EVENT\n\
+         cd '{other_s}' || exit 1\n\
+         git fetch -q origin '+refs/spruce/branches/*:refs/spruce/branches/*' || exit 1\n\
+         c=$(git commit-tree refs/spruce/branches/task^{{tree}} -p refs/spruce/branches/task -m 'desc by another clone') || exit 1\n\
+         git push -q origin \"$c:refs/spruce/branches/task\" >&2 || exit 1\n\
+         echo \"$c\" > '{mark}'\n",
+        mark = mark.display(),
+    );
+    // the call's fetch brings a new head of `task` (its objects are here already, its ref is not): the hook runs then
+    git_in(other, &["fetch", "-q", "origin"]);
+    git_in(other, &["switch", "-q", "--detach", "origin/task"]);
+    std::fs::write(other.join("c.txt"), format!("{}\n", git_in(other, &["rev-parse", "HEAD"]))).unwrap();
+    git_in(other, &["add", "-A"]);
+    git_in(other, &["commit", "-q", "-m", "more work"]);
+    git_in(other, &["push", "-q", "origin", "HEAD:refs/heads/task"]);
+    git_in(work, &["fetch", "-q", "--refmap=", "origin", "refs/heads/task"]);
+    let hook = work.join(".git/hooks/reference-transaction");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _ = std::fs::remove_file(&mark);
+}
+
+/// The commit the other clone pushed during the call (the hook writes it to its mark file).
+fn raced_commit(work: &Path) -> String {
+    let c = std::fs::read_to_string(work.join(".git/raced")).unwrap_or_default().trim().to_string();
+    assert_eq!(c.len(), 40, "the other clone moved the metadata during the call: {c:?}");
+    c
+}
+
+#[test]
+fn branch_ready_and_merged_retry_when_the_metadata_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (work, remote, o) = train_world(tmp.path());
+    let other = tmp.path().join("other");
+    git_in(tmp.path(), &["clone", "-q", &remote.to_string_lossy(), &other.to_string_lossy()]);
+    let repo = Repo::open(&work, o).unwrap();
+
+    race_once(&work, &other);
+    let head = git_in(&other, &["rev-parse", "HEAD"]);
+    let m = repo.branch_ready("task", Some(&head), None).unwrap();
+    assert_eq!(m.ready_head.as_deref(), Some(head.as_str()));
+    let theirs = raced_commit(&work);
+    let ours = git_in(&remote, &["rev-parse", "refs/spruce/branches/task"]);
+    assert_eq!(git_in(&remote, &["rev-parse", &format!("{ours}^1")]), theirs, "ready was built on the other clone's");
+    let meta = git_in(&remote, &["cat-file", "-p", &format!("{ours}:branch.toml")]);
+    assert!(meta.contains(&format!("ready_head = \"{head}\"")), "{meta}");
+
+    // land it on the local main, then report it while the metadata moves again
+    let main = git_in(&work, &["rev-parse", "main"]);
+    let tree = git_in(&work, &["rev-parse", &format!("{head}^{{tree}}")]);
+    let landing = git_in(&work, &["commit-tree", &tree, "-p", &main, "-p", &head, "-m", "Do it"]);
+    git_in(&work, &["update-ref", "refs/heads/main", &landing, &main]);
+    race_once(&work, &other);
+    let m = repo.branch_merged("task", &landing, None).unwrap();
+    assert_eq!(m.merged_as.as_deref(), Some(landing.as_str()));
+    let theirs = raced_commit(&work);
+    let ours = git_in(&remote, &["rev-parse", "refs/spruce/branches/task"]);
+    assert_eq!(git_in(&remote, &["rev-parse", &format!("{ours}^1")]), theirs, "merged was built on the other clone's");
+    let meta = git_in(&remote, &["cat-file", "-p", &format!("{ours}:branch.toml")]);
+    assert!(meta.contains("status = \"merged\"") && meta.contains(&format!("ready_head = \"{head}\"")), "{meta}");
+}

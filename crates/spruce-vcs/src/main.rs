@@ -948,6 +948,26 @@ fn lock_driver_config(git_dir: &Path) -> Result<()> {
 
 /// The git dir git finds from here (`GIT_DIR` or the current directory), bare or not, without opening a work tree;
 /// with `bare_only`, only when the repository is bare.
+/// The work tree and the common git dir of the repository here, from one `git rev-parse`; `None` in a bare
+/// repository or outside any.
+fn work_tree_here() -> Option<(PathBuf, PathBuf)> {
+    // in a bare repository `--show-toplevel` fails after the first two lines are out
+    let out = std::process::Command::new(spruce_vcs_core::git::program())
+        .args(["rev-parse", "--is-bare-repository", "--path-format=absolute", "--git-common-dir", "--show-toplevel"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut lines = text.lines();
+    if lines.next()? != "false" {
+        return None;
+    }
+    let common = lines.next().filter(|d| !d.is_empty())?;
+    let top = lines.next().filter(|d| !d.is_empty())?;
+    out.status.success().then(|| (PathBuf::from(top), PathBuf::from(common)))
+}
+
 fn git_dir_here(bare_only: bool) -> Option<PathBuf> {
     let out = std::process::Command::new(spruce_vcs_core::git::program())
         .args(["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
@@ -1312,12 +1332,11 @@ fn code_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
         eprintln!("spruce: {path}: cannot read the merge inputs");
         return 2;
     };
-    // `merge.structural` from .spruce/config.toml; a bare repository has none: builtin
-    let bare = git_dir_here(true).is_some();
-    let mode = (!bare)
-        .then(open_repo)
-        .and_then(|r| r.ok())
-        .map(|r| spruce_vcs_merge::Mode::parse(&r.config.merge.structural))
+    // `merge.structural` from .spruce/config.toml; a bare repository has none: builtin. Only the config is read
+    // (git runs the driver once per file: no repository is opened)
+    let mode = work_tree_here()
+        .and_then(|(top, common)| spruce_vcs_core::config::Config::load(&top, &common).ok())
+        .map(|c| spruce_vcs_merge::Mode::parse(&c.merge.structural))
         .unwrap_or(spruce_vcs_merge::Mode::Builtin);
     let r = spruce_vcs_merge::merge(path, &b, &o, &t, mode);
     if std::fs::write(ours, &r.text).is_err() {

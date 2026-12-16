@@ -102,6 +102,13 @@ impl Git {
         }
     }
 
+    /// The config read once names a URL for `remote` (`Some(false)`: it does not; `None`: no config read once).
+    pub(crate) fn config_has_remote_url(&self, remote: &str) -> Option<bool> {
+        // `git config -l` writes section and key in lower case, the remote's name as it is
+        let key = format!("remote.{remote}.url");
+        Some(self.config_list()?.iter().any(|(k, _)| *k == key))
+    }
+
     /// The direct object writer, when commits of this repository can be written without git: a [`Fast`] handle,
     /// no signing, no commit encoding (from the config read once).
     fn plain_odb(&self) -> Option<&Odb> {
@@ -325,51 +332,181 @@ impl Git {
         }
         let input: String = specs.iter().map(|s| format!("{s}\n")).collect();
         let out = self.output(&["cat-file", "--batch"], Some(input.as_bytes()))?;
-        let bytes = out.stdout;
-        let mut res = vec![];
-        let mut i = 0;
-        while i < bytes.len() {
-            let Some(p) = bytes[i..].iter().position(|&b| b == b'\n') else { break };
-            let header = String::from_utf8_lossy(&bytes[i..i + p]).to_string();
-            i += p + 1;
-            if header.ends_with(" missing") || header.ends_with(" ambiguous") {
-                res.push(None);
+        Ok(parse_batch(&out.stdout))
+    }
+
+    /// `rev` of several revisions: each from the repository's files when they tell (see [`Git::rev`]), the rest
+    /// in one git process.
+    pub(crate) fn revs(&self, names: &[&str]) -> Result<Vec<Option<String>>> {
+        let mut found: Vec<Option<Option<String>>> = names.iter().map(|n| self.fast_rev(n)).collect();
+        let ask: Vec<usize> = (0..names.len()).filter(|&i| found[i].is_none()).collect();
+        if !ask.is_empty() {
+            // one name per line: a name with a line break cannot be a revision, and must not become two
+            let input: String = ask
+                .iter()
+                .map(|&i| if names[i].contains('\n') { "\n".to_string() } else { format!("{}^{{commit}}\n", names[i]) })
+                .collect();
+            let out =
+                self.output(&["cat-file", "--batch-check=%(objectname) %(objecttype)"], Some(input.as_bytes()))?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            let answers: Vec<Option<String>> = text
+                .lines()
+                .map(|l| match l.split_once(' ') {
+                    Some((id, "commit")) if id.bytes().all(|b| b.is_ascii_hexdigit()) => Some(id.to_string()),
+                    _ => None,
+                })
+                .collect();
+            if answers.len() != ask.len() {
+                return Err(Error::new(
+                    GENERAL,
+                    "git",
+                    format!("git cat-file answered {} of {}", answers.len(), ask.len()),
+                ));
+            }
+            for (i, a) in ask.into_iter().zip(answers) {
+                found[i] = Some(a);
+            }
+        }
+        Ok(found.into_iter().map(Option::flatten).collect())
+    }
+
+    /// The files `paths` (names at the top of the tree; `""`: the tree itself) of the commit `rev` resolves to,
+    /// and the commit ids of the revisions `more`: from the repository's files when they tell, else from one
+    /// `cat-file --batch` that resolves `rev` first and reads the files of the commit it found (even when `rev`, a
+    /// ref, moves meanwhile). `None` when `rev` is not a commit.
+    pub(crate) fn read_commit_files(&self, rev: &str, paths: &[&str], more: &[&str]) -> Result<Option<CommitFiles>> {
+        if let Some(found) = self.commit_files_fast(rev, paths, more) {
+            return Ok(found);
+        }
+        self.commit_files_git(rev, paths, more)
+    }
+
+    /// `read_commit_files` from the files alone; `None` when they cannot tell (a packed object, a name only git
+    /// resolves, no [`Fast`] handle).
+    fn commit_files_fast(&self, rev: &str, paths: &[&str], more: &[&str]) -> Option<Option<CommitFiles>> {
+        let fast = self.fast.as_ref()?;
+        let files = Files::new(&fast.common_dir, &fast.common_dir, &self.envs)?;
+        let Some(commit) = self.fast_rev(rev)? else { return Some(None) };
+        let more = more.iter().map(|m| self.fast_rev(m)).collect::<Option<Vec<_>>>()?;
+        let tree = files.commit_tree(&commit)?;
+        let mut found = vec![];
+        for p in paths {
+            if p.is_empty() {
+                found.push(Some((tree.clone(), files.object(&tree, "tree")?)));
                 continue;
             }
-            let mut f = header.split(' ');
-            let id = f.next().unwrap_or_default().to_string();
-            let size: usize = header.rsplit(' ').next().and_then(|s| s.parse().ok()).unwrap_or(0);
-            let end = (i + size).min(bytes.len());
-            res.push(Some((id, bytes[i..end].to_vec())));
-            i = end + 1;
+            if p.contains('/') {
+                return None;
+            }
+            found.push(match files.tree_blob(&tree, p)? {
+                Some(id) => Some((id.clone(), files.object(&id, "blob")?)),
+                None => None,
+            });
         }
-        Ok(res)
+        Some(Some(CommitFiles { commit, files: found, more }))
+    }
+
+    fn commit_files_git(&self, rev: &str, paths: &[&str], more: &[&str]) -> Result<Option<CommitFiles>> {
+        use std::io::{BufRead, Read};
+        if rev.contains('\n') {
+            return Ok(None);
+        }
+        let mut c = Command::new(program());
+        c.current_dir(&self.dir)
+            .args(["cat-file", "--batch"])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for (k, v) in &self.envs {
+            c.env(k, v);
+        }
+        let mut child = c.spawn().map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
+        let mut stdin = child.stdin.take().expect("stdin piped");
+        let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout piped"));
+        // without --buffer, cat-file flushes after each object: ask for the commit, read it, then ask the rest
+        let first = (|| -> std::io::Result<Option<String>> {
+            stdin.write_all(format!("{rev}^{{commit}}\n").as_bytes())?;
+            stdin.flush()?;
+            let mut header = String::new();
+            stdout.read_line(&mut header)?;
+            let mut f = header.trim_end().split(' ');
+            let (Some(id), Some("commit"), Some(size)) =
+                (f.next(), f.next(), f.next().and_then(|s| s.parse::<usize>().ok()))
+            else {
+                return Ok(None);
+            };
+            let mut body = vec![0u8; size + 1];
+            stdout.read_exact(&mut body)?;
+            Ok(Some(id.to_string()))
+        })();
+        let commit = match first {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                drop(stdin);
+                let _ = child.wait();
+                return Ok(None);
+            }
+            Err(e) => {
+                drop(stdin);
+                let _ = child.wait();
+                return Err(e.into());
+            }
+        };
+        let mut input: String = paths.iter().map(|p| format!("{commit}:{p}\n")).collect();
+        input
+            .extend(more.iter().map(|m| if m.contains('\n') { "\n".to_string() } else { format!("{m}^{{commit}}\n") }));
+        let writer = std::thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+        });
+        let mut rest = vec![];
+        let read = stdout.read_to_end(&mut rest);
+        let _ = writer.join();
+        let _ = child.wait();
+        read?;
+        let mut objects = parse_batch(&rest);
+        if objects.len() != paths.len() + more.len() {
+            return Err(Error::new(GENERAL, "git", format!("git cat-file stopped reading {rev}")));
+        }
+        let more = objects.split_off(paths.len()).into_iter().map(|o| o.map(|(id, _)| id)).collect();
+        Ok(Some(CommitFiles { commit, files: objects, more }))
     }
 
     pub fn read_many(&self, specs: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
-        if specs.is_empty() {
-            return Ok(vec![]);
-        }
-        let input: String = specs.iter().map(|s| format!("{s}\n")).collect();
-        let out = self.output(&["cat-file", "--batch"], Some(input.as_bytes()))?;
-        let bytes = out.stdout;
-        let mut res = vec![];
-        let mut i = 0;
-        while i < bytes.len() {
-            let Some(p) = bytes[i..].iter().position(|&b| b == b'\n') else { break };
-            let header = String::from_utf8_lossy(&bytes[i..i + p]).to_string();
-            i += p + 1;
-            if header.ends_with(" missing") || header.ends_with(" ambiguous") {
-                res.push(None);
-                continue;
-            }
-            let size: usize = header.rsplit(' ').next().and_then(|s| s.parse().ok()).unwrap_or(0);
-            let end = (i + size).min(bytes.len());
-            res.push(Some(bytes[i..end].to_vec()));
-            i = end + 1;
-        }
-        Ok(res)
+        Ok(self.read_many_ids(specs)?.into_iter().map(|o| o.map(|(_, b)| b)).collect())
     }
+}
+
+/// The output of `cat-file --batch`: each object's id and contents, `None` for a missing (or ambiguous) one.
+fn parse_batch(bytes: &[u8]) -> Vec<Option<IdBytes>> {
+    let mut res = vec![];
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(p) = bytes[i..].iter().position(|&b| b == b'\n') else { break };
+        let header = String::from_utf8_lossy(&bytes[i..i + p]).to_string();
+        i += p + 1;
+        if header.ends_with(" missing") || header.ends_with(" ambiguous") || header.is_empty() {
+            res.push(None);
+            continue;
+        }
+        let mut f = header.split(' ');
+        let id = f.next().unwrap_or_default().to_string();
+        let size: usize = header.rsplit(' ').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let end = (i + size).min(bytes.len());
+        res.push(Some((id, bytes[i..end].to_vec())));
+        i = end + 1;
+    }
+    res
+}
+
+/// What [`Git::read_commit_files`] found.
+pub(crate) struct CommitFiles {
+    pub commit: String,
+    /// Each file's blob id and contents (the tree's for `""`); `None`: the commit has no such file.
+    pub files: Vec<Option<IdBytes>>,
+    /// The commit id of each revision asked for with it; `None`: not a commit.
+    pub more: Vec<Option<String>>,
 }
 
 /// An object's id and its contents.
