@@ -3,9 +3,11 @@ name = "cm/release04-01"
 author = "CM"
 created = "2026-12-16T03:41:41Z"
 base = "76cb4ba34870618720b7272b643f57027ee00f78"
-status = "open"
+status = "merged"
 head = "841564a148f2e5196022601aa7c434ea94da6043"
 ready_head = "841564a148f2e5196022601aa7c434ea94da6043"
+merged_as = "61271010796eed03997d18830d48d0e4d14804c0"
+merged_by = "CM"
 external_id = "release04#01"
 
 [[revisions]]
