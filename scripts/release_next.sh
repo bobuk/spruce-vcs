@@ -6,10 +6,13 @@
 #
 # 1. Refuses when the version files disagree (Cargo.toml, CHANGELOG.md, crates/spruce-vcs-py/pyproject.toml).
 # 2. Prints `NOTHING_TO_RELEASE v<version>` and exits 0 when the version is already out everywhere: the tag in
-#    origin, the GitHub release with the 4 archives, the 4 crates on crates.io, `spruce-vcs` on PyPI.
-# 3. Refuses when the checkout is dirty or HEAD is not on origin/main.
-# 4. Stages: (a) checks, (b) tag `v<version>` on HEAD and push it, (c) wait for the `release` workflow,
+#    GitHub, the GitHub release with the 4 archives, the 4 crates on crates.io, `spruce-vcs` on PyPI.
+# 3. Refuses when the checkout is dirty or HEAD (or CM_DEPLOY_COMMIT) is not on main in GitHub.
+# 4. Stages: (a) checks, (b) tag `v<version>` on HEAD in GitHub, (c) wait for the `release` workflow,
 #    (d) `cargo publish` the crates that are not on crates.io yet, (e) final check of all of it.
+#
+# GitHub is reached only through `gh` (the tag, main, the release, the runs): the checkout needs no git remote, and
+# the CM deploy checkout has none.
 #
 # Access: only what the person already has: `gh auth login` (GitHub), `cargo login` (crates.io). PyPI is published by
 # the `release` workflow (trusted publishing). The script never reads credential files, never prints the environment
@@ -19,7 +22,7 @@
 # (seconds to wait for the `release` run to show up, default 300), RELEASE_INDEX_TIMEOUT (seconds to wait for a
 # published crate in the crates.io index, default 600), RELEASE_PYPI_TIMEOUT (seconds to wait for PyPI to show the
 # version after the `release` run this script watched, default 180), RELEASE_GH_REPO (owner/name, default from Cargo.toml's
-# `repository`).
+# `repository`), CM_DEPLOY_COMMIT (the commit to release, set by the CM deploy; default HEAD).
 #
 # Exit: 0 released (or nothing to release), 1 refused or failed (one line saying why).
 # Bash 3.2 (macOS /bin/bash): no mapfile, no associative arrays.
@@ -98,14 +101,35 @@ GH_REPO_NAME=${RELEASE_GH_REPO:-$(sed -n 's#^repository *= *"https://github.com/
 [ -n "$GH_REPO_NAME" ] || die "Cargo.toml: no github.com repository in [workspace.package]"
 ACTIONS_URL="https://github.com/$GH_REPO_NAME/actions/workflows/release.yml"
 
+# stderr of the last `gh api` call
+GH_ERR=$(mktemp "${TMPDIR:-/tmp}/release_next.XXXXXX") || die "mktemp failed"
+trap 'rm -f "$GH_ERR"' EXIT
+gh_err() { head -n 1 "$GH_ERR"; }
+
 # --- what is out already -------------------------------------------------------------------------------------------
 
-# the commit the tag points to in origin (peeled), or nothing
+# the commit tag $TAG points to in GitHub (an annotated tag peeled), nothing when there is no such tag; exit 1 when
+# GitHub cannot say
 remote_tag_commit() {
-    git ls-remote --tags origin 2>/dev/null | awk -v t="refs/tags/$TAG" '
-        $2 == t { plain = $1 } $2 == t "^{}" { peeled = $1 }
-        END { if (peeled != "") print peeled; else if (plain != "") print plain }
-    '
+    local out obj type sha i
+    if ! out=$(gh api "repos/$GH_REPO_NAME/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha' 2>"$GH_ERR"); then
+        grep -Fq "HTTP 404" "$GH_ERR" && return 0
+        echo "gh api git/ref/tags/$TAG failed: $(gh_err)" >&2
+        return 1
+    fi
+    type=${out%% *}
+    sha=${out#* }
+    i=0
+    while [ "$type" = tag ]; do
+        i=$((i + 1))
+        [ "$i" -le 5 ] || { echo "tag $TAG: too many nested tag objects" >&2; return 1; }
+        obj=$(gh api "repos/$GH_REPO_NAME/git/tags/$sha" --jq '.object.type + " " + .object.sha' 2>"$GH_ERR") ||
+            { echo "gh api git/tags/$sha failed: $(gh_err)" >&2; return 1; }
+        type=${obj%% *}
+        sha=${obj#* }
+    done
+    [ "$type" = commit ] && [ -n "$sha" ] || { echo "tag $TAG points to a $type, not a commit" >&2; return 1; }
+    echo "$sha"
 }
 
 # the archive names that the GitHub release lacks (empty: the release has all 4)
@@ -151,12 +175,12 @@ release_run_link() {
     if [ -n "$run" ]; then echo "${run#* }"; else echo "$ACTIONS_URL"; fi
 }
 
-TAG_COMMIT=$(remote_tag_commit)
+TAG_COMMIT=$(remote_tag_commit) || die "cannot read tag $TAG in GitHub $GH_REPO_NAME"
 ARCHIVES_MISSING=$(missing_archives)
 CRATES_MISSING=$(missing_crates)
 if pypi_published; then PYPI=yes; else PYPI=no; fi
 
-echo "release_next: $TAG: tag in origin: ${TAG_COMMIT:-no}; archives missing: ${ARCHIVES_MISSING:-none};" \
+echo "release_next: $TAG: tag in GitHub: ${TAG_COMMIT:-no}; archives missing: ${ARCHIVES_MISSING:-none};" \
     "crates missing: ${CRATES_MISSING:-none}; PyPI: $PYPI"
 
 if [ -n "$TAG_COMMIT" ] && [ -z "$ARCHIVES_MISSING" ] && [ -z "$CRATES_MISSING" ]; then
@@ -169,15 +193,24 @@ fi
 
 # --- the checkout --------------------------------------------------------------------------------------------------
 
-git fetch -q origin main || die "git fetch origin main failed"
 dirty=$(git status --porcelain) || die "git status failed"
 [ -z "$dirty" ] || die "the checkout in $ROOT has uncommitted changes (git status --porcelain is not empty)"
-HEAD_COMMIT=$(git rev-parse HEAD) || die "git rev-parse HEAD failed"
-git merge-base --is-ancestor "$HEAD_COMMIT" origin/main ||
-    die "HEAD $HEAD_COMMIT is not on origin/main: release only a commit of main"
+if [ -n "${CM_DEPLOY_COMMIT:-}" ]; then
+    HEAD_COMMIT=$CM_DEPLOY_COMMIT
+else
+    HEAD_COMMIT=$(git rev-parse HEAD) || die "git rev-parse HEAD failed"
+fi
+# GitHub's compare of HEAD...main: `ahead` (main has HEAD and more) or `identical` mean HEAD is on main
+if ! on_main=$(gh api "repos/$GH_REPO_NAME/compare/$HEAD_COMMIT...main" --jq .status 2>"$GH_ERR"); then
+    die "cannot compare $HEAD_COMMIT with main in GitHub $GH_REPO_NAME: $(gh_err)"
+fi
+case "$on_main" in
+    ahead | identical) ;;
+    *) die "HEAD $HEAD_COMMIT is not on main in GitHub (compare: $on_main): release only a commit of main" ;;
+esac
 # refuse now rather than after the checks (stage b checks it again)
 if [ -n "$TAG_COMMIT" ] && [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
-    die "tag $TAG in origin is on $TAG_COMMIT, HEAD is $HEAD_COMMIT: not pushing anything"
+    die "tag $TAG in GitHub is on $TAG_COMMIT, HEAD is $HEAD_COMMIT: not tagging anything"
 fi
 
 # --- (a) checks ----------------------------------------------------------------------------------------------------
@@ -196,18 +229,14 @@ run_check cargo package --workspace --exclude spruce-vcs-py
 
 stage "tag $TAG"
 if [ -z "$TAG_COMMIT" ]; then
-    local_tag=$(git rev-parse -q --verify "refs/tags/$TAG^{}" 2>/dev/null) || local_tag=""
-    if [ -z "$local_tag" ]; then
-        git tag "$TAG" "$HEAD_COMMIT" || die "git tag $TAG failed"
-    elif [ "$local_tag" != "$HEAD_COMMIT" ]; then
-        die "local tag $TAG is on $local_tag, HEAD is $HEAD_COMMIT: not pushing"
-    fi
-    git push origin "refs/tags/$TAG" || die "git push origin $TAG failed"
-    echo "pushed $TAG on $HEAD_COMMIT"
+    # a lightweight tag made through the API; it starts the `release` workflow like a pushed tag
+    gh api "repos/$GH_REPO_NAME/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$HEAD_COMMIT" --jq .ref >/dev/null ||
+        die "creating tag $TAG on $HEAD_COMMIT in GitHub $GH_REPO_NAME failed"
+    echo "tagged $TAG on $HEAD_COMMIT in GitHub"
 elif [ "$TAG_COMMIT" = "$HEAD_COMMIT" ]; then
-    echo "$TAG is already on HEAD $HEAD_COMMIT in origin"
+    echo "$TAG is already on HEAD $HEAD_COMMIT in GitHub"
 else
-    die "tag $TAG in origin is on $TAG_COMMIT, HEAD is $HEAD_COMMIT: not pushing anything"
+    die "tag $TAG in GitHub is on $TAG_COMMIT, HEAD is $HEAD_COMMIT: not tagging anything"
 fi
 
 # --- (c) workflow release ------------------------------------------------------------------------------------------
@@ -276,7 +305,7 @@ a=$(missing_archives)
 c=$(missing_crates)
 [ -z "$c" ] || missing="$missing; crates.io: $c"
 if ! pypi_published; then
-    missing="$missing; PyPI: spruce-vcs $VERSION (rerun job \`pypi\` in run $(release_run_link "$(remote_tag_commit)"))"
+    missing="$missing; PyPI: spruce-vcs $VERSION (rerun job \`pypi\` in run $(release_run_link "$(remote_tag_commit 2>/dev/null)"))"
 fi
 [ -z "$missing" ] || die "$TAG is not out: missing ${missing#; }"
 echo "RELEASED $TAG"

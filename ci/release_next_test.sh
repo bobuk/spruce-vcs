@@ -32,25 +32,21 @@ PASSED=0
 BIN="$WORK/bin"
 mkdir -p "$BIN"
 
+# like the CM deploy checkout: no remote at all, so anything that talks to a remote fails
 cat >"$BIN/git" <<'EOF'
 #!/bin/bash
 S=$STUB_STATE
 echo "git $*" >>"$S/log"
 case "$1" in
-    ls-remote)
-        [ -f "$S/remote_tag" ] && printf '%s\trefs/tags/v%s\n' "$(cat "$S/remote_tag")" "$STUB_VERSION"
-        printf '%s\trefs/tags/v0.0.1\n' 3333333333333333333333333333333333333333
-        exit 0 ;;
-    fetch) exit 0 ;;
     status) [ -f "$S/dirty" ] && echo " M Cargo.toml"; exit 0 ;;
     rev-parse)
         case "$*" in
             "rev-parse HEAD") echo "$STUB_HEAD" ;;
             *) exit 1 ;;
         esac ;;
-    merge-base) [ -f "$S/not_on_main" ] && exit 1; exit 0 ;;
-    tag) exit 0 ;;
-    push) exit 0 ;;
+    fetch | ls-remote | push | pull)
+        echo "fatal: 'origin' does not appear to be a git repository" >&2
+        exit 128 ;;
     *) echo "stub git: unexpected: $*" >&2; exit 99 ;;
 esac
 EOF
@@ -60,6 +56,20 @@ cat >"$BIN/gh" <<'EOF'
 S=$STUB_STATE
 echo "gh $*" >>"$S/log"
 case "$1 $2" in
+    "api repos/bobuk/spruce-vcs/git/ref/tags/v$STUB_VERSION")
+        [ -f "$S/tag_api_error" ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
+        if [ -f "$S/remote_tag_annotated" ]; then echo "tag 9999999999999999999999999999999999999999"; exit 0; fi
+        [ -f "$S/remote_tag" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+        echo "commit $(cat "$S/remote_tag")" ;;
+    "api repos/bobuk/spruce-vcs/git/tags/9999999999999999999999999999999999999999")
+        echo "commit $(cat "$S/remote_tag_annotated")" ;;
+    "api repos/bobuk/spruce-vcs/compare/"*)
+        if [ -f "$S/not_on_main" ]; then echo diverged; else echo ahead; fi ;;
+    "api repos/bobuk/spruce-vcs/git/refs")
+        # -f ref=refs/tags/v<version> -f sha=<sha>
+        [ "$4" = "ref=refs/tags/v$STUB_VERSION" ] || exit 98
+        echo "${6#sha=}" >"$S/remote_tag"
+        echo "refs/tags/v$STUB_VERSION" ;;
     "release view")
         [ -f "$S/assets" ] || { echo "release not found" >&2; exit 1; }
         cat "$S/assets" ;;
@@ -180,16 +190,16 @@ released_everywhere() {
     touch "$STATE/pypi"
 }
 
-# run the script in the case; sets OUT (stdout and stderr) and CODE
+# run the script in the case (extra VAR=value arguments go into its environment); sets OUT (stdout and stderr) and CODE
 run_script() {
     OUT=$(cd "$CASE" && env -i \
-        PATH="$BIN:/usr/bin:/bin" \
+        PATH="${CASE_BIN:-$BIN}:/usr/bin:/bin" \
         HOME="$WORK/$CASE_NAME/home" \
         TMPDIR="${TMPDIR:-/tmp}" \
         STUB_STATE="$STATE" STUB_VERSION="$V" STUB_HEAD="$HEAD_SHA" \
         GH_TOKEN="$FAKE_GH_TOKEN" CARGO_REGISTRY_TOKEN="$FAKE_REGISTRY_TOKEN" \
         RELEASE_POLL_SECONDS=1 RELEASE_RUN_APPEAR_TIMEOUT=5 RELEASE_INDEX_TIMEOUT=5 RELEASE_PYPI_TIMEOUT=3 \
-        /bin/bash "$CASE/scripts/release_next.sh" 2>&1)
+        "$@" /bin/bash "$CASE/scripts/release_next.sh" 2>&1)
     CODE=$?
 }
 
@@ -212,6 +222,8 @@ no_secrets() {
 }
 end_case() {
     no_secrets
+    # the deploy checkout has no remote: git must never be asked to reach one
+    grep -Eq '^git (fetch|ls-remote|push|pull|remote)' "$STATE/log" && fail "the script used a git remote"
     if [ "$CASE_OK" = 1 ]; then
         PASSED=$((PASSED + 1))
         echo "ok   $CASE_NAME"
@@ -233,8 +245,7 @@ run_script
 expect_code 0
 expect_out "NOTHING_TO_RELEASE v$V"
 expect_no_log "cargo publish"
-expect_no_log "git push"
-expect_no_log "git tag"
+expect_no_log "git/refs"
 end_case
 
 new_case dependency_version_mismatch
@@ -246,7 +257,7 @@ expect_out "spruce-vcs-web"
 expect_out "1.2.2"
 expect_out "Cargo.toml"
 expect_no_log "cargo publish"
-expect_no_log "git push"
+expect_no_log "git/refs"
 end_case
 
 new_case no_changelog_section
@@ -254,7 +265,7 @@ printf '# Changelog\n\n## Unreleased\n\nSomething new.\n' >"$CASE/CHANGELOG.md"
 run_script
 expect_nonzero
 expect_out "CHANGELOG.md: no '## $V' line"
-expect_no_log "git push"
+expect_no_log "git/refs"
 end_case
 
 new_case pyproject_static_version
@@ -262,7 +273,7 @@ printf '[project]\nname = "spruce-vcs"\nversion = "%s"\ndynamic = ["version"]\n'
 run_script
 expect_nonzero
 expect_out "pyproject.toml: has a 'version =' line"
-expect_no_log "git push"
+expect_no_log "git/refs"
 end_case
 
 new_case pyproject_not_dynamic
@@ -277,7 +288,7 @@ touch "$STATE/dirty"
 run_script
 expect_nonzero
 expect_out "uncommitted changes"
-expect_no_log "git push"
+expect_no_log "git/refs"
 expect_no_log "cargo publish"
 end_case
 
@@ -285,8 +296,8 @@ new_case not_on_main
 touch "$STATE/not_on_main"
 run_script
 expect_nonzero
-expect_out "is not on origin/main"
-expect_no_log "git push"
+expect_out "is not on main in GitHub"
+expect_no_log "git/refs"
 end_case
 
 new_case publish_the_rest
@@ -295,8 +306,9 @@ touch "$STATE/run_late"
 run_script
 expect_code 0
 expect_out "RELEASED v$V"
-expect_log "git fetch -q origin main"
-expect_log "git push origin refs/tags/v$V"
+expect_log "gh api repos/bobuk/spruce-vcs/compare/$HEAD_SHA...main --jq .status"
+expect_log "gh api repos/bobuk/spruce-vcs/git/refs -f ref=refs/tags/v$V -f sha=$HEAD_SHA"
+[ "$(cat "$STATE/remote_tag")" = "$HEAD_SHA" ] || fail "the tag is not on HEAD in GitHub"
 expect_log "gh run watch 4242"
 expect_log "sleep"
 for check in "cargo fmt --all --check" "cargo clippy --workspace --all-targets -- -D warnings" \
@@ -307,10 +319,56 @@ published=$(grep '^cargo publish' "$STATE/log" | tr '\n' '|')
 [ "$published" = "cargo publish -p spruce-vcs-web|cargo publish -p spruce-vcs|" ] ||
     fail "published: '$published', want spruce-vcs-web then spruce-vcs"
 # the tag is pushed after the checks, the crates after the workflow
-order=$(grep -n -e '^cargo test' -e '^git push' -e '^gh run watch' -e '^cargo publish -p spruce-vcs-web' "$STATE/log" |
+order=$(grep -n -e '^cargo test' -e '^gh api repos/bobuk/spruce-vcs/git/refs' -e '^gh run watch' -e '^cargo publish -p spruce-vcs-web' "$STATE/log" |
     cut -d: -f1 | tr '\n' ' ')
 sorted=$(echo "$order" | tr ' ' '\n' | grep . | sort -n | tr '\n' ' ')
 [ "$order" = "$sorted" ] || fail "calls out of order: $order"
+end_case
+
+# a real git checkout with no remote at all, as CM's deploy checkout is: only `gh` reaches GitHub
+new_case no_remote_real_git
+NOGIT_BIN="$WORK/no_remote_real_git/bin"
+mkdir -p "$NOGIT_BIN"
+cp "$BIN/gh" "$BIN/cargo" "$BIN/curl" "$BIN/sleep" "$NOGIT_BIN/"
+G() { git -C "$CASE" -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
+if G init -q && G add -A && G commit -qm release; then
+    REAL_HEAD=$(git -C "$CASE" rev-parse HEAD)
+    [ -z "$(git -C "$CASE" remote)" ] || fail "setup: the checkout has a remote"
+    CASE_BIN=$NOGIT_BIN run_script GIT_CONFIG_NOSYSTEM=1
+    expect_code 0
+    expect_out "RELEASED v$V"
+    expect_log "gh api repos/bobuk/spruce-vcs/compare/$REAL_HEAD...main --jq .status"
+    [ "$(cat "$STATE/remote_tag" 2>/dev/null)" = "$REAL_HEAD" ] || fail "the tag is not on the checkout's HEAD in GitHub"
+    [ -z "$(git -C "$CASE" remote)" ] || fail "the script added a remote"
+    [ -z "$(git -C "$CASE" tag)" ] || fail "the script made a local tag"
+else
+    fail "setup: git commit failed"
+fi
+end_case
+
+new_case cm_deploy_commit
+run_script CM_DEPLOY_COMMIT="$OTHER_SHA"
+expect_code 0
+expect_log "gh api repos/bobuk/spruce-vcs/compare/$OTHER_SHA...main --jq .status"
+[ "$(cat "$STATE/remote_tag")" = "$OTHER_SHA" ] || fail "the tag is not on CM_DEPLOY_COMMIT"
+end_case
+
+new_case annotated_tag_on_head
+echo "$HEAD_SHA" >"$STATE/remote_tag_annotated"
+run_script
+expect_code 0
+expect_out "already on HEAD $HEAD_SHA"
+expect_no_log "git/refs"
+end_case
+
+new_case tag_lookup_error
+touch "$STATE/tag_api_error"
+run_script
+expect_nonzero
+expect_out "cannot read tag v$V in GitHub"
+expect_out "HTTP 502"
+expect_no_log "cargo test"
+expect_no_log "git/refs"
 end_case
 
 new_case stage_headers
@@ -327,8 +385,7 @@ run_script
 expect_nonzero
 expect_out "$OTHER_SHA"
 expect_out "$HEAD_SHA"
-expect_no_log "git push"
-expect_no_log "git tag"
+expect_no_log "git/refs"
 expect_no_log "cargo publish"
 expect_no_log "cargo test"
 end_case
@@ -338,8 +395,7 @@ echo "$HEAD_SHA" >"$STATE/remote_tag"
 run_script
 expect_code 0
 expect_out "RELEASED v$V"
-expect_no_log "git push"
-expect_no_log "git tag"
+expect_no_log "git/refs"
 end_case
 
 new_case release_run_failed
@@ -358,8 +414,8 @@ expect_nonzero
 expect_out "rerun job \`pypi\` in run $RUN_URL"
 [ "$(echo "$OUT" | grep -c 'rerun job')" = 1 ] || fail "want one 'rerun job' line"
 expect_no_log "cargo publish"
-expect_no_log "git push"
-expect_no_log "git fetch"
+expect_no_log "git/refs"
+expect_no_log "/compare/"
 end_case
 
 new_case no_release_run

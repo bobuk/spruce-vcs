@@ -14,16 +14,16 @@ What `scripts/release_next.sh` does:
 1. Reads the version from `[workspace.package]` and refuses (one line, exit 1) when the three
    `[workspace.dependencies]` entries have another version, when `CHANGELOG.md` has no `## <version>` line, or when
    `crates/spruce-vcs-py/pyproject.toml` has a `version =` line or lacks `dynamic = ["version"]`.
-2. When the version is out everywhere (tag `v<version>` in origin, the GitHub release with the 4 archives
+2. When the version is out everywhere (tag `v<version>` in the GitHub repository, the GitHub release with the 4 archives
    `spruce-v<version>-<target>.tar.gz`, the 4 crates on crates.io, `spruce-vcs` on PyPI), prints
    `NOTHING_TO_RELEASE v<version>` and exits 0: pressing the button again is harmless. When only PyPI is missing, it exits 1 with the
    `release` run to rerun the `pypi` job in.
-3. Refuses when the checkout has uncommitted changes or HEAD is not on `origin/main`.
+3. Refuses when the checkout has uncommitted changes or the commit is not on `main` in GitHub.
 4. Runs the stages, each headed `==> [mm:ss] <stage>`:
    - **checks**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
      `cargo test --workspace`, `cargo package --workspace --exclude spruce-vcs-py`;
-   - **tag**: puts `v<version>` on HEAD and pushes it to origin; goes on when origin already has it on HEAD; refuses,
-     pushing nothing, when origin has it on another commit;
+   - **tag**: creates `v<version>` on the commit in GitHub; goes on when GitHub already has it there; refuses,
+     tagging nothing, when GitHub has it on another commit;
    - **workflow release**: waits for the `release.yml` run of HEAD (`gh run watch`); skipped when the release already
      has the 4 archives; on a failure prints the run's link;
    - **crates.io**: `cargo publish -p` for `spruce-vcs-merge`, `spruce-vcs-core`, `spruce-vcs-web`, `spruce-vcs`, in
@@ -41,7 +41,12 @@ and `cargo login` (crates.io, `~/.cargo/credentials.toml`). PyPI needs nothing o
 publishes there (trusted publishing, below). The script never reads credential files, never prints the environment
 and never turns on tracing: its log is shown on the Board.
 
-The checkout's `origin` must be the GitHub repository: the tag is pushed there, and `main` is read from it.
+The script needs no git remote (CM's deploy checkout has none): it reaches GitHub only through `gh`, on the repository
+in `Cargo.toml`'s `repository` (`RELEASE_GH_REPO` overrides). It reads the tag with
+`gh api repos/<repo>/git/ref/tags/v<version>` (peeling an annotated tag), checks that the commit is on `main` with
+`gh api repos/<repo>/compare/<commit>...main` (`ahead` or `identical`), and creates the tag with
+`gh api repos/<repo>/git/refs` (a lightweight tag; it starts the `release` workflow like a pushed one). The commit is
+`CM_DEPLOY_COMMIT` when CM sets it, else HEAD. No git credentials, no `git remote add`, no change to git config.
 
 The deploy command (`scripts/release_next.sh`) is set in the Repository settings of CM, and only the person confirms
 it there; neither a Ticket nor an agent changes it.
