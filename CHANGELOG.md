@@ -12,8 +12,6 @@ with `exclude` is a usage error (`tree_and_worktree`, `tree_and_exclude`); a nam
 `journal::SnapshotSource` (`Dir` or `Tree`); `journal::append` is unchanged. CM builds `Step` with
 `..Default::default()`, so CM needs no change.
 
-## Unreleased
-
 **Merge drivers in bare repositories and under `git merge-tree`.** `spruce merge-driver install` in a bare
 repository writes only the git config (no `.gitattributes`, as with `--no-attributes`) instead of failing with
 `not_a_repo`. `spruce merge-driver lock` and `code` work when git runs them from `git merge-tree --write-tree` in a
