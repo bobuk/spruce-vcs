@@ -349,7 +349,6 @@ pub(crate) struct Files<'a> {
     git_dir: &'a std::path::Path,
     /// The common git directory (shared refs, `packed-refs`, objects).
     common_dir: &'a std::path::Path,
-    packed: std::cell::OnceCell<Option<String>>,
 }
 
 impl<'a> Files<'a> {
@@ -368,7 +367,7 @@ impl<'a> Files<'a> {
         if common_dir.join("reftable").exists() {
             return None;
         }
-        let f = Files { git_dir, common_dir, packed: Default::default() };
+        let f = Files { git_dir, common_dir };
         // replace refs swap objects for others when git reads them
         let replace = common_dir.join("refs/replace");
         if std::fs::read_dir(&replace).map(|mut d| d.next().is_some()).unwrap_or(replace.exists()) {
@@ -380,15 +379,14 @@ impl<'a> Files<'a> {
         Some(f)
     }
 
-    /// `packed-refs` (empty when there is none); `None` when it cannot be read.
-    fn packed_refs(&self) -> Option<&str> {
-        self.packed
-            .get_or_init(|| match std::fs::read_to_string(self.common_dir.join("packed-refs")) {
-                Ok(s) => Some(s),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-                Err(_) => None,
-            })
-            .as_deref()
+    /// `packed-refs` as it is now (empty when there is none); `None` when it cannot be read. Never kept: a
+    /// `pack-refs` between two reads moves refs from loose files into it, and a copy read before would miss them.
+    fn packed_refs(&self) -> Option<String> {
+        match std::fs::read_to_string(self.common_dir.join("packed-refs")) {
+            Ok(s) => Some(s),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            Err(_) => None,
+        }
     }
 
     /// The object id a ref names (`HEAD` or `refs/...`), symbolic refs followed: `Some(None)` when there is no such
@@ -478,4 +476,46 @@ impl<'a> Files<'a> {
 
 fn is_sha1(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn a_ref_packed_after_the_reader_was_made_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let id = git(dir, &["rev-parse", "HEAD"]);
+        git(dir, &["update-ref", "refs/spruce/journal/s", &id]);
+        git(dir, &["pack-refs", "--all"]); // packed-refs exists, with an older set of refs
+        git(dir, &["update-ref", "refs/spruce/journal/t", &id]);
+        let gd = dir.join(".git");
+        let files = Files::new(&gd, &gd, &[]).unwrap();
+        assert_eq!(files.ref_id("refs/spruce/journal/t"), Some(Some(id.clone())));
+        // another process packs the ref (writes packed-refs, deletes the loose file) while the reader lives
+        git(dir, &["pack-refs", "--all"]);
+        assert!(!gd.join("refs/spruce/journal/t").exists());
+        assert_eq!(files.ref_id("refs/spruce/journal/t"), Some(Some(id.clone())));
+        assert_eq!(files.ref_id("refs/spruce/journal/none"), Some(None));
+        assert_eq!(files.ref_id("HEAD"), Some(Some(id)));
+    }
 }
