@@ -213,7 +213,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 |---|---|
 | `spruce init [PATH] [--remote URL \| --create-remote PATH] [--local-main] [--no-lock-driver]` | Set up spruce in a directory (runs `git init` if needed) and add refspecs. If the remote has no `main`, seed it: an empty repository gets a default `.spruce/config.toml` and an initial commit. Ends detached at `main`. `--create-remote` creates a bare repository and uses it as the remote. `--local-main` keeps `main` as a local branch (`main = "local"`): no remote is needed, merges move the local branch with compare-and-swap, fetch never moves it; with a remote, task branches and their metadata still go there, main does not. Also sets up the lock-file merge driver (below) unless `--no-lock-driver`: `.gitattributes` lines (in the initial commit of a new repository, else left for you to commit) and git config. |
 | `spruce clone URL [DEST] [--path DIR]...` | Clone a spruce repository and leave it detached at `main`; configures the lock-file merge driver when `.gitattributes` asks for it. With `--path`, a partial clone (`--filter=blob:none`) with a sparse checkout of those directories (see [Sparse worktrees](#sparse-worktrees)). |
-| `spruce merge-driver install [--no-attributes]` | Set up the lock-file and structural merge drivers in this repository: git config, and `.gitattributes` lines for every known lock file and source file type (commit them). |
+| `spruce merge-driver install [--no-attributes]` | Set up the lock-file and structural merge drivers in this repository: git config, and `.gitattributes` lines for every known lock file and source file type (commit them). In a bare repository only the git config (see [Merging through `git merge-tree`](#merging-through-git-merge-tree-programs-such-as-the-cm-train)). |
 | `spruce merge-driver code O A B PATH` | The structural merge driver, run by git (`%O %A %B %P`) for source files: a line merge first, and where that conflicts a merge by declarations (see "Code merges by declarations"); exit 1 on a conflict. |
 | `spruce merge-driver lock O A B PATH` | The driver itself, run by git (`%O %A %B %P`): regenerates lock file PATH from the merged manifest; exit 1 on a conflict. |
 | `spruce agent install <claude\|codex\|gemini\|cursor> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex: `.codex/` or `$CODEX_HOME` / `~/.codex`; Gemini CLI: `.gemini/` or `~/.gemini`; Cursor: `.cursor/hooks.json` or `~/.cursor`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. `--absolute` makes hooks call this binary by absolute path. |
@@ -578,6 +578,34 @@ pull` output (`structural`), in the branch's metadata and as a "structural merge
 `[merge] structural = "off"` keeps plain line merges; `"mergiraf"` uses [mergiraf](https://mergiraf.org) instead when it
 is installed (it is GPL-licensed and never bundled). The grammars are cargo features of the `spruce` crate
 (`javascript`, `typescript`, `python`, `rust`, `go`, `lua`, `ruby`, `json`, `toml`; all on by default).
+
+### Merging through `git merge-tree` (programs such as the CM train)
+
+Programs that merge without a work tree (the CM train, servers holding bare copies) run `git merge-tree
+--write-tree` in a bare repository. Both drivers work there:
+
+- **Set up.** `spruce merge-driver install` in the bare repository writes only the git config (there is no work tree
+  for `.gitattributes`; `bare: true` and `attributes_added: []` in `--json`). Or set the four keys by hand, with the
+  binary's path quoted:
+
+  ```sh
+  git config merge.spruce-lock.name "spruce: regenerate lock files from merged manifests"
+  git config merge.spruce-lock.driver "'/usr/local/bin/spruce' merge-driver lock %O %A %B %P"
+  git config merge.spruce-code.name "spruce: structural merge of source files"
+  git config merge.spruce-code.driver "'/usr/local/bin/spruce' merge-driver code %O %A %B %P"
+  ```
+
+  A program using the library calls `lockmerge::configure_git_dir(git_dir, exe)`.
+- **Attributes.** A bare repository has no `.gitattributes` of its own: give git a tree to read them from, usually
+  the merge base or main: `git --attr-source=<tree> merge-tree --write-tree A B` (git ≥ 2.40) or `git -c
+  attr.tree=<tree> merge-tree --write-tree A B` (git ≥ 2.43). The drivers' own inner merges see the same attributes.
+- **Lock files** need the two sides: set `SPRUCE_MERGE_OURS=A SPRUCE_MERGE_THEIRS=B` (commits or refs) in the
+  environment of `git merge-tree`. Without them, or when the lock's tool (cargo, uv, npm, pnpm, poetry, bundle, go)
+  is not installed on that machine, the lock file merges as text, with a note on stderr.
+- **`merge.structural`** is always `builtin` in a bare repository: there is no `.spruce/config.toml` to read.
+- **Exit codes.** `git merge-tree` exits 0 for a clean merge (the first line of its output is the tree) and 1 for a
+  conflict: the conflicted paths follow the tree (with `--name-only`), and their blobs in the tree hold standard
+  `<<<<<<<` / `=======` / `>>>>>>>` markers.
 
 ## Protecting main
 

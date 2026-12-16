@@ -331,7 +331,12 @@ impl Repo {
         .to_vec();
         args.extend(crate::journal_sync::fetch_refspecs(self));
         let journals = crate::journal_sync::before_fetch(self);
-        // agents in parallel worktrees fetch at the same time and can collide on ref locks
+        // agents in parallel worktrees fetch at the same time and can collide on ref locks; newer git reports a
+        // ref another fetch moved under this one as "incorrect old value provided" (its ref transaction lost the
+        // compare-and-swap): the next attempt sees the new value
+        let collided = |m: &str| {
+            m.contains(".lock") || m.contains("cannot lock ref") || m.contains("incorrect old value provided")
+        };
         let mut attempt = 0;
         loop {
             match self.git.run_owned(&args) {
@@ -339,7 +344,7 @@ impl Repo {
                     crate::journal_sync::after_fetch(self, journals);
                     return Ok(());
                 }
-                Err(e) if attempt < 5 && (e.message.contains(".lock") || e.message.contains("cannot lock ref")) => {
+                Err(e) if attempt < 5 && collided(&e.message) => {
                     attempt += 1;
                     std::thread::sleep(std::time::Duration::from_millis(100 * attempt));
                 }
@@ -487,6 +492,17 @@ impl Repo {
     /// main is applied locally (first, then the rest is pushed; undone if the push fails), and without a remote
     /// every update is local.
     pub fn push(&self, updates: &[RefUpdate]) -> Result<()> {
+        self.push_with(updates, false)
+    }
+
+    /// `push` where a create (`expect: None`) must make a new ref: one the remote already has, even at the same
+    /// commit, is `remote_moved`. For writers that race to create a name (`mark create`); plain `push` keeps a
+    /// create of what the remote already has as success (`op undo` puts refs back that way).
+    pub(crate) fn push_exclusive(&self, updates: &[RefUpdate]) -> Result<()> {
+        self.push_with(updates, true)
+    }
+
+    fn push_with(&self, updates: &[RefUpdate], exclusive: bool) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
         }
@@ -512,7 +528,7 @@ impl Repo {
                 .into_iter()
                 .map(|u| RefUpdate { src: u.src.clone(), dst: u.dst.clone(), expect: u.expect.clone() })
                 .collect();
-            if let Err(e) = self.push_remote(&remote) {
+            if let Err(e) = self.push_remote(&remote, exclusive) {
                 let undo: Vec<RefUpdate> = local
                     .iter()
                     .map(|u| RefUpdate { src: u.expect.clone(), dst: u.dst.clone(), expect: u.src.clone() })
@@ -524,16 +540,26 @@ impl Repo {
             self.record(&remote, crate::oplog::Scope::Remote);
             return Ok(());
         }
-        self.push_remote(updates)?;
+        self.push_remote(updates, exclusive)?;
         self.record(updates, crate::oplog::Scope::Remote);
         Ok(())
     }
 
-    fn push_remote(&self, updates: &[RefUpdate]) -> Result<()> {
+    fn push_remote(&self, updates: &[RefUpdate], exclusive: bool) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
         }
-        let mut args: Vec<String> = vec!["push".into(), "--atomic".into(), "--quiet".into(), self.remote.clone()];
+        // with `exclusive`: a create (a lease that the ref must not exist) whose commit the remote already has under
+        // that name is "up to date" to git, which then checks no lease: two writers that built the same commit (same
+        // content, author and second) would both win. `--porcelain` (its lines need no `--quiet`) shows it as `=`.
+        let creates: Vec<&str> = updates
+            .iter()
+            .filter(|u| exclusive && u.expect.is_none() && u.src.is_some())
+            .map(|u| u.dst.as_str())
+            .collect();
+        let mut args: Vec<String> = vec!["push".into(), "--atomic".into()];
+        args.push(if creates.is_empty() { "--quiet" } else { "--porcelain" }.into());
+        args.push(self.remote.clone());
         for u in updates {
             args.push(format!("--force-with-lease={}:{}", u.dst, u.expect.clone().unwrap_or_default()));
         }
@@ -546,7 +572,7 @@ impl Repo {
                 None => format!(":{}", u.dst),
             });
         }
-        self.git.run_owned(&args).map_err(|mut e| {
+        let out = self.git.run_owned(&args).map_err(|mut e| {
             if let ErrorKind::RefMoved { name, expected, actual } = &mut e.kind
                 && let Some(u) = updates.first()
             {
@@ -557,6 +583,19 @@ impl Repo {
             }
             e
         })?;
+        let existed = out.lines().filter_map(|l| l.strip_prefix("=\t")).find_map(|l| {
+            let dst = l.split('\t').next()?.rsplit(':').next()?;
+            creates.contains(&dst).then(|| dst.to_string())
+        });
+        if let Some(name) = existed {
+            let actual = updates.iter().find(|u| u.dst == name).and_then(|u| u.src.clone()).unwrap_or_default();
+            return Err(Error::of(
+                ErrorKind::RefMoved { name: name.clone(), expected: String::new(), actual },
+                "remote_moved",
+                "the remote changed underneath us",
+            )
+            .data(serde_json::json!({ "git": format!("{name} already exists on the remote") })));
+        }
         for u in updates {
             let local = self.local_ref_for(&u.dst);
             match &u.src {
