@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 **Journal steps from a ready tree.** `Step` has a new field `tree: Option<String>`: a tree id, a commit id or a ref
 (anything `<name>^{tree}` resolves), snapshotted as the step instead of a worktree, so a program can record history
