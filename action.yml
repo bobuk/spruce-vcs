@@ -1,0 +1,41 @@
+name: spruce verify
+description: Check main against spruce's rules (landings, who landed them, marks) and fail on violations
+author: bobuk
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  version:
+    description: "spruce release to install: latest, or a version such as 0.2.0"
+    required: false
+    default: latest
+  working-directory:
+    description: The checkout to check
+    required: false
+    default: "."
+
+outputs:
+  violations:
+    description: Number of violations (empty when verify itself failed)
+    value: ${{ steps.verify.outputs.violations }}
+  json:
+    description: Path of the `spruce verify --json` output
+    value: ${{ steps.verify.outputs.json }}
+
+runs:
+  using: composite
+  steps:
+    - name: install spruce
+      shell: bash
+      env:
+        SPRUCE_VERSION: ${{ inputs.version }}
+      run: |
+        dir="$RUNNER_TEMP/spruce-bin"
+        sh "$GITHUB_ACTION_PATH/ci/install.sh" "$SPRUCE_VERSION" "$dir"
+        echo "$dir" >> "$GITHUB_PATH"
+    - name: spruce verify
+      id: verify
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: sh "$GITHUB_ACTION_PATH/ci/verify.sh"

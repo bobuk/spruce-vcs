@@ -30,6 +30,7 @@ exit codes and suggests `recommended_next_commands`.
 - [Core concepts](#core-concepts)
 - [Command reference](#command-reference)
 - [Configuration](#configuration)
+- [Protecting main](#protecting-main)
 - [The viewer](#the-viewer)
 - [Worktrees and parallel agents](#worktrees-and-parallel-agents)
 - [JSON output and exit codes](#json-output-and-exit-codes)
@@ -298,7 +299,7 @@ with its files. The cache can be deleted at any time.
 | `spruce op log [-n N]` / `spruce op show N` | The operation log of this clone: every spruce operation that moved refs (start, commit, push, pull, finish, merge, close, reopen, review, adopt, …), with each ref's commit before and after. Kept in `refs/spruce/oplog`, never pushed. The viewer shows it at `/ops`. |
 | `spruce op undo [N] [--force]` | Put back every ref operation N moved (default: the newest one not undone yet). Refused (exit 5) when one of them moved since; `--force` puts local refs back anyway. A branch checked out in a worktree moves with it (`git reset --keep`; the worktree must be clean). Main on the remote is never rewound: undoing a merge lands a revert as its own task (`undo-op-N`) and reopens the branch, so `spruce verify` stays clean; with a local main, main is simply moved back. An undo is an operation too: undo it to redo. |
 | `spruce log [-n N]` | Commits on main, newest first (default 20): the task branch each lands, and who landed it (`Spruce-Merged-By`, else the committer). |
-| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main; landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI. |
+| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main; landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
 | `spruce why PATH:LINE [--rev REV]` | Which task, agent step and prompt produced a line (also `spruce why PATH --line N`). |
 | `spruce why PATH [--rev REV]` | Every task (and its prompts) behind a file. |
 | `spruce journal [-n N] [--session ID]` | Steps of the latest session of this branch (same as `spruce journal list`). |
@@ -555,6 +556,40 @@ pull` output (`structural`), in the branch's metadata and as a "structural merge
 is installed (it is GPL-licensed and never bundled). The grammars are cargo features of the `spruce` crate
 (`javascript`, `typescript`, `python`, `rust`, `go`, `lua`, `ruby`, `json`, `toml`; all on by default).
 
+## Protecting main
+
+spruce enforces its rules in the client. GitHub or GitLab do not know them: whoever can push `main` can skip
+`spruce merge` with a plain `git push`. There is no server mode; three things together cover it:
+
+1. **Only people can update `main`.** Agents get credentials that push branches and `refs/spruce/*`, but not `main`.
+2. **`spruce verify` in CI** checks the rest: every commit on `main` is a landing with matching metadata, landed by a
+   person from `.spruce/people.toml`, and marks moved only forward. A GitHub Action and a GitLab CI job:
+   [docs/ci.md](docs/ci.md).
+3. **[`.spruce/people.toml`](#who-may-land-sprucepeopletoml) on `main`**: without it verify does not check who
+   landed. It takes the lander from the `Spruce-Merged-By` trailer (else the committer), text anyone who pushes
+   `main` can write: verify catches mistakes and an agent landing under its own name; step 1 stops the rest.
+
+**GitHub.** Settings → Rules → Rulesets → New branch ruleset for the default branch: *Restrict updates*, *Restrict
+deletions*, *Block force pushes*, with the people who land on the bypass list (the *Repository admin* role in a personal
+repository; a team or role in an organization). Do not require pull requests: `spruce merge` pushes the squash commit
+itself. Agents push with a deploy key that has write access (Settings → Deploy keys), or as a machine account or
+GitHub App with write access that is not on the bypass list. Never with a token of someone who is: a fine-grained
+token of the owner bypasses the ruleset like the owner. (Classic branch protection's "Restrict who can push" does the
+same, in organization repositories only.)
+
+**GitLab.** Settings → Repository → Protected branches: `main` with *Allowed to merge* and *Allowed to push and
+merge* set to Maintainers (or chosen people), force push off. Agents push with a deploy key that has write access and
+is not selected there, or with a project access token (paid tiers on GitLab.com) or an account with the Developer
+role.
+
+**What the hosting cannot protect.** Rulesets and protected branches cover branches and tags only; neither GitHub
+nor GitLab can protect `refs/spruce/*` or `refs/marks/*`. Any credential that can push, the agents' included, can
+rewrite or delete branch metadata, locks and marks. It cannot put a commit on `main`, and verify reports what such a
+change breaks: a landing whose metadata is gone or changed (`no_meta`, `meta_not_merged`, `meta_other_commit`), a mark
+moved with plain git, backwards or off `main`. A forged mark event that moves a mark forward along `main` looks like a
+real `move`: a mark that drives deploys is only as safe as the least trusted credential that can push. Every clone
+holds a copy of these refs, so deleted metadata can be pushed back from one.
+
 ## The viewer
 
 `spruce serve` starts a web viewer (plain HTML and CSS, no JavaScript, no dependencies) at
@@ -733,5 +768,6 @@ MIT, see [LICENSE](LICENSE). Changes between releases: [CHANGELOG.md](CHANGELOG.
 
 ## Roadmap
 
-See `SPEC.md` (in Russian): a validating server mode (server-side rules), Windows support. Done: `spruce verify`,
+See `SPEC.md` (in Russian): Windows support. A validating server mode (server-side rules) is not planned for now:
+see [Protecting main](#protecting-main). Done: `spruce verify` (and in CI: [docs/ci.md](docs/ci.md)),
 deploy marks (`spruce mark`, `mark follow` / `watch`, in the viewer and from Python).

@@ -265,7 +265,9 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
 но `spruce verify` найдёт нарушения: коммиты в main без трейлеров или меты, марки, сдвинутые назад, неподписанные merge
 от агентов. `verify` можно запускать в CI или хуком у себя.
 
-**Уровень 1 — свой сервер.** `spruce hook install` ставит `pre-receive` в bare-репо (ssh/git-shell), либо `spruce serve`
+**Уровень 1 — свой сервер.** Пока не планируется (решение 2026-12-16): вместо него — уровень 0, настроенный как
+следует (README, «Protecting main»: защита `main` на хостинге, `spruce verify` в CI через `action.yml` или
+`docs/ci.md`). `spruce hook install` ставит `pre-receive` в bare-репо (ssh/git-shell), либо `spruce serve`
 (smart-HTTP через `git http-backend` + тот же валидатор + веб-UI). Сервер отказывает:
 - в push в main, если это не корректный squash от открытой ветки с совпадающей метой;
 - в merge от агента (личность — ssh-ключ/токен из `.spruce/people.toml`);

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+**`spruce verify` in CI.** A GitHub Action in this repository (`uses: bobuk/spruce-vcs@<ref>`, inputs `version`
+and `working-directory`): it installs a spruce release (checked against its `.sha256`), fetches what CI checkouts
+leave out (the full history, `refs/spruce/branches/*`, `refs/spruce/marks/*`, `refs/marks/*`), runs `spruce verify
+--json`, prints the report, writes a job summary with a table of violations and fails on them. The work is done by
+`ci/install.sh` and `ci/verify.sh`, plain POSIX shell usable in any CI; `docs/ci.md` has the workflow and a GitLab CI
+job doing the same.
+
+**Protecting main.** A README section on level 0 in practice: a GitHub ruleset or GitLab protected branch so only
+people update `main`, agents on a deploy key or token that cannot, `spruce verify` in CI, `.spruce/people.toml`; and
+what it means that neither hosting can protect `refs/spruce/*` or `refs/marks/*`. A validating server mode is not
+planned for now.
+
 **`spruce ls` and `spruce cat`: reading files without a clone.** `spruce ls [--remote URL|NAME] [-r] [REV] [PATH]`
 lists a directory at a revision (mode, type, size, path); `spruce cat [--remote URL|NAME] REV:PATH` prints a file's
 bytes (binary-safe; `--json`: the text, or base64). REV is `main`, a task branch, a mark (`marks/prod`), a tag or a
