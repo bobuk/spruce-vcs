@@ -72,6 +72,7 @@ fn sources(one: &str, two: &str) -> Vec<(&'static str, String)> {
 struct Fixture {
     env: Env,
     bare: PathBuf,
+    work: PathBuf,
     base: String,
 }
 
@@ -120,7 +121,7 @@ fn fixture(same: bool) -> Fixture {
         env.git(&w, &["commit", "-qam", branch]);
     }
     env.git(&w, &["push", "-q", bare.to_str().unwrap(), &format!("{base}:refs/heads/main"), "A", "B"]);
-    Fixture { env, bare, base }
+    Fixture { env, bare, work: w, base }
 }
 
 /// `git <pre> merge-tree --write-tree A B` in the bare repository with the lock sides set: (exit code, stdout).
@@ -247,4 +248,27 @@ fn a_second_install_changes_nothing() {
     let v = env.ok(&work, &["merge-driver", "install"]);
     assert_eq!(v["attributes_added"], json!([]), "{v:#}");
     assert_eq!(snap(&work.join(".git/config"), &work.join(".gitattributes")), before);
+}
+
+/// In a repository with a work tree, `git merge` (no `GIT_ATTR_SOURCE`, no `attr.tree`) reads the work tree's
+/// .gitattributes: the lock driver's inner merge-tree must see them too, or Cargo.toml (merged structurally by the
+/// outer merge) conflicts there and the lock is not regenerated.
+#[test]
+fn git_merge_in_a_work_tree_regenerates_the_lock() {
+    if !git_ok() {
+        return;
+    }
+    let f = fixture(false);
+    let w = &f.work;
+    let v = f.env.ok(w, &["merge-driver", "install", "--no-attributes"]);
+    assert_eq!(v["bare"], json!(false), "{v:#}");
+    f.env.git(w, &["checkout", "-q", "A"]);
+    let out = tool_env(&mut f.env.cmd("git", w, &["merge", "--no-edit", "B"])).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "git merge: {}\n{err}", String::from_utf8_lossy(&out.stdout));
+    let toml = std::fs::read_to_string(w.join("Cargo.toml")).unwrap();
+    assert!(toml.contains("a = { path = \"a\" }") && toml.contains("b = { path = \"b\" }"), "{toml}");
+    let lock = std::fs::read_to_string(w.join("Cargo.lock")).unwrap();
+    assert!(lock.contains("name = \"a\"") && lock.contains("name = \"b\"") && !lock.contains("<<<<<<<"), "{lock}");
+    assert!(err.contains("Cargo.lock: regenerated with `cargo update -w`"), "{err}");
 }

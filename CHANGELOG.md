@@ -12,8 +12,6 @@ with `exclude` is a usage error (`tree_and_worktree`, `tree_and_exclude`); a nam
 `journal::SnapshotSource` (`Dir` or `Tree`); `journal::append` is unchanged. CM builds `Step` with
 `..Default::default()`, so CM needs no change.
 
-## Unreleased
-
 **Merge drivers in bare repositories and under `git merge-tree`.** `spruce merge-driver install` in a bare
 repository writes only the git config (no `.gitattributes`, as with `--no-attributes`) instead of failing with
 `not_a_repo`. `spruce merge-driver lock` and `code` work when git runs them from `git merge-tree --write-tree` in a
@@ -30,6 +28,11 @@ merge-tree`".
 built the same commit, which git pushes as "up to date" without checking the lease that the ref must not exist; such
 a create is now `remote_moved`, and the retry reports `mark_exists`. Parallel fetches in one clone retry when newer
 git reports a ref another fetch moved as "incorrect old value provided" (before: `mark log` and others failed).
+The lock driver in a repository with a work tree opens it again, as before the bare-repository change, so its inner
+merge-tree reads the work tree's `.gitattributes`: when both branches add a dependency to `Cargo.toml` (or
+`package.json`, `pyproject.toml`), `git merge`, `spruce merge` and `spruce pull` regenerate the lock instead of
+leaving it conflicted with "Cargo.toml conflicts". Only a bare repository, or one without a work tree, uses the git
+dir alone.
 
 **Concurrent mark writes.** `spruce mark create/move/rollback/pause/resume/log/delete` retry a lost compare-and-swap
 for up to 30 s (pauses from 25 ms doubling to 1 s, randomized), then return `busy` (exit 3, data `mark` and
