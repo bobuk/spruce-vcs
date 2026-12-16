@@ -3,9 +3,11 @@ name = "remote-read"
 author = "Grigory Bakunov"
 created = "2026-12-15T23:29:52Z"
 base = "2c14aaa70eb0d524906e93f15b994a3a7ae2968d"
-status = "open"
+status = "merged"
 head = "b7f711990cadd5b6bc0544ae7e5e9fb1c2f0501b"
 ready_head = "b7f711990cadd5b6bc0544ae7e5e9fb1c2f0501b"
+merged_as = "c0100a9917995a141ff1d6f9d6e5980fc25b3a80"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
