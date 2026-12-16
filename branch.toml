@@ -1,0 +1,8 @@
+format = 1
+name = "cm/servespace-01"
+author = "CM"
+created = "2026-12-16T04:18:42Z"
+base = "fd47dc28ebccc76469c480536958f5e9341b9fa2"
+status = "open"
+head = "1355f162d2509f23d95a2c338f8de3ca1bb2443a"
+external_id = "servespace#01"
