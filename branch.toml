@@ -3,9 +3,11 @@ name = "hand-over-to-cm"
 author = "Grigory Bakunov"
 created = "2026-12-16T00:47:17Z"
 base = "7d8de9d2bf86ded8ce1089476904b05bd746d3d4"
-status = "open"
+status = "merged"
 head = "2ae25c91e9d808540d7cdec9acdbd096b2f4194a"
 ready_head = "2ae25c91e9d808540d7cdec9acdbd096b2f4194a"
+merged_as = "27920c54e3dca845e1bf2da36866e836a16d04bf"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
