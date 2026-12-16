@@ -3,9 +3,11 @@ name = "cm/flakyretry-01"
 author = "CM"
 created = "2026-12-16T03:40:43Z"
 base = "76cb4ba34870618720b7272b643f57027ee00f78"
-status = "open"
+status = "merged"
 head = "4037a8b93aea2e7639649270d9926d7ef683317b"
 ready_head = "4037a8b93aea2e7639649270d9926d7ef683317b"
+merged_as = "2e793b6650ad04406f72c8352d9c6015dbbf5f4c"
+merged_by = "CM"
 external_id = "flakyretry#01"
 
 [[revisions]]
