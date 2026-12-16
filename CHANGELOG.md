@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+<<<<<<< HEAD
 **`spruce verify` in CI.** A GitHub Action in this repository (`uses: bobuk/spruce-vcs@<ref>`, inputs `version`
 and `working-directory`): it installs a spruce release (checked against its `.sha256`), fetches what CI checkouts
 leave out (the full history, `refs/spruce/branches/*`, `refs/spruce/marks/*`, `refs/marks/*`), runs `spruce verify
@@ -14,6 +15,32 @@ people update `main`, agents on a deploy key or token that cannot, `spruce verif
 what it means that neither hosting can protect `refs/spruce/*` or `refs/marks/*`. A validating server mode is not
 planned for now.
 
+||||||| 2c14aaa
+=======
+**`spruce ls` and `spruce cat`: reading files without a clone.** `spruce ls [--remote URL|NAME] [-r] [REV] [PATH]`
+lists a directory at a revision (mode, type, size, path); `spruce cat [--remote URL|NAME] REV:PATH` prints a file's
+bytes (binary-safe; `--json`: the text, or base64). REV is `main`, a task branch, a mark (`marks/prod`), a tag or a
+commit. Without `--remote` they read this repository; with it any git URL, local path or remote name, also outside
+any repository, through a cache of bare partial clones (`--filter=blob:none`, one per URL, under the platform's
+cache directory or `$SPRUCE_CACHE_DIR`): only the needed ref is fetched, files come on demand, concurrent calls take
+a lock. Unknown ref or path exit 2, network exit 6. Library: `spruce_vcs_core::remote_read`.
+
+**`spruce branch wait`.** `branch wait [NAME] [--for EVENTS] [--timeout S] [--from STATE]` blocks until something
+happens to a task branch: `merged`, `closed`, `review` (the default), `ready`, `pushed`, `main`. It polls with one
+`git ls-remote` per interval and fetches only when the branch, its metadata or main changed; `--json` prints the
+event, the new state and what to run next (`spruce review`, `spruce pull`, the next wait). `--from` takes the `state`
+of an earlier wait so that nothing in between is missed; exit 3 on timeout. Library: `spruce_vcs_core::branch_wait`
+(`mark watch` now shares its polling loop, `util::poll`).
+
+**Branch names with `/`.** `feature/x`, `cm/<ticket>`: every command that takes a new branch name accepts them
+(`start --name`, `worktree add`, `split --name`, `revert --name`, `branch adopt` and `Repo::branch_adopt`, stacks),
+and the rest of the cycle works on them (commit, push, finish, merge, close, reopen, switch, `why`, op log). A
+worktree directory gets `~` for `/` (`app-cm~t1`), so `cm/t1` and `cm-t1` never share one. The viewer's
+`/branch/<name>` takes the rest of the path (links encode `/` as `%2F`). git cannot keep `cm` next to `cm/x`: such a
+name is refused with `name_clash` (exit 2, `clashes_with` in `--json`), merged and closed branches included; a name
+made from a summary gets a suffix instead. Names starting with `<remote>/` or `refs/` are refused (`bad_name`).
+
+>>>>>>> c0100a9917995a141ff1d6f9d6e5980fc25b3a80
 **`spruce mark follow` and `spruce mark watch`.** `mark follow NAME --check CMD --run CMD` moves a mark along `main`
 by itself: it fetches, checks the head of `main` (`check: pass|fail <sha>` in the mark's history; a failed commit is
 not checked again until `main` moves), moves the mark and deploys; a failed deploy pauses the mark and rolls it back.

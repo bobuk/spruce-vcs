@@ -125,7 +125,10 @@ Without an agent, the same flow is `spruce start "<summary>"` → edit → `spru
 **Task branches.** `spruce start "<summary>"` creates a branch from the head of `origin/main`, named after the
 summary (`--name` to choose; without a summary `<user>-<6 hex>`). Branches always start from `main`; there are no
 stacks. Locally `main` is never checked out — you are either on a task branch or detached at `main`
-(`spruce switch --detach`). `main` changes only through `spruce merge`.
+(`spruce switch --detach`). `main` changes only through `spruce merge`. A name may hold `/` (`feature/x`, or
+`cm/<ticket>` made by another program and adopted); git cannot keep a branch next to a folder of branches with its
+name (`cm` and `cm/x`), so such a name is refused (`name_clash`, naming the other branch; merged and closed branches
+keep their name). Names made from a summary never contain `/`.
 
 **Checkpoints.** `spruce commit` records all changes (`git add -A`) as a commit with an empty message
 (`checkpoint.message`). There is no staging area, no stash, no rebase and no amend; history of a branch is never
@@ -259,12 +262,35 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce branch adopt NAME [--base REV] [--desc TEXT \| --desc-file F] [--external-id ID] [--push]` | Track a branch another program made: writes only its spruce metadata (base, description, `external_id`, an `adopt` event). No worktree, nothing checked out, nothing pushed unless `--push` (with main on the remote, unpublished metadata is dropped by the next fetch). |
 | `spruce branch revisions [NAME]` | Revisions of a task (like patchsets): every `finish` / `ready` at a new head records revision N (head, its base on main, time, a hash of the description). The last reviewed one is marked. |
 | `spruce branch interdiff [NAME] [--from A] [--to B] [--stat]` | What changed between two revisions (a number, `reviewed`, `head` or a commit). Default: the head of the last review (changes requested / approved), else the previous revision → the current head. When main moved in between, A's own changes are first replayed onto B's base, so main's changes don't show. The viewer's branch page lists revisions and "changes since the last review". |
+| `spruce branch wait [NAME] [--for EVENTS] [--timeout SECS] [--interval SECS] [--from STATE]` | Block until something happens to a branch (default: the current one), then print it. Events, comma-separated: `merged`, `closed` (the branch is in that state, also when it already was), `review` (a new comment, change request or approval), `ready` (the ready flag changed), `pushed` (the branch head moved), `main` (main moved), `all`; default `merged,closed,review`. Every `--interval` seconds (default 5) one `git ls-remote` asks for the branch, its metadata and main; it fetches only when one of them changed. The comparison is with what this clone saw before the call, or with `--from STATE`: the `state` an earlier wait printed, so nothing that happened between two waits is missed. Exit 3 (`timeout`) after `--timeout` seconds: retry with the `--from` it recommends. For agents after `spruce finish`. Library: `spruce_vcs_core::branch_wait`. |
 | `spruce branch trailers NAME [--by "Name <email>"]` | Print the trailers a landing commit made by another program should end with: `Spruce-Branch`, `Spruce-Head`, `Spruce-Author`, `Spruce-Merged-By`. Library: `spruce_vcs_core::trailers(&BranchMeta)`. |
 | `spruce branch merged NAME --commit SHA [--by "Name <email>"]` | Record that another program landed the branch on main as `SHA`: status `merged`, `merged_as`, `merged_by` (default: you). The commit must be on main. |
 | `spruce revert TARGET [--name NAME]` | Undo a merged task (branch name) or a commit on `main` through a new branch that a human merges. |
 | `spruce serve [--port 7420] [--bind 127.0.0.1] [--open] [--fetch-interval 30] [--read-only]` | Start the web viewer for this repository (one per repository; prints the URL if it already runs). `--port 0` takes any free port; with `--json` the URL, port and pid are printed as one JSON line as soon as it listens. `--read-only` serves pages only: no review, merge or close actions, no background fetch. The theme follows the system; the button at the top right switches auto → light → dark and is remembered in a cookie. |
 | `spruce serve status` | Whether a viewer is running for this repository. |
 | `spruce serve stop` | Stop it. |
+
+### Reading files without a clone
+
+For an agent that needs one file of another repository, or of a branch it does not have.
+
+| Command | What it does |
+|---|---|
+| `spruce ls [--remote URL\|NAME] [-r] [REV] [PATH]` | Entries of a directory at a revision (default: the root of main): mode, type, size, path; a file's own entry when PATH is a file; `-r` lists every file below. One argument `REV:PATH` works too. |
+| `spruce cat [--remote URL\|NAME] REV:PATH` | A file's bytes on stdout, as they are (binary-safe); `PATH` alone reads main. With `--json`: the text, or base64 for a binary file. |
+
+REV is `main`, a task branch by name, a mark (`marks/prod`), a tag, `HEAD` or a commit id. Without `--remote` they
+read this repository as it is (no fetch): main as spruce sees it, a task branch as you have it, else as published.
+`--remote` takes any git URL, a local path, or the name of a remote of this repository (`origin`), and works outside
+any repository. The remote is read through a cache: a bare partial clone (`--filter=blob:none`) per URL under
+`~/Library/Caches/spruce/remote/` on macOS, `$XDG_CACHE_HOME/spruce/remote/` (or `~/.cache/spruce/remote/`)
+elsewhere, `$SPRUCE_CACHE_DIR/remote/` when that is set. Each call asks the remote for its refs, fetches just the ref
+it needs when the cache lacks that commit (commits and trees only), and fetches the files it reads on demand (`ls`
+fetches the files it lists, for their sizes); a commit given by its full id that the cache already has is read
+offline. Concurrent calls wait on a lock file next to the cache. Errors: an unknown ref (`unknown_ref`) or path
+(`unknown_path`) exit 2, an unreachable remote exits 6. The server must allow partial fetches
+(`uploadpack.allowFilter`, as GitHub and GitLab do) for blobs to come on demand; otherwise the fetched ref comes
+with its files. The cache can be deleted at any time.
 
 ### History and the agent journal
 
@@ -412,7 +438,7 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `journal.auto_start` | `true` | Start a task branch when an agent changes files outside of one. |
 | `journal.checkpoint_on_stop` | `true` | Checkpoint and push at the end of every agent turn. |
 | `journal.warn_conflicts` | `true` | Right after an agent edits a file, tell it when another open task's version of that file would conflict with its own. |
-| `worktree.dir` | `"../{repo}-{branch}"` | Worktree location template (`{repo}` = main worktree directory name, `{branch}` with `/` → `-`). |
+| `worktree.dir` | `"../{repo}-{branch}"` | Worktree location template (`{repo}` = main worktree directory name, `{branch}` with `/` → `~`, which no branch name can contain: `cm/t1` → `cm~t1`). |
 | `worktree.copy` | `["target", "node_modules"]` | Ignored directories cloned copy-on-write into new worktrees. Tracked paths are never copied. |
 | `worktree.fsmonitor` | `true` | Enable git's built-in `core.fsmonitor` (macOS) and `core.untrackedCache` unless already set. |
 | `worktree.auto_pull` | `true` | After `spruce merge`, merge the new `main` into clean worktrees of other open branches when it merges cleanly (never leaves a conflict), and push them if they were in sync with the remote. A worktree busy at that moment gets it at the end of its agent's turn, right after the turn's checkpoint (with `journal.checkpoint_on_stop`); the agent's next prompt is told what came in, or, when main would conflict, where (once per state of `main`). |
@@ -691,6 +717,7 @@ The typed methods on `Repo` are the API for programs:
 | History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
 | Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |
 | Worktrees | `prepare_worktree(dir, rules)` (dependencies cloned or installed per language) |
+| Reading files | `spruce_vcs_core::remote_read`: `Source::Repo(&repo)` or `Source::Remote(Remote::open(cache_root, url, git_env)?)`, then `resolve(rev)`, `ls(rev, path, recursive)`, `cat(rev, path)`; `remote_url` turns a `--remote` argument into a URL |
 
 `spruce_vcs_core::ops::*` are the CLI's commands (they return data plus a human summary); `spruce_vcs_core::trailers(&BranchMeta)`
 gives the trailers a landing commit made by another program should carry. Long-lived readers can use

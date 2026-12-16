@@ -120,10 +120,12 @@ pub fn post(root: &Path, target: &str, headers: &[(String, String)], body: &[u8]
     {
         return fork_step(srv, root, session, step, &f);
     }
-    let [b, name, action] = segs.as_slice() else { return refuse(404, "not found") };
-    if b != "branch" || !["review", "merge", "close", "reopen"].contains(&action.as_str()) {
+    // `/branch/<name>/<action>`; the name may span several segments when its `/` was not encoded
+    let [b, name @ .., action] = segs.as_slice() else { return refuse(404, "not found") };
+    if b != "branch" || name.is_empty() || !["review", "merge", "close", "reopen"].contains(&action.as_str()) {
         return refuse(404, "not found");
     }
+    let name = &name.join("/");
     let repo = match crate::open(root) {
         Ok(r) => r,
         Err(e) => return refuse(500, &e.message),

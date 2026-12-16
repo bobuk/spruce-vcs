@@ -47,11 +47,17 @@ pub fn main_root(repo: &Repo) -> PathBuf {
     all(repo).into_iter().next().map(|w| w.path).unwrap_or_else(|| repo.root.clone())
 }
 
+/// A branch name as one directory name: `/` becomes `~`, which git forbids in branch names, so two branches never
+/// get the same directory (`cm/t1` → `cm~t1`, while `cm-t1` stays `cm-t1`).
+pub fn dir_name(branch: &str) -> String {
+    branch.replace('/', "~")
+}
+
 /// `worktree.dir` with `{repo}` and `{branch}` filled in, relative to the main worktree.
 pub fn default_dir(repo: &Repo, branch: &str) -> PathBuf {
     let root = main_root(repo);
     let name = root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let rel = repo.config.worktree.dir.replace("{repo}", &name).replace("{branch}", &branch.replace('/', "-"));
+    let rel = repo.config.worktree.dir.replace("{repo}", &name).replace("{branch}", &dir_name(branch));
     let p = root.join(rel);
     // normalise `..` without requiring the directory to exist
     let mut out = PathBuf::new();

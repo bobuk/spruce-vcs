@@ -6,6 +6,7 @@
 //! recommended next commands) and print nothing.
 
 pub mod api;
+pub mod branch_wait;
 pub mod config;
 pub mod error;
 pub mod git;
@@ -25,6 +26,7 @@ pub mod overlap;
 pub mod people;
 pub mod prepare;
 pub mod redact;
+pub mod remote_read;
 pub mod repo;
 pub mod review;
 pub mod revisions;

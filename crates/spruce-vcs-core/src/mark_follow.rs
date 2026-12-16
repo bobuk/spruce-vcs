@@ -19,10 +19,10 @@ use crate::error::{CONFLICT, Error, GENERAL, LOCKED, Result, USAGE};
 use crate::marks::{self, Mark};
 use crate::output::Out;
 use crate::repo::Repo;
-use crate::util::{one_line, short};
+use crate::util::{one_line, poll, short};
 use serde_json::{Value, json};
 use std::io::BufRead;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What `follow` does.
 pub struct FollowOpts {
@@ -341,7 +341,6 @@ pub fn watch_cmd(
     interval: Duration,
     from: Option<&str>,
 ) -> Result<Out> {
-    let start = Instant::now();
     repo.fetch_soft()?;
     let (m, _) = marks::read(repo, name)?.ok_or_else(|| marks::not_found(name))?;
     let target = match from {
@@ -350,47 +349,47 @@ pub fn watch_cmd(
     };
     let paused = m.paused;
     let mut m = m;
-    loop {
-        if m.target != target || m.paused != paused {
-            let mut changed = vec![];
-            let mut human = vec![];
-            if m.target != target {
-                changed.push("target");
-                human.push(format!("moved {}..{}", short(&target), short(&m.target)));
-            }
-            if m.paused != paused {
-                changed.push("paused");
-                human.push(match (&m.paused, &m.paused_reason) {
-                    (true, Some(r)) => format!("paused: {r}"),
-                    (true, None) => "paused".into(),
-                    (false, _) => "resumed".into(),
-                });
-            }
-            let human = format!(
-                "mark {name} {}; now at {} {}",
-                human.join(", "),
-                short(&m.target),
-                one_line(&marks::title(repo, &m.target), 60)
-            );
-            return Ok(Out::new(
-                human,
-                json!({
-                    "mark": marks::view(repo, &m),
-                    "before": { "target": target, "paused": paused },
-                    "changed": changed,
-                }),
-            )
-            .next(format!("spruce mark show {name}")));
+    let mut first = true;
+    let changed = poll(timeout, interval, || {
+        if !std::mem::take(&mut first) {
+            repo.fetch_soft()?;
+            m = marks::read(repo, name)?.ok_or_else(|| marks::not_found(name))?.0;
         }
-        let left = timeout.map(|t| t.saturating_sub(start.elapsed()));
-        if left == Some(Duration::ZERO) {
-            let secs = timeout.unwrap_or_default().as_secs();
-            return Err(Error::new(LOCKED, "timeout", format!("mark {name} did not change in {secs}s"))
-                .data(json!({ "mark": marks::view(repo, &m) }))
-                .next(format!("spruce mark watch {name} --from {}", short(&m.target))));
-        }
-        std::thread::sleep(left.map_or(interval, |l| l.min(interval)));
-        repo.fetch_soft()?;
-        m = marks::read(repo, name)?.ok_or_else(|| marks::not_found(name))?.0;
+        Ok((m.target != target || m.paused != paused).then(|| m.clone()))
+    })?;
+    let Some(m) = changed else {
+        let secs = timeout.unwrap_or_default().as_secs();
+        return Err(Error::new(LOCKED, "timeout", format!("mark {name} did not change in {secs}s"))
+            .data(json!({ "mark": marks::view(repo, &m) }))
+            .next(format!("spruce mark watch {name} --from {}", short(&m.target))));
+    };
+    let mut changed = vec![];
+    let mut human = vec![];
+    if m.target != target {
+        changed.push("target");
+        human.push(format!("moved {}..{}", short(&target), short(&m.target)));
     }
+    if m.paused != paused {
+        changed.push("paused");
+        human.push(match (&m.paused, &m.paused_reason) {
+            (true, Some(r)) => format!("paused: {r}"),
+            (true, None) => "paused".into(),
+            (false, _) => "resumed".into(),
+        });
+    }
+    let human = format!(
+        "mark {name} {}; now at {} {}",
+        human.join(", "),
+        short(&m.target),
+        one_line(&marks::title(repo, &m.target), 60)
+    );
+    Ok(Out::new(
+        human,
+        json!({
+            "mark": marks::view(repo, &m),
+            "before": { "target": target, "paused": paused },
+            "changed": changed,
+        }),
+    )
+    .next(format!("spruce mark show {name}")))
 }

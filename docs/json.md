@@ -1,7 +1,7 @@
 # spruce `--json` output
 
 `spruce --json <command>` prints one JSON object on stdout. This page documents the output of the commands that
-programs build on: `status`, `branch list`, `journal`, `log`, `verify`, `mark`, `why`, and `serve`. Their fields are an interface: new
+programs build on: `status`, `branch list`, `journal`, `log`, `verify`, `mark`, `why`, `ls`, `cat`, and `serve`. Their fields are an interface: new
 fields may be added, existing ones are not renamed, removed or given another type. Read fields by name and ignore
 those you do not know. `crates/spruce-vcs/tests/json_shapes.rs` checks the shapes against
 `crates/spruce-vcs/tests/snapshots/json-shapes.json` and checks that this page names every field.
@@ -27,7 +27,8 @@ On failure `ok` is `false`, the exit code is 1–8 (see the README) and the obje
 | `error.kind` | string | A stable identifier of the failure, e.g. `unknown_session`, `dirty`, `violations`. |
 | `error.message` | string | For people. |
 
-Some errors add fields next to `error` (for example `conflict_paths` on a conflict).
+Some errors add fields next to `error` (for example `conflict_paths` on a conflict, `clashes_with` on
+`name_clash`: the existing branch a new name cannot sit next to, as `cm` and `cm/x`).
 
 ## `spruce status`
 
@@ -275,6 +276,25 @@ merge conflicted (empty when none).
 `spruce start` reports `branch`, `base`, `head` (the first checkpoint when started from a journal step, else
 `base`), `parent` (`--on`: the branch it is stacked on) and `forked_from` (`--from-step`: `session`, `step`).
 
+## `spruce branch wait [NAME]`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | The branch. |
+| `event` | string | The first of `events`. |
+| `events` | array of string | What happened, in this order: `merged`, `closed`, `review`, `ready`, `pushed`, `main` (only those waited for). |
+| `comments` | array of object | `review`: the new review comments (`time`, `author`, `verdict`, `head`, `text`, as in `spruce review`); otherwise empty. |
+| `state` | string | The state now (`META.HEAD.MAIN`, full commit ids, `-` for a missing one): pass it as `--from` to the next wait. |
+| `before` | string | The state it was compared with. |
+| `branch` | object | The branch now, as in `spruce branch list` (`status`, `ready`, `head`, `merged_as`, `closed_reason`, …). |
+| `main` | string or null | The head of `main` now. |
+
+`recommended_next_commands`: `spruce review NAME` after a review, `spruce pull` after `pushed` or `main` (on the
+branch itself), `spruce status` after `merged`, `spruce branch show NAME` after `closed` or `ready`; while the branch is
+open, last, the wait to run next (`spruce branch wait NAME --from STATE`). On timeout: `timeout` (exit 3) with `name`,
+`waited_for`, `state`, `before`, `branch`, `main`, and that same next wait. Errors: `unknown_branch`, `bad_event`,
+`bad_state` (exit 2).
+
 ## `spruce branch revisions [NAME]` and `spruce branch interdiff`
 
 `branch revisions`:
@@ -344,6 +364,43 @@ For a line:
 | `title` | string | That commit's title. |
 | `branch` | string | Its task branch. |
 | `step` | object | The journal step that wrote the line: `session`, `seq`, `time`, `type`, `summary`, and `prompt` (`seq`, `time`, `text`: the prompt it answered). |
+
+## `spruce ls [--remote URL|NAME] [-r] [REV] [PATH]`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `remote` | string or null | The URL read with `--remote` (local paths as `file://` URLs); `null` for this repository. |
+| `rev` | string | The revision as given (default `main`). |
+| `ref` | string or null | The full ref it named (`refs/heads/main`, `refs/remotes/origin/main`, `refs/marks/prod`); `null` for a commit id. |
+| `commit` | string | The commit read. |
+| `path` | string | The directory (or file) listed, from the root; `""` for the root. |
+| `recursive` | bool | `-r`: every file below `path`. |
+| `entries` | array of object | In git's tree order. |
+| `entries[].mode` | string | `100644`, `100755`, `120000` (symlink), `040000` (directory), `160000` (submodule). |
+| `entries[].type` | string | `blob`, `tree` or `commit` (a submodule). |
+| `entries[].id` | string | The object. |
+| `entries[].size` | number or null | Bytes of a blob; `null` for a directory or submodule. |
+| `entries[].path` | string | From the root of the repository. |
+
+Errors: `unknown_ref` and `unknown_path` (exit 2), `network` (exit 6), `cache_locked` (exit 3: another spruce held
+the remote's cache too long).
+
+## `spruce cat [--remote URL|NAME] REV:PATH`
+
+Without `--json` the file's bytes go to stdout as they are. With `--json`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `remote`, `rev`, `ref`, `commit` | | As in `spruce ls`. |
+| `path` | string | The file, from the root. |
+| `mode` | string | Its mode (`100644`, `100755`, `120000`). |
+| `id` | string | Its blob. |
+| `size` | number | Bytes. |
+| `binary` | bool | Not valid UTF-8, or has a NUL byte. |
+| `encoding` | string | `utf-8`, or `base64` for a binary file. |
+| `content` | string | The text, or its bytes in base64 (RFC 4648, padded). |
+
+Errors as `spruce ls`, and `is_directory` / `is_submodule` (exit 2).
 
 ## `spruce serve`
 
