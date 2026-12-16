@@ -150,6 +150,40 @@ fn marks_move_forward_roll_back_pause_log_and_delete() {
     assert_eq!((code, err(&v)), (2, "unknown_mark"), "{v:#}");
 }
 
+/// Start `spruce --json <args>` in `dir`, its stdout and stderr kept.
+fn spawn(env: &Env, dir: &Path, args: &[&str]) -> std::process::Child {
+    let mut a = vec!["--json"];
+    a.extend_from_slice(args);
+    env.cmd(env!("CARGO_BIN_EXE_spruce"), dir, &a).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+}
+
+/// Wait for a writer: its exit code and what it printed (the JSON result or error, then stderr).
+fn finish(c: std::process::Child) -> (i32, String) {
+    let out = c.wait_with_output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    (out.status.code().unwrap_or(-1), text)
+}
+
+/// Every writer exited 0; otherwise its arguments, exit code and JSON error.
+fn all_ok(kids: Vec<(String, std::process::Child)>) {
+    let failed: Vec<String> = kids
+        .into_iter()
+        .map(|(what, k)| (what, finish(k)))
+        .filter(|(_, (code, _))| *code != 0)
+        .map(|(what, (code, text))| format!("{what}: exit {code}\n{text}"))
+        .collect();
+    assert!(failed.is_empty(), "{} writer(s) failed:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// The texts of `log` events of mark `name`, sorted.
+fn log_texts(env: &Env, dir: &Path, name: &str) -> Vec<String> {
+    let s = env.ok(dir, &["mark", "show", name]);
+    let mut texts: Vec<String> =
+        s["events"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str().map(String::from)).collect();
+    texts.sort();
+    texts
+}
+
 #[test]
 fn concurrent_writers_from_two_clones_lose_nothing() {
     let env = Env::new();
@@ -158,31 +192,48 @@ fn concurrent_writers_from_two_clones_lose_nothing() {
     env.ok(&env.root, &["clone", "remote.git", "b"]);
     env.ok(&a, &["mark", "create", "prod"]);
     // creating the same name from both clones at once: exactly one wins
-    let spawn = |dir: &Path, args: &[&str]| {
-        let mut a = vec!["--json"];
-        a.extend_from_slice(args);
-        env.cmd(env!("CARGO_BIN_EXE_spruce"), dir, &a).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
-    };
-    let codes: Vec<i32> = [spawn(&a, &["mark", "create", "staging"]), spawn(&b, &["mark", "create", "staging"])]
-        .into_iter()
-        .map(|mut c| c.wait().unwrap().code().unwrap())
-        .collect();
-    let mut sorted = codes.clone();
-    sorted.sort();
-    assert_eq!(sorted, [0, 2], "{codes:?}");
+    let outs: Vec<(i32, String)> =
+        [spawn(&env, &a, &["mark", "create", "staging"]), spawn(&env, &b, &["mark", "create", "staging"])]
+            .into_iter()
+            .map(finish)
+            .collect();
+    let mut codes: Vec<i32> = outs.iter().map(|(c, _)| *c).collect();
+    codes.sort();
+    assert_eq!(codes, [0, 2], "{outs:#?}");
 
     let mut kids = vec![];
     for i in 0..3 {
-        kids.push(spawn(&a, &["mark", "log", "prod", &format!("a{i}")]));
-        kids.push(spawn(&b, &["mark", "log", "prod", &format!("b{i}")]));
+        for (dir, c) in [(&a, "a"), (&b, "b")] {
+            let text = format!("{c}{i}");
+            kids.push((format!("mark log prod {text} in {c}"), spawn(&env, dir, &["mark", "log", "prod", &text])));
+        }
     }
-    for mut k in kids {
-        assert_eq!(k.wait().unwrap().code(), Some(0));
+    all_ok(kids);
+    assert_eq!(log_texts(&env, &b, "prod"), ["a0", "a1", "a2", "b0", "b1", "b2"]);
+    assert!(env.ok(&a, &["verify"])["ok"].as_bool().unwrap());
+}
+
+#[test]
+fn ten_writers_from_three_clones_lose_nothing() {
+    let env = Env::new();
+    env.ok(&env.root, &["init", "a", "--create-remote", "remote.git"]);
+    let (a, b, c) = (env.root.join("a"), env.root.join("b"), env.root.join("c"));
+    env.ok(&env.root, &["clone", "remote.git", "b"]);
+    env.ok(&env.root, &["clone", "remote.git", "c"]);
+    env.ok(&a, &["mark", "create", "prod"]);
+    let mut kids = vec![];
+    let mut want = vec![];
+    for (dir, name, n) in [(&a, "a", 4), (&b, "b", 3), (&c, "c", 3)] {
+        for i in 0..n {
+            let text = format!("{name}{i}");
+            kids.push((format!("mark log prod {text} in {name}"), spawn(&env, dir, &["mark", "log", "prod", &text])));
+            want.push(text);
+        }
     }
-    let s = env.ok(&b, &["mark", "show", "prod"]);
-    let mut texts: Vec<&str> = s["events"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
-    texts.sort();
-    assert_eq!(texts, ["a0", "a1", "a2", "b0", "b1", "b2"], "{s:#}");
+    assert_eq!(kids.len(), 10);
+    all_ok(kids);
+    want.sort();
+    assert_eq!(log_texts(&env, &c, "prod"), want);
     assert!(env.ok(&a, &["verify"])["ok"].as_bool().unwrap());
 }
 

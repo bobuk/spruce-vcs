@@ -12,6 +12,15 @@ with `exclude` is a usage error (`tree_and_worktree`, `tree_and_exclude`); a nam
 `journal::SnapshotSource` (`Dir` or `Tree`); `journal::append` is unchanged. CM builds `Step` with
 `..Default::default()`, so CM needs no change.
 
+**Concurrent mark writes.** `spruce mark create/move/rollback/pause/resume/log/delete` retry a lost compare-and-swap
+for up to 30 s (pauses from 25 ms doubling to 1 s, randomized), then return `busy` (exit 3, data `mark` and
+`elapsed_ms`) instead of `remote_moved` (exit 5) after eight attempts. A fetch that collides with another fetch in
+the same clone (`incorrect old value provided`, a held ref lock) is retried for up to 10 s instead of failing with
+`git` (exit 1); this was what made concurrent `mark log` from one clone fail. After a successful push, a failed
+update of the local copy of a ref no longer fails the command (the next fetch fixes it). `mark create` no longer
+succeeds when the remote already has a byte-identical mark (two creates of one name by one identity in the same
+second both used to win): it is a lost race, and the retry then reports `mark_exists`. CM needs no change.
+
 ## 0.3.0
 
 **Accepted exceptions in `spruce verify`.** `.spruce/verify.toml` on main lists commits whose violations were
