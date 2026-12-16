@@ -72,9 +72,12 @@ summary() {
           if (.landings | type) == "array" then
             "\(.landings | length) landing(s) on main checked, \(.marks | length) mark(s)"
             + (if .before_spruce > 0 then "; \(.before_spruce) older commit(s) from before spruce not checked" else "" end)
+            + (if (.accepted // 0) > 0 then "; \(.accepted) violation(s) accepted in `.spruce/verify.toml`" else "" end)
             + ".",
             (if .people then empty else "\nNo `.spruce/people.toml` on main: who landed is not checked." end),
-            ([ (.landings[] | . as $l | .violations[] | [$l.commit[:10], ($l.title | cell), .kind, (.message | cell)]),
+            ((.warnings // [])[] | "\nWarning: `.spruce/verify.toml`: \(.message | cell) (`\(.kind)`)"),
+            ([ (.landings[] | . as $l | .violations[] | select(.accepted != true)
+                | [$l.commit[:10], ($l.title | cell), .kind, (.message | cell)]),
                (.marks[] | . as $m | .violations[] | ["mark \($m.name) at \($m.target[:10])", "", .kind, (.message | cell)]) ]
              | if length > 0 then
                  "\n| Commit | Title | Violation | Message |\n|---|---|---|---|",

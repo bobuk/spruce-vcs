@@ -1,10 +1,11 @@
 //! Landings on main: `log` lists them, `verify` checks them against the branch metadata and `.spruce/people.toml`
-//! (and checks the marks, see `marks::verify`).
+//! (and checks the marks, see `marks::verify`); `.spruce/verify.toml` accepts reviewed exceptions (`accept`).
 
 use crate::error::Result;
 use crate::meta::{self, Status};
 use crate::people::{People, Role};
 use crate::repo::Repo;
+use crate::util::short;
 use serde::Serialize;
 
 /// One first-parent commit of main.
@@ -37,6 +38,8 @@ pub struct Checked {
     /// For an external agent: the person it acts for.
     pub on_behalf_of: Option<String>,
     pub violations: Vec<Violation>,
+    /// The reason from `.spruce/verify.toml` when some of `violations` are accepted (None: none are).
+    pub accepted: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -44,6 +47,18 @@ pub struct Violation {
     /// `no_trailers`, `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`,
     /// `no_sponsor`.
     pub kind: String,
+    pub message: String,
+    /// Accepted by `.spruce/verify.toml`: reported, not counted.
+    pub accepted: bool,
+}
+
+/// An entry of `.spruce/verify.toml` that accepts nothing (stale): reported, not a violation.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    /// `accept_not_checked` (the commit is not a checked commit of main), `accept_nothing` (the commit has no
+    /// violations), `accept_unused_kind` (the commit has no violation of a kind the entry lists).
+    pub kind: String,
+    pub commit: String,
     pub message: String,
 }
 
@@ -56,8 +71,12 @@ pub struct Report {
     pub people: bool,
     /// Every mark (and every `refs/marks/*` without metadata), with its violations.
     pub marks: Vec<crate::marks::Checked>,
-    /// Violations of landings and of marks.
+    /// Violations of landings and of marks, not counting the accepted ones.
     pub violations: usize,
+    /// Violations accepted by `.spruce/verify.toml` (listed, not counted in `violations`).
+    pub accepted: usize,
+    /// Stale entries of `.spruce/verify.toml`.
+    pub warnings: Vec<Warning>,
 }
 
 const FMT: &str = "%H%x1f%s%x1f%aI%x1f%cn <%ce>%x1f%(trailers:key=Spruce-Branch,valueonly,separator=)%x1f\
@@ -106,13 +125,54 @@ pub fn log(repo: &Repo, limit: Option<usize>) -> Result<Vec<Landing>> {
 }
 
 fn violation(kind: &str, message: String) -> Violation {
-    Violation { kind: kind.into(), message }
+    Violation { kind: kind.into(), message, accepted: false }
+}
+
+/// Mark the violations `.spruce/verify.toml` accepts; report its entries that accept nothing.
+fn apply_accepts(accepts: &crate::accept::Accepts, checked: &mut [Checked], before: &[Landing]) -> Vec<Warning> {
+    let mut warnings = vec![];
+    let warn =
+        |kind: &str, commit: &str, message: String| Warning { kind: kind.into(), commit: commit.into(), message };
+    for a in &accepts.accept {
+        let Some(c) = checked.iter_mut().find(|c| c.landing.commit == a.commit) else {
+            let why = if before.iter().any(|l| l.commit == a.commit) {
+                "is from before the first spruce landing (not checked)"
+            } else {
+                "is not a first-parent commit of main"
+            };
+            warnings.push(warn("accept_not_checked", &a.commit, format!("{} {why}", short(&a.commit))));
+            continue;
+        };
+        if c.violations.is_empty() {
+            warnings.push(warn("accept_nothing", &a.commit, format!("{} has no violations", short(&a.commit))));
+            continue;
+        }
+        for k in a.kinds.iter().flatten() {
+            if !c.violations.iter().any(|v| &v.kind == k) {
+                warnings.push(warn(
+                    "accept_unused_kind",
+                    &a.commit,
+                    format!("{} has no {k} violation", short(&a.commit)),
+                ));
+            }
+        }
+        let mut any = false;
+        for v in c.violations.iter_mut().filter(|v| a.covers(&v.kind)) {
+            v.accepted = true;
+            any = true;
+        }
+        if any {
+            c.accepted = Some(a.reason.clone());
+        }
+    }
+    warnings
 }
 
 /// Check every landing on main since the first spruce landing.
 pub fn verify(repo: &Repo) -> Result<Report> {
     let all = log(repo, None)?;
     let people = People::load(repo)?;
+    let accepts = crate::accept::Accepts::load(repo)?;
     let metas: std::collections::HashMap<String, meta::BranchMeta> =
         meta::list(&repo.git)?.into_iter().map(|(m, _)| (m.name.clone(), m)).collect();
     // newest first; everything after the oldest spruce landing is checked
@@ -163,10 +223,16 @@ pub fn verify(repo: &Repo) -> Result<Report> {
                 }
             }
         }
-        checked.push(Checked { landing: l.clone(), role, on_behalf_of: sponsor, violations: v });
+        checked.push(Checked { landing: l.clone(), role, on_behalf_of: sponsor, violations: v, accepted: None });
     }
+    let warnings = match &accepts {
+        Some(a) => apply_accepts(a, &mut checked, &all[checked_part.len()..]),
+        None => vec![],
+    };
     let marks = crate::marks::verify(repo)?;
-    let violations = checked.iter().map(|c| c.violations.len()).sum::<usize>()
-        + marks.iter().map(|m| m.violations.len()).sum::<usize>();
-    Ok(Report { checked, before_spruce: before, people: people.is_some(), marks, violations })
+    let landing_violations = checked.iter().flat_map(|c| &c.violations);
+    let accepted = landing_violations.clone().filter(|v| v.accepted).count();
+    let violations =
+        landing_violations.filter(|v| !v.accepted).count() + marks.iter().map(|m| m.violations.len()).sum::<usize>();
+    Ok(Report { checked, before_spruce: before, people: people.is_some(), marks, violations, accepted, warnings })
 }

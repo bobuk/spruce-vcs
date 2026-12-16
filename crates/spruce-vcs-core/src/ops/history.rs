@@ -36,10 +36,21 @@ pub fn verify(repo: &Repo) -> Result<Out> {
             (Some(role), None) => format!("{} ({role})", l.merged_by),
             (None, _) => l.merged_by.clone(),
         };
-        let mark = if c.violations.is_empty() { "ok " } else { "!! " };
+        let mark = match (c.violations.iter().all(|v| v.accepted), c.violations.is_empty()) {
+            (true, true) => "ok ",
+            (true, false) => "ok~ ",
+            (false, _) => "!! ",
+        };
         human.push_str(&format!("{mark}{} {:<40} landed by {who}\n", short(&l.commit), first_line(&l.title)));
-        for v in &c.violations {
+        // accepted ones after the rest, `~` instead of the kind's indentation
+        for v in c.violations.iter().filter(|v| !v.accepted) {
             human.push_str(&format!("     {}: {}\n", v.kind, v.message));
+        }
+        for v in c.violations.iter().filter(|v| v.accepted) {
+            human.push_str(&format!("   ~ {}: {}\n", v.kind, v.message));
+        }
+        if let Some(reason) = &c.accepted {
+            human.push_str(&format!("   ~ accepted in {}: {reason}\n", crate::accept::PATH));
         }
     }
     for m in &r.marks {
@@ -55,12 +66,24 @@ pub fn verify(repo: &Repo) -> Result<Out> {
     if !r.people {
         human.push_str("(no .spruce/people.toml on main: landers are not checked)\n");
     }
+    for w in &r.warnings {
+        human.push_str(&format!("warning: {}: {} ({})\n", crate::accept::PATH, w.message, w.kind));
+    }
     let data = json!({ "ok": r.violations == 0, "violations": r.violations, "people": r.people,
-                       "before_spruce": r.before_spruce, "landings": r.checked, "marks": r.marks });
+                       "before_spruce": r.before_spruce, "landings": r.checked, "marks": r.marks,
+                       "accepted": r.accepted, "warnings": r.warnings });
     if r.violations > 0 {
         return Err(Error::new(GENERAL, "violations", format!("{} violation(s)\n{}", r.violations, human.trim_end()))
             .data(data));
     }
     let marks = if r.marks.is_empty() { String::new() } else { format!(", {} mark(s)", r.marks.len()) };
-    Ok(Out::new(human + &format!("{} landing(s){marks}, no violations", r.checked.len()), data))
+    let mut tail = vec![];
+    if r.accepted > 0 {
+        tail.push(format!("{} accepted", r.accepted));
+    }
+    if !r.warnings.is_empty() {
+        tail.push(format!("{} warning(s)", r.warnings.len()));
+    }
+    let tail = if tail.is_empty() { String::new() } else { format!(" ({})", tail.join(", ")) };
+    Ok(Out::new(human + &format!("{} landing(s){marks}, no violations{tail}", r.checked.len()), data))
 }

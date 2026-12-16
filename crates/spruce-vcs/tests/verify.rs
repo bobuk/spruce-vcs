@@ -138,3 +138,123 @@ fn people_external_agents_and_plain_agents() {
     assert_eq!(landing(&v, "Sneaky direct commit")["merged_by_source"], "committer");
     assert_eq!(v["violations"], 4);
 }
+
+/// A commit on main made with plain git, committed as `who` (name, email). Returns its id.
+fn plain_commit(env: &Env, dir: &Path, who: (&str, &str), file: &str, title: &str) -> String {
+    env.git(dir, &["switch", "-q", "--detach", "main"]);
+    std::fs::write(dir.join(file), title).unwrap();
+    env.git(dir, &["add", file]);
+    let (name, email) = (format!("user.name={}", who.0), format!("user.email={}", who.1));
+    env.git(dir, &["-c", &name, "-c", &email, "commit", "-q", "-m", title]);
+    let sha = env.git(dir, &["rev-parse", "HEAD"]);
+    env.git(dir, &["update-ref", "refs/heads/main", &sha]);
+    env.git(dir, &["switch", "-q", "main"]);
+    sha
+}
+
+fn kinds(v: &Value, title: &str, accepted: bool) -> Vec<String> {
+    landing(v, title)["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["accepted"] == accepted)
+        .map(|x| x["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn accepted_exceptions_in_verify_toml() {
+    let env = Env::new();
+    let dir = env.root.join("app");
+    env.ok(&env.root, &["init", "app", "--local-main"]);
+    task(&env, &dir, "policy", ".spruce/people.toml", PEOPLE);
+    env.ok(&dir, &["merge", "policy"]);
+    let policy = env.git(&dir, &["rev-parse", "main"]);
+    // landed around spruce: by a listed person (no_trailers), by a stranger (no_trailers, unknown_lander)
+    let by_tester = plain_commit(&env, &dir, ("Tester", "t@example.com"), "p.txt", "Plain by tester");
+    let by_stranger = plain_commit(&env, &dir, ("Stranger", "who@example.com"), "s.txt", "Plain by stranger");
+    let (code, v) = env.spruce(&dir, &["verify"]);
+    assert_eq!((code, v["violations"].as_u64()), (1, Some(3)), "{v:#}");
+
+    let stale = "0123456789abcdef0123456789abcdef01234567";
+    let toml = format!(
+        r#"
+[[accept]]
+commit = "{by_tester}"
+reason = "landed before spruce trailers"
+
+[[accept]]
+commit = "{by_stranger}"
+reason = "a stranger's fix, trailers missing"
+kinds = ["no_trailers", "agent_landed"]
+
+[[accept]]
+commit = "{stale}"
+reason = "rewritten away"
+
+[[accept]]
+commit = "{policy}"
+reason = "nothing wrong with it"
+"#
+    );
+    task(&env, &dir, "accept", ".spruce/verify.toml", &toml);
+    // a branch's copy is a proposal: nothing is accepted yet
+    let (code, v) = env.spruce(&dir, &["verify"]);
+    assert_eq!((code, v["violations"].as_u64(), v["accepted"].as_u64()), (1, Some(3), Some(0)), "{v:#}");
+    env.ok(&dir, &["merge", "accept"]);
+
+    // the kinds-limited entry leaves the stranger's unknown_lander counted
+    let (code, v) = env.spruce(&dir, &["verify"]);
+    assert_eq!((code, v["error"]["kind"].as_str()), (1, Some("violations")), "{v:#}");
+    assert_eq!((v["violations"].as_u64(), v["accepted"].as_u64()), (Some(1), Some(2)), "{v:#}");
+    let t = landing(&v, "Plain by tester");
+    assert_eq!(t["accepted"], "landed before spruce trailers");
+    assert_eq!(kinds(&v, "Plain by tester", true), ["no_trailers"]);
+    let s = landing(&v, "Plain by stranger");
+    assert_eq!(s["accepted"], "a stranger's fix, trailers missing");
+    assert_eq!(kinds(&v, "Plain by stranger", true), ["no_trailers"]);
+    assert_eq!(kinds(&v, "Plain by stranger", false), ["unknown_lander"]);
+    assert_eq!(landing(&v, "Task policy")["accepted"], Value::Null);
+    assert_eq!(landing(&v, "Task accept")["accepted"], Value::Null);
+    // stale entries are warnings
+    let warnings: Vec<(String, String)> = v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["kind"].as_str().unwrap().to_string(), w["commit"].as_str().unwrap().to_string()))
+        .collect();
+    let w = |k: &str, c: &str| (k.to_string(), c.to_string());
+    assert_eq!(
+        warnings,
+        [w("accept_unused_kind", &by_stranger), w("accept_not_checked", stale), w("accept_nothing", &policy)],
+        "{v:#}"
+    );
+
+    // accept every kind of the stranger's commit: clean, exit 0, accepted ones still reported
+    env.ok(&dir, &["start", "--name", "accept-all", "accept-all"]);
+    std::fs::write(dir.join(".spruce/verify.toml"), toml.replace(", \"agent_landed\"]", ", \"unknown_lander\"]"))
+        .unwrap();
+    env.ok(&dir, &["finish", "--desc", "Task accept-all"]);
+    env.ok(&dir, &["merge", "accept-all"]);
+    let v = env.ok(&dir, &["verify"]);
+    assert_eq!((v["ok"].as_bool(), v["violations"].as_u64(), v["accepted"].as_u64()), (Some(true), Some(0), Some(3)));
+    assert_eq!(kinds(&v, "Plain by stranger", true), ["no_trailers", "unknown_lander"]);
+    assert_eq!(v["warnings"].as_array().unwrap().len(), 2, "{v:#}");
+    let out = env.cmd(env!("CARGO_BIN_EXE_spruce"), &dir, &["verify"]).output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let short = &by_tester[..10];
+    assert!(text.contains(&format!("ok~ {short}")), "{text}");
+    assert!(text.contains("   ~ no_trailers: "), "{text}");
+    assert!(text.contains("   ~ accepted in .spruce/verify.toml: landed before spruce trailers"), "{text}");
+    assert!(text.contains(&format!("warning: .spruce/verify.toml: {} has no violations", &policy[..10])), "{text}");
+    assert!(text.contains("no violations (3 accepted, 2 warning(s))"), "{text}");
+
+    // a broken file is an error, not a silent pass
+    env.ok(&dir, &["start", "--name", "broken", "broken"]);
+    std::fs::write(dir.join(".spruce/verify.toml"), "[[accept]]\ncommit = \"abc1234\"\nreason = \"short\"\n").unwrap();
+    env.ok(&dir, &["finish", "--desc", "Task broken"]);
+    env.ok(&dir, &["merge", "broken"]);
+    let (code, v) = env.spruce(&dir, &["verify"]);
+    assert_eq!((code, v["error"]["kind"].as_str()), (2, Some("bad_verify_toml")), "{v:#}");
+}

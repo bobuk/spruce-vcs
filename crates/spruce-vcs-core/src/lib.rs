@@ -5,6 +5,7 @@
 //! The `ops` modules are the commands of the `spruce` CLI; they return an [`Out`] (data plus a human summary and
 //! recommended next commands) and print nothing.
 
+pub mod accept;
 pub mod api;
 pub mod branch_wait;
 pub mod config;

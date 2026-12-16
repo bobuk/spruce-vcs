@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Accepted exceptions in `spruce verify`.** `.spruce/verify.toml` on main lists commits whose violations were
+reviewed and accepted (`[[accept]]` with the full `commit`, a `reason`, optionally `kinds`): a commit landed around
+spruce no longer fails verify forever. Accepted violations are reported (`ok~` and the reason; `accepted` on the
+landing and on each violation in `--json`, a top-level `accepted` count) but not counted. Entries that accept
+nothing are `warnings` (`accept_not_checked`, `accept_nothing`, `accept_unused_kind`); a malformed file is
+`bad_verify_toml` (exit 2). `ci/verify.sh` leaves accepted violations out of the job summary's table. This
+repository accepts the four commits CM landed in jj mode without trailers.
+
 **Sparse worktrees.** `spruce clone URL --path DIR...` makes a partial clone (`--filter=blob:none`) with a cone-mode
 sparse checkout of those directories. `spruce sparse [list] | set DIR... | add DIR... | disable` changes the current
 worktree's paths (`set` refuses with exit 4, `dirty_outside`, when uncommitted changes would be left outside them).
