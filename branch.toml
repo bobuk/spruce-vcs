@@ -5,4 +5,12 @@ created = "2026-12-16T02:50:10Z"
 base = "05c2cd59c85690d9fb6fdf1b3542a9346e1a0505"
 status = "open"
 head = "296e449c9d3c805d1100aa35caa44781035be7c2"
+ready_head = "296e449c9d3c805d1100aa35caa44781035be7c2"
 external_id = "baredrivers#01"
+
+[[revisions]]
+n = 1
+head = "296e449c9d3c805d1100aa35caa44781035be7c2"
+base = "05c2cd59c85690d9fb6fdf1b3542a9346e1a0505"
+time = "2026-12-16T02:50:33Z"
+desc = "20cf463867beb4f6"
