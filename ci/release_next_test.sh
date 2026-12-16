@@ -114,16 +114,18 @@ case "$url" in
     https://index.crates.io/*)
         crate=${url##*/}
         if grep -qx "$crate" "$S/index" 2>/dev/null; then
-            printf '{"name":"%s","vers":"0.0.1","deps":[]}\n' "$crate"
-            printf '{"name":"%s","vers":"%s","deps":[]}\n' "$crate" "$STUB_VERSION"
-            # with big_index, newer versions follow: far more than a pipe holds, as an old release's index grows
             if [ -f "$S/big_index" ]; then
+                # an older release in a long index: the version's line first, then >64 KB (more than a pipe holds)
+                printf '{"name":"%s","vers":"%s","deps":[]}\n' "$crate" "$STUB_VERSION"
                 i=0
                 while [ "$i" -lt 3000 ]; do
                     printf '{"name":"%s","vers":"9.%s.0","deps":[],"cksum":"%064d"}\n' "$crate" "$i" 0 || exit 23
                     i=$((i + 1))
                 done
+                exit 0
             fi
+            printf '{"name":"%s","vers":"0.0.1","deps":[]}\n' "$crate"
+            printf '{"name":"%s","vers":"%s","deps":[]}\n' "$crate" "$STUB_VERSION"
             exit 0
         fi
         if grep -qx "$crate" "$S/pending" 2>/dev/null; then echo "$crate" >>"$S/index"; fi
