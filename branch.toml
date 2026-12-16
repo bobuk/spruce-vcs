@@ -5,4 +5,12 @@ created = "2026-12-16T03:40:43Z"
 base = "76cb4ba34870618720b7272b643f57027ee00f78"
 status = "open"
 head = "4037a8b93aea2e7639649270d9926d7ef683317b"
+ready_head = "4037a8b93aea2e7639649270d9926d7ef683317b"
 external_id = "flakyretry#01"
+
+[[revisions]]
+n = 1
+head = "4037a8b93aea2e7639649270d9926d7ef683317b"
+base = "76cb4ba34870618720b7272b643f57027ee00f78"
+time = "2026-12-16T03:41:05Z"
+desc = "4e251acbb44ab3c8"
