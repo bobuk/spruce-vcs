@@ -339,3 +339,143 @@ fn hex20(id: &str) -> Result<[u8; 20]> {
     }
     Ok(out)
 }
+
+/// Reads refs and loose objects straight from the files of a git directory, without starting git: the journal's
+/// hot path reads its tip and HEAD on every step. Only SHA-1 repositories with files refs (the caller checks the
+/// object format). Every answer is `None` when it cannot be read this way (reftable, a packed object, replace refs,
+/// a per-worktree or symbolic ref it cannot follow): the caller then asks git, which gives the same answer.
+pub(crate) struct Files<'a> {
+    /// The worktree's git directory (its `HEAD`).
+    git_dir: &'a std::path::Path,
+    /// The common git directory (shared refs, `packed-refs`, objects).
+    common_dir: &'a std::path::Path,
+    packed: std::cell::OnceCell<Option<String>>,
+}
+
+impl<'a> Files<'a> {
+    /// A reader for the repository, `None` when git would resolve names in a way the files alone do not tell.
+    pub(crate) fn new(
+        git_dir: &'a std::path::Path,
+        common_dir: &'a std::path::Path,
+        envs: &[(String, String)],
+    ) -> Option<Self> {
+        // these change where objects come from or what a name means
+        const ENV: [&str; 5] =
+            ["GIT_REPLACE_REF_BASE", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE", "GIT_DIR", "GIT_COMMON_DIR"];
+        if ENV.iter().any(|k| std::env::var_os(k).is_some() || envs.iter().any(|(e, _)| e == k)) {
+            return None;
+        }
+        if common_dir.join("reftable").exists() {
+            return None;
+        }
+        let f = Files { git_dir, common_dir, packed: Default::default() };
+        // replace refs swap objects for others when git reads them
+        let replace = common_dir.join("refs/replace");
+        if std::fs::read_dir(&replace).map(|mut d| d.next().is_some()).unwrap_or(replace.exists()) {
+            return None;
+        }
+        if f.packed_refs()?.lines().any(|l| l.split(' ').nth(1).is_some_and(|n| n.starts_with("refs/replace/"))) {
+            return None;
+        }
+        Some(f)
+    }
+
+    /// `packed-refs` (empty when there is none); `None` when it cannot be read.
+    fn packed_refs(&self) -> Option<&str> {
+        self.packed
+            .get_or_init(|| match std::fs::read_to_string(self.common_dir.join("packed-refs")) {
+                Ok(s) => Some(s),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+                Err(_) => None,
+            })
+            .as_deref()
+    }
+
+    /// The object id a ref names (`HEAD` or `refs/...`), symbolic refs followed: `Some(None)` when there is no such
+    /// ref (an unborn branch), `None` when the files cannot tell.
+    pub(crate) fn ref_id(&self, name: &str) -> Option<Option<String>> {
+        let mut name = name.to_string();
+        for _ in 0..5 {
+            let per_worktree = ["refs/worktree/", "refs/bisect/", "refs/rewritten/"];
+            let path = if name == "HEAD" {
+                self.git_dir.join("HEAD")
+            } else if name.starts_with("refs/") && !per_worktree.iter().any(|p| name.starts_with(p)) {
+                if name.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
+                    return None;
+                }
+                self.common_dir.join(&name)
+            } else {
+                return None;
+            };
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                // git reads the loose ref first, then packed-refs (pack-refs writes that before it deletes loose
+                // ones): the same order sees every ref
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "HEAD" => {
+                    let packed = self.packed_refs()?;
+                    let line =
+                        packed.lines().find(|l| !l.starts_with(['#', '^']) && l.get(41..) == Some(name.as_str()));
+                    return match line {
+                        Some(l) => is_sha1(&l[..40]).then(|| Some(l[..40].to_string())),
+                        None => Some(None),
+                    };
+                }
+                Err(_) => return None,
+            };
+            let text = text.trim_end_matches('\n');
+            if let Some(target) = text.strip_prefix("ref: ") {
+                name = target.trim().to_string();
+                continue;
+            }
+            return is_sha1(text).then(|| Some(text.to_string()));
+        }
+        None
+    }
+
+    /// A loose object's content, if it is of `kind`.
+    pub(crate) fn object(&self, id: &str, kind: &str) -> Option<Vec<u8>> {
+        if !is_sha1(id) {
+            return None;
+        }
+        let raw = std::fs::read(self.common_dir.join("objects").join(&id[..2]).join(&id[2..])).ok()?;
+        let data = miniz_oxide::inflate::decompress_to_vec_zlib(&raw).ok()?;
+        let nul = data.iter().position(|&b| b == 0)?;
+        let header = std::str::from_utf8(&data[..nul]).ok()?;
+        let (k, size) = header.split_once(' ')?;
+        let body = &data[nul + 1..];
+        (k == kind && size.parse::<usize>().ok()? == body.len()).then(|| body.to_vec())
+    }
+
+    /// The tree of a loose commit.
+    pub(crate) fn commit_tree(&self, commit: &str) -> Option<String> {
+        let body = self.object(commit, "commit")?;
+        let line = body.split(|&b| b == b'\n').next()?;
+        let id = std::str::from_utf8(line.strip_prefix(b"tree ")?).ok()?;
+        is_sha1(id).then(|| id.to_string())
+    }
+
+    /// The blob `name` in a loose tree: `Some(None)` when the tree has no such entry.
+    pub(crate) fn tree_blob(&self, tree: &str, name: &str) -> Option<Option<String>> {
+        let body = self.object(tree, "tree")?;
+        let mut rest = &body[..];
+        while !rest.is_empty() {
+            let sp = rest.iter().position(|&b| b == b' ')?;
+            let nul = rest.iter().position(|&b| b == 0)?;
+            let id = rest.get(nul + 1..nul + 21)?;
+            if &rest[sp + 1..nul] == name.as_bytes() {
+                // a blob (a file or a link); anything else (a folder, a submodule) is left to git
+                let mode = &rest[..sp];
+                if !matches!(mode, b"100644" | b"100755" | b"120000") {
+                    return None;
+                }
+                return Some(Some(id.iter().map(|b| format!("{b:02x}")).collect()));
+            }
+            rest = &rest[nul + 21..];
+        }
+        Some(None)
+    }
+}
+
+fn is_sha1(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
