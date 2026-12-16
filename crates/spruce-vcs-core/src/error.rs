@@ -20,7 +20,7 @@ pub enum ErrorKind {
     /// 2: bad arguments or the wrong state for the operation.
     Usage,
     /// 2: something that does not exist; says what: `branch`, `session`, `step`, `snapshot`, `journal`, `commit`,
-    /// `mark`.
+    /// `mark`, `tree`.
     NotFound(String),
     /// 3: another process holds a lock; retry.
     Locked,

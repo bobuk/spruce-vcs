@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+**Journal steps from a ready tree.** `Step` has a new field `tree: Option<String>`: a tree id, a commit id or a ref
+(anything `<name>^{tree}` resolves), snapshotted as the step instead of a worktree, so a program can record history
+it already has in git (`"tree"` in the JSON of `spruce journal record STEP|-`, `tree=` in Python's
+`journal_record`). The worktree and its HEAD are not read; the step's branch is only `Step.branch` (else `null`); a
+commit's snapshot has the commit's first parent as its parent, a bare tree's has none. `tree` with `worktree` or
+with `exclude` is a usage error (`tree_and_worktree`, `tree_and_exclude`); a name that is no tree is
+`unknown_tree` (exit 2, `ErrorKind::NotFound("tree")`). In the library, `journal::append_from` takes a
+`journal::SnapshotSource` (`Dir` or `Tree`); `journal::append` is unchanged. CM builds `Step` with
+`..Default::default()`, so CM needs no change.
+
 ## 0.3.0
 
 **Accepted exceptions in `spruce verify`.** `.spruce/verify.toml` on main lists commits whose violations were

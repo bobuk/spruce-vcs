@@ -264,3 +264,128 @@ fn readers_see_a_journal_grow_and_be_rewritten() {
     repo.git.run(&["update-ref", &refname, second.trim()]).unwrap();
     assert_eq!(seen(&repo), expect(&["step 0", "step 1"]));
 }
+
+/// Commit every file of the worktree with `files` written first; returns the commit id.
+fn commit_files(repo: &Repo, files: &[(&str, &str)], msg: &str) -> String {
+    for (p, text) in files {
+        std::fs::write(repo.root.join(p), text).unwrap();
+    }
+    repo.git.run(&["add", "-A"]).unwrap();
+    repo.git.run(&["commit", "-q", "-m", msg]).unwrap();
+    repo.head().unwrap()
+}
+
+fn tree_of(repo: &Repo, name: &str) -> String {
+    repo.git.run(&["rev-parse", &format!("{name}^{{tree}}")]).unwrap()
+}
+
+fn tree_step(session: &str, n: usize, tree: &str) -> Step {
+    Step {
+        session: session.into(),
+        kind: "checkpoint".into(),
+        summary: format!("checkpoint {n}"),
+        tree: Some(tree.into()),
+        ..Step::default()
+    }
+}
+
+fn journal_tip(repo: &Repo, session: &str) -> Option<String> {
+    repo.git.rev(&format!("refs/spruce/journal/{session}"))
+}
+
+#[test]
+fn step_tree_from_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _) = setup_repo(tmp.path());
+    let base = repo.head().unwrap();
+    let c1 = commit_files(&repo, &[("a.txt", "one\n")], "one");
+    let c2 = commit_files(&repo, &[("a.txt", "two\n"), ("b.txt", "bee\n")], "two");
+    let c3 = commit_files(&repo, &[("a.txt", "three\n"), ("c.txt", "sea\n")], "three");
+    // the worktree moves on: tree steps never look at it
+    std::fs::write(repo.root.join("loose.txt"), "not in any step").unwrap();
+    let times = ["2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", "2026-01-01T12:00:00Z"];
+    for (n, (c, t)) in [&c1, &c2, &c3].iter().zip(times).enumerate() {
+        let e = repo.journal_record(Step { time: Some(t.into()), ..tree_step("hist", n + 1, c) }).unwrap();
+        assert!(e.changed, "step {}", n + 1);
+        assert_eq!(e.tree.as_deref(), Some(tree_of(&repo, c).as_str()));
+    }
+    let evs = repo.journal("hist").unwrap();
+    assert_eq!(evs.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert_eq!(evs.iter().map(|e| e.time.as_str()).collect::<Vec<_>>(), times.to_vec());
+    for (e, c) in evs.iter().zip([&c1, &c2, &c3]) {
+        assert_eq!(tree_of(&repo, e.snapshot.as_ref().unwrap()), tree_of(&repo, c));
+        assert!(!files_in(&repo, e.snapshot.as_ref().unwrap()).contains(&"loose.txt".to_string()));
+    }
+    // the snapshot of a commit has that commit's first parent
+    assert_eq!(repo.git.rev(&format!("{}^", evs[0].snapshot.as_ref().unwrap())).as_ref(), Some(&base));
+    let d2 = repo.journal_diff("hist", 2).unwrap();
+    assert_eq!(d2.diff, repo.git.run(&["diff", &tree_of(&repo, &c1), &tree_of(&repo, &c2)]).unwrap());
+    assert!(d2.diff.contains("+two") && d2.diff.contains("b.txt"), "{}", d2.diff);
+    let d1 = repo.journal_diff("hist", 1).unwrap();
+    assert_eq!(d1.from.as_ref(), Some(&base));
+    assert_eq!(d1.diff, repo.git.run(&["diff", &base, &c1]).unwrap());
+    // the same tree again reuses the snapshot
+    let again = repo.journal_record(tree_step("hist", 4, &c3)).unwrap();
+    assert_eq!((again.snapshot.as_ref(), again.changed), (evs[2].snapshot.as_ref(), false));
+    // restore --step 2 gives the tree of commit 2
+    repo.restore_step("hist", 2).unwrap();
+    assert_eq!(std::fs::read_to_string(repo.root.join("a.txt")).unwrap(), "two\n");
+    assert_eq!(std::fs::read_to_string(repo.root.join("b.txt")).unwrap(), "bee\n");
+    assert!(!repo.root.join("c.txt").exists() && !repo.root.join("loose.txt").exists());
+    repo.git.run(&["add", "-A"]).unwrap();
+    assert_eq!(repo.git.run(&["write-tree"]).unwrap(), tree_of(&repo, &c2));
+}
+
+#[test]
+fn step_tree_branch_only_from_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _) = setup_repo(tmp.path());
+    let c = commit_files(&repo, &[("a.txt", "a\n")], "a");
+    let named = repo.journal_record(Step { branch: Some("elsewhere".into()), ..tree_step("br", 1, &c) }).unwrap();
+    assert_eq!(named.branch.as_deref(), Some("elsewhere"));
+    // the worktree has `run` checked out, and still the step has no branch
+    assert_eq!(repo.git.run(&["symbolic-ref", "--short", "HEAD"]).unwrap(), "run");
+    let none = repo.journal_record(tree_step("br", 2, &c)).unwrap();
+    assert_eq!(none.branch, None);
+}
+
+#[test]
+fn step_bare_tree_has_no_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _) = setup_repo(tmp.path());
+    let blob = repo.write_blob(b"bare\n").unwrap();
+    let tree = repo.write_tree(&[("bare.txt".into(), blob)]).unwrap();
+    let e = repo.journal_record(tree_step("bare", 1, &tree)).unwrap();
+    assert!(e.changed);
+    assert_eq!(e.tree.as_deref(), Some(tree.as_str()));
+    assert_eq!(repo.git.rev(&format!("{}^", e.snapshot.as_ref().unwrap())), None);
+    let d = repo.journal_diff("bare", 1).unwrap();
+    assert_eq!((d.from, d.to), (None, e.snapshot));
+}
+
+#[test]
+fn step_tree_errors() {
+    use spruce_vcs_core::error::{ErrorKind, USAGE};
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _) = setup_repo(tmp.path());
+    let head = repo.head().unwrap();
+    repo.journal_record(tree_step("err", 1, &head)).unwrap();
+    let tip = journal_tip(&repo, "err");
+    assert!(tip.is_some());
+    let blob = repo.write_blob(b"just a blob\n").unwrap();
+    let cases = [
+        (Step { worktree: Some(repo.root.clone()), ..tree_step("err", 2, &head) }, ErrorKind::Usage, "worktree"),
+        (Step { exclude: vec!["secret".into()], ..tree_step("err", 2, &head) }, ErrorKind::Usage, "exclude"),
+        (tree_step("err", 2, "0123456789abcdef0123456789abcdef01234567"), ErrorKind::NotFound("tree".into()), "id"),
+        (tree_step("err", 2, "refs/cm/history/missing"), ErrorKind::NotFound("tree".into()), "ref"),
+        (tree_step("err", 2, &blob), ErrorKind::NotFound("tree".into()), "blob"),
+    ];
+    for (step, kind, what) in cases {
+        let err = repo.journal_record(step).unwrap_err();
+        assert_eq!((&err.kind, err.code()), (&kind, USAGE), "{what}: {err:?}");
+        if matches!(kind, ErrorKind::NotFound(_)) {
+            assert_eq!(err.slug, "unknown_tree", "{what}");
+        }
+        assert_eq!(journal_tip(&repo, "err"), tip, "{what}: the journal moved");
+    }
+}

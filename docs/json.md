@@ -126,6 +126,26 @@ On a task branch:
 | `event.tree` | string | Snapshot tree, when taken. |
 | `event.changed` | bool | The working tree changed. |
 
+`spruce journal record [--session S] STEP|-` reads one step as JSON and reports `event` (as in `list`). The step's
+fields (all but `session` and `kind` may be left out):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `session` | string | Session id (`--session` or `SPRUCE_SESSION` override it). |
+| `kind` (or `type`) | string | Event type. |
+| `summary` | string | One line. |
+| `agent` | string | Who did it; default `external`. |
+| `data` | object | Free-form metadata. |
+| `worktree` | string | Snapshot this worktree (relative to the current directory). |
+| `exclude` | array of string | Paths of `worktree` left out of its snapshot. |
+| `tree` | string | Snapshot this ready tree instead: a tree id, a commit id or a ref (anything `<name>^{tree}` resolves). The worktree is not read. A commit's snapshot has the commit's first parent as its parent (step 1 diffs against it); a bare tree's has none. Not with `worktree` or `exclude`. |
+| `branch` | string | Branch of the step; default: the branch checked out in `worktree`. With `tree`, only this field: without it the branch is `null`. |
+| `time` | string | RFC 3339 time; default: now. |
+| `keep` | bool | Mark the session kept. |
+
+Errors: `no_session`, `no_kind`, `bad_data`, `tree_and_worktree`, `tree_and_exclude` (exit 2, usage);
+`unknown_tree` (exit 2: `tree` names nothing, or a blob). The journal is unchanged after an error.
+
 ## `spruce log [-n N]`
 
 | Field | Type | Meaning |
