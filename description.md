@@ -1,0 +1,1 @@
+Accepted exceptions in spruce verify
