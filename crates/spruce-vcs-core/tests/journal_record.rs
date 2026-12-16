@@ -389,3 +389,157 @@ fn step_tree_errors() {
         assert_eq!(journal_tip(&repo, "err"), tip, "{what}: the journal moved");
     }
 }
+
+#[test]
+fn ignored_excludes_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _) = setup_repo(tmp.path());
+    let root = repo.root.clone();
+    std::fs::write(root.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+    for d in ["target/debug", "node_modules/pkg", "a/target", "secret", "src"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    std::fs::write(root.join("target/debug/app"), "bin").unwrap();
+    std::fs::write(root.join("node_modules/pkg/index.js"), "js").unwrap();
+    std::fs::write(root.join("a/target/x"), "x").unwrap();
+    std::fs::write(root.join("a/keep.txt"), "a").unwrap();
+    std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+    std::fs::write(root.join("secret/key.pem"), "k").unwrap();
+    std::fs::write(root.join("secretary.txt"), "not under secret/").unwrap();
+    let excludes = ["target/**", "**/target/**", "target", "target/", "./target", "node_modules/**"];
+    let mut sets: Vec<Vec<&str>> = excludes.iter().map(|e| vec![*e]).collect();
+    sets.push(excludes.to_vec());
+    let mut n = 0;
+    let mut last = None;
+    for set in &sets {
+        n += 1;
+        std::fs::write(root.join("src/main.rs"), format!("fn main() {{ {n}; }}")).unwrap();
+        let e = repo.journal_record(step("ig", n, Some(&root), set)).unwrap_or_else(|e| panic!("{set:?}: {e}"));
+        let files = files_in(&repo, e.snapshot.as_ref().unwrap());
+        for want in [".gitignore", "a/keep.txt", "src/main.rs", "secret/key.pem", "secretary.txt"] {
+            assert!(files.contains(&want.to_string()), "{set:?}: {want} missing from {files:?}");
+        }
+        for f in &files {
+            assert!(!f.starts_with("target/") && !f.starts_with("node_modules/"), "{set:?}: {files:?}");
+            assert!(!f.starts_with("a/target/"), "{set:?}: {files:?}");
+        }
+        last = Some(e);
+    }
+    // a literal directory that is not ignored: its contents stay out, a file that only shares the prefix stays in
+    for (i, ex) in ["secret", "secret/", "./secret"].iter().enumerate() {
+        n += 1;
+        std::fs::write(root.join("secret/key.pem"), format!("k{n}")).unwrap();
+        std::fs::write(root.join("src/main.rs"), format!("fn main() {{ {n}; }}")).unwrap();
+        let mut set = excludes.to_vec();
+        set.push(ex);
+        let e = repo.journal_record(step("ig", n, Some(&root), &set)).unwrap();
+        let files = files_in(&repo, e.snapshot.as_ref().unwrap());
+        assert!(files.iter().all(|f| !f.starts_with("secret/")), "{ex}: {files:?}");
+        assert!(files.contains(&"secretary.txt".to_string()), "{ex}: {files:?}");
+        assert!(files.contains(&"src/main.rs".to_string()), "{ex}: {files:?}");
+        if i == 0 {
+            last = Some(e);
+        }
+    }
+    let last = last.unwrap();
+    let r = repo.restore_step("ig", last.seq).unwrap();
+    assert_eq!(Some(&r.snapshot), last.snapshot.as_ref());
+    assert_eq!(r.step, last.seq);
+    // restoring only an ignored path works too
+    repo.restore_step_paths("ig", last.seq, &["target".into()]).unwrap();
+    assert!(root.join("target/debug/app").exists(), "ignored files are left alone");
+}
+
+/// The rewritten excludes keep out exactly the files the plain `:(top,exclude)<path>` form kept out (checked where
+/// that form works: nothing is ignored), so no excluded secret gets into a snapshot.
+#[test]
+fn rewritten_excludes_keep_out_what_plain_ones_did() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _) = setup_repo(tmp.path());
+    let root = repo.root.clone();
+    let files = [
+        "secret/key.pem",
+        "secret/deep/k",
+        "secret.txt",
+        "secretary/x",
+        "a/secret/y",
+        ".env",
+        ".env.local",
+        "config/.env",
+        "keys/id_rsa",
+        "keys/sub/id_rsa.pub",
+        "weird[1]/f",
+        "weird1/f",
+        "sp ace/f",
+        "!bang/f",
+        "^hat/f",
+        "]br/f",
+        "x.pem",
+        "back\\slash/f",
+        "backslash/f",
+        "lit*star/f",
+        "litXstar/f",
+        "секрет/ключ.pem",
+        "секретно.txt",
+        "über/k",
+        "秘密/k",
+        "src/main.rs",
+    ];
+    for f in files {
+        let p = root.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, f).unwrap();
+    }
+    let excludes = [
+        "secret",
+        "secret/",
+        "./secret",
+        "secret/deep",
+        ".env",
+        ".env*",
+        "**/.env",
+        "keys",
+        "keys/",
+        "keys/*.pub",
+        "keys/**",
+        "*.pem",
+        "**/*.pem",
+        "a/secret",
+        "weird[1]",
+        "weird?",
+        "sp ace",
+        "!bang",
+        "^hat",
+        "]br",
+        "secret/key.pem",
+        "back\\slash",
+        "lit*star",
+        "lit*star/",
+        "секрет",
+        "секрет/",
+        "секрет*",
+        "über",
+        "秘密/**",
+    ];
+    let plain = |ex: &str| -> Vec<String> {
+        let idx = tmp.path().join(format!("plain-{}.index", ex.len()));
+        let _ = std::fs::remove_file(&idx);
+        let g = repo.git.with_env("GIT_INDEX_FILE", &idx.to_string_lossy());
+        let spec = format!(":(top,exclude){}", ex.trim_start_matches("./"));
+        g.run(&["add", "-A", "--", ":/", &spec]).unwrap();
+        let mut out: Vec<String> = g.run(&["ls-files"]).unwrap().lines().map(String::from).collect();
+        out.sort();
+        out
+    };
+    for (n, ex) in excludes.iter().enumerate() {
+        let e = repo.journal_record(step("same", n, Some(&root), &[ex])).unwrap();
+        let mut got = files_in(&repo, e.snapshot.as_ref().unwrap());
+        got.sort();
+        assert_eq!(got, plain(ex), "exclude {ex:?}");
+    }
+    // entries that are only slashes keep their old form (and do not panic): the step goes as before
+    for (n, ex) in ["/", "///", ".//", "./"].iter().enumerate() {
+        let r = std::panic::catch_unwind(|| repo.journal_record(step("slash", n, Some(&root), &[ex])));
+        assert!(r.is_ok(), "exclude {ex:?} panicked");
+    }
+}
