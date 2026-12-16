@@ -168,10 +168,64 @@ pub fn read_commit(git: &Git, commit: &str) -> Result<BranchMeta> {
 }
 
 pub fn read(git: &Git, name: &str) -> Result<Option<(BranchMeta, String)>> {
-    match git.rev(&meta_ref(name)) {
-        Some(c) => Ok(Some((read_commit(git, &c)?, c))),
-        None => Ok(None),
+    Ok(read_with(git, name, &[])?.map(|r| (r.meta, r.commit)))
+}
+
+/// A branch's metadata as [`read_with`] reads it.
+pub(crate) struct Read {
+    pub meta: BranchMeta,
+    /// The metadata commit.
+    pub commit: String,
+    /// Files of the commit besides branch.toml and description.md (e.g. review.toml): (name, blob id).
+    pub carried: Vec<(String, String)>,
+    /// Commit ids of the revisions asked for with it (`None`: not a commit).
+    pub more: Vec<Option<String>>,
+}
+
+/// A branch's metadata, with the commit ids of `more` (revisions, e.g. the branch's remote head), at once: from the
+/// ref files and loose objects, else one `git cat-file` (`Git::read_commit_files`). `None` when the branch has no
+/// metadata.
+pub(crate) fn read_with(git: &Git, name: &str, more: &[&str]) -> Result<Option<Read>> {
+    let Some(found) = git.read_commit_files(&meta_ref(name), &["branch.toml", "description.md", ""], more)? else {
+        return Ok(None);
+    };
+    let (commit, objs) = (found.commit, found.files);
+    let text = |i: usize| objs[i].as_ref().map(|(_, b)| String::from_utf8_lossy(b).into_owned());
+    let t =
+        text(0).ok_or_else(|| Error::new(INTEGRITY, "bad_meta", format!("meta commit {commit} has no branch.toml")))?;
+    let mut m: BranchMeta = toml::from_str(&t)?;
+    crate::util::check_format("branch metadata", &commit, m.format, FORMAT)?;
+    // as `read_commit` reads it (`show_file`): trailing line breaks dropped
+    m.description = text(1).map(|d| d.trim_end_matches('\n').to_string()).unwrap_or_default();
+    let carried = objs[2]
+        .as_ref()
+        .map(|(_, tree)| blobs_of_tree(tree, commit.len() / 2))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(n, _)| n != "branch.toml" && n != "description.md")
+        .collect();
+    Ok(Some(Read { meta: m, commit, carried, more: found.more }))
+}
+
+/// The blobs of a raw tree object (`<mode> <name>\0<id>` entries; ids of `hash_len` bytes): (name, id), what
+/// `ls-tree` lists as blobs.
+fn blobs_of_tree(raw: &[u8], hash_len: usize) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < raw.len() {
+        let Some(sp) = raw[i..].iter().position(|&b| b == b' ') else { break };
+        let Some(nul) = raw[i + sp..].iter().position(|&b| b == 0) else { break };
+        let mode = &raw[i..i + sp];
+        let name = String::from_utf8_lossy(&raw[i + sp + 1..i + sp + nul]).into_owned();
+        let start = i + sp + nul + 1;
+        let Some(id) = raw.get(start..start + hash_len) else { break };
+        // 40000: a tree, 160000: a submodule's commit
+        if mode != b"40000" && mode != b"160000" {
+            out.push((name, id.iter().map(|b| format!("{b:02x}")).collect()));
+        }
+        i = start + hash_len;
     }
+    out
 }
 
 /// Every branch's metadata: one `for-each-ref` and one `cat-file --batch` for all of them.
@@ -235,16 +289,48 @@ pub fn is_ready(repo: &Repo, m: &BranchMeta) -> bool {
     m.status == Status::Open && m.ready_head.is_some() && m.ready_head == repo.remote_head(&m.name)
 }
 
+/// `write` of a change: the files of the previous metadata commit besides branch.toml and description.md are
+/// `carried` (as [`read_with`] found them) instead of listed with `ls-tree` again.
+fn write_carried(
+    git: &Git,
+    m: &BranchMeta,
+    parents: &[String],
+    event: &str,
+    carried: &[(String, String)],
+) -> Result<String> {
+    let m = &BranchMeta { format: FORMAT, ..m.clone() };
+    let toml = toml::to_string(m)?;
+    let files: [(String, &[u8]); 2] =
+        [("branch.toml".into(), toml.as_bytes()), ("description.md".into(), m.description.as_bytes())];
+    // straight into the object store when the repository allows it (no git process), else through git
+    git.write_files_commit(&files, carried, parents, event)
+}
+
 /// Fetch, change the metadata, push it with compare-and-swap; retry if someone raced us.
 pub fn mutate(repo: &Repo, name: &str, event: &str, f: impl Fn(&mut BranchMeta) -> Result<()>) -> Result<BranchMeta> {
+    change(repo, name, || Ok(()), |_| event.to_string(), |m, _| f(m))
+}
+
+/// `mutate` with a check: one fetch of what the change needs (main, the branch and its metadata: see
+/// `Repo::fetch_branch`), then `check` (its value goes to `f` and to the event's text), then the metadata is read,
+/// changed and pushed with compare-and-swap. Three tries when someone else moved the metadata meanwhile.
+pub(crate) fn change<T>(
+    repo: &Repo,
+    name: &str,
+    check: impl Fn() -> Result<T>,
+    event: impl Fn(&T) -> String,
+    f: impl Fn(&mut BranchMeta, &T) -> Result<()>,
+) -> Result<BranchMeta> {
     let mut last = None;
     for _ in 0..3 {
-        repo.fetch()?;
-        let (mut m, old) = read(&repo.git, name)?.ok_or_else(|| not_found(name))?;
-        f(&mut m)?;
-        let head = repo.remote_head(name).unwrap_or_else(|| m.head.clone());
+        repo.fetch_branch(name)?;
+        let v = check()?;
+        let r = read_with(&repo.git, name, &[&repo.published_ref(name)])?.ok_or_else(|| not_found(name))?;
+        let (mut m, old) = (r.meta, r.commit);
+        f(&mut m, &v)?;
+        let head = r.more[0].clone().unwrap_or_else(|| m.head.clone());
         m.head = head.clone();
-        let new = write(&repo.git, &m, &[old.clone(), head], event)?;
+        let new = write_carried(&repo.git, &m, &[old.clone(), head], &event(&v), &r.carried)?;
         match repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }]) {
             Ok(()) => return Ok(m),
             Err(e) if e.slug == "remote_moved" => last = Some(e),

@@ -76,12 +76,51 @@ fn heads(repo: &Repo) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The branch checked out (`Repo::current_branch`), read from the `HEAD` file when that settles it.
+fn checked_out(repo: &Repo) -> Option<String> {
+    head_branch_from_files(repo).unwrap_or_else(|| repo.current_branch())
+}
+
+/// `git symbolic-ref --short -q HEAD` from the files: `None` when only git can tell (another ref backend, a `HEAD`
+/// outside `refs/heads/`, or a name another ref also answers to, which `--short` writes longer).
+fn head_branch_from_files(repo: &Repo) -> Option<Option<String>> {
+    repo.odb.as_ref()?;
+    let files = crate::git::Files::new(&repo.git_dir, &repo.common_dir, repo.git.envs())?;
+    let text = std::fs::read_to_string(repo.git_dir.join("HEAD")).ok()?;
+    let text = text.trim_end();
+    let Some(target) = text.strip_prefix("ref:") else {
+        // detached at a commit
+        return (text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())).then_some(None);
+    };
+    let name = target.trim().strip_prefix("refs/heads/").filter(|n| !n.is_empty())?;
+    // git shortens only when no other rule of `rev-parse` names another ref with the short name
+    for other in [format!("refs/{name}"), format!("refs/tags/{name}"), format!("refs/remotes/{name}")] {
+        if files.ref_id(&other)?.is_some() {
+            return None;
+        }
+    }
+    if files.ref_id(&format!("refs/remotes/{name}/HEAD"))?.is_some()
+        || repo.git_dir.join(name).exists()
+        || repo.common_dir.join(name).exists()
+    {
+        return None;
+    }
+    Some(Some(name.to_string()))
+}
+
 impl Repo {
     /// Run an operation and record the refs it moved in the operation log (nothing is recorded when it moved
     /// none). Operations inside an operation are part of it. The entry is written even when `f` fails part way,
     /// so what it did can still be undone.
     pub fn op<T>(&self, name: &str, args: &[String], f: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.op_with(name, args, None, f)
+        self.op_with(name, args, None, true, f)
+    }
+
+    /// [`Repo::op`] for an operation that moves refs only through `Repo::push` / `Repo::update_local` (which note
+    /// each change): `refs/heads/*` is not compared before and after, and the branch checked out is read after it
+    /// (such an operation does not switch branches).
+    pub(crate) fn op_noted<T>(&self, name: &str, args: &[String], f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.op_with(name, args, None, false, f)
     }
 
     pub(crate) fn op_with<T>(
@@ -89,6 +128,7 @@ impl Repo {
         name: &str,
         args: &[String],
         undoes: Option<u64>,
+        scan: bool,
         f: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let outer = match self.recorder.lock() {
@@ -101,19 +141,24 @@ impl Repo {
         if !outer {
             return f();
         }
-        let before = heads(self);
-        let branch = self.current_branch();
+        let before = if scan { heads(self) } else { vec![] };
+        let branch = if scan { Some(self.current_branch()) } else { None };
         let res = f();
         let mut changes = self.recorder.lock().ok().and_then(|mut r| r.take()).unwrap_or_default();
-        let after = heads(self);
-        let get = |l: &[(String, String)], r: &str| l.iter().find(|(n, _)| n == r).map(|(_, c)| c.clone());
-        let mut names: Vec<&String> = before.iter().chain(after.iter()).map(|(n, _)| n).collect();
-        names.sort();
-        names.dedup();
-        for r in names {
-            let (b, a) = (get(&before, r), get(&after, r));
-            if b != a && !changes.iter().any(|c| &c.name == r && c.scope == Scope::Local) {
-                changes.push(RefChange { name: r.clone(), scope: Scope::Local, before: b, after: a });
+        if let Ok(mut s) = self.remote_seen.lock() {
+            *s = None;
+        }
+        if scan {
+            let after = heads(self);
+            let get = |l: &[(String, String)], r: &str| l.iter().find(|(n, _)| n == r).map(|(_, c)| c.clone());
+            let mut names: Vec<&String> = before.iter().chain(after.iter()).map(|(n, _)| n).collect();
+            names.sort();
+            names.dedup();
+            for r in names {
+                let (b, a) = (get(&before, r), get(&after, r));
+                if b != a && !changes.iter().any(|c| &c.name == r && c.scope == Scope::Local) {
+                    changes.push(RefChange { name: r.clone(), scope: Scope::Local, before: b, after: a });
+                }
             }
         }
         changes.retain(|c| c.before != c.after);
@@ -125,7 +170,7 @@ impl Repo {
                 args: args.to_vec(),
                 actor: self.identity_string(),
                 time: now(),
-                branch,
+                branch: branch.unwrap_or_else(|| checked_out(self)),
                 refs: changes,
                 undoes,
             };
@@ -138,9 +183,14 @@ impl Repo {
 
 fn append(repo: &Repo, mut op: Op) -> Result<Op> {
     for _ in 0..20 {
-        let tip = repo.git.rev(REF);
-        op.seq = match &tip {
-            Some(t) => read_at(repo, t)?.map(|o| o.seq + 1).unwrap_or(1),
+        // the tip and its entry: from the files, else one git process
+        let found = repo.git.read_commit_files(REF, &["op.json"], &[])?;
+        let tip = found.as_ref().map(|f| f.commit.clone());
+        op.seq = match &found {
+            Some(f) => {
+                let last = f.files[0].as_ref().and_then(|(_, b)| serde_json::from_slice::<Op>(b).ok());
+                last.map(|o| o.seq + 1).unwrap_or(1)
+            }
             None => 1,
         };
         let blob = repo.write_blob(serde_json::to_string_pretty(&op)?.as_bytes())?;
@@ -152,11 +202,6 @@ fn append(repo: &Repo, mut op: Op) -> Result<Op> {
         }
     }
     Err(Error::new(LOCKED, "busy", "the operation log keeps moving; try again"))
-}
-
-fn read_at(repo: &Repo, commit: &str) -> Result<Option<Op>> {
-    let b = repo.git.read_many(&[format!("{commit}:op.json")])?.into_iter().next().flatten();
-    Ok(b.and_then(|b| serde_json::from_slice(&b).ok()))
 }
 
 /// Operations, newest first (at most `limit`).
@@ -365,7 +410,7 @@ pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
     }
     let args = vec!["op".to_string(), "undo".into(), target.seq.to_string()];
     let mut notes = vec![];
-    repo.op_with("undo", &args, Some(target.seq), || {
+    repo.op_with("undo", &args, Some(target.seq), true, || {
         let mut skip_meta: Vec<String> = vec![];
         if let Some(mc) = &main_change {
             let landing = revert_on_main(repo, &target, mc)?;
@@ -526,4 +571,59 @@ fn reopen_reverted(repo: &Repo, m: &BranchMeta, old: &str, revert: &str, reopen:
     let c = meta::write(&repo.git, &nm, &[old.to_string(), m.head.clone()], &format!("reverted by {}", short(revert)))?;
     ups.insert(0, RefUpdate { src: Some(c), dst: meta_ref(&m.name), expect: Some(old.to_string()) });
     repo.push(&ups)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// The branch read from the `HEAD` file is what `git symbolic-ref --short -q HEAD` says, or git is asked.
+    #[test]
+    fn head_branch_from_files_agrees_with_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        git(d, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        let opts =
+            crate::Options { git_env: vec![("GIT_CONFIG_GLOBAL".into(), "/dev/null".into())], ..Default::default() };
+        let check = |what: &str, fast_expected: bool| {
+            let repo = Repo::open(d, opts.clone()).unwrap();
+            let fast = head_branch_from_files(&repo);
+            assert_eq!(fast.is_some(), fast_expected, "{what}: {fast:?}");
+            let git_says = Some(git(d, &["symbolic-ref", "--short", "-q", "HEAD"])).filter(|s| !s.is_empty());
+            if let Some(f) = fast {
+                assert_eq!(f, git_says, "{what}");
+            }
+            assert_eq!(checked_out(&repo), git_says, "{what}");
+        };
+        check("on main", true);
+        git(d, &["switch", "-q", "-c", "feature/x"]);
+        check("on a branch with a slash", true);
+        git(d, &["switch", "-q", "--detach"]);
+        check("detached", true);
+        git(d, &["switch", "-q", "-c", "v1"]);
+        git(d, &["tag", "v1"]);
+        check("a tag of the same name", false);
+        git(d, &["switch", "-q", "-c", "origin"]);
+        git(d, &["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);
+        check("a remote of the same name", false);
+        git(d, &["switch", "-q", "main"]);
+        git(d, &["pack-refs", "--all"]);
+        check("packed refs", true);
+    }
 }

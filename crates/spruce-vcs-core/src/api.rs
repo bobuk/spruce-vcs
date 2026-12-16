@@ -227,26 +227,30 @@ impl Repo {
     /// an `adopt` event). No worktree is made, nothing is checked out.
     pub fn branch_adopt(&self, a: Adopt) -> Result<BranchMeta> {
         let args = vec!["branch_adopt".to_string(), a.name.clone()];
-        self.op("adopt", &args, || self.branch_adopt_now(a))
+        self.op_noted("adopt", &args, || self.branch_adopt_now(a))
     }
 
     fn branch_adopt_now(&self, a: Adopt) -> Result<BranchMeta> {
         crate::ops::validate_name(self, &a.name)?;
-        if meta::read(&self.git, &a.name)?.is_some() {
+        // every ref this needs at once: from the ref files, else one git process
+        let tracking = format!("refs/remotes/{}/{}", self.remote, a.name);
+        let published = self.published_ref(&a.name);
+        let mut names = vec![meta_ref(&a.name), format!("refs/heads/{}", a.name), published, tracking, self.main_ref()];
+        names.extend(a.base.clone());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let found = self.git.revs(&names)?;
+        if found[0].is_some() {
             return Err(Error::new(USAGE, "branch_exists", format!("spruce already tracks '{}'", a.name)));
         }
-        let head = self
-            .local_head(&a.name)
-            .or_else(|| self.remote_head(&a.name))
+        let head = found[1]
+            .clone()
+            .or_else(|| found[2].clone())
             .ok_or_else(|| Error::not_found("branch", format!("no git branch named '{}'", a.name)))?;
         let base = match &a.base {
-            Some(b) => self
-                .git
-                .rev(&format!("{b}^{{commit}}"))
-                .ok_or_else(|| Error::not_found("commit", format!("no commit {b}")))?,
-            None => self
-                .main_head()
-                .and_then(|mh| self.git.run(&["merge-base", &mh, &head]).ok())
+            Some(b) => found[5].clone().ok_or_else(|| Error::not_found("commit", format!("no commit {b}")))?,
+            None => found[4]
+                .as_ref()
+                .and_then(|mh| self.git.run(&["merge-base", mh, &head]).ok())
                 .unwrap_or_else(|| head.clone()),
         };
         let m = BranchMeta {
@@ -268,11 +272,8 @@ impl Repo {
         let c = meta::write(&self.git, &m, std::slice::from_ref(&head), "adopt")?;
         let meta_up = RefUpdate { src: Some(c), dst: meta_ref(&a.name), expect: None };
         if a.push && self.has_remote() {
-            let branch_up = RefUpdate {
-                src: Some(head),
-                dst: format!("refs/heads/{}", a.name),
-                expect: self.git.rev(&format!("refs/remotes/{}/{}", self.remote, a.name)),
-            };
+            let branch_up =
+                RefUpdate { src: Some(head), dst: format!("refs/heads/{}", a.name), expect: found[3].clone() };
             self.push(&[branch_up, meta_up])?;
         } else {
             self.update_local(&[meta_up])?;
@@ -284,21 +285,23 @@ impl Repo {
     /// default: this repository's identity). The commit must be on main.
     pub fn branch_merged(&self, name: &str, merged_as: &str, merged_by: Option<String>) -> Result<BranchMeta> {
         let args = vec!["branch_merged".to_string(), name.to_string(), merged_as.to_string()];
-        self.op("merged", &args, || self.branch_merged_now(name, merged_as, merged_by))
+        self.op_noted("merged", &args, || self.branch_merged_now(name, merged_as, merged_by))
     }
 
     fn branch_merged_now(&self, name: &str, merged_as: &str, merged_by: Option<String>) -> Result<BranchMeta> {
-        self.fetch_soft()?;
-        let sha = self
-            .git
-            .rev(&format!("{merged_as}^{{commit}}"))
-            .ok_or_else(|| Error::not_found("commit", format!("no commit {merged_as}")))?;
-        let main = self.main_head().ok_or_else(|| Error::new(USAGE, "no_main", "main has no commits"))?;
-        if !self.git.is_ancestor(&sha, &main) {
-            return Err(Error::new(USAGE, "not_on_main", format!("{merged_as} is not on {}", self.main)));
-        }
         let by = merged_by.unwrap_or_else(|| self.identity_string());
-        meta::mutate(self, name, &format!("merged {}", crate::util::short(&sha)), |m| {
+        // one fetch (inside the change); the commit is checked against main as that fetch left it
+        let on_main = || {
+            let found = self.git.revs(&[merged_as, &self.main_ref()])?;
+            let sha = found[0].clone().ok_or_else(|| Error::not_found("commit", format!("no commit {merged_as}")))?;
+            let main = found[1].clone().ok_or_else(|| Error::new(USAGE, "no_main", "main has no commits"))?;
+            if !self.git.is_ancestor(&sha, &main) {
+                return Err(Error::new(USAGE, "not_on_main", format!("{merged_as} is not on {}", self.main)));
+            }
+            Ok(sha)
+        };
+        let event = |sha: &String| format!("merged {}", crate::util::short(sha));
+        meta::change(self, name, on_main, event, |m, sha| {
             if m.status == Status::Merged && m.merged_as.as_deref() != Some(sha.as_str()) {
                 return Err(Error::new(USAGE, "already_merged", format!("{name} is already merged")));
             }
@@ -323,21 +326,24 @@ impl Repo {
     /// `description` replaces it when given.
     pub fn branch_ready(&self, name: &str, head: Option<&str>, description: Option<String>) -> Result<BranchMeta> {
         let args = vec!["branch_ready".to_string(), name.to_string()];
-        self.op("ready", &args, || self.branch_ready_now(name, head, description))
+        self.op_noted("ready", &args, || self.branch_ready_now(name, head, description))
     }
 
     fn branch_ready_now(&self, name: &str, head: Option<&str>, description: Option<String>) -> Result<BranchMeta> {
-        self.branch(name)?;
-        let head = match head {
-            Some(h) => self
-                .git
-                .rev(&format!("{h}^{{commit}}"))
-                .ok_or_else(|| Error::not_found("commit", format!("no commit {h}")))?,
-            None => self
-                .remote_head(name)
-                .ok_or_else(|| Error::new(crate::error::DIRTY, "unpushed", format!("{name} is not pushed")))?,
+        // the metadata and the head at once: from the files, else one git process
+        let rev = match head {
+            Some(h) => h.to_string(),
+            None => self.published_ref(name),
         };
-        crate::ops::branch::mark_ready(self, name, &head, description)
+        let r = meta::read_with(&self.git, name, &[&rev])?.ok_or_else(|| meta::not_found(name))?;
+        let head = match (head, r.more[0].clone()) {
+            (_, Some(c)) => c,
+            (Some(h), None) => return Err(Error::not_found("commit", format!("no commit {h}"))),
+            (None, None) => {
+                return Err(Error::new(crate::error::DIRTY, "unpushed", format!("{name} is not pushed")));
+            }
+        };
+        crate::ops::branch::mark_ready_known(self, name, &head, description, Some(r.meta))
     }
 
     /// Journal sessions, most recent first.

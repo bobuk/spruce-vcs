@@ -11,6 +11,26 @@ without runs `update-ref` alone: before, 5 and 2. Events, snapshots and the jour
 public API does not change (added only: `journal::force_git_reads`, hidden, for tests and benchmarks); CM only needs
 to bump the version. `cargo run --release -p spruce-vcs-core --example journal_bench -- <repo>` measures a turn.
 
+**The merge train's calls talk to the remote less and start fewer git processes.** `branch_ready`, `branch_merged`
+and every other metadata change (`meta::mutate`) fetch once, and only what the change needs: the branch's metadata
+ref, the branch and, with main on the remote, main (pattern refspecs `<name>*`, so a ref the remote lacks is pruned
+as before, not an error), with no other branches, marks, locks or journals; `Repo::fetch` still fetches everything.
+`branch_merged` no longer fetches before the change: its "commit is on main" check (`not_on_main`) runs after the
+change's own fetch. The metadata, the lock table and the operation log's tip are read from the ref files and loose
+objects (one `git cat-file` when the files cannot tell); `branch_adopt`, `branch_ready` and `branch_merged` no longer
+list `refs/heads/*` before and after for the operation log (they move refs only through `push` / `update_local`, which
+note each change); the local copies of pushed refs are updated in one `update-ref --stdin`; `spruce merge-driver code`
+reads `.spruce/config.toml` after one `git rev-parse` instead of opening the repository; `verify` reads main once.
+Compare-and-swap pushes, the three tries on `remote_moved`, the lock check of `branch_ready`, errors and JSON are as
+before.
+
+`cargo run --release -p spruce-vcs-core --example train_bench [-- --runs N] [--verbose]` times the train's chain
+(`branch_adopt` x3, `branch_ready` x3, a Batch through `git merge-tree` with the merge driver, `Repo::update_local`
+of main, `branch_merged` x3, `verify`) and counts the git processes, fetches and pushes of each step. On a Linux
+machine (git 2.53, local bare remote, 30 runs) the chain's median went from 517 ms (main before
+`slotrepeat#01`/`jturn#01`; 397 ms after them) to 225 ms; `branch_ready` and `branch_merged` start 5 git processes
+each (were 37 and 32). CM must change nothing but the version: no public item, field or signature changed.
+
 ## Unreleased
 
 **Fewer git processes on the slot-repeat path.** The sequence CM runs when it reuses a slot and writes the branch
