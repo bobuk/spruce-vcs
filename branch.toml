@@ -3,9 +3,11 @@ name = "cm/histfast-03"
 author = "CM"
 created = "2026-12-16T21:37:37Z"
 base = "fbfe8ef8a5d8c6002008abddd1c1d2a0e52bd743"
-status = "open"
+status = "merged"
 head = "79eb9dbc2df092a7a48549b1a30ed95dc71fa630"
 ready_head = "79eb9dbc2df092a7a48549b1a30ed95dc71fa630"
+merged_as = "6ed2505f879a016a23352206e386752e48f9ab67"
+merged_by = "CM"
 external_id = "histfast#03"
 
 [[revisions]]
