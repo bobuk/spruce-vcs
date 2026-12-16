@@ -12,7 +12,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree};
 use spruce_vcs_core::{
-    Options, Out, Repo, journal, journal_prune, lockmerge, mark_follow, marks, remote_read, search, usage, why,
+    Options, Out, Repo, journal, journal_prune, lockmerge, mark_follow, marks, remote_read, search, sparse, usage, why,
 };
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,14 @@ enum Cmd {
         no_lock_driver: bool,
     },
     /// Clone a repository and leave it detached at main
-    Clone { url: String, dest: Option<PathBuf> },
+    Clone {
+        url: String,
+        dest: Option<PathBuf>,
+        /// Only these directories (relative to the root; top-level files come too): a sparse checkout of a partial
+        /// clone, whose file contents are fetched when needed (repeatable)
+        #[arg(long = "path", value_name = "DIR")]
+        paths: Vec<String>,
+    },
     /// git merge driver for lock files: regenerates them from the merged manifests
     MergeDriver {
         #[command(subcommand)]
@@ -111,6 +118,12 @@ enum Cmd {
         worktree: bool,
         #[arg(long, requires = "worktree")]
         dir: Option<PathBuf>,
+        /// The new worktree checks out only these directories (default: the sparse paths of this worktree)
+        #[arg(long = "path", value_name = "DIR", requires = "worktree", conflicts_with = "full")]
+        paths: Vec<String>,
+        /// The new worktree checks out every file, even when this one is sparse
+        #[arg(long, requires = "worktree")]
+        full: bool,
     },
     /// Undo a merged task (or a commit on main) through a new branch that a human merges
     Revert {
@@ -314,6 +327,11 @@ enum Cmd {
     Log {
         #[arg(short)]
         n: Option<usize>,
+    },
+    /// Sparse checkout of this worktree: only some directories (relative to the root) are on disk
+    Sparse {
+        #[command(subcommand)]
+        cmd: Option<SparseCmd>,
     },
     /// List files of a revision (default main): of this repository, or with --remote of any git repository without
     /// cloning it. REV: main, a task branch, a mark (marks/prod), a tag, a commit; one argument REV:PATH works too
@@ -667,6 +685,12 @@ enum WorktreeCmd {
         name: Option<String>,
         #[arg(long)]
         dir: Option<PathBuf>,
+        /// Check out only these directories (default: the sparse paths of this worktree)
+        #[arg(long = "path", value_name = "DIR", conflicts_with = "full")]
+        paths: Vec<String>,
+        /// Check out every file, even when this worktree is sparse
+        #[arg(long)]
+        full: bool,
     },
     /// Remove a worktree (the branch is kept); refuses with uncommitted or unpushed work unless --force
     Remove {
@@ -689,6 +713,24 @@ enum WorktreeCmd {
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum SparseCmd {
+    /// The directories checked out (cone mode; top-level files are always there)
+    List,
+    /// Check out only these directories; refused (exit 4) when uncommitted changes would be left outside them
+    Set {
+        #[arg(required = true, value_name = "DIR")]
+        paths: Vec<String>,
+    },
+    /// Check out these directories too
+    Add {
+        #[arg(required = true, value_name = "DIR")]
+        paths: Vec<String>,
+    },
+    /// Check out every file again
+    Disable,
 }
 
 #[derive(Subcommand)]
@@ -753,6 +795,12 @@ enum AgentCmd {
         /// The prompt for the agent (the task words name the branch)
         #[arg(long)]
         prompt_file: Option<PathBuf>,
+        /// The worktree checks out only these directories (default: the sparse paths of this worktree)
+        #[arg(long = "path", value_name = "DIR", conflicts_with = "full")]
+        paths: Vec<String>,
+        /// The worktree checks out every file, even when this one is sparse
+        #[arg(long)]
+        full: bool,
         /// Extra arguments for the agent command
         #[arg(last = true)]
         extra: Vec<String>,
@@ -793,9 +841,9 @@ fn run(cmd: Cmd) -> Result<Out> {
             }
             Ok(out)
         }
-        Cmd::Clone { url, dest } => {
+        Cmd::Clone { url, dest, paths } => {
             let dest = cwd().join(dest.unwrap_or_else(|| setup::clone_dir_name(&url)));
-            let mut out = setup::clone(url, dest.clone(), options())?;
+            let mut out = setup::clone_paths(url, dest.clone(), &paths, options())?;
             let repo = open_at(&dest)?;
             if lockmerge::wanted(&repo.root) {
                 lock_driver_config(&repo)?;
@@ -944,20 +992,27 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         | Cmd::Cat { .. } => {
             unreachable!("handled in run")
         }
-        Cmd::Start { summary, name, on, from_step, session, worktree, dir } => {
+        Cmd::Start { summary, name, on, from_step, session, worktree, dir, paths, full } => {
             let origin = match (on, from_step) {
                 (Some(p), _) => branch::Origin::On(p),
                 (None, Some(step)) => branch::Origin::Step { session, step },
                 (None, None) => branch::Origin::Main,
             };
             let place = if worktree { branch::Place::Worktree(abs(dir)) } else { branch::Place::Here };
-            branch::start_from(repo, &summary.join(" "), name, place, origin)
+            branch::start_with(repo, &summary.join(" "), name, place, origin, sparse::Checkout::from_args(paths, full))
         }
         Cmd::Revert { target, name } => revert::revert(repo, target, name),
         Cmd::Why { target, line, rev } => why::cmd(repo, target, line, rev),
         Cmd::Worktree { cmd } => match cmd.unwrap_or(WorktreeCmd::List) {
             WorktreeCmd::List => worktree::list(repo),
-            WorktreeCmd::Add { summary, name, dir } => branch::start(repo, summary, name, true, abs(dir)),
+            WorktreeCmd::Add { summary, name, dir, paths, full } => branch::start_with(
+                repo,
+                &summary.join(" "),
+                name,
+                branch::Place::Worktree(abs(dir)),
+                branch::Origin::Main,
+                sparse::Checkout::from_args(paths, full),
+            ),
             WorktreeCmd::Remove { target, force } => worktree::remove(repo, target, force),
             WorktreeCmd::Prune { dry_run } => worktree::prune(repo, dry_run),
             WorktreeCmd::Prepare { path, rule } => worktree::prepare_cmd(repo, abs(path), rule),
@@ -1025,6 +1080,12 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         Cmd::Switch { name, detach } => branch::switch(repo, name, detach),
         Cmd::Resolve { paths } => work::resolve(repo, paths),
         Cmd::Lock { paths, reason } => spruce_vcs_core::locks::lock_cmd(repo, paths, reason),
+        Cmd::Sparse { cmd } => match cmd.unwrap_or(SparseCmd::List) {
+            SparseCmd::List => sparse::list_cmd(repo),
+            SparseCmd::Set { paths } => sparse::set_cmd(repo, paths, false),
+            SparseCmd::Add { paths } => sparse::set_cmd(repo, paths, true),
+            SparseCmd::Disable => sparse::disable_cmd(repo),
+        },
         Cmd::Unlock { paths, force } => spruce_vcs_core::locks::unlock_cmd(repo, paths, force),
         Cmd::Locks => spruce_vcs_core::locks::list_cmd(repo),
         Cmd::Mark { cmd } => match cmd.unwrap_or(MarkCmd::List) {
@@ -1153,10 +1214,17 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             )
         }
         Cmd::Agent { cmd } => match cmd {
-            AgentCmd::Run { task, name, no_launch, detach, prompt_file, extra } => run::agent_run(
+            AgentCmd::Run { task, name, no_launch, detach, prompt_file, paths, full, extra } => run::agent_run(
                 repo,
                 task,
-                run::RunOpts { name, no_launch, detach, prompt_file: abs(prompt_file), extra },
+                run::RunOpts {
+                    name,
+                    no_launch,
+                    detach,
+                    prompt_file: abs(prompt_file),
+                    extra,
+                    checkout: sparse::Checkout::from_args(paths, full),
+                },
             ),
             AgentCmd::Install { .. } | AgentCmd::Uninstall { .. } => unreachable!("handled in run"),
             AgentCmd::Hook { .. } | AgentCmd::Flush { .. } => unreachable!("handled in main"),

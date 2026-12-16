@@ -20,10 +20,12 @@ pub fn commit_in(repo: &Repo, paths: &[String], no_verify: bool) -> Result<Optio
     if repo.merge_in_progress() {
         return Err(merge_in_progress_err());
     }
+    // `--sparse`: in a sparse worktree, also files written outside the cone (files the cone leaves out are kept
+    // as they are either way)
     if paths.is_empty() {
-        repo.git.run(&["add", "-A"])?;
+        repo.git.run(&["add", "-A", "--sparse"])?;
     } else {
-        let mut args = vec!["add".to_string(), "-A".into(), "--".into()];
+        let mut args = vec!["add".to_string(), "-A".into(), "--sparse".into(), "--".into()];
         args.extend(paths.iter().cloned());
         repo.cwd_git().run_owned(&args)?;
     }
@@ -170,7 +172,7 @@ pub(crate) fn merge_ref(
             with: with.to_string(),
         })
         .collect();
-    repo.git.run(&["add", "-A"])?;
+    repo.git.run(&["add", "-A", "--sparse"])?;
     repo.git.run(&["commit", "-q", "--no-edit", "--no-verify"])?;
     Ok(conflicts)
 }
@@ -293,7 +295,7 @@ pub fn pull(repo: &Repo, cont: bool, abort: bool) -> Result<Out> {
         if !c.is_empty() {
             return Err(conflict_err(c));
         }
-        repo.git.run(&["add", "-A"])?;
+        repo.git.run(&["add", "-A", "--sparse"])?;
         repo.git.run(&["commit", "-q", "--no-edit", "--no-verify"])?;
         return Ok(Out::new("pull completed", json!({ "head": repo.head() })).next("spruce push"));
     }
@@ -400,15 +402,23 @@ pub fn status(repo: &Repo) -> Result<Out> {
     let head = repo.head();
     let mut next: Vec<String> = vec![];
     let branch = repo.current_branch().filter(|b| *b != repo.main);
+    let sparse = crate::sparse::current(repo);
     let Some(b) = branch else {
         let at_main = head.is_some() && head == repo.main_head();
-        let human = format!(
+        let mut human = format!(
             "detached at {} (read-only){}",
             head.as_deref().map(short).unwrap_or("-"),
             if at_main { format!(", = {}", repo.main) } else { String::new() }
         );
-        return Ok(Out::new(human, json!({ "branch": null, "head": head, "at_main": at_main, "changes": files }))
-            .next("spruce start \"<summary>\""));
+        if let Some(s) = &sparse {
+            human.push_str(&format!("\n  {}", crate::sparse::describe(s)));
+        }
+        return Ok(Out::new(
+            human,
+            json!({ "branch": null, "head": head, "at_main": at_main, "changes": files,
+                    "sparse": crate::sparse::to_json(&sparse) }),
+        )
+        .next("spruce start \"<summary>\""));
     };
     crate::review::refresh(repo, &b);
     let meta = meta::read(&repo.git, &b)?.map(|(m, _)| m);
@@ -523,6 +533,9 @@ pub fn status(repo: &Repo) -> Result<Out> {
     if !description.trim().is_empty() {
         human.push_str(&format!("  {}\n", first_line(&description)));
     }
+    if let Some(s) = &sparse {
+        human.push_str(&format!("  {}\n", crate::sparse::describe(s)));
+    }
     if !held.is_empty() {
         let paths: Vec<&str> = held.iter().map(|l| l.path.as_str()).collect();
         human.push_str(&format!("  holds lock(s): {}\n", paths.join(", ")));
@@ -585,6 +598,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
             "changes": files,
             "changes_requested": super::review::status_json(&requested),
             "overlaps": crate::overlap::to_json(&overlaps),
+            "sparse": crate::sparse::to_json(&sparse),
         }),
         next,
     })
@@ -621,7 +635,7 @@ pub fn conflict_take(repo: &Repo, path: String, ours: bool, theirs: bool) -> Res
     let side = if ours { "--ours" } else { "--theirs" };
     let g = repo.cwd_git();
     g.run(&["checkout", side, "--", &path])?;
-    g.run(&["add", "--", &path])?;
+    g.run(&["add", "--sparse", "--", &path])?;
     let left = repo.conflicts();
     let out = Out::new(format!("took {} for {path}", &side[2..]), json!({ "path": path, "remaining": left }));
     Ok(if left.is_empty() { out.next("spruce pull --continue") } else { out })

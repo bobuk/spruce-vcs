@@ -37,6 +37,8 @@ pub struct RunOpts {
     pub detach: bool,
     pub prompt_file: Option<PathBuf>,
     pub extra: Vec<String>,
+    /// What the new worktree checks out.
+    pub checkout: spruce_vcs_core::sparse::Checkout,
 }
 
 pub fn agent_run(repo: &Repo, summary: Vec<String>, o: RunOpts) -> Result<Out> {
@@ -49,7 +51,8 @@ pub fn agent_run(repo: &Repo, summary: Vec<String>, o: RunOpts) -> Result<Out> {
         Some(f) => crate::read_text(f)?,
         None => task.clone(),
     };
-    let started = branch::start_in(repo, &task, o.name, true, None)?;
+    let started =
+        branch::start_with(repo, &task, o.name, branch::Place::Worktree(None), branch::Origin::Main, o.checkout)?;
     let dir = PathBuf::from(started.data["dir"].as_str().unwrap_or_default());
     if o.no_launch {
         return Ok(started);

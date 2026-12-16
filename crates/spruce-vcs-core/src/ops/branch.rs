@@ -98,6 +98,19 @@ fn step_origin(repo: &Repo, session: Option<String>, step: u64) -> Result<(Strin
 }
 
 pub fn start_from(repo: &Repo, summary: &str, name: Option<String>, place: Place, origin: Origin) -> Result<Out> {
+    start_with(repo, summary, name, place, origin, crate::sparse::Checkout::Inherit)
+}
+
+/// `start_from` with the checkout of a new worktree (`Place::Worktree`): the sparse paths of this one, others, or
+/// every file. Ignored for the other places.
+pub fn start_with(
+    repo: &Repo,
+    summary: &str,
+    name: Option<String>,
+    place: Place,
+    origin: Origin,
+    checkout: crate::sparse::Checkout,
+) -> Result<Out> {
     let worktree = matches!(place, Place::Worktree(_));
     if !matches!(place, Place::Nowhere) && repo.merge_in_progress() {
         return Err(Error::new(CONFLICT, "merge_in_progress", "finish the pull in progress first")
@@ -158,10 +171,11 @@ pub fn start_from(repo: &Repo, summary: &str, name: Option<String>, place: Place
     }
     let head = first.clone().unwrap_or_else(|| base.clone());
     let mut prepared = None;
+    let mut sparse = None;
     let (work, wdir) = match place {
         Place::Worktree(dir) => {
             let d = dir.unwrap_or_else(|| super::worktree::default_dir(repo, &name));
-            repo.git.run(&["worktree", "add", "-q", "-b", &name, &d.to_string_lossy(), &head])?;
+            sparse = crate::sparse::add_worktree(repo, &name, &d, &head, &checkout)?;
             prepared = Some(super::worktree::prepare(repo, &d));
             (repo.git.at(&d), Some(d))
         }
@@ -217,6 +231,9 @@ pub fn start_from(repo: &Repo, summary: &str, name: Option<String>, place: Place
     }
     if let (true, Some(d)) = (worktree, &wdir) {
         human.push_str(&format!(" in {}", d.display()));
+        if let Some(s) = &sparse {
+            human.push_str(&format!(" ({})", crate::sparse::describe(s)));
+        }
     }
     if let Some(p) = prepared.as_ref().filter(|p| !p.steps.is_empty() || !p.cloned.is_empty()) {
         let mut did: Vec<String> =
@@ -240,7 +257,8 @@ pub fn start_from(repo: &Repo, summary: &str, name: Option<String>, place: Place
     Ok(Out::new(
         human,
         json!({ "branch": name, "base": base, "head": head, "parent": on, "forked_from": forked, "dir": wdir, "published": published, "description": m.description,
-                "cloned": prepared.as_ref().map(|p| &p.cloned), "prepared": prepared }),
+                "cloned": prepared.as_ref().map(|p| &p.cloned), "prepared": prepared,
+                "sparse": crate::sparse::to_json(&sparse) }),
     )
     .next("spruce commit")
     .next("spruce desc \"<what and why>\"")

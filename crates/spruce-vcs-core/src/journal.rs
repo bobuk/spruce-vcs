@@ -167,25 +167,32 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    if idx.exists() {
-        std::fs::copy(&idx, &tmp)?;
+    // a sparse worktree lacks the files outside its cone: a private index would record them as deleted. Its own
+    // index has them (with the skip-worktree bit, as they were last checked out or merged), so the snapshot starts
+    // from a copy of it and is not kept: the next one copies the index again
+    let sparse = crate::sparse::is_sparse(&repo.git.at(dir), git_dir) && git_dir.join("index").is_file();
+    let from = if sparse { git_dir.join("index") } else { idx.clone() };
+    if from.exists() {
+        std::fs::copy(&from, &tmp)?;
         // git tells a file changed since the index was written from one that is unchanged by the index file's mtime
         // ("racy git": entries as new as the index are re-read). A copy gets a new mtime, which would make a file
         // changed within the same second as the last snapshot, at the same size, look unchanged where git compares
         // whole seconds (Linux), and the snapshot would keep its old content: keep the original's mtime.
-        let mtime = std::fs::metadata(&idx)?.modified()?;
+        let mtime = std::fs::metadata(&from)?.modified()?;
         std::fs::File::options().write(true).open(&tmp)?.set_modified(mtime)?;
     }
     let g = repo.git.at(dir).with_env("GIT_INDEX_FILE", &tmp.to_string_lossy());
-    let mut args: Vec<String> = ["add", "-A", "--", ":/"].map(String::from).to_vec();
+    // `--sparse`: files written outside the cone are in the snapshot too (and the copied index keeps those it
+    // leaves out); excluded paths the index has keep its version
+    let mut args: Vec<String> = ["add", "-A", "--sparse", "--", ":/"].map(String::from).to_vec();
     args.extend(exclude.iter().map(|p| format!(":(top,exclude){}", p.trim_start_matches("./"))));
     args.extend(caches.iter().map(|n| format!(":(top,exclude,glob)**/{n}/**")));
     let res = g.run_owned(&args).and_then(|_| g.run(&["write-tree"]));
     match &res {
-        Ok(_) => {
+        Ok(_) if !sparse => {
             let _ = std::fs::rename(&tmp, &idx);
         }
-        Err(_) => {
+        _ => {
             let _ = std::fs::remove_file(&tmp);
         }
     }
@@ -748,7 +755,7 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64, paths: &[String]) -> Result<R
     // staging first makes files the snapshot lacks known to git, so the restore removes them
     let specs: Vec<String> =
         if paths.is_empty() { vec![":/".into()] } else { paths.iter().map(|p| format!(":(top,literal){p}")).collect() };
-    let mut add: Vec<String> = ["add", "-A", "--"].map(String::from).to_vec();
+    let mut add: Vec<String> = ["add", "-A", "--sparse", "--"].map(String::from).to_vec();
     add.extend(specs.iter().cloned());
     repo.git.run_owned(&add)?;
     let mut restore: Vec<String> =

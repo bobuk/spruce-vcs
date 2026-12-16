@@ -65,7 +65,15 @@ fn changed_paths(repo: &Repo, from: &str, to: &str) -> Result<Vec<Entry>> {
 enum Cur {
     Absent,
     Dir,
-    File { oid: String, link: bool },
+    File {
+        oid: String,
+        link: bool,
+    },
+    /// Outside a sparse worktree's cone: not on disk, the index has it (skip-worktree).
+    Skipped {
+        oid: String,
+        link: bool,
+    },
 }
 
 /// Blob ids of the working-tree versions (clean filters applied, as snapshots do).
@@ -95,6 +103,24 @@ fn current(repo: &Repo, paths: &[&str]) -> Result<Vec<Cur>> {
             res[*i] = Cur::File { oid: oid.to_string(), link: false };
         }
     }
+    // a sparse worktree: a file outside the cone is absent on disk but unchanged in the index
+    let absent: Vec<usize> = (0..paths.len()).filter(|i| matches!(res[*i], Cur::Absent)).collect();
+    if !absent.is_empty() && crate::sparse::current(repo).is_some() {
+        let mut args: Vec<String> = ["ls-files", "-s", "-t", "-z", "--"].map(String::from).to_vec();
+        args.extend(absent.iter().map(|i| format!(":(top,literal){}", paths[*i])));
+        let out = repo.git.run_owned(&args)?;
+        for entry in out.split('\0').filter(|e| !e.is_empty()) {
+            // `S <mode> <oid> <stage>\t<path>`
+            let Some((info, path)) = entry.split_once('\t') else { continue };
+            let f: Vec<&str> = info.split_whitespace().collect();
+            if f.len() < 4 || f[0] != "S" || f[3] != "0" {
+                continue;
+            }
+            if let Some(i) = absent.iter().copied().find(|i| paths[*i] == path) {
+                res[i] = Cur::Skipped { oid: f[2].to_string(), link: f[1] == "120000" };
+            }
+        }
+    }
     Ok(res)
 }
 
@@ -116,13 +142,28 @@ fn blob(repo: &Repo, sha: &str) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-fn merge_file(repo: &Repo, path: &str, base: &[u8], theirs: &[u8], what: &str) -> Result<Option<(Vec<u8>, bool)>> {
+fn merge_file(
+    repo: &Repo,
+    path: &str,
+    cur: &Cur,
+    base: &[u8],
+    theirs: &[u8],
+    what: &str,
+) -> Result<Option<(Vec<u8>, bool)>> {
     let tmp = repo.spruce_dir()?.join("undo-tmp");
     std::fs::create_dir_all(&tmp)?;
     let (bp, tp) = (tmp.join("base"), tmp.join("theirs"));
     std::fs::write(&bp, base)?;
     std::fs::write(&tp, theirs)?;
-    let ours = repo.root.join(path);
+    let ours = match cur {
+        // outside the cone: the index's version stands for the file
+        Cur::Skipped { oid, .. } => {
+            let p = tmp.join("ours");
+            std::fs::write(&p, blob(repo, oid)?)?;
+            p
+        }
+        _ => repo.root.join(path),
+    };
     let (after, before) = (format!("after {what}"), format!("before {what}"));
     let args = [
         "merge-file",
@@ -152,7 +193,7 @@ fn plan(repo: &Repo, e: &Entry, cur: &Cur, what: &str) -> Result<Option<Plan>> {
     let cur_oid = match cur {
         Cur::Dir => return Ok(Some(Plan::Leave("now a directory"))),
         Cur::Absent => None,
-        Cur::File { oid, .. } => Some(oid.as_str()),
+        Cur::File { oid, .. } | Cur::Skipped { oid, .. } => Some(oid.as_str()),
     };
     let base_oid = e.base.as_ref().map(|(_, s)| s.as_str());
     let theirs_oid = e.theirs.as_ref().map(|(_, s)| s.as_str());
@@ -167,7 +208,7 @@ fn plan(repo: &Repo, e: &Entry, cur: &Cur, what: &str) -> Result<Option<Plan>> {
     if cur_oid == theirs_oid {
         return Ok(None);
     }
-    let link = matches!(cur, Cur::File { link: true, .. })
+    let link = matches!(cur, Cur::File { link: true, .. } | Cur::Skipped { link: true, .. })
         || [&e.base, &e.theirs].iter().any(|s| s.as_ref().is_some_and(|(m, _)| m == "120000"));
     match (cur_oid, &e.theirs) {
         (None, _) => Ok(Some(Plan::Leave("deleted after the step"))),
@@ -179,7 +220,7 @@ fn plan(repo: &Repo, e: &Entry, cur: &Cur, what: &str) -> Result<Option<Plan>> {
                 None => vec![],
             };
             let theirs = blob(repo, t)?;
-            Ok(match merge_file(repo, &e.path, &base, &theirs, what)? {
+            Ok(match merge_file(repo, &e.path, cur, &base, &theirs, what)? {
                 // the step's change is already gone from this file
                 Some((bytes, false)) if std::fs::read(repo.root.join(&e.path)).ok().as_ref() == Some(&bytes) => None,
                 Some((bytes, conflicts)) => Some(Plan::Merged { bytes, conflicts }),
@@ -230,12 +271,10 @@ fn remove_file(root: &Path, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Tree of the working directory right now (honouring .gitignore), via a private index.
-fn working_tree(repo: &Repo) -> Result<String> {
-    let idx = repo.spruce_dir()?.join("undo.index");
-    let g = repo.git.with_env("GIT_INDEX_FILE", &idx.to_string_lossy());
-    g.run(&["add", "-A", "--", ":/"])?;
-    g.run(&["write-tree"])
+/// Tree of the working directory right now, built as journal snapshots are (so the two compare, and a sparse
+/// worktree's files outside the cone are in it).
+fn working_tree(repo: &Repo, session: &str) -> Result<String> {
+    journal::working_tree(repo, session)
 }
 
 fn agent_name(repo: &Repo) -> &str {
@@ -244,7 +283,7 @@ fn agent_name(repo: &Repo) -> &str {
 
 /// Make sure the journal holds a snapshot of the working tree as it is now; returns its step.
 fn snapshot_before(repo: &Repo, session: &str, evs: &[(String, Event)], what: &str) -> Result<u64> {
-    let tree = working_tree(repo)?;
+    let tree = working_tree(repo, session)?;
     if let Some(e) = evs.iter().rev().map(|(_, e)| e).find(|e| e.snapshot.is_some()) {
         let snap = e.snapshot.as_deref().unwrap_or_default();
         if repo.git.run(&["rev-parse", &format!("{snap}^{{tree}}")]).ok().as_deref() == Some(tree.as_str()) {
@@ -350,9 +389,14 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
 
     // the current working tree goes into the journal first, so the undo itself can be undone
     let before = snapshot_before(repo, &s, &evs, &what)?;
-    for (e, _, p) in &plans {
+    for (e, c, p) in &plans {
         let full = repo.root.join(&e.path);
         match p {
+            // outside the cone, only the index has it (written files come back into the worktree, and git takes
+            // them as changed)
+            Plan::Set(None) if matches!(c, Cur::Skipped { .. }) => {
+                repo.git.run(&["rm", "-q", "--cached", "--sparse", "--", &format!(":(top,literal){}", e.path)])?;
+            }
             Plan::Set(None) => remove_file(&repo.root, &e.path)?,
             Plan::Set(Some((mode, bytes))) => write_file(&full, bytes, Some(mode))?,
             Plan::Merged { bytes, .. } => write_file(&full, bytes, None)?,
