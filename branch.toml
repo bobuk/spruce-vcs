@@ -3,9 +3,11 @@ name = "cm/snapexclude-01"
 author = "CM"
 created = "2026-12-16T02:56:13Z"
 base = "05c2cd59c85690d9fb6fdf1b3542a9346e1a0505"
-status = "open"
+status = "merged"
 head = "bf00a3b1e9edc3528a0b5d5133a968e29389ec31"
 ready_head = "bf00a3b1e9edc3528a0b5d5133a968e29389ec31"
+merged_as = "457b7eb041e142b70b11089886b3c23c3e90b282"
+merged_by = "CM"
 external_id = "snapexclude#01"
 
 [[revisions]]
