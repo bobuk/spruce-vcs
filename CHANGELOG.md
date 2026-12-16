@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-<<<<<<< HEAD
 **`spruce ls` and `spruce cat`: reading files without a clone.** `spruce ls [--remote URL|NAME] [-r] [REV] [PATH]`
 lists a directory at a revision (mode, type, size, path); `spruce cat [--remote URL|NAME] REV:PATH` prints a file's
 bytes (binary-safe; `--json`: the text, or base64). REV is `main`, a task branch, a mark (`marks/prod`), a tag or a
@@ -11,8 +10,6 @@ any repository, through a cache of bare partial clones (`--filter=blob:none`, on
 cache directory or `$SPRUCE_CACHE_DIR`): only the needed ref is fetched, files come on demand, concurrent calls take
 a lock. Unknown ref or path exit 2, network exit 6. Library: `spruce_vcs_core::remote_read`.
 
-||||||| 2c14aaa
-=======
 **`spruce branch wait`.** `branch wait [NAME] [--for EVENTS] [--timeout S] [--from STATE]` blocks until something
 happens to a task branch: `merged`, `closed`, `review` (the default), `ready`, `pushed`, `main`. It polls with one
 `git ls-remote` per interval and fetches only when the branch, its metadata or main changed; `--json` prints the
@@ -28,7 +25,6 @@ worktree directory gets `~` for `/` (`app-cm~t1`), so `cm/t1` and `cm-t1` never 
 name is refused with `name_clash` (exit 2, `clashes_with` in `--json`), merged and closed branches included; a name
 made from a summary gets a suffix instead. Names starting with `<remote>/` or `refs/` are refused (`bad_name`).
 
->>>>>>> b9c4dcba309c25f95ee306261f31d44c1e1f0d08
 **`spruce mark follow` and `spruce mark watch`.** `mark follow NAME --check CMD --run CMD` moves a mark along `main`
 by itself: it fetches, checks the head of `main` (`check: pass|fail <sha>` in the mark's history; a failed commit is
 not checked again until `main` moves), moves the mark and deploys; a failed deploy pauses the mark and rolls it back.
