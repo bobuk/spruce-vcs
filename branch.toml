@@ -3,9 +3,11 @@ name = "cm/markrace-01"
 author = "CM"
 created = "2026-12-16T03:01:46Z"
 base = "77024b36abf91684ebc13a507768fb552fcaf2b5"
-status = "open"
+status = "merged"
 head = "797de01c07850a5c10589123973eef6e1b3eea36"
 ready_head = "797de01c07850a5c10589123973eef6e1b3eea36"
+merged_as = "2228292a757d968b772f96073947bd82324a0ad6"
+merged_by = "CM"
 external_id = "markrace#01"
 
 [[revisions]]
