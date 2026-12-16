@@ -133,3 +133,45 @@ fn port_zero_read_only_and_stable_links() {
     assert!(get("/", "Cookie: spruce-theme=light\r\n").contains("href=\"/theme?set=dark\""));
     assert!(get("/theme?set=auto", "").contains("Set-Cookie: spruce-theme=; Path=/; Max-Age=0"));
 }
+
+/// `serve status`/`stop`/`serve` find a server whose binary path holds a space (CM's deploy folder on the Mac).
+#[test]
+fn lifecycle_with_space_in_binary_path() {
+    let env = Env::new();
+    let dir = env.root.join("app");
+    env.ok(&env.root, &["init", "app", "--local-main"]);
+    let bin_dir = env.root.join("with space");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let bin = bin_dir.join("spruce");
+    std::fs::copy(env!("CARGO_BIN_EXE_spruce"), &bin).unwrap();
+    let bin = bin.to_str().unwrap().to_string();
+
+    let mut child = env
+        .cmd(&bin, &dir, &["serve", "--port", "0", "--fetch-interval", "0"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let server = Server(child);
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let url =
+        line.split_whitespace().find(|w| w.starts_with("http://")).unwrap_or_else(|| panic!("{line:?}")).to_string();
+
+    let v = env.ok(&dir, &["serve", "status"]);
+    let running = v["running"].as_array().unwrap();
+    assert_eq!(running.len(), 1, "{v}");
+    assert_eq!(running[0]["pid"], pid);
+    assert_eq!(running[0]["url"], url);
+
+    let (_, again) = env.spruce(&dir, &["serve", "--port", "0", "--fetch-interval", "0"]);
+    assert_eq!(again["already_running"], true, "{again}");
+    assert_eq!(again["pid"], pid);
+
+    let v = env.ok(&dir, &["serve", "stop"]);
+    assert_eq!(v["stopped"], json!([pid]), "{v}");
+    assert!(!dir.join(".git/spruce/serve.json").exists());
+    drop(server);
+}
