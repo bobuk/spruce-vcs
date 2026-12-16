@@ -4,8 +4,8 @@ author = "Grigory Bakunov"
 created = "2026-12-16T00:46:53Z"
 base = "7d8de9d2bf86ded8ce1089476904b05bd746d3d4"
 status = "open"
-head = "fbfaee58cf468525810e626a789addf32bc1990c"
-ready_head = "fbfaee58cf468525810e626a789addf32bc1990c"
+head = "878310bc853fb8129015d0ff2e0923e17cef8cd7"
+ready_head = "878310bc853fb8129015d0ff2e0923e17cef8cd7"
 
 [[revisions]]
 n = 1
