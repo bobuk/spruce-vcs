@@ -1,0 +1,8 @@
+format = 1
+name = "cm/lockhand-01"
+author = "CM"
+created = "2026-12-16T18:36:31Z"
+base = "e9fefcac8f5128da90867e182a6044fcb83b10ba"
+status = "open"
+head = "2d61cf50ead106f10689ac01a4eb478cafa83b6f"
+external_id = "lockhand#01"
