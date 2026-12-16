@@ -11,8 +11,6 @@ without runs `update-ref` alone: before, 5 and 2. Events, snapshots and the jour
 public API does not change (added only: `journal::force_git_reads`, hidden, for tests and benchmarks); CM only needs
 to bump the version. `cargo run --release -p spruce-vcs-core --example journal_bench -- <repo>` measures a turn.
 
-## Unreleased
-
 **Fewer git processes on the slot-repeat path.** The sequence CM runs when it reuses a slot and writes the branch
 record (cm-git `write_adopt`: `Repo::open` with `Main::Local` and an `Identity`, `meta::read`, `local_head` twice,
 `Git::rev` of the base, `meta::write`, `Repo::update_local`, `prepare::detect`) starts 3 git processes instead of 11
