@@ -3,9 +3,11 @@ name = "sparse"
 author = "Grigory Bakunov"
 created = "2026-12-16T00:19:00Z"
 base = "6539f91b5fd406ab194c139af7d3016a5d34026c"
-status = "open"
+status = "merged"
 head = "b3df967e15d487dd77ac11e06b23f8a3d93ed149"
 ready_head = "b3df967e15d487dd77ac11e06b23f8a3d93ed149"
+merged_as = "71a5adfecb16a83d8dd96a814978372cd91087be"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
