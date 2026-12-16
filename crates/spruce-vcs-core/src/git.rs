@@ -210,7 +210,7 @@ pub fn program() -> &'static std::ffi::OsStr {
     })
 }
 
-fn classify(args: &[&str], out: &Output) -> Error {
+pub(crate) fn classify(args: &[&str], out: &Output) -> Error {
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let msg = if stderr.is_empty() { stdout.clone() } else { stderr.clone() };

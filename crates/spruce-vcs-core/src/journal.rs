@@ -185,7 +185,7 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
     // `--sparse`: files written outside the cone are in the snapshot too (and the copied index keeps those it
     // leaves out); excluded paths the index has keep its version
     let mut args: Vec<String> = ["add", "-A", "--sparse", "--", ":/"].map(String::from).to_vec();
-    args.extend(exclude.iter().map(|p| format!(":(top,exclude){}", p.trim_start_matches("./"))));
+    args.extend(exclude.iter().flat_map(|p| exclude_specs(p)));
     args.extend(caches.iter().map(|n| format!(":(top,exclude,glob)**/{n}/**")));
     let res = g.run_owned(&args).and_then(|_| g.run(&["write-tree"]));
     match &res {
@@ -197,6 +197,39 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
         }
     }
     res
+}
+
+/// The `:(top,exclude)` pathspecs for one `exclude` entry of a snapshot. `git add` (without `-f`) refuses to run
+/// when an ignored path matches the literal prefix of any pathspec, exclude pathspecs included, so an exclude of
+/// an ignored `target` would fail the step. The first character goes in brackets (`target/**` → `[t]arget/**`): the
+/// pathspec matches the same paths but has no literal prefix. git matches a plain pathspec both as a literal path
+/// (the path itself and what is under it) and, if it has glob characters, as a pattern; so each entry gives the
+/// literal path (a trailing `/` dropped, the other glob characters escaped) and what is under it (no `glob` magic:
+/// `*` crosses `/`), and a pattern also gives itself. An entry that starts with a glob character has no literal
+/// prefix already and stays as it is.
+fn exclude_specs(p: &str) -> Vec<String> {
+    let glob = |c: char| matches!(c, '*' | '?' | '[' | '\\');
+    let p = p.trim_start_matches("./");
+    let first = p.chars().next().unwrap_or('\\');
+    // `""` and `.` name the whole tree, as before
+    if glob(first) || p == "." || p.trim_end_matches('/') == "." {
+        return vec![format!(":(top,exclude){p}")];
+    }
+    // `!`, `^` and `]` right after `[` open a negated set or close nothing: a backslash keeps them literal
+    let head = if matches!(first, '!' | '^' | ']') { format!("\\{first}") } else { format!("[{first}]") };
+    let lit = p.trim_end_matches('/');
+    let mut esc = head.clone();
+    for c in lit[first.len_utf8()..].chars() {
+        if glob(c) {
+            esc.push('\\');
+        }
+        esc.push(c);
+    }
+    let mut out = vec![format!(":(top,exclude){esc}"), format!(":(top,exclude){esc}/*")];
+    if p.contains(glob) {
+        out.push(format!(":(top,exclude){head}{}", &p[first.len_utf8()..]));
+    }
+    out
 }
 
 /// The `journal.snapshot_ignore` folders that hold no tracked file (one `ls-files` over the real index).
@@ -755,14 +788,54 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64, paths: &[String]) -> Result<R
     // staging first makes files the snapshot lacks known to git, so the restore removes them
     let specs: Vec<String> =
         if paths.is_empty() { vec![":/".into()] } else { paths.iter().map(|p| format!(":(top,literal){p}")).collect() };
-    let mut add: Vec<String> = ["add", "-A", "--sparse", "--"].map(String::from).to_vec();
-    add.extend(specs.iter().cloned());
-    repo.git.run_owned(&add)?;
-    let mut restore: Vec<String> =
-        vec!["restore".into(), format!("--source={snap}"), "--staged".into(), "--worktree".into(), "--".into()];
-    restore.extend(specs);
-    repo.git.run_owned(&restore)?;
+    // `git add` refuses an ignored path named on its command line: those are left out of it (the restore still
+    // takes them: a file of the snapshot or the index under them comes back, ignored files are left alone)
+    let ignored = ignored_paths(repo, &paths)?;
+    let add_specs: Vec<&String> = if paths.is_empty() {
+        specs.iter().collect()
+    } else {
+        specs.iter().zip(&paths).filter(|(_, p)| !ignored.contains(*p)).map(|(s, _)| s).collect()
+    };
+    if paths.is_empty() || !add_specs.is_empty() {
+        let mut add: Vec<String> = ["add", "-A", "--sparse", "--"].map(String::from).to_vec();
+        add.extend(add_specs.into_iter().cloned());
+        repo.git.run_owned(&add)?;
+    }
+    // an ignored path that neither the snapshot nor the index has matches nothing (git would refuse it): there is
+    // nothing to restore under it
+    let g = repo.git.at(&repo.root);
+    let has = |p: &String| {
+        let spec = format!(":(top,literal){p}");
+        let tree = g.run(&["ls-tree", "-r", "--name-only", &snap, "--", p]).unwrap_or_default();
+        !tree.is_empty() || !g.run(&["ls-files", "--cached", "--", &spec]).unwrap_or_default().is_empty()
+    };
+    let restore_specs: Vec<String> = if paths.is_empty() {
+        specs
+    } else {
+        specs.into_iter().zip(&paths).filter(|(_, p)| !ignored.contains(*p) || has(p)).map(|(s, _)| s).collect()
+    };
+    if !restore_specs.is_empty() {
+        let mut restore: Vec<String> =
+            vec!["restore".into(), format!("--source={snap}"), "--staged".into(), "--worktree".into(), "--".into()];
+        restore.extend(restore_specs);
+        repo.git.run_owned(&restore)?;
+    }
     Ok(Restored { session: s.to_string(), step: target.seq, snapshot: snap, undo_step: undo.seq, paths })
+}
+
+/// Those of `paths` (relative to the worktree root) that `git check-ignore` reports as ignored.
+fn ignored_paths(repo: &Repo, paths: &[String]) -> Result<std::collections::HashSet<String>> {
+    if paths.is_empty() {
+        return Ok(Default::default());
+    }
+    let input: Vec<u8> = paths.iter().flat_map(|p| p.bytes().chain([0])).collect();
+    let args = ["check-ignore", "-z", "--stdin"];
+    let out = repo.git.at(&repo.root).output(&args, Some(&input))?;
+    // 0: some are ignored, 1: none is
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(crate::git::classify(&args, &out));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
 }
 
 /// A real user prompt (older journals may hold harness-injected `<...>` turns as prompts).
