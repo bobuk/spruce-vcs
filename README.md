@@ -350,8 +350,9 @@ and paused (`run_failed`).
 
 Every command but `list`, `show`, `follow` and `watch` is recorded in the operation log (the changes `follow` makes
 are in the mark's history). An unknown mark is `unknown_mark` (exit 2), an
-unknown COMMIT `unknown_commit` (exit 2); a mark that keeps changing on the remote after eight attempts is
-`remote_moved` (exit 5).
+unknown COMMIT `unknown_commit` (exit 2). A write that loses the race to other writers of the same mark fetches and
+tries again (pauses from 25 ms up to 1 s) for up to 30 s; a mark that keeps changing on the remote all that time is
+`busy` (exit 3), with the mark and the time spent in its data.
 
 ### Worktrees and agents
 

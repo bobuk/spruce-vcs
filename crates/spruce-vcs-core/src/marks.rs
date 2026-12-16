@@ -12,19 +12,23 @@
 //! The functions here are the library API (`Repo::mark_*` in `api.rs` wrap them in the operation log); the `*_cmd`
 //! functions are the CLI's `spruce mark` commands.
 
-use crate::error::{CONFLICT, Error, INTEGRITY, Result, USAGE};
+use crate::error::{CONFLICT, Error, INTEGRITY, LOCKED, Result, USAGE};
 use crate::landing::Violation;
 use crate::output::Out;
 use crate::repo::{RefUpdate, Repo};
 use crate::util::{now, one_line, short};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 /// Format of `mark.toml` this build writes. Readers accept every version up to this one.
 pub const FORMAT: u32 = 1;
 const FILE: &str = "mark.toml";
-/// Compare-and-swap attempts before giving up (each round at least one writer wins).
-const ATTEMPTS: usize = 8;
+/// How long a write keeps retrying its compare-and-swap while other writers win (each round at least one does).
+const PATIENCE: Duration = Duration::from_secs(30);
+/// The first pause between attempts; it doubles up to [`MAX_PAUSE`].
+const FIRST_PAUSE: Duration = Duration::from_millis(25);
+const MAX_PAUSE: Duration = Duration::from_secs(1);
 
 /// A mark's state: `mark.toml` of its newest meta commit.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -247,14 +251,35 @@ pub fn title(repo: &Repo, commit: &str) -> String {
     repo.git.run(&["log", "-1", "--format=%s", commit]).unwrap_or_default()
 }
 
-/// Wait a little before the next compare-and-swap attempt (spread so racing writers do not collide again).
-fn backoff(attempt: usize) {
-    let jitter = u64::from_str_radix(&crate::util::rand_hex(4), 16).unwrap_or(0) % 50;
-    std::thread::sleep(std::time::Duration::from_millis(10 * attempt as u64 + jitter));
+/// Run `attempt` (fetch, write, compare-and-swap push) until it does not lose the race: only `remote_moved` is
+/// retried, any other result is returned at once. Pauses start at [`FIRST_PAUSE`] and double up to [`MAX_PAUSE`],
+/// each a random value inside its step so racing writers spread out. After `limit`: `busy` (exit 3).
+fn retry<T>(name: &str, limit: Duration, mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let start = Instant::now();
+    let mut step = FIRST_PAUSE;
+    loop {
+        match attempt() {
+            Err(e) if e.slug == "remote_moved" => {}
+            other => return other,
+        }
+        let spent = start.elapsed();
+        if spent >= limit {
+            return Err(busy(name, spent));
+        }
+        std::thread::sleep(jitter(step).min(limit - spent));
+        step = (step * 2).min(MAX_PAUSE);
+    }
 }
 
-fn busy(name: &str) -> Error {
-    Error::new(CONFLICT, "remote_moved", format!("mark {name} keeps changing on the remote; try again"))
+/// A random pause in the upper half of `step`.
+fn jitter(step: Duration) -> Duration {
+    let r = u64::from_str_radix(&crate::util::rand_hex(8), 16).unwrap_or(0) % 1000;
+    step / 2 + step.mul_f64(r as f64 / 2000.0)
+}
+
+fn busy(name: &str, spent: Duration) -> Error {
+    Error::new(LOCKED, "busy", format!("mark {name} keeps changing on the remote; try again"))
+        .data(json!({ "mark": name, "elapsed_ms": spent.as_millis() as u64 }))
         .next("spruce mark show ".to_string() + name)
 }
 
@@ -262,7 +287,7 @@ fn busy(name: &str) -> Error {
 /// retried when someone else changed either meanwhile. `f` returns the event message, or `None` when there is
 /// nothing to do (nothing is written).
 pub fn mutate(repo: &Repo, name: &str, mut f: impl FnMut(&mut Mark) -> Result<Option<String>>) -> Result<Changed> {
-    for attempt in 0..ATTEMPTS {
+    retry(name, PATIENCE, || {
         repo.fetch()?;
         let (before, old) = read(repo, name)?.ok_or_else(|| not_found(name))?;
         let mut m = before.clone();
@@ -273,20 +298,16 @@ pub fn mutate(repo: &Repo, name: &str, mut f: impl FnMut(&mut Mark) -> Result<Op
             RefUpdate { src: Some(c), dst: meta_ref(name), expect: Some(old) },
             RefUpdate { src: Some(m.target.clone()), dst: target_ref(name), expect: repo.git.rev(&target_ref(name)) },
         ];
-        match repo.push(&ups) {
-            Ok(()) => return Ok(Changed { mark: m, before, changed: true }),
-            Err(e) if e.slug == "remote_moved" => backoff(attempt),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(busy(name))
+        repo.push(&ups)?;
+        Ok(Changed { mark: m, before, changed: true })
+    })
 }
 
 /// Create mark `name` at `at` (default: main's head), which must be on main. `paths`: what the mark cares about.
 pub fn create(repo: &Repo, name: &str, at: Option<&str>, paths: &[String]) -> Result<Mark> {
     validate_name(repo, name)?;
     let paths = crate::locks::rel(repo, paths);
-    for attempt in 0..ATTEMPTS {
+    retry(name, PATIENCE, || {
         repo.fetch()?;
         if read(repo, name)?.is_some() {
             return Err(Error::new(USAGE, "mark_exists", format!("mark {name} exists"))
@@ -322,13 +343,9 @@ pub fn create(repo: &Repo, name: &str, at: Option<&str>, paths: &[String]) -> Re
             RefUpdate { src: Some(c), dst: meta_ref(name), expect: None },
             RefUpdate { src: Some(target), dst: target_ref(name), expect: None },
         ];
-        match repo.push_exclusive(&ups) {
-            Ok(()) => return Ok(m),
-            Err(e) if e.slug == "remote_moved" => backoff(attempt),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(busy(name))
+        repo.push_new(&ups)?;
+        Ok(m)
+    })
 }
 
 /// Move the mark forward to `to` (default: main's head): the current target must be an ancestor of it, and it
@@ -440,20 +457,16 @@ pub fn log(repo: &Repo, name: &str, text: &str) -> Result<Changed> {
 
 /// Remove the mark: both refs, in one compare-and-swap push. Returns the mark as it was.
 pub fn delete(repo: &Repo, name: &str) -> Result<Mark> {
-    for attempt in 0..ATTEMPTS {
+    retry(name, PATIENCE, || {
         repo.fetch()?;
         let (m, old) = read(repo, name)?.ok_or_else(|| not_found(name))?;
         let mut ups = vec![RefUpdate { src: None, dst: meta_ref(name), expect: Some(old) }];
         if let Some(r) = repo.git.rev(&target_ref(name)) {
             ups.push(RefUpdate { src: None, dst: target_ref(name), expect: Some(r) });
         }
-        match repo.push(&ups) {
-            Ok(()) => return Ok(Mark { name: name.to_string(), ..m }),
-            Err(e) if e.slug == "remote_moved" => backoff(attempt),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(busy(name))
+        repo.push(&ups)?;
+        Ok(Mark { name: name.to_string(), ..m })
+    })
 }
 
 /// A mark checked by `spruce verify`.
@@ -736,5 +749,61 @@ mod tests {
         let t = toml::to_string(&m).unwrap();
         assert!(!t.contains("paused_reason"), "{t}");
         assert_eq!(parse("c", &t).unwrap(), m);
+    }
+
+    fn moved() -> Error {
+        crate::error::Error::of(
+            crate::error::ErrorKind::RefMoved { name: String::new(), expected: String::new(), actual: String::new() },
+            "remote_moved",
+            "the remote changed underneath us",
+        )
+    }
+
+    #[test]
+    fn retry_gives_up_with_busy_after_the_limit() {
+        let limit = Duration::from_millis(200);
+        let start = Instant::now();
+        let mut n = 0;
+        let e = retry::<()>("prod", limit, || {
+            n += 1;
+            Err(moved())
+        })
+        .unwrap_err();
+        let spent = start.elapsed();
+        assert_eq!((e.code(), e.slug.as_str()), (LOCKED, "busy"));
+        assert_eq!(e.message, "mark prod keeps changing on the remote; try again");
+        assert_eq!(e.data["mark"], json!("prod"));
+        assert!(e.data["elapsed_ms"].as_u64().unwrap() >= 200, "{:?}", e.data);
+        assert_eq!(e.next, ["spruce mark show prod"]);
+        // pauses 25, 50, 100, 200 ms (the last one cut to what is left): the largest step that fits is 200 ms
+        assert!(spent >= limit && spent <= limit + Duration::from_millis(200), "{spent:?}");
+        assert!(n >= 4, "{n} attempts");
+    }
+
+    #[test]
+    fn retry_returns_another_error_at_once() {
+        let mut n = 0;
+        let e = retry::<()>("prod", Duration::from_secs(30), || {
+            n += 1;
+            Err(Error::new(USAGE, "mark_not_found", "no mark prod"))
+        })
+        .unwrap_err();
+        assert_eq!((e.slug.as_str(), n), ("mark_not_found", 1));
+        // a win after a lost race: the result of the winning attempt
+        let mut n = 0;
+        let v = retry("prod", Duration::from_secs(30), || {
+            n += 1;
+            if n < 3 { Err(moved()) } else { Ok(n) }
+        })
+        .unwrap();
+        assert_eq!(v, 3);
+    }
+
+    #[test]
+    fn pauses_stay_inside_their_step() {
+        for _ in 0..100 {
+            let p = jitter(FIRST_PAUSE);
+            assert!(p >= FIRST_PAUSE / 2 && p <= FIRST_PAUSE, "{p:?}");
+        }
     }
 }

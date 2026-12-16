@@ -224,7 +224,8 @@ A mark as every `spruce mark` command gives it (`mark`, or `marks[]` in `list`):
 | `events[].text` | string or null | The log entry, the reason of a rollback or pause, or a check's result (`pass <sha>`, `fail <sha>`). |
 
 Errors: `bad_mark_name`, `mark_exists`, `unknown_mark`, `unknown_commit`, `not_on_main`, `no_main`, `no_text` (exit 2);
-`not_forward`, `not_backward` (with `target` and `requested`), `mark_paused`, `remote_moved` (exit 5).
+`not_forward`, `not_backward` (with `target` and `requested`), `mark_paused` (exit 5); `busy` (exit 3, with `mark`
+and `elapsed_ms`): the mark kept changing on the remote for 30 s of retries.
 
 ### `spruce mark follow`
 

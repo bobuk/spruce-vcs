@@ -331,22 +331,21 @@ impl Repo {
         .to_vec();
         args.extend(crate::journal_sync::fetch_refspecs(self));
         let journals = crate::journal_sync::before_fetch(self);
-        // agents in parallel worktrees fetch at the same time and can collide on ref locks; newer git reports a
-        // ref another fetch moved under this one as "incorrect old value provided" (its ref transaction lost the
-        // compare-and-swap): the next attempt sees the new value
-        let collided = |m: &str| {
-            m.contains(".lock") || m.contains("cannot lock ref") || m.contains("incorrect old value provided")
-        };
-        let mut attempt = 0;
+        // agents in parallel worktrees (and parallel commands in one clone) fetch at the same time and collide on
+        // local refs: a held ref lock, or a ref another fetch moved between reading it and locking it (`fetching
+        // ref … failed: incorrect old value provided`); the other fetch brought the same refs, so trying again
+        // settles it
+        let start = std::time::Instant::now();
+        let mut pause = std::time::Duration::from_millis(25);
         loop {
             match self.git.run_owned(&args) {
                 Ok(_) => {
                     crate::journal_sync::after_fetch(self, journals);
                     return Ok(());
                 }
-                Err(e) if attempt < 5 && collided(&e.message) => {
-                    attempt += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(100 * attempt));
+                Err(e) if local_ref_race(&e.message) && start.elapsed() < FETCH_PATIENCE => {
+                    std::thread::sleep(pause.min(FETCH_PATIENCE.saturating_sub(start.elapsed())));
+                    pause = (pause * 2).min(std::time::Duration::from_secs(1));
                 }
                 Err(e) => return Err(e),
             }
@@ -495,14 +494,15 @@ impl Repo {
         self.push_with(updates, false)
     }
 
-    /// `push` where a create (`expect: None`) must make a new ref: one the remote already has, even at the same
-    /// commit, is `remote_moved`. For writers that race to create a name (`mark create`); plain `push` keeps a
-    /// create of what the remote already has as success (`op undo` puts refs back that way).
-    pub(crate) fn push_exclusive(&self, updates: &[RefUpdate]) -> Result<()> {
+    /// Like [`Repo::push`], for creating something new: when the remote already has every ref with exactly the
+    /// value pushed, the push is lost (`remote_moved`), not a success. git reports such refs "up to date" without
+    /// checking their lease, so two writers that made byte-identical commits (same author, content and second, as
+    /// two `mark create` of one name) would both win.
+    pub(crate) fn push_new(&self, updates: &[RefUpdate]) -> Result<()> {
         self.push_with(updates, true)
     }
 
-    fn push_with(&self, updates: &[RefUpdate], exclusive: bool) -> Result<()> {
+    fn push_with(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
         }
@@ -528,7 +528,7 @@ impl Repo {
                 .into_iter()
                 .map(|u| RefUpdate { src: u.src.clone(), dst: u.dst.clone(), expect: u.expect.clone() })
                 .collect();
-            if let Err(e) = self.push_remote(&remote, exclusive) {
+            if let Err(e) = self.push_remote(&remote, new) {
                 let undo: Vec<RefUpdate> = local
                     .iter()
                     .map(|u| RefUpdate { src: u.expect.clone(), dst: u.dst.clone(), expect: u.src.clone() })
@@ -540,26 +540,18 @@ impl Repo {
             self.record(&remote, crate::oplog::Scope::Remote);
             return Ok(());
         }
-        self.push_remote(updates, exclusive)?;
+        self.push_remote(updates, new)?;
         self.record(updates, crate::oplog::Scope::Remote);
         Ok(())
     }
 
-    fn push_remote(&self, updates: &[RefUpdate], exclusive: bool) -> Result<()> {
+    fn push_remote(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
         }
-        // with `exclusive`: a create (a lease that the ref must not exist) whose commit the remote already has under
-        // that name is "up to date" to git, which then checks no lease: two writers that built the same commit (same
-        // content, author and second) would both win. `--porcelain` (its lines need no `--quiet`) shows it as `=`.
-        let creates: Vec<&str> = updates
-            .iter()
-            .filter(|u| exclusive && u.expect.is_none() && u.src.is_some())
-            .map(|u| u.dst.as_str())
-            .collect();
-        let mut args: Vec<String> = vec!["push".into(), "--atomic".into()];
-        args.push(if creates.is_empty() { "--quiet" } else { "--porcelain" }.into());
-        args.push(self.remote.clone());
+        // `push_new` needs the refs that were already up to date: `--porcelain` lists them (`--quiet` hides them)
+        let mode = if new { "--porcelain" } else { "--quiet" };
+        let mut args: Vec<String> = vec!["push".into(), "--atomic".into(), mode.into(), self.remote.clone()];
         for u in updates {
             args.push(format!("--force-with-lease={}:{}", u.dst, u.expect.clone().unwrap_or_default()));
         }
@@ -583,24 +575,35 @@ impl Repo {
             }
             e
         })?;
-        let existed = out.lines().filter_map(|l| l.strip_prefix("=\t")).find_map(|l| {
-            let dst = l.split('\t').next()?.rsplit(':').next()?;
-            creates.contains(&dst).then(|| dst.to_string())
-        });
-        if let Some(name) = existed {
-            let actual = updates.iter().find(|u| u.dst == name).and_then(|u| u.src.clone()).unwrap_or_default();
+        // see `push_new`: nothing changed on the remote, the refs to create were there
+        let uptodate: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.strip_prefix("=\t"))
+            .filter_map(|l| l.split('\t').next()?.rsplit_once(':'))
+            .map(|(_, d)| d)
+            .collect();
+        if new
+            && updates.iter().all(|u| uptodate.contains(&u.dst.as_str()))
+            && let Some(u) = updates.iter().find(|u| u.expect.is_none())
+        {
             return Err(Error::of(
-                ErrorKind::RefMoved { name: name.clone(), expected: String::new(), actual },
+                ErrorKind::RefMoved {
+                    name: u.dst.clone(),
+                    expected: String::new(),
+                    actual: u.src.clone().unwrap_or_default(),
+                },
                 "remote_moved",
                 "the remote changed underneath us",
             )
-            .data(serde_json::json!({ "git": format!("{name} already exists on the remote") })));
+            .data(serde_json::json!({ "git": format!("{} already exists", u.dst) })));
         }
+        // the remote has the update: that is the result. The local copy can fail to follow when another command
+        // in this clone holds the ref's lock (a concurrent fetch); it is a cache, the next fetch fixes it
         for u in updates {
             let local = self.local_ref_for(&u.dst);
-            match &u.src {
-                Some(s) => self.git.run(&["update-ref", &local, s])?,
-                None => self.git.run(&["update-ref", "-d", &local])?,
+            let _ = match &u.src {
+                Some(s) => self.git.run(&["update-ref", &local, s]),
+                None => self.git.run(&["update-ref", "-d", &local]),
             };
         }
         Ok(())
@@ -629,5 +632,25 @@ impl Repo {
             let _ = self.git.run(&["branch", "-q", "-D", &self.main]);
         }
         Ok(())
+    }
+}
+
+/// How long a fetch keeps retrying while other fetches in the same clone hold or move its local refs.
+const FETCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A fetch that failed on a local ref another process held or moved meanwhile (not on the remote).
+fn local_ref_race(message: &str) -> bool {
+    message.contains(".lock") || message.contains("cannot lock ref") || message.contains("incorrect old value provided")
+}
+
+#[cfg(test)]
+mod fetch_tests {
+    #[test]
+    fn local_ref_races_are_recognised() {
+        use super::local_ref_race;
+        assert!(local_ref_race("error: fetching ref refs/spruce/marks/prod failed: incorrect old value provided"));
+        assert!(local_ref_race("error: cannot lock ref 'refs/marks/prod': is at a but expected b"));
+        assert!(local_ref_race("Unable to create '/r/.git/refs/marks/prod.lock': File exists."));
+        assert!(!local_ref_race("fatal: Could not read from remote repository."));
     }
 }
