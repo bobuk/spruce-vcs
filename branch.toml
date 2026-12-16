@@ -3,9 +3,11 @@ name = "branch-wait"
 author = "Grigory Bakunov"
 created = "2026-12-15T23:29:33Z"
 base = "2c14aaa70eb0d524906e93f15b994a3a7ae2968d"
-status = "open"
+status = "merged"
 head = "1d21657e46c53cdd9e4905717ef47f4db96fc8f7"
 ready_head = "1d21657e46c53cdd9e4905717ef47f4db96fc8f7"
+merged_as = "b9c4dcba309c25f95ee306261f31d44c1e1f0d08"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
