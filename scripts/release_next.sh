@@ -142,11 +142,16 @@ missing_archives() {
     echo "${missing# }"
 }
 
-# is crate $1 at $VERSION in the crates.io sparse index
+# is crate $1 at $VERSION in the crates.io sparse index. The whole file is read first: under pipefail, `curl | grep -q`
+# fails when grep stops at an early match and curl then writes into the closed pipe (an older release in a long index).
 crate_published() {
-    local c=$1 path
+    local c=$1 path index
     path="$(printf %s "$c" | cut -c1-2)/$(printf %s "$c" | cut -c3-4)/$c"
-    curl -fsS --retry 2 "https://index.crates.io/$path" 2>/dev/null | grep -Fq "\"vers\":\"$VERSION\""
+    index=$(curl -fsS --retry 2 "https://index.crates.io/$path" 2>/dev/null) || return 1
+    case "$index" in
+        *"\"vers\":\"$VERSION\""*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 missing_crates() {

@@ -116,6 +116,14 @@ case "$url" in
         if grep -qx "$crate" "$S/index" 2>/dev/null; then
             printf '{"name":"%s","vers":"0.0.1","deps":[]}\n' "$crate"
             printf '{"name":"%s","vers":"%s","deps":[]}\n' "$crate" "$STUB_VERSION"
+            # with big_index, newer versions follow: far more than a pipe holds, as an old release's index grows
+            if [ -f "$S/big_index" ]; then
+                i=0
+                while [ "$i" -lt 3000 ]; do
+                    printf '{"name":"%s","vers":"9.%s.0","deps":[],"cksum":"%064d"}\n' "$crate" "$i" 0 || exit 23
+                    i=$((i + 1))
+                done
+            fi
             exit 0
         fi
         if grep -qx "$crate" "$S/pending" 2>/dev/null; then echo "$crate" >>"$S/index"; fi
@@ -246,6 +254,16 @@ expect_code 0
 expect_out "NOTHING_TO_RELEASE v$V"
 expect_no_log "cargo publish"
 expect_no_log "git/refs"
+end_case
+
+# the version is on an early line of a long index file: a reader that stops at the match must not count as a failure
+new_case already_released_big_index
+released_everywhere
+touch "$STATE/big_index"
+run_script
+expect_code 0
+expect_out "NOTHING_TO_RELEASE v$V"
+expect_no_log "cargo publish"
 end_case
 
 new_case dependency_version_mismatch
