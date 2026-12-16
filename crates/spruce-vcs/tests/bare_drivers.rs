@@ -41,16 +41,13 @@ fn crate_toml(name: &str) -> String {
     format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
 }
 
-/// The manifest: `a` first and `b` last when given, x, y and z between, so the two edits merge as text.
+/// The manifest: x, y, z, then the branch's own dependency at the end. Both branches append at the same spot, so
+/// Cargo.toml conflicts as text and only the structural driver (TOML key by key) merges it. The lock driver's inner
+/// merge-tree must merge it the same way, or it refuses ("Cargo.toml conflicts") and the lock merges as text: a
+/// regenerated lock proves the inner merge-tree saw the outer attributes.
 fn manifest(dep: Option<&str>) -> String {
-    let mut v = vec![];
-    if dep == Some("a") {
-        v.push("a");
-    }
-    v.extend(["x", "y", "z"]);
-    if dep == Some("b") {
-        v.push("b");
-    }
+    let mut v = vec!["x", "y", "z"];
+    v.extend(dep);
     let d: String = v.iter().map(|d| format!("{d} = {{ path = \"{d}\" }}\n")).collect();
     format!("{}\n[dependencies]\n{d}", crate_toml("fx"))
 }
@@ -152,7 +149,7 @@ fn both_land(pre: &[&str]) {
     let plain = f.env.cmd("git", &f.bare, &["merge-tree", "--write-tree", "--name-only", "A", "B"]).output().unwrap();
     let listed = String::from_utf8_lossy(&plain.stdout).into_owned();
     assert_eq!(plain.status.code(), Some(1), "{listed}");
-    for p in ["src/lib.rs", "tools/app.py", "Cargo.lock"] {
+    for p in ["src/lib.rs", "tools/app.py", "Cargo.toml", "Cargo.lock"] {
         assert!(listed.lines().any(|l| l == p), "{p} conflicts as text: {listed}");
     }
 

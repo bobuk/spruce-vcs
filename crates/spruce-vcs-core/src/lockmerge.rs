@@ -162,7 +162,15 @@ pub fn merge_at(
 
 /// git on `git_dir` alone (absolute `GIT_DIR`, run from there): no work tree needed.
 fn git_at(git_dir: &Path) -> Git {
-    Git::with_envs(git_dir, vec![("GIT_DIR".into(), git_dir.to_string_lossy().into_owned())])
+    let dir = absolute(git_dir);
+    let env = vec![("GIT_DIR".into(), dir.to_string_lossy().into_owned())];
+    Git::with_envs(dir, env)
+}
+
+/// `path` made absolute against the current directory: git runs from inside the git dir, where a relative path
+/// given to `--git-dir`/`GIT_DIR` would be resolved again.
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn merge_with(
@@ -413,8 +421,9 @@ pub fn configure(repo: &Repo, exe: &Path) -> Result<()> {
 /// shell git runs the driver line in.
 pub fn configure_git_dir(git_dir: &Path, exe: &Path) -> Result<()> {
     let quoted = format!("'{}'", exe.display().to_string().replace('\'', "'\\''"));
+    let git_dir = absolute(git_dir);
     let dir = format!("--git-dir={}", git_dir.display());
-    let git = Git::new(git_dir);
+    let git = Git::new(&git_dir);
     let set = |k: String, v: &str| git.run(&[&dir, "config", &k, v]).map(|_| ());
     set(format!("merge.{DRIVER}.name"), "spruce: regenerate lock files from merged manifests")?;
     set(format!("merge.{DRIVER}.driver"), &format!("{quoted} merge-driver lock %O %A %B %P"))?;
