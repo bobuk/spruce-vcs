@@ -36,7 +36,12 @@ cat >"$BIN/git" <<'EOF'
 #!/bin/bash
 S=$STUB_STATE
 echo "git $*" >>"$S/log"
+while [ "$1" = -c ]; do shift 2; done
 case "$1" in
+    remote)
+        [ "$*" = "remote get-url origin" ] || exit 99
+        [ -f "$S/no_origin" ] && exit 2
+        echo "ssh://git@github.com/bobuk/spruce-vcs.git" ;;
     ls-remote)
         [ -f "$S/remote_tag" ] && printf '%s\trefs/tags/v%s\n' "$(cat "$S/remote_tag")" "$STUB_VERSION"
         printf '%s\trefs/tags/v0.0.1\n' 3333333333333333333333333333333333333333
@@ -46,6 +51,7 @@ case "$1" in
     rev-parse)
         case "$*" in
             "rev-parse HEAD") echo "$STUB_HEAD" ;;
+            "rev-parse -q --verify FETCH_HEAD^{commit}") echo "$STUB_HEAD" ;;
             *) exit 1 ;;
         esac ;;
     merge-base) [ -f "$S/not_on_main" ] && exit 1; exit 0 ;;
@@ -285,7 +291,7 @@ new_case not_on_main
 touch "$STATE/not_on_main"
 run_script
 expect_nonzero
-expect_out "is not on origin/main"
+expect_out "is not on main of origin"
 expect_no_log "git push"
 end_case
 
@@ -295,7 +301,7 @@ touch "$STATE/run_late"
 run_script
 expect_code 0
 expect_out "RELEASED v$V"
-expect_log "git fetch -q origin main"
+expect_log "git fetch -q origin refs/heads/main"
 expect_log "git push origin refs/tags/v$V"
 expect_log "gh run watch 4242"
 expect_log "sleep"
@@ -311,6 +317,18 @@ order=$(grep -n -e '^cargo test' -e '^git push' -e '^gh run watch' -e '^cargo pu
     cut -d: -f1 | tr '\n' ' ')
 sorted=$(echo "$order" | tr ' ' '\n' | grep . | sort -n | tr '\n' ' ')
 [ "$order" = "$sorted" ] || fail "calls out of order: $order"
+end_case
+
+new_case no_origin_remote
+touch "$STATE/no_origin"
+run_script
+expect_code 0
+expect_out "RELEASED v$V"
+URL=https://github.com/bobuk/spruce-vcs.git
+expect_log "ls-remote --tags $URL"
+expect_log "fetch -q $URL refs/heads/main"
+expect_log "git -c credential.helper= -c credential.helper=!gh auth git-credential push $URL refs/tags/v$V"
+[ "$(grep -c " origin" "$STATE/log")" = 1 ] || fail "origin used beyond the one get-url probe"
 end_case
 
 new_case stage_headers

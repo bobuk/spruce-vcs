@@ -14,16 +14,16 @@ What `scripts/release_next.sh` does:
 1. Reads the version from `[workspace.package]` and refuses (one line, exit 1) when the three
    `[workspace.dependencies]` entries have another version, when `CHANGELOG.md` has no `## <version>` line, or when
    `crates/spruce-vcs-py/pyproject.toml` has a `version =` line or lacks `dynamic = ["version"]`.
-2. When the version is out everywhere (tag `v<version>` in origin, the GitHub release with the 4 archives
+2. When the version is out everywhere (tag `v<version>` in the GitHub repository, the GitHub release with the 4 archives
    `spruce-v<version>-<target>.tar.gz`, the 4 crates on crates.io, `spruce-vcs` on PyPI), prints
    `NOTHING_TO_RELEASE v<version>` and exits 0: pressing the button again is harmless. When only PyPI is missing, it exits 1 with the
    `release` run to rerun the `pypi` job in.
-3. Refuses when the checkout has uncommitted changes or HEAD is not on `origin/main`.
+3. Refuses when the checkout has uncommitted changes or HEAD is not on `main` of the GitHub repository.
 4. Runs the stages, each headed `==> [mm:ss] <stage>`:
    - **checks**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
      `cargo test --workspace`, `cargo package --workspace --exclude spruce-vcs-py`;
-   - **tag**: puts `v<version>` on HEAD and pushes it to origin; goes on when origin already has it on HEAD; refuses,
-     pushing nothing, when origin has it on another commit;
+   - **tag**: puts `v<version>` on HEAD and pushes it to GitHub; goes on when GitHub already has it on HEAD; refuses,
+     pushing nothing, when GitHub has it on another commit;
    - **workflow release**: waits for the `release.yml` run of HEAD (`gh run watch`); skipped when the release already
      has the 4 archives; on a failure prints the run's link;
    - **crates.io**: `cargo publish -p` for `spruce-vcs-merge`, `spruce-vcs-core`, `spruce-vcs-web`, `spruce-vcs`, in
@@ -41,7 +41,9 @@ and `cargo login` (crates.io, `~/.cargo/credentials.toml`). PyPI needs nothing o
 publishes there (trusted publishing, below). The script never reads credential files, never prints the environment
 and never turns on tracing: its log is shown on the Board.
 
-The checkout's `origin` must be the GitHub repository: the tag is pushed there, and `main` is read from it.
+The tag is read from and pushed to the GitHub repository, and `main` is read from it: the checkout's `origin` when it
+has one, else `https://github.com/<owner/name>.git` (from `Cargo.toml`'s `repository`) with `gh` as the credential
+helper, since the CM deploy checkout may have no remotes; `RELEASE_GIT_REMOTE` overrides both.
 
 The deploy command (`scripts/release_next.sh`) is set in the Repository settings of CM, and only the person confirms
 it there; neither a Ticket nor an agent changes it.

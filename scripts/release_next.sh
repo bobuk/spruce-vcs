@@ -6,8 +6,8 @@
 #
 # 1. Refuses when the version files disagree (Cargo.toml, CHANGELOG.md, crates/spruce-vcs-py/pyproject.toml).
 # 2. Prints `NOTHING_TO_RELEASE v<version>` and exits 0 when the version is already out everywhere: the tag in
-#    origin, the GitHub release with the 4 archives, the 4 crates on crates.io, `spruce-vcs` on PyPI.
-# 3. Refuses when the checkout is dirty or HEAD is not on origin/main.
+#    the GitHub repository, the GitHub release with the 4 archives, the 4 crates on crates.io, `spruce-vcs` on PyPI.
+# 3. Refuses when the checkout is dirty or HEAD is not on main of the GitHub repository.
 # 4. Stages: (a) checks, (b) tag `v<version>` on HEAD and push it, (c) wait for the `release` workflow,
 #    (d) `cargo publish` the crates that are not on crates.io yet, (e) final check of all of it.
 #
@@ -19,7 +19,9 @@
 # (seconds to wait for the `release` run to show up, default 300), RELEASE_INDEX_TIMEOUT (seconds to wait for a
 # published crate in the crates.io index, default 600), RELEASE_PYPI_TIMEOUT (seconds to wait for PyPI to show the
 # version after the `release` run this script watched, default 180), RELEASE_GH_REPO (owner/name, default from Cargo.toml's
-# `repository`).
+# `repository`), RELEASE_GIT_REMOTE (the remote or URL to read `main` and the tags from and push the tag to; default
+# `origin` when the checkout has it, else https://github.com/<owner/name>.git with `gh` as the credential helper, as a
+# deploy checkout may have no `origin`).
 #
 # Exit: 0 released (or nothing to release), 1 refused or failed (one line saying why).
 # Bash 3.2 (macOS /bin/bash): no mapfile, no associative arrays.
@@ -98,11 +100,32 @@ GH_REPO_NAME=${RELEASE_GH_REPO:-$(sed -n 's#^repository *= *"https://github.com/
 [ -n "$GH_REPO_NAME" ] || die "Cargo.toml: no github.com repository in [workspace.package]"
 ACTIONS_URL="https://github.com/$GH_REPO_NAME/actions/workflows/release.yml"
 
+# the GitHub repository in git: `origin` when the checkout has it, else its URL (a deploy checkout may have no remotes)
+GIT_CRED=""
+if [ -n "${RELEASE_GIT_REMOTE:-}" ]; then
+    REMOTE=$RELEASE_GIT_REMOTE
+elif git remote get-url origin >/dev/null 2>&1; then
+    REMOTE=origin
+else
+    REMOTE="https://github.com/$GH_REPO_NAME.git"
+    # push with the person's `gh auth login`, not with whatever helper the checkout has
+    GIT_CRED=1
+fi
+
+# git with access to $REMOTE
+rgit() {
+    if [ -n "$GIT_CRED" ]; then
+        git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
+    else
+        git "$@"
+    fi
+}
+
 # --- what is out already -------------------------------------------------------------------------------------------
 
-# the commit the tag points to in origin (peeled), or nothing
+# the commit the tag points to in the remote (peeled), or nothing
 remote_tag_commit() {
-    git ls-remote --tags origin 2>/dev/null | awk -v t="refs/tags/$TAG" '
+    rgit ls-remote --tags "$REMOTE" 2>/dev/null | awk -v t="refs/tags/$TAG" '
         $2 == t { plain = $1 } $2 == t "^{}" { peeled = $1 }
         END { if (peeled != "") print peeled; else if (plain != "") print plain }
     '
@@ -156,7 +179,7 @@ ARCHIVES_MISSING=$(missing_archives)
 CRATES_MISSING=$(missing_crates)
 if pypi_published; then PYPI=yes; else PYPI=no; fi
 
-echo "release_next: $TAG: tag in origin: ${TAG_COMMIT:-no}; archives missing: ${ARCHIVES_MISSING:-none};" \
+echo "release_next: $TAG: tag in $REMOTE: ${TAG_COMMIT:-no}; archives missing: ${ARCHIVES_MISSING:-none};" \
     "crates missing: ${CRATES_MISSING:-none}; PyPI: $PYPI"
 
 if [ -n "$TAG_COMMIT" ] && [ -z "$ARCHIVES_MISSING" ] && [ -z "$CRATES_MISSING" ]; then
@@ -169,15 +192,16 @@ fi
 
 # --- the checkout --------------------------------------------------------------------------------------------------
 
-git fetch -q origin main || die "git fetch origin main failed"
+rgit fetch -q "$REMOTE" refs/heads/main || die "git fetch $REMOTE main failed"
+MAIN_COMMIT=$(git rev-parse -q --verify 'FETCH_HEAD^{commit}') || die "git fetch $REMOTE main: no FETCH_HEAD"
 dirty=$(git status --porcelain) || die "git status failed"
 [ -z "$dirty" ] || die "the checkout in $ROOT has uncommitted changes (git status --porcelain is not empty)"
 HEAD_COMMIT=$(git rev-parse HEAD) || die "git rev-parse HEAD failed"
-git merge-base --is-ancestor "$HEAD_COMMIT" origin/main ||
-    die "HEAD $HEAD_COMMIT is not on origin/main: release only a commit of main"
+git merge-base --is-ancestor "$HEAD_COMMIT" "$MAIN_COMMIT" ||
+    die "HEAD $HEAD_COMMIT is not on main of $REMOTE ($MAIN_COMMIT): release only a commit of main"
 # refuse now rather than after the checks (stage b checks it again)
 if [ -n "$TAG_COMMIT" ] && [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
-    die "tag $TAG in origin is on $TAG_COMMIT, HEAD is $HEAD_COMMIT: not pushing anything"
+    die "tag $TAG in $REMOTE is on $TAG_COMMIT, HEAD is $HEAD_COMMIT: not pushing anything"
 fi
 
 # --- (a) checks ----------------------------------------------------------------------------------------------------
@@ -202,12 +226,12 @@ if [ -z "$TAG_COMMIT" ]; then
     elif [ "$local_tag" != "$HEAD_COMMIT" ]; then
         die "local tag $TAG is on $local_tag, HEAD is $HEAD_COMMIT: not pushing"
     fi
-    git push origin "refs/tags/$TAG" || die "git push origin $TAG failed"
+    rgit push "$REMOTE" "refs/tags/$TAG" || die "git push $REMOTE $TAG failed"
     echo "pushed $TAG on $HEAD_COMMIT"
 elif [ "$TAG_COMMIT" = "$HEAD_COMMIT" ]; then
-    echo "$TAG is already on HEAD $HEAD_COMMIT in origin"
+    echo "$TAG is already on HEAD $HEAD_COMMIT in $REMOTE"
 else
-    die "tag $TAG in origin is on $TAG_COMMIT, HEAD is $HEAD_COMMIT: not pushing anything"
+    die "tag $TAG in $REMOTE is on $TAG_COMMIT, HEAD is $HEAD_COMMIT: not pushing anything"
 fi
 
 # --- (c) workflow release ------------------------------------------------------------------------------------------
