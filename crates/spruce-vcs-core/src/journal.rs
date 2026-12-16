@@ -131,7 +131,7 @@ pub fn working_tree(repo: &Repo, _session: &str) -> Result<String> {
 }
 
 /// The git directory of a worktree (`<dir>/.git`, or what its `.git` file points to).
-fn worktree_git_dir(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn worktree_git_dir(dir: &Path) -> Option<PathBuf> {
     let dot = dir.join(".git");
     if dot.is_dir() {
         return Some(dot);

@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+**A session's history with its changed paths, without git on a repeat: `journal_history`.** New public module
+`spruce_vcs_core::journal_history`: `Reader::open(clone, git_env)` finds the git dir and the common dir from the
+files (`.git`, a gitfile's `gitdir:`, `commondir`), with no `Repo::open`, no git process and no git config read;
+`Reader::sessions(prefix)` lists sessions (e.g. `<ticket>-run-`) from the loose refs and `packed-refs` under
+`refs/spruce/journal/` and `refs/spruce/journal-meta/`; `Reader::steps(session)` gives `HistorySteps`
+(`Arc<Vec<HistoryStep>>`, each `{ commit, event, paths }`): the full journal or the metadata copy by the rule of
+`journal::events`, and per step the paths its snapshot changed against the previous snapshot of the session, else
+against `<snap>^` (the rule of `journal::step_diff`; `--no-renames`, so a rename gives both paths and `diff.renames`
+does not matter; none for a step without a snapshot, the repository's first snapshot or a snapshot this clone lacks).
+All the paths of one call come from one `git diff-tree --stdin`; tips and events are read from the ref files and loose
+objects (git when the files cannot tell: packed objects, reftable, SHA-256, `GIT_DIR` in the environment). Results
+are kept in process memory by the journal tip's event blob (cleared past 512 journals): a repeat starts no git
+process, a grown journal diffs only its new steps, a rewritten one is read again. Measured by
+`tests/journal_history_cost.rs` (Linux, git 2.53, debug build): a first read of 150 steps starts 1 git process
+(`diff-tree`; 10 steps the same), a repeat with two Runs and a metadata copy 0, one new step 1; the median of 20
+repeat calls (open, list, read 153 steps) is 0.13 ms. Nothing else changed: the journal format, `Repo::journal`,
+`journal_diff`, `step_diff`, the CLI and the Python bindings are as before; no field of `Options`, `Identity` or
+`Adopt` changed.
+
+What CM changes in `crates/cm-api/src/history_spruce.rs` (with the version bump): keep one
+`journal_history::Reader::open(clone, vec![])` per call instead of `Spruce::open` (no `rev-parse`, no `config -l`);
+`ticket_sessions` becomes `reader.sessions("<ticket>-run-")` (then `run_of`) instead of `for-each-ref`, and also
+sees Runs that only have a metadata copy; `rows` / `session_groups` take the events and the paths from
+`reader.steps(&session)` (`step.event`, `step.paths`) instead of `s.journal(&session)` and one
+`changed()` (`git diff --name-only`) per step. The paths are unquoted (`-z`), where `git diff --name-only` quoted
+names with unusual characters.
+
 **Journal steps start fewer git processes.** A step (`Repo::journal_record`, `journal::append_from`) reads the
 journal tip, its `event.json`, HEAD and HEAD's tree from the ref files and loose objects instead of `git cat-file`
 (git is still asked when the files cannot tell: reftable, packed objects, replace refs), and keeps the tracked

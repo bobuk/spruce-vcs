@@ -12,6 +12,7 @@ pub mod config;
 pub mod error;
 pub mod git;
 pub mod journal;
+pub mod journal_history;
 pub mod journal_prune;
 pub mod journal_sync;
 pub mod landing;
