@@ -85,11 +85,11 @@ pub fn serve(repo: &Repo, o: ServeOpts) -> Result<Out> {
     review::init(&bind, port);
     let host = if bind == "0.0.0.0" { "127.0.0.1" } else { bind.as_str() };
     let url = format!("http://{host}:{port}/");
-    eprintln!("spruce: serving {} at {url} (Ctrl-C or `spruce serve stop` to stop)", root.display());
     control::write_info(
         repo,
         &control::Info { pid: std::process::id(), port, url: url.clone(), started: spruce_vcs_core::util::now() },
     )?;
+    eprintln!("spruce: serving {} at {url} (Ctrl-C or `spruce serve stop` to stop)", root.display());
     if let Some(f) = ready {
         f(&serde_json::json!({ "url": url, "port": port, "pid": std::process::id(), "read_only": read_only }));
     }

@@ -46,14 +46,17 @@ fn alive(pid: u32) -> bool {
     quiet(Command::new("kill").args(["-0", &pid.to_string()])).is_some()
 }
 
-/// `spruce … serve` without a stop/status subcommand.
+/// `spruce … serve` without a stop/status subcommand. The program path may hold spaces (`ps` prints it unquoted), so
+/// the program is the first word whose file name is exactly `spruce`; a path with spaces must be absolute.
 fn is_server_command(cmd: &str) -> bool {
-    let mut words = cmd.split_whitespace();
-    let Some(prog) = words.next() else { return false };
-    if !Path::new(prog).file_name().is_some_and(|n| n == "spruce") {
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let Some(at) = words.iter().position(|w| Path::new(w).file_name().is_some_and(|n| n == "spruce")) else {
+        return false;
+    };
+    if at > 0 && !(cmd.starts_with('/') && words[at].contains('/')) {
         return false;
     }
-    let rest: Vec<&str> = words.collect();
+    let rest = &words[at + 1..];
     let Some(i) = rest.iter().position(|w| *w == "serve") else { return false };
     !matches!(rest.get(i + 1), Some(&"stop") | Some(&"status"))
 }
@@ -146,4 +149,25 @@ pub fn stop(repo: &Repo) -> Result<Out> {
         format!("stopped {}", list.iter().map(describe).collect::<Vec<_>>().join(", "))
     };
     Ok(Out::new(human, json!({ "stopped": stopped })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_server_command as is;
+
+    #[test]
+    fn recognises_servers() {
+        assert!(is("/Users/x/Library/Application Support/CM/deploy/r10/target/debug/spruce serve --port 0"));
+        assert!(is("/usr/bin/spruce serve"));
+        assert!(is("spruce --json serve --port 0"));
+    }
+
+    #[test]
+    fn rejects_others() {
+        assert!(!is("/Users/x/Library/Application Support/CM/target/debug/spruce serve status"));
+        assert!(!is("spruce serve stop"));
+        assert!(!is("vim spruce serve"));
+        assert!(!is("/usr/bin/sprucex serve"));
+        assert!(!is(""));
+    }
 }
