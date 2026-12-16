@@ -331,7 +331,11 @@ impl Repo {
         .to_vec();
         args.extend(crate::journal_sync::fetch_refspecs(self));
         let journals = crate::journal_sync::before_fetch(self);
-        // agents in parallel worktrees fetch at the same time and can collide on ref locks
+        // agents in parallel worktrees fetch at the same time and can collide on ref locks, or find a ref already
+        // moved by the other fetch (newer git: `fetching ref … failed: incorrect old value provided`)
+        let lost_race = |m: &str| {
+            m.contains(".lock") || m.contains("cannot lock ref") || m.contains("incorrect old value provided")
+        };
         let mut attempt = 0;
         loop {
             match self.git.run_owned(&args) {
@@ -339,7 +343,7 @@ impl Repo {
                     crate::journal_sync::after_fetch(self, journals);
                     return Ok(());
                 }
-                Err(e) if attempt < 5 && (e.message.contains(".lock") || e.message.contains("cannot lock ref")) => {
+                Err(e) if attempt < 5 && lost_race(&e.message) => {
                     attempt += 1;
                     std::thread::sleep(std::time::Duration::from_millis(100 * attempt));
                 }
