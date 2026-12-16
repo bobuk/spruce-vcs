@@ -1,0 +1,8 @@
+format = 1
+name = "cm/slotrepeat-01"
+author = "CM"
+created = "2026-12-16T19:52:56Z"
+base = "8ebd17c9d1c896ea80676651b548b942a8dad402"
+status = "open"
+head = "bb225f1b0fcb03cca7b4cb1c68fec03b670a8400"
+external_id = "slotrepeat#01"
