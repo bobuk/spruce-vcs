@@ -3,9 +3,11 @@ name = "cm/relfast-01"
 author = "CM"
 created = "2026-12-16T21:48:56Z"
 base = "6ed2505f879a016a23352206e386752e48f9ab67"
-status = "open"
+status = "merged"
 head = "726dccb1f2e014529af171a6d1d678d4c25978cb"
 ready_head = "726dccb1f2e014529af171a6d1d678d4c25978cb"
+merged_as = "cd3154e3e8084fb1192208642531424e1bad5e56"
+merged_by = "CM"
 external_id = "relfast#01"
 
 [[revisions]]
