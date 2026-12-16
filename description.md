@@ -59,5 +59,6 @@ Left
   worktree, where they are reverted on disk); `undo` of steps spanning a pull writes those files back onto disk.
 - In a partial clone, reading many files outside the cone (`why` on them, large merges) fetches blobs on demand and
   needs the network.
-- A snapshot in a sparse worktree with `index.splitIndex` enabled is not handled (the copied index points to its
-  shared index by a relative name). Python bindings do not expose `sparse`.
+- Not tested: snapshots in a sparse worktree with `core.splitIndex` or `index.sparse` (sparse index) enabled, and
+  git older than 2.50 (the minimum, 2.38, has `add --sparse` and copies sparse settings on `worktree add`).
+  Python bindings do not expose `sparse`.
