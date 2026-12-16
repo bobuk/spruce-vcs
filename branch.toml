@@ -5,7 +5,6 @@ created = "2026-12-15T23:29:52Z"
 base = "2c14aaa70eb0d524906e93f15b994a3a7ae2968d"
 status = "open"
 head = "95e406062ea2e9ff3730240efea4f149ed30150a"
-ready_head = "95e406062ea2e9ff3730240efea4f149ed30150a"
 
 [[revisions]]
 n = 1
@@ -13,3 +12,11 @@ head = "95e406062ea2e9ff3730240efea4f149ed30150a"
 base = "2c14aaa70eb0d524906e93f15b994a3a7ae2968d"
 time = "2026-12-15T23:47:00Z"
 desc = "c0d6f7ba016b0b62"
+
+[[conflicts]]
+path = "CHANGELOG.md"
+base = "776ccbf5973d95474daec3a6c5e70d096474b879"
+ours = "cfb759d1a448f559a59cbd2d0d2dacf43b0bd202"
+theirs = "ae8ed3da96f0d8a5a36f9f1fe393cc2d93942b0f"
+markers = true
+with = "main"
