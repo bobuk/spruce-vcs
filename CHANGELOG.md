@@ -14,6 +14,11 @@ merge-tree`".
   `configure_git_dir` for its bare copies; nothing CM uses changed.
 - JSON: `merge-driver install` gains `bare` (`true` in a bare repository, else `false`).
 
+**Fixes.** Two `spruce mark create` of the same name from two clones in the same second no longer both succeed: they
+built the same commit, which git pushes as "up to date" without checking the lease that the ref must not exist; such
+a create is now `remote_moved`, and the retry reports `mark_exists`. Parallel fetches in one clone retry when newer
+git reports a ref another fetch moved as "incorrect old value provided" (before: `mark log` and others failed).
+
 ## 0.3.0
 
 **Accepted exceptions in `spruce verify`.** `.spruce/verify.toml` on main lists commits whose violations were

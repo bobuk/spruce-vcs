@@ -322,7 +322,7 @@ pub fn create(repo: &Repo, name: &str, at: Option<&str>, paths: &[String]) -> Re
             RefUpdate { src: Some(c), dst: meta_ref(name), expect: None },
             RefUpdate { src: Some(target), dst: target_ref(name), expect: None },
         ];
-        match repo.push(&ups) {
+        match repo.push_exclusive(&ups) {
             Ok(()) => return Ok(m),
             Err(e) if e.slug == "remote_moved" => backoff(attempt),
             Err(e) => return Err(e),

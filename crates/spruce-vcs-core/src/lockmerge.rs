@@ -464,3 +464,80 @@ pub fn wanted(root: &Path) -> bool {
     std::fs::read_to_string(root.join(".gitattributes"))
         .is_ok_and(|t| t.contains(&format!("merge={DRIVER}")) || t.contains(&format!("merge={CODE_DRIVER}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn configure_git_dir_writes_the_four_keys_bare_and_not_and_again_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git(root, &["init", "-q", "--bare", "r1.git"]);
+        git(root, &["init", "-q", "w"]);
+        let exe = Path::new("/opt/it's/spruce");
+        for (git_dir, config) in
+            [(root.join("r1.git"), root.join("r1.git/config")), (root.join("w/.git"), root.join("w/.git/config"))]
+        {
+            configure_git_dir(&git_dir, exe).unwrap();
+            let get = |k: &str| git(&git_dir, &["config", k]);
+            assert_eq!(get("merge.spruce-lock.driver"), "'/opt/it'\\''s/spruce' merge-driver lock %O %A %B %P");
+            assert_eq!(get("merge.spruce-code.driver"), "'/opt/it'\\''s/spruce' merge-driver code %O %A %B %P");
+            assert_eq!(get("merge.spruce-lock.name"), "spruce: regenerate lock files from merged manifests");
+            assert_eq!(get("merge.spruce-code.name"), "spruce: structural merge of source files");
+            let before = std::fs::read(&config).unwrap();
+            configure_git_dir(&git_dir, exe).unwrap();
+            assert_eq!(std::fs::read(&config).unwrap(), before, "{}", config.display());
+        }
+    }
+
+    #[test]
+    fn absolute_takes_relative_git_dirs_against_the_current_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(absolute(Path::new("r1.git")), cwd.join("r1.git"));
+        assert_eq!(absolute(Path::new("/x/r1.git")), Path::new("/x/r1.git"));
+        let g = git_at(Path::new("r1.git"));
+        assert_eq!(g.dir, cwd.join("r1.git"));
+        assert!(g.envs().iter().any(|(k, v)| k == "GIT_DIR" && Path::new(v) == cwd.join("r1.git")));
+    }
+
+    /// Without SPRUCE_MERGE_OURS/THEIRS (or GITHEAD_*) a lock merges as text, and the note names the variables.
+    #[test]
+    fn merge_at_without_sides_merges_as_text_with_a_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git(root, &["init", "-q", "--bare", "r.git"]);
+        let file = |n: &str, t: &str| {
+            let p = root.join(n);
+            std::fs::write(&p, t).unwrap();
+            p
+        };
+        let (o, a, b) = (file("o", "x\ny\nz\n"), file("a", "a\nx\ny\nz\n"), file("b", "x\ny\nz\nb\n"));
+        let r = merge_at(Some(&root.join("r.git")), &o, &a, &b, "Cargo.lock", &[]).unwrap();
+        assert_eq!(r.how, "text");
+        assert!(r.note.as_deref().unwrap_or_default().contains("no SPRUCE_MERGE_OURS/SPRUCE_MERGE_THEIRS"), "{r:?}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\nx\ny\nz\nb\n");
+
+        let (o, a, b) = (file("o", "x\n"), file("a", "a\n"), file("b", "b\n"));
+        let r = merge_at(None, &o, &a, &b, "Cargo.lock", &[]).unwrap();
+        assert_eq!(r.how, "conflict");
+        assert!(!r.clean());
+        let text = std::fs::read_to_string(&a).unwrap();
+        assert!(
+            text.contains("<<<<<<< ours\n") && text.contains("=======\n") && text.contains(">>>>>>> theirs\n"),
+            "{text}"
+        );
+    }
+}

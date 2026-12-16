@@ -18,7 +18,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn relative_git_dirs_bare_and_not() {
+fn lockmerge_configure_git_dir_with_relative_git_dirs() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     git(&root, &["init", "-q", "--bare", "r1.git"]);
