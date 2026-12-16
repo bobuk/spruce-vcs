@@ -62,7 +62,8 @@ pub const CODE_FILES: &[&str] = &[
 ];
 
 /// Whether `path` is a lock file the lock driver regenerates (`*.json` patterns for the code driver can match one
-/// such as package-lock.json: the code driver hands it over).
+/// such as package-lock.json: the code driver hands it over). Pinned by the tests `code_driver_hands_package_lock_over`
+/// and `code_driver_hands_cargo_lock_over` in crates/spruce-vcs/tests/lock_driver.rs.
 pub fn is_lock_file(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     LOCK_FILES.contains(&name)
@@ -432,8 +433,13 @@ pub fn configure_git_dir(git_dir: &Path, exe: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Add `<lock> merge=spruce-lock` lines for every known lock file to `<root>/.gitattributes`; returns the lines
-/// added. Without the git config (`configure`) git merges these files as text, as before.
+/// Add to `<root>/.gitattributes` a `<lock> merge=spruce-lock` line for every known lock file and, after them, a
+/// `<pattern> merge=spruce-code` line for every pattern of `CODE_FILES`; lines already there are kept, and the lines
+/// added are returned. In .gitattributes the last matching line wins, so `*.json merge=spruce-code` overrides the
+/// package-lock.json line: git runs the code driver on that lock file, and the code driver hands it to the lock driver
+/// (`is_lock_file`). The tests `code_driver_hands_package_lock_over` and `code_driver_hands_cargo_lock_over` in
+/// crates/spruce-vcs/tests/lock_driver.rs pin this. Without the git config (`configure`) git merges these files as
+/// text, as before.
 pub fn write_attributes(root: &Path) -> Result<Vec<String>> {
     let f = root.join(".gitattributes");
     let mut text = std::fs::read_to_string(&f).unwrap_or_default();

@@ -4,6 +4,7 @@
 
 mod common;
 use common::*;
+use spruce_vcs_core::lockmerge;
 use std::process::Command;
 
 fn have(tool: &str) -> bool {
@@ -135,17 +136,23 @@ fn npm_package_lock() {
     if !have("npm") {
         return eprintln!("npm not installed: skipped");
     }
-    let manifest = |deps: &[&str]| {
-        let d: Vec<String> = order(deps).iter().map(|d| format!("\n    \"{d}\": \"file:./{d}\"")).collect();
-        format!("{{\n  \"name\": \"fx\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": {{{}\n  }}\n}}\n", d.join(","))
-    };
-    run_case(Case {
+    run_case(npm_case());
+}
+
+fn npm_manifest(deps: &[&str]) -> String {
+    let d: Vec<String> = order(deps).iter().map(|d| format!("\n    \"{d}\": \"file:./{d}\"")).collect();
+    format!("{{\n  \"name\": \"fx\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": {{{}\n  }}\n}}\n", d.join(","))
+}
+
+/// package.json with local `file:./…` packages; package-lock.json from `npm install --package-lock-only`.
+fn npm_case() -> Case<'static> {
+    Case {
         lock: "package-lock.json",
         files: packages(|n| vec![(format!("{n}/package.json"), pkg(n))]),
-        manifest: ("package.json", &manifest),
+        manifest: ("package.json", &npm_manifest),
         tool: &["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--offline"],
         has: &|lock, d| lock.contains(&format!("\"node_modules/{d}\"")),
-    });
+    }
 }
 
 #[test]
@@ -247,11 +254,17 @@ fn cargo_lock() {
     if !have("cargo") {
         return eprintln!("cargo not installed: skipped");
     }
-    let manifest = |deps: &[&str]| {
-        let d: Vec<String> = order(deps).iter().map(|d| format!("{d} = {{ path = \"{d}\" }}\n")).collect();
-        format!("{}\n[dependencies]\n{}", crate_toml("fx"), d.concat())
-    };
-    run_case(Case {
+    run_case(cargo_case());
+}
+
+fn cargo_manifest(deps: &[&str]) -> String {
+    let d: Vec<String> = order(deps).iter().map(|d| format!("{d} = {{ path = \"{d}\" }}\n")).collect();
+    format!("{}\n[dependencies]\n{}", crate_toml("fx"), d.concat())
+}
+
+/// Cargo.toml with local path crates; Cargo.lock from `cargo update -w`.
+fn cargo_case() -> Case<'static> {
+    Case {
         lock: "Cargo.lock",
         files: packages(|n| {
             vec![(format!("{n}/Cargo.toml"), crate_toml(n)), (format!("{n}/src/lib.rs"), String::new())]
@@ -259,10 +272,85 @@ fn cargo_lock() {
         .into_iter()
         .chain([("src/main.rs".to_string(), "fn main() {}\n".to_string()), (".gitignore".into(), "target/\n".into())])
         .collect(),
-        manifest: ("Cargo.toml", &manifest),
+        manifest: ("Cargo.toml", &cargo_manifest),
         tool: &["cargo", "update", "-w", "--offline"],
         has: &|lock, d| lock.contains(&format!("name = \"{d}\"")),
-    });
+    }
+}
+
+/// `spruce merge-driver code` on a lock file hands it to the lock driver at once (`lockmerge::is_lock_file` at the
+/// top of `code_driver`): the result equals the lock driver's byte for byte, and it is not merged as JSON or TOML.
+/// `attr` is what `git check-attr merge` gives for the lock in a fresh `spruce init` repository; the driver is called
+/// directly either way, as the handoff goes by file name.
+fn code_driver_hands_over(c: Case, attr: &str, tool: &str) {
+    let env = Env::new();
+    let dir = env.root.join("app");
+    ok(&env, &env.root, &["init", "app", "--local-main"]);
+    let check = env.git(&dir, &["check-attr", "merge", c.lock]);
+    assert_eq!(check, format!("{}: merge: {attr}", c.lock));
+
+    ok(&env, &dir, &["start", "--name", "base", "base"]);
+    write(&dir, &c.files.iter().map(|(p, t)| (p.as_str(), t.clone())).collect::<Vec<_>>());
+    lock_with(&env, &dir, &c, &[]);
+    ok(&env, &dir, &["finish", "--desc", "Base project"]);
+    ok(&env, &dir, &["merge", "base"]);
+    for (name, dep) in [("add-a", "a"), ("add-b", "b")] {
+        ok(&env, &dir, &["start", "--name", name, name]);
+        lock_with(&env, &dir, &c, &[dep]);
+        ok(&env, &dir, &["finish", "--desc", &format!("Add {dep}")]);
+    }
+    // the work tree is on main, as for a merge of the two branches into it
+    env.git(&dir, &["switch", "-q", "main"]);
+
+    // O/A/B of the lock, one set of copies per driver (each driver writes its result over A)
+    let show = |r: &str| env.cmd("git", &dir, &["show", &format!("{r}:{}", c.lock)]).output().unwrap().stdout;
+    let (o, a, b) = (show("main"), show("add-a"), show("add-b"));
+    assert!((c.has)(&String::from_utf8_lossy(&a), "a") && !(c.has)(&String::from_utf8_lossy(&a), "b"));
+    let run = |driver: &str| {
+        let tmp = env.root.join(format!("in-{driver}"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let p = |n: &str| tmp.join(n).to_string_lossy().into_owned();
+        for (n, t) in [("O", &o), ("A", &a), ("B", &b)] {
+            std::fs::write(p(n), t).unwrap();
+        }
+        let args = ["merge-driver", driver, &p("O"), &p("A"), &p("B"), c.lock];
+        let out = tool_env(&mut env.cmd(env!("CARGO_BIN_EXE_spruce"), &dir, &args))
+            .env(lockmerge::OURS_ENV, "add-a")
+            .env(lockmerge::THEIRS_ENV, "add-b")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "merge-driver {driver}: {stderr}");
+        (std::fs::read(p("A")).unwrap(), stderr)
+    };
+    let (code, code_err) = run("code");
+    let (lock, _) = run("lock");
+    assert!(code == lock, "the code driver's result differs from the lock driver's");
+    let text = String::from_utf8_lossy(&code);
+    assert!((c.has)(&text, "a") && (c.has)(&text, "b"), "the merged lock has both:\n{text}");
+    assert!(!text.contains("<<<<<<<"), "{text}");
+    assert!(code_err.contains(&format!("regenerated with `{tool}")), "{code_err}");
+    assert!(!code_err.contains("merged by declarations"), "{code_err}");
+}
+
+/// `*.json merge=spruce-code` comes after `package-lock.json merge=spruce-lock` in .gitattributes, so git runs the
+/// code driver on the lock: it must hand the file to the lock driver.
+#[test]
+fn code_driver_hands_package_lock_over() {
+    if !have("npm") {
+        return eprintln!("npm not installed: skipped");
+    }
+    code_driver_hands_over(npm_case(), "spruce-code", "npm install");
+}
+
+/// No CODE_FILES pattern catches Cargo.lock (`*.toml` does not, there is no `*.lock`), so git runs the lock driver;
+/// the code driver still hands the file over when called on it, by file name.
+#[test]
+fn code_driver_hands_cargo_lock_over() {
+    if !have("cargo") {
+        return eprintln!("cargo not installed: skipped");
+    }
+    code_driver_hands_over(cargo_case(), "spruce-lock", "cargo update -w");
 }
 
 #[test]
