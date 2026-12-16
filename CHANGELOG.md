@@ -31,8 +31,6 @@ machine (git 2.53, local bare remote, 30 runs) the chain's median went from 517 
 `slotrepeat#01`/`jturn#01`; 397 ms after them) to 225 ms; `branch_ready` and `branch_merged` start 5 git processes
 each (were 37 and 32). CM must change nothing but the version: no public item, field or signature changed.
 
-## Unreleased
-
 **Fewer git processes on the slot-repeat path.** The sequence CM runs when it reuses a slot and writes the branch
 record (cm-git `write_adopt`: `Repo::open` with `Main::Local` and an `Identity`, `meta::read`, `local_head` twice,
 `Git::rev` of the base, `meta::write`, `Repo::update_local`, `prepare::detect`) starts 3 git processes instead of 11
