@@ -1271,11 +1271,18 @@ fn completions(shell: clap_complete::Shell) -> Out {
 }
 
 /// `spruce merge-driver lock`: run by git; a note on stderr, the exit code says clean (0) or conflict (1).
-/// git may run it from `git merge-tree` in a bare repository: it works on the git dir alone.
+/// With a work tree (`git merge`, `spruce merge`/`pull`) it opens the repository, so its inner merge-tree runs there
+/// and reads the work tree's .gitattributes as the outer merge did. git may also run it from `git merge-tree` in a
+/// bare repository (or with no work tree): then it works on the git dir alone, attributes from `GIT_ATTR_SOURCE` or
+/// `attr.tree`.
 fn lock_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
-    let git_dir = git_dir_here(false);
     let env: Vec<(String, String)> = std::env::vars().collect();
-    match lockmerge::merge_at(git_dir.as_deref(), base, ours, theirs, path, &env) {
+    let bare = git_dir_here(true).is_some();
+    let merged = match (!bare).then(open_repo).and_then(|r| r.ok()) {
+        Some(repo) => lockmerge::merge(Some(&repo), base, ours, theirs, path, &env),
+        None => lockmerge::merge_at(git_dir_here(false).as_deref(), base, ours, theirs, path, &env),
+    };
+    match merged {
         Ok(r) => {
             let how = match (&r.tool, &r.note) {
                 (Some(t), _) => format!("regenerated with `{t}`"),

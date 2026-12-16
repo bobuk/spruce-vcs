@@ -30,6 +30,11 @@ merge-tree`".
 built the same commit, which git pushes as "up to date" without checking the lease that the ref must not exist; such
 a create is now `remote_moved`, and the retry reports `mark_exists`. Parallel fetches in one clone retry when newer
 git reports a ref another fetch moved as "incorrect old value provided" (before: `mark log` and others failed).
+The lock driver in a repository with a work tree opens it again, as before the bare-repository change, so its inner
+merge-tree reads the work tree's `.gitattributes`: when both branches add a dependency to `Cargo.toml` (or
+`package.json`, `pyproject.toml`), `git merge`, `spruce merge` and `spruce pull` regenerate the lock instead of
+leaving it conflicted with "Cargo.toml conflicts". Only a bare repository, or one without a work tree, uses the git
+dir alone.
 
 ## 0.3.0
 
