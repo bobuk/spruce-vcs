@@ -141,6 +141,17 @@ fn worktree_git_dir(dir: &Path) -> Option<PathBuf> {
     Some(if p.is_absolute() { p } else { dir.join(p) })
 }
 
+/// The common git directory of another worktree's git directory, when it is the repository's own (else `None`:
+/// the worktree belongs to another repository, and only git knows its refs).
+fn same_common_dir(git_dir: &Path, repo: &Repo) -> Option<PathBuf> {
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(t) => git_dir.join(t.trim_end_matches(['\n', '\r'])),
+        Err(_) => git_dir.to_path_buf(),
+    };
+    let same = common.canonicalize().ok()? == repo.common_dir.canonicalize().ok()?;
+    same.then(|| repo.common_dir.clone())
+}
+
 /// The branch checked out in a worktree, read from its `HEAD` file.
 fn head_branch(git_dir: &Path) -> Option<String> {
     let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
@@ -154,7 +165,7 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
     use std::hash::{Hash, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let caches = untracked_caches(repo, dir);
+    let caches = untracked_caches(repo, dir, git_dir);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     // a different exclusion set gets its own index: entries a wider one added would otherwise stay
     (exclude, &caches).hash(&mut h);
@@ -234,18 +245,94 @@ fn exclude_specs(p: &str) -> Vec<String> {
     out
 }
 
-/// The `journal.snapshot_ignore` folders that hold no tracked file (one `ls-files` over the real index).
-fn untracked_caches(repo: &Repo, dir: &Path) -> Vec<String> {
-    let names: Vec<&String> =
-        repo.config.journal.snapshot_ignore.iter().filter(|n| !n.is_empty() && !n.contains('/')).collect();
+/// The `journal.snapshot_ignore` folders that hold no tracked file (one `ls-files` over the real index). The answer
+/// is kept in `<git dir>/spruce/untracked-caches.json`, keyed by the index file (git replaces it on every write, so
+/// a new inode, mtime or size means it may have changed) and the folder names: the next step, in any process,
+/// runs `ls-files` again only when the index changed.
+fn untracked_caches(repo: &Repo, dir: &Path, git_dir: &Path) -> Vec<String> {
+    let names: Vec<String> =
+        repo.config.journal.snapshot_ignore.iter().filter(|n| !n.is_empty() && !n.contains('/')).cloned().collect();
     if names.is_empty() {
         return vec![];
     }
+    let cache = git_dir.join("spruce").join("untracked-caches.json");
+    // the key is read before `ls-files`: an index written meanwhile gets another key, never this answer
+    let key = (!git_reads_forced()).then(|| index_key(repo, git_dir)).flatten();
+    if let Some(key) = &key {
+        let hit = std::fs::read(&cache).ok().and_then(|b| serde_json::from_slice::<UntrackedCaches>(&b).ok());
+        if let Some(hit) = hit.filter(|h| &h.index == key && h.names == names) {
+            return hit.untracked;
+        }
+    }
     let mut args: Vec<String> = ["ls-files", "--cached", "-z", "--"].map(String::from).to_vec();
     args.extend(names.iter().map(|n| format!(":(top,glob)**/{n}/**")));
-    let tracked = repo.git.at(dir).run_owned(&args).unwrap_or_default();
+    let Ok(tracked) = repo.git.at(dir).run_owned(&args) else { return names };
     let has = |n: &str| tracked.split('\0').any(|p| p.split('/').rev().skip(1).any(|c| c == n));
-    names.into_iter().filter(|n| !has(n)).cloned().collect()
+    let untracked: Vec<String> = names.iter().filter(|n| !has(n)).cloned().collect();
+    if let Some(index) = key {
+        let entry = UntrackedCaches { index, names, untracked: untracked.clone() };
+        let _ = write_atomic(&cache, &serde_json::to_vec(&entry).unwrap_or_default());
+    }
+    untracked
+}
+
+/// What `untracked_caches` found for one state of the index.
+#[derive(Serialize, Deserialize)]
+struct UntrackedCaches {
+    index: String,
+    names: Vec<String>,
+    untracked: Vec<String>,
+}
+
+/// The real index's identity: inode, size and mtime (ns). `None` when another index is in use (`GIT_INDEX_FILE`).
+fn index_key(repo: &Repo, git_dir: &Path) -> Option<String> {
+    if std::env::var_os("GIT_INDEX_FILE").is_some() || repo.git.envs().iter().any(|(k, _)| k == "GIT_INDEX_FILE") {
+        return None;
+    }
+    let m = match std::fs::metadata(git_dir.join("index")) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("none".into()),
+        Err(_) => return None,
+    };
+    let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", m.dev(), m.ino())
+    };
+    #[cfg(not(unix))]
+    let ino = String::new();
+    Some(format!("{ino} {} {mtime}", m.len()))
+}
+
+/// Write `path` whole or not at all (a temporary file renamed over it), so a reader in another process never sees
+/// half of it.
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+std::thread_local! {
+    static GIT_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make the journal steps of this thread read the journal tip, HEAD and the tracked `snapshot_ignore` folders with
+/// git, as before they were read from the files: for tests and benchmarks that compare the two. Not for programs.
+#[doc(hidden)]
+pub fn force_git_reads(on: bool) {
+    GIT_READS.with(|c| c.set(on));
+}
+
+fn git_reads_forced() -> bool {
+    GIT_READS.with(|c| c.get())
 }
 
 /// What to snapshot with a journal step.
@@ -319,22 +406,72 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
     };
     let at = repo.git.at(&dir);
     let with_head = ready.is_none();
-    // (journal tip, its event, the worktree's HEAD, HEAD's tree); a ready tree reads no HEAD
-    type Tip = (Option<String>, Option<Event>, Option<String>, Option<String>);
+    // the refs and loose objects are read from the files when they can be (no git process); else with git
+    let common = if dir == repo.root { Some(repo.common_dir.clone()) } else { same_common_dir(&git_dir, repo) };
+    let files = match (&repo.odb, &common) {
+        (Some(_), Some(common)) if !git_reads_forced() => crate::git::Files::new(&git_dir, common, repo.git.envs()),
+        _ => None,
+    };
+    // (journal tip, its event, the worktree's HEAD, HEAD's tree when it was read); a ready tree reads no HEAD
+    type Tip = (Option<String>, Option<Event>, Option<String>, Option<Option<String>>);
+    // (journal tip, its event.json, HEAD)
+    type Read = (Option<String>, Option<Vec<u8>>, Option<String>);
+    let from_files = || -> Option<Read> {
+        let f = files.as_ref()?;
+        let tip = f.ref_id(&refname)?;
+        let ev = match &tip {
+            Some(c) => match f.tree_blob(&f.commit_tree(c)?, "event.json")? {
+                Some(blob) => Some(f.object(&blob, "blob")?),
+                None => None,
+            },
+            None => None,
+        };
+        let head = if with_head { f.ref_id("HEAD")? } else { None };
+        Some((tip, ev, head))
+    };
     let read_tip = || -> Result<Tip> {
-        let mut specs = vec![refname.clone(), format!("{refname}:event.json")];
-        if with_head {
-            specs.extend(["HEAD".to_string(), "HEAD^{tree}".to_string()]);
+        let (tip, ev, head, head_tree) = match from_files() {
+            Some((tip, ev, head)) => (tip, ev, head, None),
+            None => {
+                let mut specs = vec![refname.clone(), format!("{refname}:event.json")];
+                if with_head {
+                    specs.extend(["HEAD".to_string(), "HEAD^{tree}".to_string()]);
+                }
+                let got = at.read_many_ids(&specs)?;
+                let id = |i: usize| got.get(i).cloned().flatten().map(|(id, _)| id);
+                let ev = got.get(1).cloned().flatten().map(|(_, b)| b);
+                (id(0), ev, id(2), Some(id(3)))
+            }
+        };
+        let ev = ev.and_then(|b| serde_json::from_slice::<Event>(&b).ok());
+        if let (Some(e), Some(t)) = (&ev, &tip) {
+            crate::util::check_format("journal event", t, e.format, FORMAT)?; // never append onto a newer format
         }
-        let got = at.read_many_ids(&specs)?;
-        let id = |i: usize| got.get(i).cloned().flatten().map(|(id, _)| id);
-        let ev = got.get(1).cloned().flatten().and_then(|(_, b)| serde_json::from_slice::<Event>(&b).ok());
-        if let (Some(e), Some(t)) = (&ev, id(0)) {
-            crate::util::check_format("journal event", &t, e.format, FORMAT)?; // never append onto a newer format
-        }
-        Ok((id(0), ev, id(2), id(3)))
+        Ok((tip, ev, head, head_tree))
     };
     let (mut tip, mut tip_ev, head, head_tree) = read_tip()?;
+    // HEAD's tree, read only when "changed" needs it (no snapshot before in this journal, or a step without one)
+    let head_tree = || -> Result<Option<String>> {
+        let (Some(h), Some(f)) = (&head, &files) else { return Ok(head_tree.clone().flatten()) };
+        if let Some(t) = f.commit_tree(h) {
+            return Ok(Some(t));
+        }
+        // a packed commit (a clone, after gc): git reads it, and as a commit's tree never changes, the last one
+        // read is kept for the next steps
+        let known = git_dir.join("spruce").join("head-tree");
+        let cached = std::fs::read_to_string(&known).ok();
+        if let Some(t) = cached.as_deref().and_then(|c| c.trim_end().strip_prefix(h.as_str())?.strip_prefix(' ')) {
+            return Ok(Some(t.to_string()));
+        }
+        let t = match &head_tree {
+            Some(t) => t.clone(),
+            None => at.read_many_ids(&[format!("{h}^{{tree}}")])?.into_iter().next().flatten().map(|(id, _)| id),
+        };
+        if let Some(t) = &t {
+            let _ = write_atomic(&known, format!("{h} {t}\n").as_bytes());
+        }
+        Ok(t)
+    };
     // the tree, the snapshot's parents and the tree "changed" compares with when there is no previous one
     let (tree, parents, base_tree) = match (&snap, &ready) {
         (None, _) => (None, vec![], None),
@@ -343,7 +480,9 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
             (Some(tree.clone()), parent.iter().cloned().collect(), base)
         }
         (Some(SnapshotSource::Dir(s)), None) => {
-            (Some(snapshot_tree(repo, &dir, &git_dir, s.exclude)?), head.iter().cloned().collect(), head_tree)
+            let tree = snapshot_tree(repo, &dir, &git_dir, s.exclude)?;
+            let base = if tip_ev.as_ref().is_some_and(|e| e.tree.is_some()) { None } else { head_tree()? };
+            (Some(tree), head.iter().cloned().collect(), base)
         }
         (Some(SnapshotSource::Tree(_)), None) => unreachable!("a ready tree is resolved above"),
     };

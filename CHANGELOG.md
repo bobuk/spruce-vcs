@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Journal steps start fewer git processes.** A step (`Repo::journal_record`, `journal::append_from`) reads the
+journal tip, its `event.json`, HEAD and HEAD's tree from the ref files and loose objects instead of `git cat-file`
+(git is still asked when the files cannot tell: reftable, packed objects, replace refs), and keeps the tracked
+`snapshot_ignore` folders it got from `git ls-files` in `<git dir>/spruce/untracked-caches.json` until the index
+changes (and HEAD's tree, when its commit is packed as in a fresh clone, in `<git dir>/spruce/head-tree`). A step with a snapshot now runs `add`, `write-tree` and `update-ref` (a sparse worktree also `config`), one
+without runs `update-ref` alone: before, 5 and 2. Events, snapshots and the journal ref are the same as before. The
+public API does not change (added only: `journal::force_git_reads`, hidden, for tests and benchmarks); CM only needs
+to bump the version. `cargo run --release -p spruce-vcs-core --example journal_bench -- <repo>` measures a turn.
+
 ## 0.4.0
 
 **Journal steps from a ready tree.** `Step` has a new field `tree: Option<String>`: a tree id, a commit id or a ref
