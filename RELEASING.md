@@ -1,7 +1,57 @@
 # Releasing
 
+## Through CM (the usual way)
+
+Задача релиза поднимает версию и пишет раздел CHANGELOG; человек жмёт «Выложить spruce-vcs».
+
+The release task is an ordinary Ticket: it sets the new version in `Cargo.toml` (`[workspace.package]` and the three
+`[workspace.dependencies]` entries), updates `Cargo.lock`, and renames `## Unreleased` in `CHANGELOG.md` to
+`## <version>`. It lands on `main` like any other change. Then the person presses «Выложить spruce-vcs» on the
+Board; the deploy runs `scripts/release_next.sh` from a clean checkout of a `main` commit on the person's Mac.
+
+What `scripts/release_next.sh` does:
+
+1. Reads the version from `[workspace.package]` and refuses (one line, exit 1) when the three
+   `[workspace.dependencies]` entries have another version, when `CHANGELOG.md` has no `## <version>` line, or when
+   `crates/spruce-vcs-py/pyproject.toml` has a `version =` line or lacks `dynamic = ["version"]`.
+2. When the version is out everywhere (tag `v<version>` in origin, the GitHub release with the 4 archives
+   `spruce-v<version>-<target>.tar.gz`, the 4 crates on crates.io, `spruce-vcs` on PyPI), prints
+   `NOTHING_TO_RELEASE v<version>` and exits 0: pressing the button again is harmless. When only PyPI is missing, it exits 1 with the
+   `release` run to rerun the `pypi` job in.
+3. Refuses when the checkout has uncommitted changes or HEAD is not on `origin/main`.
+4. Runs the stages, each headed `==> [mm:ss] <stage>`:
+   - **checks**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+     `cargo test --workspace`, `cargo package --workspace --exclude spruce-vcs-py`;
+   - **tag**: puts `v<version>` on HEAD and pushes it to origin; goes on when origin already has it on HEAD; refuses,
+     pushing nothing, when origin has it on another commit;
+   - **workflow release**: waits for the `release.yml` run of HEAD (`gh run watch`); skipped when the release already
+     has the 4 archives; on a failure prints the run's link;
+   - **crates.io**: `cargo publish -p` for `spruce-vcs-merge`, `spruce-vcs-core`, `spruce-vcs-web`, `spruce-vcs`, in
+     that order, skipping a crate already in the index and waiting for each in the index before the next;
+   - **final check**: the release archives, the 4 crates and PyPI; one line naming what is missing, exit 1 if anything
+     is.
+
+After a failure: fix the cause (for a failed `release` run, rerun its failed jobs on GitHub) and press the button
+again. Every stage that is done is skipped, so a rerun picks up where the last one stopped. The poll intervals and
+timeouts are environment variables (`RELEASE_POLL_SECONDS`, `RELEASE_RUN_APPEAR_TIMEOUT`, `RELEASE_INDEX_TIMEOUT`,
+`RELEASE_PYPI_TIMEOUT`); `ci/release_next_test.sh` tests the script with stub tools and no network.
+
+Access: the script uses only what the person's Mac already has: `gh auth login` (the GitHub tag, release and runs)
+and `cargo login` (crates.io, `~/.cargo/credentials.toml`). PyPI needs nothing on the Mac: the `release` workflow
+publishes there (trusted publishing, below). The script never reads credential files, never prints the environment
+and never turns on tracing: its log is shown on the Board.
+
+The checkout's `origin` must be the GitHub repository: the tag is pushed there, and `main` is read from it.
+
+The deploy command (`scripts/release_next.sh`) is set in the Repository settings of CM, and only the person confirms
+it there; neither a Ticket nor an agent changes it.
+
+## By hand (the fallback)
+
 1. Update the version in `Cargo.toml` (`[workspace.package]` and the three `[workspace.dependencies]` entries) and
-   `crates/spruce-vcs-py/pyproject.toml`; add a section to `CHANGELOG.md` headed `## <version>`.
+   `Cargo.lock` (`cargo update --workspace`); `crates/spruce-vcs-py/pyproject.toml` needs no change, its version is
+   dynamic (`dynamic = ["version"]`, maturin takes it from `Cargo.toml`). Add a section to `CHANGELOG.md` headed
+   `## <version>`.
 2. Check:
    ```sh
    cargo fmt --all --check
@@ -11,7 +61,7 @@
    ```
 3. Land the change on `main`, then tag and push the tag to GitHub:
    ```sh
-   git tag v<version> && git push github main v<version>
+   git tag v<version> && git push origin main v<version>
    ```
    The `release` workflow builds `spruce` for Linux and macOS (x86_64 and arm64) and creates the GitHub release with
    the archives, their SHA-256 sums and the changelog section as notes. It also builds the Python bindings — an abi3
