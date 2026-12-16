@@ -5,4 +5,12 @@ created = "2026-12-16T20:40:29Z"
 base = "2e97a01acb49a1198725fbda5bf3ccefa031e952"
 status = "open"
 head = "5b348c7eff750c9c56b940fe9ade624c7f668261"
+ready_head = "5b348c7eff750c9c56b940fe9ade624c7f668261"
 external_id = "trainfast#01"
+
+[[revisions]]
+n = 1
+head = "5b348c7eff750c9c56b940fe9ade624c7f668261"
+base = "2e97a01acb49a1198725fbda5bf3ccefa031e952"
+time = "2026-12-16T20:40:51Z"
+desc = "7e80c02520c96d25"
