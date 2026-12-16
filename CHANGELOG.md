@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+**Sparse worktrees.** `spruce clone URL --path DIR...` makes a partial clone (`--filter=blob:none`) with a cone-mode
+sparse checkout of those directories. `spruce sparse [list] | set DIR... | add DIR... | disable` changes the current
+worktree's paths (`set` refuses with exit 4, `dirty_outside`, when uncommitted changes would be left outside them).
+New worktrees (`start --worktree`, `worktree add`, `agent run`) inherit the sparse paths of the worktree they are
+made from; `--path DIR...` sets them, `--full` checks out everything. `status` shows them (`sparse` in `--json`).
+The rest works on the full tree in a sparse worktree: checkpoints (and `resolve`, `pull`, `conflict take`) run `git
+add --sparse`, so a file written outside the cone no longer makes `spruce commit` fail and is committed; journal
+snapshots start from the worktree's own index, so files outside the cone are recorded unchanged instead of deleted
+(before, `restore --step` and `undo` in such a worktree would have deleted them); `undo` takes the index's version of
+a file outside the cone and builds its working-tree snapshot the way the journal does; `why FILE:LINE` on a file
+that is not on disk reads the committed version. No `--shallow`: spruce needs
+the history (`why`, `verify`, merges, `revert`). Library: `spruce_vcs_core::sparse`, `setup::clone_paths`,
+`branch::start_with`.
+
 **`spruce verify` in CI.** A GitHub Action in this repository (`uses: bobuk/spruce-vcs@<ref>`, inputs `version`
 and `working-directory`): it installs a spruce release (checked against its `.sha256`), fetches what CI checkouts
 leave out (the full history, `refs/spruce/branches/*`, `refs/spruce/marks/*`, `refs/marks/*`), runs `spruce verify

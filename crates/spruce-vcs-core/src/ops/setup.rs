@@ -122,20 +122,54 @@ pub fn clone_dir_name(url: &str) -> PathBuf {
 
 /// Clone into `dest` (an absolute path, or relative to the process's directory).
 pub fn clone(url: String, dest: PathBuf, opts: Options) -> Result<Out> {
+    clone_paths(url, dest, &[], opts)
+}
+
+/// `clone`; with `paths`, a partial clone (`--filter=blob:none`: file contents are fetched when needed) with a
+/// sparse checkout of those directories (relative to the root; the top-level files come too).
+pub fn clone_paths(url: String, dest: PathBuf, paths: &[String], opts: Options) -> Result<Out> {
     if dest.exists() && std::fs::read_dir(&dest)?.next().is_some() {
         return Err(Error::new(USAGE, "dest_exists", format!("{} exists and is not empty", dest.display())));
     }
+    let dirs = crate::sparse::normalize(paths)?;
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).map(PathBuf::from).unwrap_or_else(|| ".".into());
     std::fs::create_dir_all(&parent)?;
-    Git::with_envs(&parent, opts.git_env.clone()).run(&["clone", "-q", &url, &dest.to_string_lossy()])?;
+    let d = dest.to_string_lossy();
+    let mut args = vec!["clone", "-q"];
+    if !dirs.is_empty() {
+        // a local path clones by hard links and ignores the filter (git says so on stderr): nothing to save there
+        args.extend(["--filter=blob:none", "--no-checkout"]);
+    }
+    args.extend([url.as_str(), &d]);
+    Git::with_envs(&parent, opts.git_env.clone()).run(&args)?;
     let dir = dest.canonicalize()?;
+    let missing = if dirs.is_empty() {
+        vec![]
+    } else {
+        crate::sparse::clone_checkout(&Git::with_envs(&dir, opts.git_env.clone()), &dirs)?
+    };
     let repo = Repo::open(&dir, opts)?;
     let g = repo.git.clone();
     configure_refspecs(&g, &repo.remote, &crate::journal_sync::fetch_refspecs(&repo))?;
     repo.fetch()?;
     repo.leave_main()?;
-    Ok(Out::new(format!("cloned into {}", dir.display()), json!({ "dir": dir, "remote": url }))
-        .next(format!("cd {} && spruce start \"<summary>\"", dir.display())))
+    let sparse = crate::sparse::current(&repo);
+    let partial =
+        g.run(&["config", "--type=bool", &format!("remote.{}.promisor", repo.remote)]).is_ok_and(|v| v == "true");
+    let mut human = format!("cloned into {}", dir.display());
+    if let Some(s) = &sparse {
+        human.push_str(&format!(" ({}{})", crate::sparse::describe(s), if partial { ", partial clone" } else { "" }));
+    }
+    if !missing.is_empty() {
+        human.push_str(&format!("\nnot in the tree (yet): {}", missing.join(", ")));
+    }
+    let mut data = json!({ "dir": dir, "remote": url });
+    if !dirs.is_empty() {
+        data["sparse"] = crate::sparse::to_json(&sparse);
+        data["partial"] = json!(partial);
+        data["missing"] = json!(missing);
+    }
+    Ok(Out::new(human, data).next(format!("cd {} && spruce start \"<summary>\"", dir.display())))
 }
 
 /// Set `key = value` (a TOML value) in the personal config `<common git dir>/spruce/config.toml`.

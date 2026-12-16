@@ -321,7 +321,11 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
 1. **MVP:** раскладка refs, `init/clone`, `start`, `commit`, `desc`, `push`, `pull`, `status --json`, `diff`, `ready`,
    `finish`, `merge` (+dry-run), `close/reopen`, `branch list/show`, `conflict`, `switch`, `worktree`, exit codes, skill.
    Журнал агента: `journal record`, хуки Claude Code, снимки, `journal`, `restore --step`.
-2. `verify`, `revert`, `branch wait/review`, `ls/cat --remote`, `sparse`, `log` с трейлерами.
+2. `verify`, `revert`, `branch wait/review`, `ls/cat --remote`, `sparse`, `log` с трейлерами. Sparse сделано
+   (2026-12-16): `clone --path` (partial clone `--filter=blob:none` + cone), `sparse list/set/add/disable`,
+   наследование путей новыми worktree (`--path`, `--full`); коммиты, pull, снимки журнала, `restore --step`, `undo`
+   работают с полным деревом. `--shallow` не делаем: `why`, `verify`, merge-base стеков и `revert` читают историю,
+   а partial clone и так не тянет содержимое файлов.
 3. Marks + `mark follow`. Сделано (2026-12-16): `spruce mark create/move/rollback/pause/resume/log/show/list/delete`,
    мета-коммиты `refs/spruce/marks/<m>` + `refs/marks/<m>` одним CAS-push, проверка марок в `verify`, op log/undo;
    `mark follow` / `mark watch`, марки во viewer (`/marks`, `/mark/<m>`) и в Python-биндингах. Не сделано:

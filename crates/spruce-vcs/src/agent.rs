@@ -59,6 +59,9 @@ automatically into the git journal by hooks — you do not need to do anything f
 - Parallel tasks get their own worktree: `spruce start --worktree "<summary>"` (build caches are cloned in, so
   builds stay warm; dependencies are set up per language: uv sync, node_modules, bundle install, target/);
   `spruce worktree` lists them, `spruce worktree prune` removes merged ones, `spruce worktree prepare` redoes setup.
+- A worktree may be sparse (only some directories on disk; `spruce status` shows them): files outside it are still
+  part of the branch. Need another directory? `spruce sparse add <dir>`; new worktrees inherit the paths
+  (`--path <dir>` sets them, `--full` checks out everything).
 - Lock files (package-lock.json, uv.lock, Cargo.lock, go.sum, …) merge through spruce's merge driver, which
   regenerates them: do not hand-edit conflict markers in a lock file, regenerate it with its tool.
 - `spruce commit` checkpoints everything; there is no staging area and no commit message.
