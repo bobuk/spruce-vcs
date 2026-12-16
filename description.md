@@ -1,0 +1,1 @@
+Hand development over to CM: AGENTS.md for CM Workers, people.toml
