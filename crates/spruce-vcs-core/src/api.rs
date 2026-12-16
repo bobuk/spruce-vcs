@@ -41,7 +41,11 @@ pub struct Step {
     pub worktree: Option<std::path::PathBuf>,
     /// Paths (relative to the worktree) left out of the snapshot.
     pub exclude: Vec<String>,
-    /// Branch to attribute the step to; default: the branch checked out in the worktree.
+    /// Snapshot this ready tree with the step instead of a worktree: any git name that resolves with
+    /// `<name>^{tree}` (a tree id, a commit id, a ref). A commit's snapshot has the commit's first parent as its
+    /// parent; a bare tree's has none. Not with `worktree` or `exclude`.
+    pub tree: Option<String>,
+    /// Branch to attribute the step to; default: the branch checked out in the worktree (with `tree`: none).
     pub branch: Option<String>,
     /// RFC 3339 time; default: now.
     pub time: Option<String>,
@@ -63,15 +67,27 @@ impl Repo {
         if !(step.data.is_object() || step.data.is_null()) {
             return Err(Error::new(USAGE, "bad_data", "step data must be a JSON object"));
         }
+        if step.tree.is_some() && step.worktree.is_some() {
+            return Err(Error::new(USAGE, "tree_and_worktree", "a step takes either a tree or a worktree, not both"));
+        }
+        if step.tree.is_some() && !step.exclude.is_empty() {
+            return Err(Error::new(USAGE, "tree_and_exclude", "exclude applies to a worktree, not to a tree"));
+        }
         let session = journal::sanitize_session(&step.session);
         let mut r = journal::Rec::new(&step.kind, &step.summary, step.data);
         r.branch = step.branch;
         r.time = step.time;
         r.keep = step.keep;
         let dir = step.worktree.as_ref().map(|d| if d.is_absolute() { d.clone() } else { self.cwd.join(d) });
-        let snap = dir.as_deref().map(|d| journal::SnapshotOf { dir: d, exclude: &step.exclude });
+        let snap = match (&step.tree, dir.as_deref()) {
+            (Some(t), _) => Some(journal::SnapshotSource::Tree(t)),
+            (None, Some(d)) => {
+                Some(journal::SnapshotSource::Dir(journal::SnapshotOf { dir: d, exclude: &step.exclude }))
+            }
+            (None, None) => None,
+        };
         let agent = step.agent.unwrap_or_else(|| "external".into());
-        journal::append(self, &session, &agent, r, snap)
+        journal::append_from(self, &session, &agent, r, snap)
     }
 
     /// Make the worktree at `dir` ready to build and test (see `prepare.rs`): by `rules`, else by the config and

@@ -238,10 +238,43 @@ pub fn record(repo: &Repo, session: &str, agent: &str, r: Rec) -> Result<Event> 
 /// moves by compare-and-swap (`update-ref <new> <old>`), and a writer that lost the race rebuilds its event on the
 /// new tip and tries again. The snapshot, when asked for, is taken once.
 pub fn append(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<SnapshotOf>) -> Result<Event> {
+    append_from(repo, session, agent, r, snap.map(SnapshotSource::Dir))
+}
+
+/// Where a step's snapshot comes from.
+pub enum SnapshotSource<'a> {
+    /// A worktree, snapshotted as it is now.
+    Dir(SnapshotOf<'a>),
+    /// A ready tree: any git name that resolves with `<name>^{tree}` (a tree, a commit, a ref). Neither the
+    /// worktree nor its HEAD is read; a commit's first parent becomes the snapshot's parent.
+    Tree(&'a str),
+}
+
+/// A ready tree resolved: (tree, the snapshot's parent: the commit's first parent, if a commit was named).
+fn resolve_tree(repo: &Repo, name: &str) -> Result<(String, Option<String>)> {
+    let missing = || Error::not_found("tree", format!("{name} does not name a tree"));
+    if name.is_empty() || name.starts_with('-') {
+        return Err(missing());
+    }
+    let tree = repo.git.run(&["rev-parse", "--verify", "-q", &format!("{name}^{{tree}}")]).map_err(|_| missing())?;
+    if tree.is_empty() {
+        return Err(missing());
+    }
+    let parent = repo.git.rev(name).and_then(|c| repo.git.rev(&format!("{c}^1")));
+    Ok((tree, parent))
+}
+
+/// [`append`] with any [`SnapshotSource`].
+pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<SnapshotSource>) -> Result<Event> {
     let cfg = &repo.config.journal;
     let refname = jref(session);
+    // a ready tree is resolved first: a bad name leaves the journal as it is
+    let ready = match &snap {
+        Some(SnapshotSource::Tree(name)) => Some(resolve_tree(repo, name)?),
+        _ => None,
+    };
     let (dir, git_dir) = match &snap {
-        Some(s) if s.dir != repo.root => {
+        Some(SnapshotSource::Dir(s)) if s.dir != repo.root => {
             let gd = worktree_git_dir(s.dir).ok_or_else(|| {
                 Error::new(USAGE, "not_a_worktree", format!("{} is not a git worktree", s.dir.display()))
             })?;
@@ -250,11 +283,15 @@ pub fn append(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<Snap
         _ => (repo.root.clone(), repo.git_dir.clone()),
     };
     let at = repo.git.at(&dir);
-    // (journal tip, its event, the worktree's HEAD, HEAD's tree)
+    let with_head = ready.is_none();
+    // (journal tip, its event, the worktree's HEAD, HEAD's tree); a ready tree reads no HEAD
     type Tip = (Option<String>, Option<Event>, Option<String>, Option<String>);
     let read_tip = || -> Result<Tip> {
-        let got =
-            at.read_many_ids(&[refname.clone(), format!("{refname}:event.json"), "HEAD".into(), "HEAD^{tree}".into()])?;
+        let mut specs = vec![refname.clone(), format!("{refname}:event.json")];
+        if with_head {
+            specs.extend(["HEAD".to_string(), "HEAD^{tree}".to_string()]);
+        }
+        let got = at.read_many_ids(&specs)?;
         let id = |i: usize| got.get(i).cloned().flatten().map(|(id, _)| id);
         let ev = got.get(1).cloned().flatten().and_then(|(_, b)| serde_json::from_slice::<Event>(&b).ok());
         if let (Some(e), Some(t)) = (&ev, id(0)) {
@@ -263,19 +300,29 @@ pub fn append(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<Snap
         Ok((id(0), ev, id(2), id(3)))
     };
     let (mut tip, mut tip_ev, head, head_tree) = read_tip()?;
+    // the tree, the snapshot's parents and the tree "changed" compares with when there is no previous one
+    let (tree, parents, base_tree) = match (&snap, &ready) {
+        (None, _) => (None, vec![], None),
+        (Some(_), Some((tree, parent))) => {
+            let base = parent.as_ref().and_then(|p| repo.git.run(&["rev-parse", &format!("{p}^{{tree}}")]).ok());
+            (Some(tree.clone()), parent.iter().cloned().collect(), base)
+        }
+        (Some(SnapshotSource::Dir(s)), None) => {
+            (Some(snapshot_tree(repo, &dir, &git_dir, s.exclude)?), head.iter().cloned().collect(), head_tree)
+        }
+        (Some(SnapshotSource::Tree(_)), None) => unreachable!("a ready tree is resolved above"),
+    };
     // snapshot: reuse the previous one when nothing changed
-    let (snapshot, tree, changed) = match &snap {
-        None => (None, None, false),
-        Some(s) => {
-            let tree = snapshot_tree(repo, &dir, &git_dir, s.exclude)?;
-            let prev_tree = tip_ev.as_ref().and_then(|e| e.tree.clone()).or(head_tree.clone());
+    let (snapshot, changed) = match &tree {
+        None => (None, false),
+        Some(tree) => {
+            let prev_tree = tip_ev.as_ref().and_then(|e| e.tree.clone()).or(base_tree);
             match tip_ev.as_ref().filter(|e| e.tree.as_deref() == Some(tree.as_str())).and_then(|e| e.snapshot.clone())
             {
-                Some(same) => (Some(same), Some(tree), false),
+                Some(same) => (Some(same), false),
                 None => {
-                    let c = repo.write_commit(&tree, &head.iter().cloned().collect::<Vec<_>>(), "spruce snapshot")?;
-                    let changed = prev_tree.as_deref() != Some(tree.as_str());
-                    (Some(c), Some(tree), changed)
+                    let c = repo.write_commit(tree, &parents, "spruce snapshot")?;
+                    (Some(c), prev_tree.as_deref() != Some(tree.as_str()))
                 }
             }
         }
@@ -302,7 +349,8 @@ pub fn append(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<Snap
     for (name, bytes) in attach {
         attached.push((name, repo.write_blob(&bytes)?));
     }
-    let branch = r.branch.clone().or_else(|| head_branch(&git_dir));
+    // a ready tree belongs to no worktree: only the step names its branch
+    let branch = if ready.is_some() { r.branch.clone() } else { r.branch.clone().or_else(|| head_branch(&git_dir)) };
     let time = r.time.unwrap_or_else(now);
     for attempt in 0..200u64 {
         let ev = Event {

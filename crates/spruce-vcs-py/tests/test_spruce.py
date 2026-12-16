@@ -69,6 +69,21 @@ def test_journal_record_and_read(repo_dir):
     assert "+version 2" in d["diff"]
 
 
+def test_journal_record_tree(repo_dir):
+    repo = open_repo(repo_dir)
+    run(repo_dir, "start", "--name", "t5", "From a tree")
+    (repo_dir / "tree.txt").write_text("in the commit\n")
+    run(repo_dir, "commit")
+    git = lambda *a: subprocess.run(
+        ["git", *a], cwd=repo_dir, check=True, capture_output=True, text=True, env={**os.environ, **GIT_ENV}
+    ).stdout.strip()
+    commit = git("rev-parse", "HEAD")
+    e = repo.journal_record("py-tree", "checkpoint", "from a commit", tree=commit)
+    assert e["seq"] == 1 and e["branch"] is None and e["changed"]
+    assert git("rev-parse", e["snapshot"] + "^{tree}") == git("rev-parse", "HEAD^{tree}") == e["tree"]
+    assert git("rev-parse", e["snapshot"] + "^") == git("rev-parse", "HEAD^")
+
+
 def test_ready_and_adopt(repo_dir):
     repo = open_repo(repo_dir)
     run(repo_dir, "start", "--name", "t3", "Third")
