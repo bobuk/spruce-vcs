@@ -464,3 +464,45 @@ fn snapshots_this_clone_lacks_have_no_paths() {
     assert!(!want.is_empty());
     assert_eq!(steps[2].paths, want);
 }
+
+#[test]
+fn a_sha256_repository_reads_the_same_before_and_after_pack_refs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("work");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    git(&dir, &["init", "-q", "-b", "main", "--object-format=sha256"]);
+    for i in 0..5 {
+        std::fs::write(dir.join(format!("src/f{i}.rs")), format!("// {i}\n")).unwrap();
+    }
+    std::fs::write(dir.join("README.md"), "# r\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "start"]);
+    let trace = tmp.path().join("trace.json");
+    record_session(&dir, &trace, "t-03-run-1", 12);
+    record_session(&dir, &trace, "t-04-run-1", 3);
+
+    // the git path, nothing read from the files (`GIT_DIR` set) and nothing in memory (a copy)
+    let slow = copy_of(&dir, &tmp.path().join("slow"));
+    let mut env = git_env(&trace);
+    env.push(("GIT_DIR".into(), slow.join(".git").to_string_lossy().into()));
+    let by_git = Reader::open(&slow, env);
+    let want_sessions = by_git.sessions("t-").unwrap();
+    assert_eq!(want_sessions, ["t-03-run-1", "t-04-run-1"]);
+    let want = norm(&by_git.steps("t-03-run-1").unwrap());
+    assert_eq!(want.len(), 12);
+
+    let reader = Reader::open(&dir, git_env(&trace));
+    assert_eq!(reader.sessions("t-").unwrap(), want_sessions);
+    assert_eq!(norm(&reader.steps("t-03-run-1").unwrap()), want);
+
+    git(&dir, &["pack-refs", "--all"]);
+    assert!(!dir.join(".git/refs/spruce/journal/t-03-run-1").exists(), "the journal ref is packed");
+    // the same reader (its memory kept) and a fresh one on a copy
+    assert_eq!(reader.sessions("t-").unwrap(), want_sessions);
+    assert_eq!(norm(&reader.steps("t-03-run-1").unwrap()), want);
+    let copy = copy_of(&dir, &tmp.path().join("packed"));
+    let fresh = Reader::open(&copy, git_env(&trace));
+    assert_eq!(fresh.sessions("t-03").unwrap(), ["t-03-run-1"]);
+    assert_eq!(norm(&fresh.steps("t-03-run-1").unwrap()), want);
+    assert_eq!(fresh.steps("t-04-run-1").unwrap().len(), 3);
+}
