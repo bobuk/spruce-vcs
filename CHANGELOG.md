@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 **Accepted exceptions in `spruce verify`.** `.spruce/verify.toml` on main lists commits whose violations were
 reviewed and accepted (`[[accept]]` with the full `commit`, a `reason`, optionally `kinds`): a commit landed around
