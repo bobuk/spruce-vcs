@@ -3,9 +3,11 @@ name = "cm/trainfast-01"
 author = "CM"
 created = "2026-12-16T20:40:29Z"
 base = "2e97a01acb49a1198725fbda5bf3ccefa031e952"
-status = "open"
+status = "merged"
 head = "5b348c7eff750c9c56b940fe9ade624c7f668261"
 ready_head = "5b348c7eff750c9c56b940fe9ade624c7f668261"
+merged_as = "4d168e6f8196bd79ad7bea88d276bf22c65ebad5"
+merged_by = "CM"
 external_id = "trainfast#01"
 
 [[revisions]]
