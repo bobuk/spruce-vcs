@@ -932,6 +932,81 @@ impl<'a> Files<'a> {
         (k == kind && size.parse::<usize>().ok()? == body.len()).then(|| body.to_vec())
     }
 
+    /// The tree and the parents of a loose commit.
+    pub(crate) fn commit_links(&self, commit: &str) -> Option<(String, Vec<String>)> {
+        let body = self.object(commit, "commit")?;
+        let mut lines = body.split(|&b| b == b'\n');
+        let tree = std::str::from_utf8(lines.next()?.strip_prefix(b"tree ")?).ok()?;
+        if !is_sha1(tree) {
+            return None;
+        }
+        let mut parents = vec![];
+        for l in lines {
+            let Some(p) = l.strip_prefix(b"parent ") else { break };
+            let p = std::str::from_utf8(p).ok()?;
+            if !is_sha1(p) {
+                return None;
+            }
+            parents.push(p.to_string());
+        }
+        Some((tree.to_string(), parents))
+    }
+
+    /// Every ref under `prefix` (`refs/...`, ending in `/`) with its id, from the loose files and `packed-refs`
+    /// (a loose one wins). `None` when the files cannot tell (a symbolic ref, an unreadable file).
+    pub(crate) fn refs_under(&self, prefix: &str) -> Option<std::collections::BTreeMap<String, String>> {
+        fn walk(dir: &Path, name: &str, found: &mut std::collections::BTreeMap<String, String>) -> Option<()> {
+            let entries = match std::fs::read_dir(dir) {
+                Ok(d) => d,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(()),
+                Err(_) => return None,
+            };
+            for e in entries {
+                let e = e.ok()?;
+                let file = e.file_name().into_string().ok()?;
+                // a lock or a temporary file of a writer: not a ref (git skips these too)
+                if file.starts_with('.') || file.ends_with(".lock") {
+                    continue;
+                }
+                let path = e.path();
+                let full = format!("{name}{file}");
+                if e.file_type().ok()?.is_dir() {
+                    walk(&path, &format!("{full}/"), found)?;
+                    continue;
+                }
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(t) => t,
+                    // deleted meanwhile
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => return None,
+                };
+                let id = text.trim_end_matches('\n');
+                if !is_sha1(id) {
+                    return None;
+                }
+                found.insert(full, id.to_string());
+            }
+            Some(())
+        }
+        // the loose files first, then `packed-refs`, as in `ref_id`: a ref packed meanwhile is in one of them
+        let mut found = std::collections::BTreeMap::new();
+        walk(&self.common_dir.join(prefix), prefix, &mut found)?;
+        for l in self.packed_refs()?.lines() {
+            if l.starts_with(['#', '^']) {
+                continue;
+            }
+            if let (Some(id), Some(name)) = (l.get(..40), l.get(41..))
+                && name.starts_with(prefix)
+            {
+                if !is_sha1(id) {
+                    return None;
+                }
+                found.entry(name.to_string()).or_insert_with(|| id.to_string());
+            }
+        }
+        Some(found)
+    }
+
     /// The tree of a loose commit.
     pub(crate) fn commit_tree(&self, commit: &str) -> Option<String> {
         let body = self.object(commit, "commit")?;
