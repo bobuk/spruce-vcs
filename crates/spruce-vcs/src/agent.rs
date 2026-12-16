@@ -77,6 +77,9 @@ automatically into the git journal by hooks — you do not need to do anything f
 - When done: `spruce finish --desc "<final description>"` (commit + push + ready).
 - Humans review in the viewer or with `spruce review`. Before finishing, check `spruce status` and
   `spruce review`: address requested changes (they show up there), then `spruce finish` again.
+- To wait for a human after `spruce finish`, `spruce branch wait --timeout 600` blocks until the branch is merged,
+  closed or reviewed (`--for main` also wakes on a move of main); exit 3 = nothing yet: rerun the
+  `recommended_next_commands` wait (its `--from` keeps what happened in between).
 - Do NOT run `spruce merge` unless the user asks: humans merge.
 - Use `--json` for machine-readable output; follow `recommended_next_commands`.
 - Exit codes: 4 = uncommitted/unpushed changes, 5 = conflict (`spruce conflict status`), 6 = network.
