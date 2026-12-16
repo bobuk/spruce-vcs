@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Accepted exceptions in `spruce verify`.** `.spruce/verify.toml` on main lists commits whose violations were
+reviewed and accepted (`[[accept]]` with the full `commit`, a `reason`, optionally `kinds`): a commit landed around
+spruce no longer fails verify forever. Accepted violations are reported (`ok~` and the reason; `accepted` on the
+landing and on each violation in `--json`, a top-level `accepted` count) but not counted. Entries that accept
+nothing are `warnings` (`accept_not_checked`, `accept_nothing`, `accept_unused_kind`); a malformed file is
+`bad_verify_toml` (exit 2). `ci/verify.sh` leaves accepted violations out of the job summary's table. This
+repository accepts the four commits CM landed in jj mode without trailers.
+
 **`spruce verify` in CI.** A GitHub Action in this repository (`uses: bobuk/spruce-vcs@<ref>`, inputs `version`
 and `working-directory`): it installs a spruce release (checked against its `.sha256`), fetches what CI checkouts
 leave out (the full history, `refs/spruce/branches/*`, `refs/spruce/marks/*`, `refs/marks/*`), runs `spruce verify

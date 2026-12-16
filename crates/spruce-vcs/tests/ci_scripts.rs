@@ -94,6 +94,23 @@ fn verify_script_on_a_shallow_clone() {
         assert!(r.summary.contains("3 landing(s) on main checked, 0 mark(s)"), "{}", r.summary);
     }
 
+    // accepted in .spruce/verify.toml on main: clean, the summary says so and lists no violation
+    let rogue = env.git(&dev, &["rev-parse", "HEAD"]);
+    env.ok(&dev, &["start", "--name", "accept", "accept"]);
+    std::fs::create_dir_all(dev.join(".spruce")).unwrap();
+    std::fs::write(dev.join(".spruce/verify.toml"), format!("[[accept]]\ncommit = \"{rogue}\"\nreason = \"r\"\n"))
+        .unwrap();
+    env.ok(&dev, &["finish", "--desc", "Task accept"]);
+    env.ok(&dev, &["merge", "accept"]);
+    let r = verify_sh(&env, &ci);
+    assert_eq!(r.code, 0, "{}", r.out);
+    assert!(r.summary.starts_with("### spruce verify: no violations"), "{}", r.summary);
+    assert!(r.outputs.contains("violations=0\n"), "{}", r.outputs);
+    if Command::new("jq").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        assert!(r.summary.contains("; 1 violation(s) accepted in `.spruce/verify.toml`."), "{}", r.summary);
+        assert!(!r.summary.contains("| Rogue"), "{}", r.summary);
+    }
+
     // not a repository: spruce's own error code, no count
     let plain = env.root.join("plain");
     std::fs::create_dir(&plain).unwrap();

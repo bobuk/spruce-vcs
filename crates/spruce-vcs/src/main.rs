@@ -338,7 +338,7 @@ enum Cmd {
     },
     /// Check main: every commit a spruce landing with merged metadata, landed by a person or an external agent
     /// from .spruce/people.toml; and every mark: moved only forward, its ref matching its metadata, on main (exit 1
-    /// on violations)
+    /// on violations; those accepted in .spruce/verify.toml on main are reported, not counted)
     Verify,
     /// Full-text search over the agent journal: prompts, replies, tool calls (newest first)
     Search {

@@ -211,9 +211,11 @@
     "unresolved_conflicts": []
   },
   "verify": {
+    "accepted": "number",
     "before_spruce": "number",
     "landings": [
       {
+        "accepted": "null",
         "author": "string",
         "branch": "string",
         "commit": "string",
@@ -240,7 +242,8 @@
     "ok": "bool",
     "people": "bool",
     "recommended_next_commands": [],
-    "violations": "number"
+    "violations": "number",
+    "warnings": []
   },
   "why": {
     "ok": "bool",

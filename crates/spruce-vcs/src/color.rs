@@ -69,6 +69,10 @@ fn rules() -> &'static [Rule] {
             // verify / prepare verdicts at the start of a line
             r(r"^(ok) ", |_| BOLD_GREEN),
             r(r"^(!!) ", |_| BOLD_RED),
+            // verify: accepted violations (`.spruce/verify.toml`) and stale entries
+            r(r"^(ok~) ", |_| YELLOW),
+            r(r"^   (~ [a-z_]+):", |_| DIM),
+            r(r"^(warning):", |_| YELLOW),
             // section headings
             r(r"^((?:by (?:model|branch|session|day))|usage · .*|session \S+)$", |_| BOLD),
             // labels of `why` and `usage`
@@ -195,6 +199,9 @@ mod tests {
             "ok 4210922052 Viewer redesign                landed by Grigory Bakunov <g@x.io>",
             "!! 1234567890 Sneaky direct commit           landed by Stranger <who@example.com>",
             "     no_trailers: a commit on main that is not a spruce landing",
+            "ok~ 1234567890 Landed by CM                  landed by CM <cm@example.com>",
+            "   ~ no_trailers: a commit on main that is not a spruce landing",
+            "warning: .spruce/verify.toml: 1234567 has no violations (accept_nothing)",
             " 676  02:51:21  tool           ● Bash cargo test",
             " 677  02:51:22  prompt           add a hello file",
             "14 files changed, 722 insertions(+), 34 deletions(-)",
@@ -227,6 +234,9 @@ mod tests {
         assert!(!paint("  name   open  Ann: open questions").contains(&format!("{BLUE}open{RESET} questions")));
         assert!(paint("ok 4210922052 title").starts_with(&format!("{BOLD_GREEN}ok{RESET}")));
         assert!(paint("!! 4210922052 title").starts_with(&format!("{BOLD_RED}!!{RESET}")));
+        assert!(paint("ok~ 4210922052 title").starts_with(&format!("{YELLOW}ok~{RESET}")));
+        assert!(paint("   ~ no_trailers: a commit").contains(&format!("{DIM}~ no_trailers{RESET}")));
+        assert!(!paint("   ~ no_trailers: a commit").contains(RED));
         assert!(paint("4210922052 title [viewer-redesign] Ann").contains(&format!("{YELLOW}4210922052{RESET}")));
         assert!(paint("4210922052 title [viewer-redesign] Ann").contains(&format!("{CYAN}[viewer-redesign]{RESET}")));
         assert!(paint(" 677  02:51:22  prompt   hi").contains(&format!("{BLUE}prompt{RESET}")));

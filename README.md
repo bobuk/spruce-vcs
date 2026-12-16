@@ -299,7 +299,7 @@ with its files. The cache can be deleted at any time.
 | `spruce op log [-n N]` / `spruce op show N` | The operation log of this clone: every spruce operation that moved refs (start, commit, push, pull, finish, merge, close, reopen, review, adopt, …), with each ref's commit before and after. Kept in `refs/spruce/oplog`, never pushed. The viewer shows it at `/ops`. |
 | `spruce op undo [N] [--force]` | Put back every ref operation N moved (default: the newest one not undone yet). Refused (exit 5) when one of them moved since; `--force` puts local refs back anyway. A branch checked out in a worktree moves with it (`git reset --keep`; the worktree must be clean). Main on the remote is never rewound: undoing a merge lands a revert as its own task (`undo-op-N`) and reopens the branch, so `spruce verify` stays clean; with a local main, main is simply moved back. An undo is an operation too: undo it to redo. |
 | `spruce log [-n N]` | Commits on main, newest first (default 20): the task branch each lands, and who landed it (`Spruce-Merged-By`, else the committer). |
-| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main; landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
+| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main; landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Violations of landings accepted in [`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) on main are reported (`ok~`) but not counted. Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
 | `spruce why PATH:LINE [--rev REV]` | Which task, agent step and prompt produced a line (also `spruce why PATH --line N`). |
 | `spruce why PATH [--rev REV]` | Every task (and its prompts) behind a file. |
 | `spruce journal [-n N] [--session ID]` | Steps of the latest session of this branch (same as `spruce journal list`). |
@@ -484,6 +484,25 @@ role = "agent"                      # works on branches; a landing by it is a vi
 A program that lands a branch itself ends its commit message with `spruce branch trailers NAME --by "<identity>"`
 and then runs `spruce branch merged NAME --commit SHA --by "<identity>"` (or calls `trailers()` and
 `Repo::branch_merged` in the library).
+
+### Accepted exceptions: `.spruce/verify.toml`
+
+History on a shared main is not rewritten, so a commit landed around spruce (after the first spruce landing, by
+plain git or by a program that wrote no trailers) would fail `spruce verify` forever. List it in
+`.spruce/verify.toml`, edited by hand and reviewed like code; verify reads it as main has it, like `people.toml`:
+
+```toml
+[[accept]]
+commit = "91c392c483f5a2e1c3b9d0e8f7a6b5c4d3e2f1a0"   # the full commit id (short ones are refused)
+reason = "landed by CM in jj mode, before spruce mode"
+kinds = ["no_trailers"]                            # optional: only these violation kinds (default: all of them)
+```
+
+Accepted violations are still listed (`ok~`, `~ kind: ...` and the reason in the human output; `accepted` in the
+JSON) but do not count: exit 0 when nothing else is wrong. An entry that accepts nothing (its commit is not a
+checked commit of main or has no violations, or a kind it lists is not among the commit's violations) is a
+warning, not a violation. A malformed file is an error (`bad_verify_toml`, exit 2). Violations of marks cannot be
+accepted: most of them are the mark's present state, fixed by moving it with spruce.
 
 ### Lock files merge without conflicts
 

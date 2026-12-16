@@ -148,14 +148,16 @@ below are next to `error`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `violations` | number | Violations of landings and marks together. |
+| `violations` | number | Violations of landings and marks together, not counting accepted ones. |
+| `accepted` | number | Violations of landings accepted in `.spruce/verify.toml` on main: listed, not counted. |
+| `warnings` | array of object | Stale entries of `.spruce/verify.toml`: `kind` (`accept_not_checked`: the commit is not a checked commit of main; `accept_nothing`: it has no violations; `accept_unused_kind`: it has no violation of a kind the entry lists), `commit`, `message`. Not violations. |
 | `people` | bool | `.spruce/people.toml` exists on main (otherwise landers are not checked). |
 | `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
-| `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null) and `violations` (array of `kind`, `message`). |
+| `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted). |
 | `marks` | array of object | Every mark, and every `refs/marks/*` without metadata, by name. |
 | `marks[].name` | string | The mark. |
 | `marks[].target` | string | The target in its `mark.toml` (for `no_meta`: what `refs/marks/<name>` points to). |
-| `marks[].violations` | array of object | `kind` and `message`. Kinds: `move_not_forward` (a `move` to a commit that does not descend from the previous target), `rollback_not_back` (a `rollback` that does not go back), `silent_move` (another event changed the target), `ref_mismatch` / `ref_missing` (`refs/marks/<name>` is not the target: moved with plain git), `target_off_main`, `no_meta` (`refs/marks/<name>` without `refs/spruce/marks/<name>`). |
+| `marks[].violations` | array of object | `kind`, `message` and `accepted` (always `false`: marks are not accepted). Kinds: `move_not_forward` (a `move` to a commit that does not descend from the previous target), `rollback_not_back` (a `rollback` that does not go back), `silent_move` (another event changed the target), `ref_mismatch` / `ref_missing` (`refs/marks/<name>` is not the target: moved with plain git), `target_off_main`, `no_meta` (`refs/marks/<name>` without `refs/spruce/marks/<name>`). |
 
 ## `spruce mark`
 
