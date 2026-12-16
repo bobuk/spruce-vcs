@@ -1,0 +1,8 @@
+format = 1
+name = "cm/baredrivers-01"
+author = "CM"
+created = "2026-12-16T02:50:10Z"
+base = "05c2cd59c85690d9fb6fdf1b3542a9346e1a0505"
+status = "open"
+head = "296e449c9d3c805d1100aa35caa44781035be7c2"
+external_id = "baredrivers#01"

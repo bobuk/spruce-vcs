@@ -1,0 +1,27 @@
+Merge drivers in bare repositories and under git merge-tree
+
+Goal: the CM train and the `r<id>.git` copies on Machines merge with `git merge-tree --write-tree` in bare repositories, and both spruce drivers (`spruce-code` and `spruce-lock`) must work there. Today `spruce merge-driver install` fails in a bare repository with `not_a_repo`: `Repo::open` runs `rev-parse --show-toplevel` (crates/spruce-vcs-core/src/repo.rs:156). `lockmerge::configure` needs a `&Repo` (lockmerge.rs:370). The drivers call `open_repo()` (crates/spruce-vcs/src/main.rs:1244 lock_driver, 1276 code_driver), so in a bare repository the lock driver quietly merges the lock file as text.
+
+Criteria:
+- New public `lockmerge::configure_git_dir(git_dir: &Path, exe: &Path) -> Result<()>` in crates/spruce-vcs-core/src/lockmerge.rs. It writes the same four keys `merge.spruce-lock.{name,driver}` and `merge.spruce-code.{name,driver}` with `git --git-dir=<git_dir> config`, with the exe path quoted as now. It works for bare and non-bare git dirs. `configure(repo, exe)` keeps its signature and calls it. `lock_driver_config` in main.rs uses it too.
+- `spruce merge-driver install` in a bare repository (found with `git rev-parse --is-bare-repository`; no full `Repo::open`) writes only git config. It never writes `.gitattributes`, as if `--no-attributes` were given. The human output says it is bare and points to `attr.tree` / `--attr-source`. The JSON has `configured`, `attributes_added` (`[]` in bare) and a new field `bare: true|false`. In a non-bare repository the behaviour is unchanged. Running `install` again changes neither the config file nor `.gitattributes` (byte for byte).
+- `merge-driver lock` and `merge-driver code` work when git runs them from `merge-tree` in a bare repository. They find the git dir from `GIT_DIR` or the current directory, bare or not, without a work tree. The lock driver runs merge-base, its inner merge-tree, archive and the lock tool on the git dir. The signature of `lockmerge::merge` does not change (add a sibling function if needed). The inner merge-tree sees the same attributes as the outer one (`GIT_ATTR_SOURCE`, or `-c attr.tree` through `GIT_CONFIG_PARAMETERS`). If a test shows they are not inherited, the driver passes them on explicitly. In bare, `merge.structural` is always builtin (there is no `.spruce/config.toml`).
+- The sides for lock files come from the existing `SPRUCE_MERGE_OURS`/`SPRUCE_MERGE_THEIRS` (lockmerge.rs:31). Without them the lock file merges as text, as now, with a note on stderr.
+- A structural refusal (the result does not parse, or a conflict inside one declaration) gives exit 1 with standard 7-char `<<<<<<<`/`=======`/`>>>>>>>` markers in the file, never an exit code above 128. The driver line stays `%O %A %B %P`, and `%P` is the path of the file in the tree.
+- New test file crates/spruce-vcs/tests/bare_drivers.rs (it skips with a message when git < 2.43):
+  1. Bare repo, `spruce merge-driver install` in it: exit 0, `bare: true`, `attributes_added: []`, both `merge.spruce-*.driver` in config. Then `.gitattributes` in the base commit. Branch A changes one function of a `.rs` and of a `.py` file. Branch B changes neighbouring functions of the same files, so that a line merge conflicts. Each branch adds its own path dependency to `Cargo.toml` and `Cargo.lock`, as in lock_driver.rs. `SPRUCE_MERGE_OURS=A SPRUCE_MERGE_THEIRS=B git --attr-source=<base> merge-tree --write-tree A B` gives exit 0, and the result tree has both functions and both dependencies in `Cargo.toml` and `Cargo.lock`.
+  2. The same with `git -c attr.tree=<base> merge-tree --write-tree A B`.
+  3. Both branches change the body of the same function differently: merge-tree exits 1, the file is in the conflict list, and its blob has standard markers.
+  4. A second `install` in a bare and in a non-bare repo leaves config and `.gitattributes` byte for byte the same.
+- README: a new section «Merging through `git merge-tree` (programs such as the CM train)». It covers: `spruce merge-driver install` in bare, or the four config keys by hand (binary path quoted); git ≥ 2.43 for `attr.tree` (≥ 2.40 for `--attr-source`); `git --attr-source=<tree> merge-tree --write-tree A B` or `git -c attr.tree=<tree> merge-tree …`; `SPRUCE_MERGE_OURS`/`SPRUCE_MERGE_THEIRS` for lock files; the lock tools (cargo, uv, npm…) must be installed, else the lock merges as text; `merge.structural` is builtin in bare; merge-tree exit 1 means a conflict. The `merge-driver install` row in the command table links to it.
+- CHANGELOG.md gets a `## Unreleased` section above `## 0.3.0`, with a line on `lockmerge::configure_git_dir` (added only, CM may adopt it) and on the new `bare` JSON field.
+- Bounds: `Options`, `Identity`, `Adopt` and the signatures of existing public functions are unchanged. JSON only gains fields. No release, no CM code, no `spruce init`/`clone` in bare, no Windows.
+- Checks from AGENTS.md: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` green.
+
+## Files
+
+- `crates/spruce-vcs-core/src/lockmerge.rs`
+- `crates/spruce-vcs/src/main.rs`
+- `crates/spruce-vcs/tests/bare_drivers.rs`
+- `README.md`
+- `CHANGELOG.md`
