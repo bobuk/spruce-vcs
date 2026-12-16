@@ -3,9 +3,11 @@ name = "cm/slotrepeat-02"
 author = "CM"
 created = "2026-12-16T20:16:38Z"
 base = "e4943f06a5020f35662707462e4ae2391bd34596"
-status = "open"
+status = "merged"
 head = "a83b0dcf637d8b43916168900211b52f21e27aa7"
 ready_head = "a83b0dcf637d8b43916168900211b52f21e27aa7"
+merged_as = "2e97a01acb49a1198725fbda5bf3ccefa031e952"
+merged_by = "CM"
 external_id = "slotrepeat#02"
 
 [[revisions]]
