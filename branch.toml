@@ -3,9 +3,11 @@ name = "ci-verify"
 author = "Grigory Bakunov"
 created = "2026-12-15T23:30:11Z"
 base = "2c14aaa70eb0d524906e93f15b994a3a7ae2968d"
-status = "open"
+status = "merged"
 head = "0b70061975992b613e51f6f2ed0d6a4482cf1fa0"
 ready_head = "0b70061975992b613e51f6f2ed0d6a4482cf1fa0"
+merged_as = "6539f91b5fd406ab194c139af7d3016a5d34026c"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
