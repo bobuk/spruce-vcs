@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-<<<<<<< HEAD
 **`spruce verify` in CI.** A GitHub Action in this repository (`uses: bobuk/spruce-vcs@<ref>`, inputs `version`
 and `working-directory`): it installs a spruce release (checked against its `.sha256`), fetches what CI checkouts
 leave out (the full history, `refs/spruce/branches/*`, `refs/spruce/marks/*`, `refs/marks/*`), runs `spruce verify
@@ -15,8 +14,6 @@ people update `main`, agents on a deploy key or token that cannot, `spruce verif
 what it means that neither hosting can protect `refs/spruce/*` or `refs/marks/*`. A validating server mode is not
 planned for now.
 
-||||||| 2c14aaa
-=======
 **`spruce ls` and `spruce cat`: reading files without a clone.** `spruce ls [--remote URL|NAME] [-r] [REV] [PATH]`
 lists a directory at a revision (mode, type, size, path); `spruce cat [--remote URL|NAME] REV:PATH` prints a file's
 bytes (binary-safe; `--json`: the text, or base64). REV is `main`, a task branch, a mark (`marks/prod`), a tag or a
@@ -40,7 +37,6 @@ worktree directory gets `~` for `/` (`app-cm~t1`), so `cm/t1` and `cm-t1` never 
 name is refused with `name_clash` (exit 2, `clashes_with` in `--json`), merged and closed branches included; a name
 made from a summary gets a suffix instead. Names starting with `<remote>/` or `refs/` are refused (`bad_name`).
 
->>>>>>> c0100a9917995a141ff1d6f9d6e5980fc25b3a80
 **`spruce mark follow` and `spruce mark watch`.** `mark follow NAME --check CMD --run CMD` moves a mark along `main`
 by itself: it fetches, checks the head of `main` (`check: pass|fail <sha>` in the mark's history; a failed commit is
 not checked again until `main` moves), moves the mark and deploys; a failed deploy pauses the mark and rolls it back.
