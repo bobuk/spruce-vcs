@@ -1147,6 +1147,17 @@ fn why(repo: &Repo, path: Option<String>, query: &str) -> Page {
                 short(c),
                 o.branch.as_ref().map(|b| format!("<span>task {}</span>", esc(b))).unwrap_or_default()
             ));
+            // how the task was found, in a row of its own: the commit row is a link already
+            match (o.branch_from.as_deref(), &o.merge_commit) {
+                (Some("merge"), Some(m)) => inner.push_str(&format!(
+                    "<a class=\"row\" href=\"/commit/{m}\"><div class=\"sub\"><span>via merge <code>{}</code></span></div></a>",
+                    short(m)
+                )),
+                (Some("metadata"), _) => inner.push_str(
+                    "<div class=\"row\"><div class=\"sub\"><span>from branch metadata</span></div></div>",
+                ),
+                _ => {}
+            }
         }
         match &o.step {
             Some(s) => {

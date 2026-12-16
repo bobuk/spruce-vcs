@@ -7,5 +7,5 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cargo build -q --manifest-path "$root/Cargo.toml" -p spruce-vcs
 uvx maturin build -q --release -m "$here/Cargo.toml" -o "$out"
-SPRUCE_BIN="$root/target/debug/spruce" uv run --isolated --no-project --with pytest --with "$(ls "$out"/*.whl)" \
+SPRUCE_BIN="${CARGO_TARGET_DIR:-$root/target}/debug/spruce" uv run --isolated --no-project --with pytest --with "$(ls "$out"/*.whl)" \
   pytest -q "$here/tests" "$@"

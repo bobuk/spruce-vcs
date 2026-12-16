@@ -252,7 +252,9 @@
     "tasks": [
       {
         "branch": "string",
+        "branch_from": "string",
         "commit": "string",
+        "merge_commit": "null",
         "prompts": [
           {
             "seq": "number",
@@ -268,8 +270,10 @@
   },
   "why line": {
     "branch": "string",
+    "branch_from": "string",
     "commit": "string",
     "line": "number",
+    "merge_commit": "null",
     "ok": "bool",
     "path": "string",
     "recommended_next_commands": [

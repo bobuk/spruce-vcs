@@ -93,6 +93,9 @@ def test_why_log_verify(repo_dir):
     repo = open_repo(repo_dir)
     o = repo.why("notes.txt", 2)
     assert o["text"].strip() == "second line" and o["branch"] == "t1" and o["commit"]
+    # a squash landing: the task comes from the commit's own trailers, no merge commit
+    assert o["branch_from"] == "commit"
+    assert "merge_commit" in o and o["merge_commit"] is None
     log = repo.log(limit=5)
     assert log[0]["branch"] == "t1" and log[0]["title"] == "Add notes"
     report = repo.verify()

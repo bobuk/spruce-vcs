@@ -1,7 +1,8 @@
 //! `spruce why`: from a line of code back to the agent step that wrote it and the prompt behind that step.
 //!
-//! blame → commit → task branch (the squash commit's trailers, or the current branch) → the branch's journal
-//! sessions → the first working-tree snapshot that contains the line → that step and the prompt before it.
+//! blame → commit → task branch (the trailers of the commit or of the merge that landed it, branch metadata, or the
+//! current branch) → the branch's journal sessions → the first working-tree snapshot that contains the line → that
+//! step and the prompt before it.
 
 use crate::error::{Error, Result, USAGE};
 use crate::journal::{self, Event};
@@ -26,6 +27,10 @@ pub struct LineOrigin {
     pub commit: Option<String>,
     pub title: Option<String>,
     pub branch: Option<String>,
+    /// How the branch was found: `commit`, `merge`, `metadata` or `current_branch`; None with no branch.
+    pub branch_from: Option<String>,
+    /// The merge commit that brought the line's commit onto main, when it landed by a merge.
+    pub merge_commit: Option<String>,
     pub step: Option<Step>,
 }
 
@@ -34,6 +39,9 @@ pub struct Task {
     pub commit: String,
     pub title: String,
     pub branch: Option<String>,
+    /// How the branch was found (see [`LineOrigin::branch_from`]).
+    pub branch_from: Option<String>,
+    pub merge_commit: Option<String>,
     pub time: String,
     pub prompts: Vec<(String, Event)>,
 }
@@ -42,8 +50,20 @@ fn prompt_text(e: &Event) -> String {
     e.data["prompt"].as_str().unwrap_or(&e.summary).to_string()
 }
 
-/// Branch and journal sessions a commit belongs to.
-fn task_of(repo: &Repo, commit: &str) -> (Option<String>, Vec<String>, String) {
+/// Where a commit's task came from: its branch, journal sessions and how the branch was found.
+struct TaskOf {
+    branch: Option<String>,
+    sessions: Vec<String>,
+    /// The commit's own subject.
+    title: String,
+    /// `commit`, `merge`, `metadata` or `current_branch`; None when there is no branch.
+    from: Option<&'static str>,
+    /// The merge commit that brought the commit onto main, when it landed by a merge.
+    merge: Option<String>,
+}
+
+/// `Spruce-Branch`, `Spruce-Journal` and the subject of `commit`.
+fn trailers(repo: &Repo, commit: &str) -> (Option<String>, Vec<String>, String) {
     let fmt = "%(trailers:key=Spruce-Branch,valueonly,separator=)%x1f%(trailers:key=Spruce-Journal,valueonly,separator=%x2C)%x1f%s";
     let out = repo.git.run(&["log", "-1", &format!("--format={fmt}"), commit]).unwrap_or_default();
     let mut f = out.split('\x1f');
@@ -51,23 +71,69 @@ fn task_of(repo: &Repo, commit: &str) -> (Option<String>, Vec<String>, String) {
     let sessions: Vec<String> =
         f.next().unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
     let title = f.next().unwrap_or("").trim().to_string();
+    (branch, sessions, title)
+}
+
+/// The merge commit on main's first-parent chain that brought `commit` in, or None when `commit` sits on that chain
+/// itself (a squash landing or a direct commit).
+///
+/// That is the oldest commit of main's first-parent chain that descends from `commit`. Git's own
+/// `--first-parent --ancestry-path` follows first-parent edges only, so it misses a commit that came in through a
+/// merge's second parent: the two lists are walked apart and intersected.
+fn landing_merge(repo: &Repo, commit: &str, main: &str) -> Option<String> {
+    let range = format!("{commit}..{main}");
+    let descendants = repo.git.run(&["rev-list", "--ancestry-path", &range]).ok()?;
+    let descendants: std::collections::HashSet<&str> = descendants.lines().map(str::trim).collect();
+    let chain = repo.git.run(&["rev-list", "--first-parent", &range]).ok()?;
+    let m = chain.lines().map(str::trim).rfind(|l| descendants.contains(l))?.to_string();
+    let first_parent = repo.git.rev(&format!("{m}^1"))?;
+    (!(first_parent == commit || repo.git.is_ancestor(commit, &first_parent))).then_some(m)
+}
+
+/// Branch and journal sessions a commit belongs to.
+fn task_of(repo: &Repo, commit: &str) -> TaskOf {
+    let (branch, sessions, title) = trailers(repo, commit);
     if branch.is_some() {
-        return (branch, sessions, title);
-    }
-    // a checkpoint: the task branch whose base..head holds it (the current branch first)
-    let on_main = repo.main_head().is_some_and(|m| m == commit || repo.git.is_ancestor(commit, &m));
-    if on_main {
-        return (None, sessions, title);
+        return TaskOf { branch, sessions, title, from: Some("commit"), merge: None };
     }
     let holds = |head: &str, base: &str| {
         (head == commit || repo.git.is_ancestor(commit, head))
             && !(base == commit || repo.git.is_ancestor(commit, base))
     };
+    let main = repo.main_head().filter(|m| m == commit || repo.git.is_ancestor(commit, m));
+    if let Some(main) = main {
+        // landed by a merge: the trailers sit on the merge commit
+        let merge = landing_merge(repo, commit, &main);
+        if let Some(m) = &merge {
+            let (b, s, _) = trailers(repo, m);
+            if b.is_some() {
+                return TaskOf { branch: b, sessions: s, title, from: Some("merge"), merge };
+            }
+        }
+        // no trailers: the branch recorded as landed by that commit, else a landed branch whose base..head holds it
+        let landing = merge.as_deref().unwrap_or(commit);
+        let metas: Vec<_> = crate::meta::list(&repo.git).unwrap_or_default().into_iter().map(|(m, _)| m).collect();
+        let is_landing = |ma: &str| !ma.is_empty() && (ma == landing || landing.starts_with(ma));
+        let found = metas
+            .iter()
+            .find(|m| m.merged_as.as_deref().is_some_and(is_landing))
+            .or_else(|| metas.iter().find(|m| m.merged_as.is_some() && holds(&m.head, &m.base)));
+        return match found {
+            Some(m) => TaskOf { branch: Some(m.name.clone()), sessions, title, from: Some("metadata"), merge },
+            None => TaskOf { branch: None, sessions, title, from: None, merge },
+        };
+    }
+    // a checkpoint: the task branch whose base..head holds it (the current branch first)
     let current = repo.current_branch().filter(|b| *b != repo.main);
     let mut metas = crate::meta::list(&repo.git).unwrap_or_default();
     metas.sort_by_key(|(m, _)| Some(&m.name) != current.as_ref());
-    let branch = metas.into_iter().map(|(m, _)| m).find(|m| holds(&m.head, &m.base)).map(|m| m.name).or(current);
-    (branch, sessions, title)
+    match metas.into_iter().map(|(m, _)| m).find(|m| holds(&m.head, &m.base)) {
+        Some(m) => TaskOf { branch: Some(m.name), sessions, title, from: Some("metadata"), merge: None },
+        None => {
+            let from = current.is_some().then_some("current_branch");
+            TaskOf { branch: current, sessions, title, from, merge: None }
+        }
+    }
 }
 
 fn sessions_of(repo: &Repo, branch: &str, known: Vec<String>) -> Vec<String> {
@@ -134,8 +200,10 @@ pub fn line(repo: &Repo, rev: Option<&str>, path: &str, line: usize) -> Result<L
     let text = out.lines().find_map(|l| l.strip_prefix('\t')).unwrap_or("").to_string();
     let uncommitted = sha.chars().all(|c| c == '0');
 
-    let (branch, sessions, title) = if uncommitted {
-        (repo.current_branch().filter(|b| *b != repo.main), vec![], String::new())
+    let TaskOf { branch, sessions, title, from, merge } = if uncommitted {
+        let branch = repo.current_branch().filter(|b| *b != repo.main);
+        let from = branch.is_some().then_some("current_branch");
+        TaskOf { branch, sessions: vec![], title: String::new(), from, merge: None }
     } else {
         task_of(repo, &sha)
     };
@@ -189,6 +257,8 @@ pub fn line(repo: &Repo, rev: Option<&str>, path: &str, line: usize) -> Result<L
         commit: (!uncommitted).then_some(sha),
         title: (!title.is_empty()).then_some(title),
         branch,
+        branch_from: from.map(String::from),
+        merge_commit: merge,
         step,
     })
 }
@@ -201,7 +271,7 @@ pub fn file(repo: &Repo, rev: Option<&str>, path: &str, limit: usize) -> Result<
     let mut tasks = vec![];
     for l in out.lines() {
         let Some((sha, time)) = l.split_once('\x1f') else { continue };
-        let (branch, sessions, title) = task_of(repo, sha);
+        let TaskOf { branch, sessions, title, from, merge } = task_of(repo, sha);
         let mut prompts = vec![];
         if let Some(b) = &branch {
             for s in sessions_of(repo, b, sessions) {
@@ -218,7 +288,15 @@ pub fn file(repo: &Repo, rev: Option<&str>, path: &str, limit: usize) -> Result<
             last.commit = sha.to_string();
             continue;
         }
-        tasks.push(Task { commit: sha.to_string(), title, branch, time: time.to_string(), prompts });
+        tasks.push(Task {
+            commit: sha.to_string(),
+            title,
+            branch,
+            branch_from: from.map(String::from),
+            merge_commit: merge,
+            time: time.to_string(),
+            prompts,
+        });
     }
     Ok(tasks)
 }
@@ -233,6 +311,15 @@ pub fn step_label(e: &Event) -> String {
 
 fn sid(s: &str) -> &str {
     s.get(..8).unwrap_or(s)
+}
+
+/// `, via merge abc1234` / `, from branch metadata`: how a task branch was found, when it is not the obvious way.
+pub fn via(branch_from: &Option<String>, merge_commit: &Option<String>) -> String {
+    match (branch_from.as_deref(), merge_commit) {
+        (Some("merge"), Some(m)) => format!(", via merge {}", short(m)),
+        (Some("metadata"), _) => ", from branch metadata".into(),
+        _ => String::new(),
+    }
 }
 
 fn step_json(s: &Step) -> Value {
@@ -266,7 +353,10 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
                     "  commit  {} {}{}",
                     short(c),
                     o.title.as_deref().unwrap_or(""),
-                    o.branch.as_ref().map(|b| format!("  (task {b})")).unwrap_or_default()
+                    o.branch
+                        .as_ref()
+                        .map(|b| format!("  (task {b}{})", via(&o.branch_from, &o.merge_commit)))
+                        .unwrap_or_default()
                 )),
                 None => h.push("  commit  not committed yet".into()),
             }
@@ -293,7 +383,7 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
             }
             let data = json!({
                 "path": o.path, "line": o.line, "text": o.text, "commit": o.commit, "title": o.title,
-                "branch": o.branch, "step": o.step.as_ref().map(step_json),
+                "branch": o.branch, "branch_from": o.branch_from, "merge_commit": o.merge_commit, "step": o.step.as_ref().map(step_json),
             });
             let mut out = Out::new(h.join("\n"), data);
             for n in out_next {
@@ -322,7 +412,8 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
             let rows: Vec<Value> = tasks
                 .iter()
                 .map(|t| {
-                    json!({ "commit": t.commit, "title": t.title, "branch": t.branch, "time": t.time,
+                    json!({ "commit": t.commit, "title": t.title, "branch": t.branch, "branch_from": t.branch_from,
+                            "merge_commit": t.merge_commit, "time": t.time,
                             "prompts": t.prompts.iter().map(|(s, p)| json!({ "session": s, "seq": p.seq, "time": p.time, "text": prompt_text(p) })).collect::<Vec<_>>() })
                 })
                 .collect();
