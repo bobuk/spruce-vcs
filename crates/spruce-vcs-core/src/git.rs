@@ -898,13 +898,12 @@ impl<'a> Files<'a> {
                 // git reads the loose ref first, then packed-refs (pack-refs writes that before it deletes loose
                 // ones): the same order sees every ref
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "HEAD" => {
-                    let packed = self.packed_refs()?;
-                    let line =
-                        packed.lines().find(|l| !l.starts_with(['#', '^']) && l.get(41..) == Some(name.as_str()));
-                    return match line {
-                        Some(l) => is_sha1(&l[..40]).then(|| Some(l[..40].to_string())),
-                        None => Some(None),
-                    };
+                    for (id, n) in packed_lines(&self.packed_refs()?)? {
+                        if n == name {
+                            return Some(Some(id.to_string()));
+                        }
+                    }
+                    return Some(None);
                 }
                 Err(_) => return None,
             };
@@ -991,16 +990,8 @@ impl<'a> Files<'a> {
         // the loose files first, then `packed-refs`, as in `ref_id`: a ref packed meanwhile is in one of them
         let mut found = std::collections::BTreeMap::new();
         walk(&self.common_dir.join(prefix), prefix, &mut found)?;
-        for l in self.packed_refs()?.lines() {
-            if l.starts_with(['#', '^']) {
-                continue;
-            }
-            if let (Some(id), Some(name)) = (l.get(..40), l.get(41..))
-                && name.starts_with(prefix)
-            {
-                if !is_sha1(id) {
-                    return None;
-                }
+        for (id, name) in packed_lines(&self.packed_refs()?)? {
+            if name.starts_with(prefix) {
                 found.entry(name.to_string()).or_insert_with(|| id.to_string());
             }
         }
@@ -1035,6 +1026,25 @@ impl<'a> Files<'a> {
         }
         Some(None)
     }
+}
+
+/// The `(id, name)` of every ref line of `packed-refs` (comments and peeled `^` lines skipped). `None` when a line
+/// is not `<SHA-1> <name>`: a SHA-256 repository (64-digit ids) or a file the reader does not understand, which git
+/// is asked about instead. Every id is checked, not only those of the refs looked for: a name cut out of a longer
+/// id would never match and the ref would look absent.
+fn packed_lines(text: &str) -> Option<Vec<(&str, &str)>> {
+    let mut out = vec![];
+    for l in text.lines() {
+        if l.starts_with(['#', '^']) || l.is_empty() {
+            continue;
+        }
+        let (id, name) = l.split_once(' ')?;
+        if !is_sha1(id) {
+            return None;
+        }
+        out.push((id, name));
+    }
+    Some(out)
 }
 
 fn is_sha1(s: &str) -> bool {
@@ -1080,5 +1090,55 @@ mod tests {
         assert_eq!(files.ref_id("refs/spruce/journal/t"), Some(Some(id.clone())));
         assert_eq!(files.ref_id("refs/spruce/journal/none"), Some(None));
         assert_eq!(files.ref_id("HEAD"), Some(Some(id)));
+    }
+
+    #[test]
+    fn packed_sha256_refs_are_left_to_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q", "-b", "main", "--object-format=sha256"]);
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let id = git(dir, &["rev-parse", "HEAD"]);
+        assert_eq!(id.len(), 64);
+        git(dir, &["update-ref", "refs/spruce/journal/s", &id]);
+        let gd = dir.join(".git");
+        let files = Files::new(&gd, &gd, &[]).unwrap();
+        // loose: the id is not SHA-1, so the files do not answer
+        assert_eq!(files.ref_id("refs/spruce/journal/s"), None);
+        assert_eq!(files.refs_under("refs/spruce/journal/"), None);
+        git(dir, &["pack-refs", "--all"]);
+        assert!(!gd.join("refs/spruce/journal/s").exists());
+        // packed: neither "no such ref" nor an empty list, which would hide the ref from the caller
+        assert_eq!(files.ref_id("refs/spruce/journal/s"), None);
+        assert_eq!(files.ref_id("refs/spruce/journal/none"), None);
+        assert_eq!(files.refs_under("refs/spruce/journal/"), None);
+        assert_eq!(files.refs_under("refs/other/"), None);
+    }
+
+    #[test]
+    fn packed_sha1_refs_are_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let id = git(dir, &["rev-parse", "HEAD"]);
+        git(dir, &["update-ref", "refs/spruce/journal/a", &id]);
+        git(dir, &["tag", "-a", "-m", "t", "v1"]); // a peeled `^` line in packed-refs
+        git(dir, &["pack-refs", "--all"]);
+        git(dir, &["update-ref", "refs/spruce/journal/b", &id]);
+        let gd = dir.join(".git");
+        let files = Files::new(&gd, &gd, &[]).unwrap();
+        let got = files.refs_under("refs/spruce/journal/").unwrap();
+        let want: Vec<(String, String)> =
+            git(dir, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/spruce/journal/"])
+                .lines()
+                .map(|l| {
+                    let (n, i) = l.split_once(' ').unwrap();
+                    (n.to_string(), i.to_string())
+                })
+                .collect();
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), want);
+        assert_eq!(files.ref_id("refs/spruce/journal/a"), Some(Some(id)));
+        assert_eq!(files.ref_id("refs/spruce/journal/none"), Some(None));
     }
 }
