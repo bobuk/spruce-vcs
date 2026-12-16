@@ -5,4 +5,12 @@ created = "2026-12-16T02:30:31Z"
 base = "05c2cd59c85690d9fb6fdf1b3542a9346e1a0505"
 status = "open"
 head = "6290cfa4fe52a32d5a5a3d156488c9e777eb4d61"
+ready_head = "6290cfa4fe52a32d5a5a3d156488c9e777eb4d61"
 external_id = "steptree#01"
+
+[[revisions]]
+n = 1
+head = "6290cfa4fe52a32d5a5a3d156488c9e777eb4d61"
+base = "05c2cd59c85690d9fb6fdf1b3542a9346e1a0505"
+time = "2026-12-16T02:31:06Z"
+desc = "6d5095067a14eca2"
