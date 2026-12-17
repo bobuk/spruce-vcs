@@ -4,7 +4,7 @@ use crate::git::Git;
 use std::path::{Path, PathBuf};
 
 /// Environment for git commands from the options: the caller's extras, then the identity.
-fn base_env(opts: &Options) -> Vec<(String, String)> {
+pub(crate) fn base_env(opts: &Options) -> Vec<(String, String)> {
     let mut env = opts.git_env.clone();
     if let Some(i) = &opts.identity {
         for k in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
@@ -191,13 +191,13 @@ impl Repo {
         let mut git = Git::with_envs(&root, env);
         let mut config_kept = known.as_ref().and_then(|o| o.config.clone()).filter(|c| c.fresh());
         if let Some(o) = &odb {
-            let mut fast = crate::git::Fast::new(o.clone(), common_dir.clone());
             if config_kept.is_none() && !root.as_os_str().is_empty() {
                 config_kept = read_config(&git, &root, &git_dir, &common_dir);
             }
-            if let Some(c) = &config_kept {
-                fast = fast.with_config(c.list.clone());
-            }
+            let fast = match &config_kept {
+                Some(c) => crate::git::Fast::with_config(o.clone(), common_dir.clone(), c.list.clone()),
+                None => crate::git::Fast::new(o.clone(), common_dir.clone()),
+            };
             git = git.with_fast(fast);
         }
         if !forced && !root.as_os_str().is_empty() {

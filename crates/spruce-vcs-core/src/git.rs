@@ -29,10 +29,11 @@ impl Fast {
         Fast { objects: odb.dir.clone(), odb, common_dir, config: OnceLock::new() }
     }
 
-    /// With the config list already read (`Repo::open` keeps it between opens).
-    pub(crate) fn with_config(self, list: Vec<(String, String)>) -> Fast {
-        let _ = self.config.set(Some(list));
-        self
+    /// A handle whose config is already known (read from the config files by the caller): no `git config -l`.
+    pub(crate) fn with_config(odb: Odb, common_dir: PathBuf, config: Vec<(String, String)>) -> Fast {
+        let fast = Fast::new(odb, common_dir);
+        let _ = fast.config.set(Some(config));
+        fast
     }
 }
 
@@ -757,6 +758,19 @@ enum Kind {
     Delta,
     /// Not in this object directory (maybe in an alternate, maybe nowhere).
     Unknown,
+}
+
+/// Whether the object `id` is a commit, from its loose file or a pack index: `None` when the files cannot tell (a
+/// delta in a pack, an object of an alternate, no such object).
+pub(crate) fn is_commit(objects: &Path, id: &str) -> Option<bool> {
+    if !is_full_id(id) {
+        return None;
+    }
+    match object_kind(objects, &id.to_ascii_lowercase()) {
+        Kind::Commit => Some(true),
+        Kind::Other => Some(false),
+        Kind::Delta | Kind::Unknown => None,
+    }
 }
 
 /// The type of an object, from its loose file or the pack index that lists it.
