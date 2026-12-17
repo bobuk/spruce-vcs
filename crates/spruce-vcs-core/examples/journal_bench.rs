@@ -2,8 +2,8 @@
 //! snapshot, a step without one (the turn of `tests/journal_turn_cost.rs`). Prints the median and p95 turn time
 //! and the git processes per turn.
 //!
-//! `cargo run --release -p spruce-vcs-core --example journal_bench -- <repo> [--cm] [--turns N] [--git-reads]
-//! [--at <rev>]`
+//! `cargo run --release -p spruce-vcs-core --example journal_bench -- <repo> [--cm [--after-checkout]] [--turns N]
+//! [--git-reads] [--at <rev>]`
 //!
 //! The clone is made in a temporary folder (`git clone --no-local`, so its objects are packed as in a real clone)
 //! and removed at the end. `--git-reads` takes the steps through git (`journal::force_git_reads`): the tip, HEAD,
@@ -15,10 +15,16 @@
 //! worktree and a `tool` step with a snapshot that excludes `target`. Prints the median and p95 of a turn (its two
 //! steps) and of a call (its step, the file write not counted), the git processes per step, and the limits for
 //! the machine. Exits non-zero when a step fails (not when a limit is passed: the numbers are for a person).
+//!
+//! `--after-checkout` (with `--cm`): after the usual run, 10 rounds of all tracked files rewritten as a checkout does
+//! (removed, then `git checkout-index -f -a`), then at once, with no pause, 3 CM turns. Prints one more line: the first snapshot
+//! step of each exclusion set (the `tool` steps and the `turn` steps keep separate private indexes, so each reads
+//! the rewritten files once) and the later snapshot steps, median/p95 ms, and the most files a later step read
+//! (`journal::snapshot_reads`). No limits for this line.
 //! `JOURNAL_BENCH_VERBOSE=1` prints each step's time (and the git processes of the traced ones) to stderr.
 
 use serde_json::json;
-use spruce_vcs_core::journal::force_git_reads;
+use spruce_vcs_core::journal::{force_git_reads, snapshot_reads};
 use spruce_vcs_core::{Identity, Main, Options, Repo, Step};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,11 +33,13 @@ use std::time::Instant;
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut repo, mut turns, mut git_reads, mut cm, mut at) = (None, 50usize, false, false, None);
+    let mut after_checkout = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--turns" => turns = args.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0).unwrap_or_else(|| usage()),
             "--git-reads" => git_reads = true,
             "--cm" => cm = true,
+            "--after-checkout" => after_checkout = true,
             "--at" => at = Some(args.next().unwrap_or_else(|| usage())),
             "-h" | "--help" => usage(),
             _ if repo.is_none() && !a.starts_with('-') => repo = Some(PathBuf::from(a)),
@@ -39,11 +47,14 @@ fn main() {
         }
     }
     let Some(src) = repo else { usage() };
+    if after_checkout && !cm {
+        usage()
+    }
     let src = src.canonicalize().unwrap_or_else(|e| fail(&format!("{}: {e}", src.display())));
     let tmp = std::env::temp_dir().join(format!("spruce-journal-bench-{}", std::process::id()));
     let dir = tmp.join("clone");
     let res = if cm {
-        run_cm(&src, &tmp, &dir, turns, git_reads, at.as_deref())
+        run_cm(&src, &tmp, &dir, turns, git_reads, at.as_deref(), after_checkout)
     } else {
         run(&src, &tmp, &dir, turns, git_reads, at.as_deref())
     };
@@ -54,7 +65,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: journal_bench <repo> [--cm] [--turns N] [--git-reads] [--at <rev>]");
+    eprintln!("usage: journal_bench <repo> [--cm [--after-checkout]] [--turns N] [--git-reads] [--at <rev>]");
     std::process::exit(2)
 }
 
@@ -130,7 +141,15 @@ fn cm_step(dir: &Path, trace: Option<&Path>, kind: &str, n: usize, snapshot: boo
     repo.journal_record(step).map(|_| ()).map_err(|e| format!("{kind} step: {e}"))
 }
 
-fn run_cm(src: &Path, tmp: &Path, dir: &Path, turns: usize, git_reads: bool, at: Option<&str>) -> Result<(), String> {
+fn run_cm(
+    src: &Path,
+    tmp: &Path,
+    dir: &Path,
+    turns: usize,
+    git_reads: bool,
+    at: Option<&str>,
+    after_checkout: bool,
+) -> Result<(), String> {
     const CALLS: usize = 2;
     let files = clone(src, tmp, dir, at)?;
     let file = files
@@ -226,6 +245,73 @@ fn run_cm(src: &Path, tmp: &Path, dir: &Path, turns: usize, git_reads: bool, at:
         limits.2,
         limits.3,
         if within { "within" } else { "OVER" }
+    );
+    if after_checkout {
+        after_checkout_rounds(dir, &files, turns + 2 + turns.min(3), &edit)?;
+    }
+    Ok(())
+}
+
+/// `--after-checkout`: 10 rounds of every tracked file (`files`, `git ls-files`) rewritten (removed, then
+/// `git checkout-index -f -a`: it skips a file whose stat data matches the index), then at once 3 CM turns, the
+/// snapshot steps timed and their file reads counted. Turn numbers start at `first`.
+fn after_checkout_rounds(
+    dir: &Path,
+    files: &str,
+    first: usize,
+    edit: &dyn Fn(usize, usize) -> Result<(), String>,
+) -> Result<(), String> {
+    const ROUNDS: usize = 10;
+    const TURNS: usize = 3;
+    const CALLS: usize = 2;
+    let (mut first_ms, mut later_ms, mut later_reads) = (vec![], vec![], 0u64);
+    let mut n = first;
+    for _ in 0..ROUNDS {
+        for f in files.lines() {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["checkout-index", "-f", "-a"])
+            .output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("git checkout-index: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        // the first snapshot step of each exclusion set (`tool`, `turn`) after the checkout
+        let mut seen: Vec<&str> = vec![];
+        let mut snap = |kind: &'static str, n: usize| -> Result<(), String> {
+            let before = snapshot_reads().0;
+            let t = Instant::now();
+            cm_step(dir, None, kind, n, true)?;
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            let read = snapshot_reads().0 - before;
+            if std::env::var_os("JOURNAL_BENCH_VERBOSE").is_some() {
+                eprintln!("after checkout {kind} {n}: {ms:.1} ms, {read} files read");
+            }
+            if seen.contains(&kind) {
+                later_ms.push(ms);
+                later_reads = later_reads.max(read);
+            } else {
+                seen.push(kind);
+                first_ms.push(ms);
+            }
+            Ok(())
+        };
+        for _ in 0..TURNS {
+            cm_step(dir, None, "prompt", n, false)?;
+            for c in 0..CALLS {
+                edit(n, c)?;
+                snap("tool", n)?;
+            }
+            snap("turn", n)?;
+            n += 1;
+        }
+    }
+    let (fm, fp) = quantiles(&mut first_ms);
+    let (lm, lp) = quantiles(&mut later_ms);
+    println!(
+        "after checkout: first step ms {fm:.1}/{fp:.1}, later steps ms {lm:.1}/{lp:.1}, files read per later step max {later_reads}"
     );
     Ok(())
 }

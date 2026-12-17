@@ -194,9 +194,10 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
     if from.exists() {
         std::fs::copy(&from, &tmp)?;
         // git tells a file changed since the index was written from one that is unchanged by the index file's mtime
-        // ("racy git": entries as new as the index are re-read). A copy gets a new mtime, which would make a file
-        // changed within the same second as the last snapshot, at the same size, look unchanged where git compares
-        // whole seconds (Linux), and the snapshot would keep its old content: keep the original's mtime.
+        // ("racy git": entries as new as the index are re-read, by seconds and nanoseconds where both have them,
+        // else by whole seconds). A copy gets a new mtime, which would make a file changed after the last snapshot
+        // (within the same second, at the same size) look unchanged, and the snapshot would keep its old content:
+        // keep the original's mtime, nanoseconds included.
         let mtime = std::fs::metadata(&from)?.modified()?;
         std::fs::File::options().write(true).open(&tmp)?.set_modified(mtime)?;
     }
@@ -351,6 +352,24 @@ pub fn force_git_reads(on: bool) {
 
 pub(crate) fn git_reads_forced() -> bool {
     GIT_READS.with(|c| c.get())
+}
+
+static SNAPSHOT_READ_FILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SNAPSHOT_READ_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The files and bytes the snapshot taken in process (`snapshot.rs`) read in this process, all threads together.
+/// Steps through git are not counted. For tests and benchmarks (how many files a step reads again). Not for
+/// programs.
+#[doc(hidden)]
+pub fn snapshot_reads() -> (u64, u64) {
+    use std::sync::atomic::Ordering;
+    (SNAPSHOT_READ_FILES.load(Ordering::Relaxed), SNAPSHOT_READ_BYTES.load(Ordering::Relaxed))
+}
+
+pub(crate) fn count_snapshot_read(bytes: u64) {
+    use std::sync::atomic::Ordering;
+    SNAPSHOT_READ_FILES.fetch_add(1, Ordering::Relaxed);
+    SNAPSHOT_READ_BYTES.fetch_add(bytes, Ordering::Relaxed);
 }
 
 /// What to snapshot with a journal step.

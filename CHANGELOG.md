@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Journal snapshot after a checkout.** The racy rule of the snapshot taken in process compares the
+  modification time of a file with that of its private index by seconds and nanoseconds when both have
+  nanoseconds (else by whole seconds, as before; equal is still racy). Steps right after a slot checkout no
+  longer read again every file the checkout wrote in the same second as the index: once the index has been
+  written after them, a step reads only what changed. The 20 ms / 2 s `recent` rule (files read within it
+  are read once more by the next step) is unchanged.
+- New hidden `journal::snapshot_reads()`: the files and bytes the snapshot taken in process read in this
+  process, for tests and the bench (like `force_git_reads`).
+- `examples/journal_bench.rs`: flag `--after-checkout` (with `--cm`): 10 rounds of every tracked file
+  rewritten as by a checkout, then 3 CM turns at once; prints one `after checkout:` line (first and later
+  snapshot steps, median/p95 ms, the most files a later step read).
+- CM needs no change: no public struct and no JSON output changed (only bump the version at release).
+
 ## 0.5.0
 
 **What CM changes for 0.5.0** (the detailed paragraphs follow and stay as they are; the public structs `Options`,
