@@ -1,0 +1,7 @@
+format = 1
+name = "cm/signrec-01"
+author = "CM"
+created = "2026-12-17T13:32:58Z"
+base = "86f62af77ddd7dac773f3ccbd4af4424f7a2db29"
+status = "open"
+head = "56d0e5c4f91484306b3d5aa2117a1337e91d2827"
