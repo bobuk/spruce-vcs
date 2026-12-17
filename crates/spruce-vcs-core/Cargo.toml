@@ -19,6 +19,8 @@ chrono.workspace = true
 regex.workspace = true
 sha1_smol = "1"
 miniz_oxide = "0.8"
+gix-ignore = "0.24"
+gix-glob = "0.29"
 
 [dev-dependencies]
 tempfile.workspace = true

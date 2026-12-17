@@ -11,8 +11,14 @@ runs `git add -A`, `git write-tree` and `git update-ref`, and a second `Repo::op
   worktree by stat against it (stat and folder listings on a few threads, as git preloads its index; a file is read
   again when its stat data changed or it is not older than the index, git's "racy git" rule), writes new blobs and
   trees through `Odb`, and keeps the trees of unchanged folders in the index's cache-tree (`TREE`) extension.
-  Ignore rules are git's (`.gitignore` per folder with git's `wildmatch`, `info/exclude`, `core.excludesFile`, the
-  step's `exclude`, `journal.snapshot_ignore`); a file the snapshot index tracks goes in even when ignored. The
+  Ignore rules are git's (`.gitignore` per folder, `info/exclude`, `core.excludesFile`, the step's `exclude`,
+  `journal.snapshot_ignore`); a file the snapshot index tracks goes in even when ignored. The patterns of the ignore
+  files are parsed and matched by the gix-ignore 0.24 and gix-glob 0.29 libraries (case-sensitive, no precious
+  `$` files: `$x` is the file `$x`); `ignore.rs` keeps only the check of attributes files. spruce still picks the
+  files to read (a `.gitignore` per folder, applying below its folder; `info/exclude`; `core.excludesFile` or
+  `$XDG_CONFIG_HOME/git/ignore`) and the last matching rule wins, the deepest `.gitignore` first. An ignore file
+  gix-ignore reads otherwise than git sends the snapshot to git: a NUL byte, a `\r` as its last byte, a line of
+  whitespace other than spaces alone (such as a tab), or the byte order mark of an encoding other than UTF-8. The
   tree is the one `git add -A --sparse` + `write-tree` give on the same index (`tests/journal_snapshot_same.rs`
   compares them for each worktree state), and either way can follow the other on the same index file. The tracked
   `snapshot_ignore` folders are read from the real index too (no `git ls-files`).
@@ -37,7 +43,9 @@ characters; a file that cannot be read; `GIT_ATTR_SOURCE` or `attr.tree`; for th
 `core.sharedRepository` or `core.fsync`. `journal::force_git_reads(true)` (doc-hidden) now also turns off the
 in-process snapshot, the in-process ref update and what `Repo::open` keeps, so tests and benchmarks compare both
 ways. Events, snapshots and journal refs, the JSON and the public structs (`Options`, `Identity`, `Adopt`, `Step`)
-are unchanged; **CM needs no change** (only the version bump).
+are unchanged; **CM needs no change** (only the version bump). spruce-vcs-core has new dependencies, `gix-ignore`
+0.24 and `gix-glob` 0.29 (rust-version 1.88, as the workspace); its public API does not change, and CM needs no
+change for them.
 
 Measured with the new `journal_bench --cm` (a `Repo::open` per step as CM does; a turn is a `prompt` step and a
 `turn` step with a snapshot, a call one edited `.rs` file and a `tool` step with a snapshot excluding `target`; 50
