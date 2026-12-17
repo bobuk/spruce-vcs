@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.5.0
+
+**What CM changes for 0.5.0** (the detailed paragraphs follow and stay as they are; the public structs `Options`,
+`Identity` and `Adopt` did not change):
+
+1. In CM, bump the pinned `spruce-vcs-core` from 0.4 to 0.5. The `spruce` binary on Machines must be 0.5.0 too
+   (merge drivers, `journal record`).
+2. In spruce mode, `cm_git::release_branch` + `cm_git::reuse_slot` + `spruce_life::run_started` in
+   `SlotPool::prepare` / `steps::spruce_adopt` are replaced by one `slot::reuse(&Reuse { .. })`. The repair rule
+   (`recreate`) stays, hooks and signing stay with CM, and the record at Run start is not pushed.
+3. In `cm-git/src/spruce.rs` `write_adopt`, `git merge-base` becomes `r.merge_base(..)`. Optionally, `rev-parse`
+   becomes `repo.git.rev(..)` and `remote get-url` becomes `repo.has_remote()` in `ready`/`merged`/`publish`.
+4. The journal step (229) and the merge train need nothing more than the new version.
+5. The `.gitignore` entry (gix-ignore / gix-glob): CM needs no change; its public API does not change (see the
+   note at the end of the first paragraph below).
+
 **A journal step starts no git process.** A usual step (`Repo::journal_record`, `journal::append_from`) no longer
 runs `git add -A`, `git write-tree` and `git update-ref`, and a second `Repo::open` of the same path with the same
 `Options` no longer runs `rev-parse` and `config -l`:
