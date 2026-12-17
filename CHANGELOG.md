@@ -1,29 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
+
+Released 2026-12-17.
+
+**What CM changes for 0.5.1:** bump the pinned `spruce-vcs-core` to 0.5.1 and the `spruce` binary on Machines to
+0.5.1, nothing else. The public structs (`Options`, `Identity`, `Adopt`, `Step`) and the JSON output did not change.
 
 - **Journal snapshot after a checkout.** The racy rule of the snapshot taken in process compares the
   modification time of a file with that of its private index by seconds and nanoseconds when both have
   nanoseconds (else by whole seconds, as before; equal is still racy). Steps right after a slot checkout no
   longer read again every file the checkout wrote in the same second as the index: once the index has been
   written after them, a step reads only what changed. The 20 ms / 2 s `recent` rule (files read within it
-  are read once more by the next step) is unchanged.
+  are read once more by the next step) is unchanged. Measured on Linux with `journal_bench -- . --cm --turns 5
+  --after-checkout`: later snapshot steps after a checkout 6.6 / 6.7 ms (median / p95) before, 1.2 / 1.3 ms
+  now; the first step 6.5 / 7.0 ms before, 6.7 / 7.2 ms now; the most files a later step read: 1 now (the
+  bench of the old rule could not count reads).
 - New hidden `journal::snapshot_reads()`: the files and bytes the snapshot taken in process read in this
   process, for tests and the bench (like `force_git_reads`).
 - `examples/journal_bench.rs`: flag `--after-checkout` (with `--cm`): 10 rounds of every tracked file
-  rewritten as by a checkout, then 3 CM turns at once; prints one `after checkout:` line (first and later
-  snapshot steps, median/p95 ms, the most files a later step read).
-- **Branch records under signing settings** (`ready`, `merged`, `mutate`, `slot::reuse`): `commit.gpgsign` and
-  `user.signingkey` no longer send the record through git, as `git commit-tree` never signed it (no `-S`); it is
-  written in process, unsigned and byte for byte as before (0 git processes instead of 4). With a commit encoding
-  or no identity in the environment the blobs and the tree are written in process and only `commit-tree` goes
-  through git; CM changes nothing.
   rewritten as by a checkout, a pause past the `recent` margin (30 ms; 2.1 s where file times are whole
   seconds), then 3 CM turns; prints an `after checkout:` line (first and later snapshot steps, median/p95 ms,
   the most files a later step read). The same rounds with no pause go on a line of their own
   (`no pause after checkout:`): there the steps that follow within the margin read the checkout's files again,
   by the `recent` rule, which stays as it is (Linux updates file times by the clock tick).
-- CM needs no change: no public struct and no JSON output changed (only bump the version at release).
+- **Branch records under signing settings** (`ready`, `merged`, `mutate`, `slot::reuse`): branch records are
+  written unsigned, as before: `git commit-tree` never got `-S`, so `commit.gpgsign` and `user.signingkey` never
+  signed them. No signing key is read or used. A signing setting no longer sends the record through git: it is
+  written in process, byte for byte as before. Measured on Linux with `record_sign_bench` (commit.gpgsign=true,
+  50 runs): 4 git processes -> 0 (only `commit-tree` with a commit encoding or no identity); median / p95
+  5.30 / 5.68 ms -> 0.125 / 0.136 ms. With a commit encoding or no identity in the environment the blobs and
+  the tree are written in process and only `commit-tree` goes through git.
 
 ## 0.5.0
 
