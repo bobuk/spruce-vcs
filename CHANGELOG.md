@@ -12,9 +12,9 @@
   process, for tests and the bench (like `force_git_reads`).
 - `examples/journal_bench.rs`: flag `--after-checkout` (with `--cm`): 10 rounds of every tracked file
   rewritten as by a checkout, a pause past the `recent` margin (30 ms; 2.1 s where file times are whole
-  seconds), then 3 CM turns; prints an `after checkout (30 ms pause):` line (first and later snapshot steps,
-  median/p95 ms, the most files a later step read). The same rounds with no pause go on a line of their own
-  (`after checkout, no pause`): there the steps that follow within the margin read the checkout's files again,
+  seconds), then 3 CM turns; prints an `after checkout:` line (first and later snapshot steps, median/p95 ms,
+  the most files a later step read). The same rounds with no pause go on a line of their own
+  (`no pause after checkout:`): there the steps that follow within the margin read the checkout's files again,
   by the `recent` rule, which stays as it is (Linux updates file times by the clock tick).
 - CM needs no change: no public struct and no JSON output changed (only bump the version at release).
 

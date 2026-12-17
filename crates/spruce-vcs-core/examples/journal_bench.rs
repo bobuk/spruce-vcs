@@ -17,13 +17,14 @@
 //! the machine. Exits non-zero when a step fails (not when a limit is passed: the numbers are for a person).
 //!
 //! `--after-checkout` (with `--cm`): after the usual run, 10 rounds of all tracked files rewritten as a checkout does
-//! (removed, then `git checkout-index -f -a`), then a pause past the snapshot's `recent` margin (30 ms, or 2.1 s
-//! where file times are whole seconds: in CM an agent starts and a model answers before the first step), then 3 CM
-//! turns. Prints one more line: the first snapshot step of each exclusion set (the `tool` steps and the `turn` steps
-//! keep separate private indexes, so each reads the rewritten files once) and the later snapshot steps, median/p95
-//! ms, and the most files a later step read (`journal::snapshot_reads`). Then the same 10 rounds with no pause, on
-//! a line of their own: a step that read files written within the margin smudges them, so the next step of its
-//! exclusion set reads them again (and so on while the steps keep within the margin). No limits for these lines.
+//! (removed, then `git checkout-index -f -a`), then a pause past the snapshot's `recent` margin (30 ms, or 2.1 s where
+//! file times are whole seconds: in CM an agent starts and a model answers before the first step), then 3 CM turns.
+//! Prints one more line, `after checkout:`: the first snapshot step of each exclusion set (the `tool` steps and the
+//! `turn` steps keep separate private indexes, so each reads the rewritten files once) and the later snapshot steps,
+//! median/p95 ms, and the most files a later step read (`journal::snapshot_reads`). Then the same 10 rounds with no
+//! pause, on a line of their own (`no pause after checkout:`): a step that read files written within the margin smudges
+//! them, so the next step of its exclusion set reads them again (and so on while the steps keep within the margin). No
+//! limits for these lines.
 //! `JOURNAL_BENCH_VERBOSE=1` prints each step's time (and the git processes of the traced ones) to stderr.
 
 use serde_json::json;
@@ -285,12 +286,15 @@ fn after_checkout_rounds(
         }
         let (fm, fp) = quantiles(&mut first_ms);
         let (lm, lp) = quantiles(&mut later_ms);
-        let head = match wait {
-            Some(p) => format!("after checkout ({} ms pause)", p.as_millis()),
-            None => "after checkout, no pause (files read within the recent margin are read again)".to_string(),
+        // the line with the pause starts with `after checkout:`, the one without starts otherwise
+        let (head, tail) = match wait {
+            Some(p) => ("after checkout".to_string(), format!(" ({} ms pause first)", p.as_millis())),
+            None => {
+                ("no pause after checkout".to_string(), " (files read within the recent margin are read again)".into())
+            }
         };
         println!(
-            "{head}: first step ms {fm:.1}/{fp:.1}, later steps ms {lm:.1}/{lp:.1}, files read per later step max {later_reads}"
+            "{head}: first step ms {fm:.1}/{fp:.1}, later steps ms {lm:.1}/{lp:.1}, files read per later step max {later_reads}{tail}"
         );
     }
     Ok(())
