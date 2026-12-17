@@ -247,7 +247,8 @@ fn adopt(r: &Repo, branch: &str, ticket: &str) -> Res<()> {
         return Ok(());
     }
     let head = r.local_head(branch).ok_or("no branch")?;
-    let base = r.main_head().and_then(|mh| r.git.run(&["merge-base", &mh, &head]).ok()).unwrap_or_else(|| head.clone());
+    // CM's `write_adopt` asks `git merge-base` itself before trainrow#01; `Repo::merge_base` needs no process here
+    let base = r.main_head().and_then(|mh| r.merge_base(&mh, &head)).unwrap_or_else(|| head.clone());
     let m = BranchMeta {
         format: meta::FORMAT,
         name: branch.to_string(),

@@ -150,31 +150,38 @@ pub struct RefUpdate {
 impl Repo {
     /// Open the repository that contains `path` (any directory inside a worktree).
     pub fn open(path: &Path, opts: Options) -> Result<Repo> {
-        let g = Git::with_envs(path, base_env(&opts));
-        let out = g
-            .run(&[
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--absolute-git-dir",
-                "--git-common-dir",
-                "--show-object-format",
-            ])
-            .map_err(|_| {
-                Error::new(USAGE, "not_a_repo", "not inside a git repository")
-                    .next("spruce init --create-remote ../<name>.git")
-                    .next("spruce clone <url>")
-            })?;
-        let mut lines = out.lines();
-        let root = PathBuf::from(lines.next().unwrap_or_default());
-        let git_dir = PathBuf::from(lines.next().unwrap_or_default());
-        let common_dir = PathBuf::from(lines.next().unwrap_or_default());
-        let format = lines.next().unwrap_or_default().to_string();
+        // where the repository is and its config: from the files when they tell (no process), else from git
+        let (root, git_dir, common_dir, format, files_config) = match crate::gitfiles::open(path, &base_env(&opts)) {
+            Some(f) => (f.root, f.git_dir, f.common_dir, f.format, Some(f.config)),
+            None => {
+                let g = Git::with_envs(path, base_env(&opts));
+                let out = g
+                    .run(&[
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--show-toplevel",
+                        "--absolute-git-dir",
+                        "--git-common-dir",
+                        "--show-object-format",
+                    ])
+                    .map_err(|_| {
+                        Error::new(USAGE, "not_a_repo", "not inside a git repository")
+                            .next("spruce init --create-remote ../<name>.git")
+                            .next("spruce clone <url>")
+                    })?;
+                let mut lines = out.lines();
+                let root = PathBuf::from(lines.next().unwrap_or_default());
+                let git_dir = PathBuf::from(lines.next().unwrap_or_default());
+                let common_dir = PathBuf::from(lines.next().unwrap_or_default());
+                let format = lines.next().unwrap_or_default().to_string();
+                (root, git_dir, common_dir, format, None)
+            }
+        };
         let overridden = opts.git_env.iter().any(|(k, _)| k == "GIT_OBJECT_DIRECTORY" || k == "GIT_INDEX_FILE");
         let odb = (format == "sha1" && !overridden).then(|| crate::git::Odb::new(common_dir.join("objects")));
         let mut git = Git::with_envs(&root, base_env(&opts));
         if let Some(o) = &odb {
-            git = git.with_fast(crate::git::Fast::new(o.clone(), common_dir.clone()));
+            git = git.with_fast(crate::git::Fast::new(o.clone(), git_dir.clone(), common_dir.clone(), files_config));
         }
         // with a fast handle the whole config is read once (it also tells `meta::write` about signing)
         let cfg = |k: &str, d: &str| git.config_get(k).filter(|s| !s.is_empty()).unwrap_or_else(|| d.into());
@@ -314,9 +321,11 @@ impl Repo {
         if in_op && self.remote_seen.lock().is_ok_and(|s| s.as_deref() == Some(self.remote.as_str())) {
             return true;
         }
-        // in an operation, a URL in the config read when the repository was opened is enough
+        // in an operation, a URL in the config read when the repository was opened is enough; else the config as
+        // it is now, from the files when they tell, else `git remote get-url`
         let has = (in_op && self.git.config_has_remote_url(&self.remote) == Some(true))
-            || self.git.ok(&["remote", "get-url", &self.remote]);
+            || crate::gitfiles::remote_configured(&self.git_dir, &self.common_dir, self.git.envs(), &self.remote)
+                .unwrap_or_else(|| self.git.ok(&["remote", "get-url", &self.remote]));
         if has
             && in_op
             && let Ok(mut s) = self.remote_seen.lock()
@@ -504,6 +513,12 @@ impl Repo {
     fn update_local_raw(&self, updates: &[RefUpdate]) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
+        }
+        // spruce's own refs: straight into the ref files when git would do nothing more (see `set_spruce_refs`)
+        let plain: Option<Vec<(&str, &str, Option<&str>)>> =
+            updates.iter().map(|u| Some((u.dst.as_str(), u.src.as_deref()?, u.expect.as_deref()))).collect();
+        if let Some(done) = plain.and_then(|p| self.git.set_spruce_refs(&p)) {
+            return done;
         }
         const ZERO: &str = "0000000000000000000000000000000000000000";
         let mut script = String::from("start\n");

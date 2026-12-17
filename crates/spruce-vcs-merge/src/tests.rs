@@ -383,3 +383,35 @@ fn a_json_key_deleted_on_one_side_and_changed_on_the_other_is_a_conflict_there()
     assert_eq!(json_commas_text("{\n  \"a\": 1,\n}\n"), "{\n  \"a\": 1\n}\n");
     assert_eq!(json_commas_text("{\n  \"a\": 1\n  \"b\": {\n  }\n}\n"), "{\n  \"a\": 1,\n  \"b\": {\n  }\n}\n");
 }
+
+/// `reparse` (an incremental parse from the tree of another version) gives the tree a fresh parse gives, on every
+/// fixture of every language: each version from each other one, and the merged result from each side.
+#[test]
+fn an_incremental_parse_is_a_fresh_parse_on_the_corpus() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut checked = 0;
+    for d in std::fs::read_dir(&root).unwrap() {
+        let dir = d.unwrap().path();
+        let mut texts = vec![];
+        let mut ext = String::new();
+        for f in std::fs::read_dir(&dir).unwrap() {
+            let p = f.unwrap().path();
+            ext = p.extension().unwrap().to_string_lossy().into_owned();
+            texts.push(std::fs::read_to_string(&p).unwrap());
+        }
+        let lang = Lang::of(&format!("x.{ext}")).unwrap();
+        let mut parser = Parser::new();
+        parser.set_language(&lang.grammar().unwrap()).unwrap();
+        for a in &texts {
+            let ta = parser.parse(a, None).unwrap();
+            for b in &texts {
+                let fresh = parser.parse(b, None).unwrap();
+                let inc = reparse(&mut parser, a, &ta, b).unwrap();
+                assert_eq!(inc.root_node().to_sexp(), fresh.root_node().to_sexp(), "{}", dir.display());
+                assert_eq!(errors(&inc), errors(&fresh), "{}", dir.display());
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 9 * 16, "{checked}");
+}

@@ -23,12 +23,8 @@ pub fn desc_hash(d: &str) -> String {
 
 /// Merge base of a head with main now (the head itself when there is no main).
 fn base_of(repo: &Repo, head: &str) -> String {
-    // one process: no main, no merge base → the head itself
-    repo.git
-        .run(&["merge-base", &repo.main_ref(), head])
-        .ok()
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| head.to_string())
+    // no process when main is behind the head (the loose commits show it); no main, no merge base → the head
+    repo.git.merge_base(&repo.main_ref(), head).unwrap_or_else(|| head.to_string())
 }
 
 /// Append revision N+1 for `head` unless the last revision is that head already.

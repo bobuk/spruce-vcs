@@ -248,10 +248,7 @@ impl Repo {
             .ok_or_else(|| Error::not_found("branch", format!("no git branch named '{}'", a.name)))?;
         let base = match &a.base {
             Some(b) => found[5].clone().ok_or_else(|| Error::not_found("commit", format!("no commit {b}")))?,
-            None => found[4]
-                .as_ref()
-                .and_then(|mh| self.git.run(&["merge-base", mh, &head]).ok())
-                .unwrap_or_else(|| head.clone()),
+            None => found[4].as_ref().and_then(|mh| self.git.merge_base(mh, &head)).unwrap_or_else(|| head.clone()),
         };
         let m = BranchMeta {
             format: meta::FORMAT,
@@ -310,6 +307,13 @@ impl Repo {
             m.merged_by = Some(by.clone());
             Ok(())
         })
+    }
+
+    /// The best common ancestor of two revisions, as `git merge-base a b` prints it (`None`: none, or no such
+    /// commit). With no process when one is an ancestor of the other in loose commits (a branch made from main and
+    /// main): what a caller writing a branch record for its base needs, instead of `git merge-base` itself.
+    pub fn merge_base(&self, a: &str, b: &str) -> Option<String> {
+        self.git.merge_base(a, b)
     }
 
     /// Every task branch spruce knows (open, merged and closed), from `refs/spruce/branches/*`.
