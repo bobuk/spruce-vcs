@@ -139,7 +139,7 @@ fn nested_ignores_with_negation_globstar_and_classes() {
     let mut p = Pair::new(tmp.path(), &[("README", "r\n")]);
     p.apply(|d| {
         write(d, ".gitignore", "*.log\n!keep.log\nbuild/\n/top.txt\n**/gen/**\ntmp[0-9]\n# c\n\\#hash\n");
-        write(d, "a/.gitignore", "!*.log\n*.o\nsub/**/x.txt\n[[:upper:]]*.md\n");
+        write(d, "a/.gitignore", "!*.log\n*.o\nsub/**/x.txt\n[[:digit:]]*.md\n");
         write(d, "a/b/.gitignore", "*.o\n!important.o\n");
         for f in [
             "x.log",
@@ -157,7 +157,7 @@ fn nested_ignores_with_negation_globstar_and_classes() {
             "a/z.o",
             "a/sub/q/r/x.txt",
             "a/sub/x.txt",
-            "a/Readme.md",
+            "a/1.md",
             "a/readme.md",
             "a/b/important.o",
             "a/b/other.o",
@@ -170,7 +170,7 @@ fn nested_ignores_with_negation_globstar_and_classes() {
     for f in ["keep.log", "c/top.txt", "tmpx", "a/y.log", "a/readme.md", "a/b/important.o"] {
         assert!(files.lines().any(|l| l.ends_with(&format!(" {f}"))), "{f} missing:\n{files}");
     }
-    for f in ["x.log", "top.txt", "build/out", "gen/a", "tmp1", "#hash", "a/z.o", "a/sub/q/r/x.txt", "a/Readme.md"] {
+    for f in ["x.log", "top.txt", "build/out", "gen/a", "tmp1", "#hash", "a/z.o", "a/sub/q/r/x.txt", "a/1.md"] {
         assert!(!files.lines().any(|l| l.ends_with(&format!(" {f}"))), "{f} snapshotted:\n{files}");
     }
     // a pattern changed in a nested file, a negation removed
@@ -499,6 +499,59 @@ fn many_steps_in_a_row() {
         trees.push(p.step(&[]));
         assert_eq!(trees[trees.len() - 1], trees[trees.len() - 2]);
     }
+}
+
+/// `core.ignorecase` (what `git init` sets on macOS), set on any file system: patterns match in either case, in
+/// process; a name in two cases (a rename that changes only the case) is left to git.
+#[test]
+fn ignorecase_patterns_in_process_and_case_renames_through_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = Pair::new(tmp.path(), &[("Doc.txt", "d\n"), ("src/Main.rs", "m\n")]);
+    p.apply(|d| {
+        git(d, &["config", "core.ignorecase", "true"]);
+        write(d, ".gitignore", "*.LOG\nBuild/\n[a-c]x.txt\n[[:upper:]]*.md\n/Top.txt\n[Dd]ebug/\n");
+        write(d, "src/.gitignore", "!KEEP.log\n");
+        let files =
+            ["a.log", "src/keep.log", "build/out", "Bx.txt", "dx.txt", "notes.md", "top.txt", "c/top.txt", "DEBUG/o"];
+        for f in files {
+            write(d, f, f);
+        }
+    });
+    let t = p.step(&[]);
+    let files = p.files(&t);
+    let has = |f: &str| files.lines().any(|l| l.split_once(' ').map(|x| x.1) == Some(f));
+    for f in ["src/keep.log", "dx.txt", "c/top.txt", "Doc.txt", "src/Main.rs"] {
+        assert!(has(f), "{f} missing:\n{files}");
+    }
+    for f in ["a.log", "build/out", "Bx.txt", "notes.md", "top.txt", "DEBUG/o"] {
+        assert!(!has(f), "{f} snapshotted:\n{files}");
+    }
+    // an edit: still in process
+    p.apply(|d| write(d, "src/Main.rs", "m2\n"));
+    p.step(&[]);
+    // patterns git folds otherwise than gix-glob (a letter alone in a class or after `\`, a range with an upper-case
+    // end): the ignore file goes to git, and the tree is git's
+    p.apply(|d| {
+        write(d, "quirk/.gitignore", "[Q]1\n\\Q2\n[A-C]3\n");
+        // each in its own folder: `q1` and `Q1` are one file on a case-insensitive file system
+        for (i, f) in ["q1", "Q1", "q2", "Q2", "b3"].iter().enumerate() {
+            write(d, &format!("quirk/d{i}/{f}"), f);
+        }
+    });
+    let t = p.step_as(&[], true);
+    let files = p.files(&t);
+    for f in ["d0/q1", "d1/Q1", "d2/q2", "d3/Q2"] {
+        assert!(files.contains(&format!("quirk/{f}")), "{f} missing (git folds no letter alone in a class):\n{files}");
+    }
+    assert!(!files.contains("quirk/d4/b3"), "{files}");
+    p.apply(|d| std::fs::remove_dir_all(d.join("quirk")).unwrap());
+    p.step(&[]);
+    // a file renamed only in case (in two moves, as on a case-insensitive file system): git decides
+    p.apply(|d| {
+        std::fs::rename(d.join("Doc.txt"), d.join("tmp-name")).unwrap();
+        std::fs::rename(d.join("tmp-name"), d.join("doc.txt")).unwrap();
+    });
+    p.step_as(&[], true);
 }
 
 #[test]
