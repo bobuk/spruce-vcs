@@ -3,9 +3,11 @@ name = "cm/memory-1797471293673"
 author = "CM"
 created = "2026-12-17T01:35:01Z"
 base = "e1f8d03fa4ce7a49b53e443c804737afd6c45298"
-status = "open"
+status = "merged"
 head = "97041f71e7829a8b6ea78cfaac0e8149bffe4778"
 ready_head = "97041f71e7829a8b6ea78cfaac0e8149bffe4778"
+merged_as = "ef244f435a42ca4b6456ac0fb951e396164aaa30"
+merged_by = "CM"
 
 [[revisions]]
 n = 1
