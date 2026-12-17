@@ -117,6 +117,9 @@ fn merge_with(
     files: Option<[&Path; 3]>,
     mode: impl FnOnce() -> Mode,
 ) -> Outcome {
+    // a merge driver parses the three versions while `git merge-file` runs: when the line merge conflicts, the
+    // structural merge finds them parsed (when it is clean, the parses are left to finish on their own)
+    let early = files.and_then(|_| Lang::of(path)).and_then(|lang| Early::start(lang, base, ours, theirs));
     let line = match files {
         Some([b, o, t]) => merge_file_at(b, o, t, ["ours", "base", "theirs"]),
         None => line_merge(base, ours, theirs),
@@ -143,7 +146,7 @@ fn merge_with(
     else {
         return conflict("not UTF-8".into());
     };
-    match structural(lang, b, o, t) {
+    match structural_with(lang, b, o, t, early) {
         Ok((s, conflicts)) if conflicts.is_empty() => Outcome::new(How::Structural, s.into_bytes(), None),
         // a conflict kept to whole declarations can be larger than the line merge's: then the line merge is clearer
         Ok((s, conflicts)) if marked_lines(s.as_bytes()) > marked_lines(&text) => conflict(format!(
@@ -160,9 +163,56 @@ fn merge_with(
     }
 }
 
+/// The parses of base, ours and theirs, started on their own threads before the line merge.
+struct Early {
+    lang: Lang,
+    trees: [std::thread::JoinHandle<Result<Tree, String>>; 3],
+}
+
+impl Early {
+    /// Inputs larger than this are not parsed before the line merge says a structural merge is needed.
+    const MAX: usize = 4 << 20;
+
+    fn start(lang: Lang, base: &[u8], ours: &[u8], theirs: &[u8]) -> Option<Early> {
+        let grammar = lang.grammar()?;
+        if base.len() + ours.len() + theirs.len() > Self::MAX {
+            return None;
+        }
+        let text = |b: &[u8]| std::str::from_utf8(b).ok().map(String::from);
+        let (b, o, t) = (text(base)?, text(ours)?, text(theirs)?);
+        if b.trim().is_empty() {
+            return None;
+        }
+        let spawn = |s: String| {
+            let g = grammar.clone();
+            std::thread::spawn(move || {
+                let mut p = Parser::new();
+                p.set_language(&g).map_err(|e| e.to_string())?;
+                p.parse(&s, None).ok_or_else(|| "parse failed".to_string())
+            })
+        };
+        Some(Early { lang, trees: [spawn(b), spawn(o), spawn(t)] })
+    }
+
+    fn join(self) -> [Result<Tree, String>; 3] {
+        self.trees.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+    }
+}
+
 /// Step 2 and 3: the declaration-level merge of three versions, checked by parsing the result. Returns the text and
 /// the declarations left with conflict markers.
 pub fn structural(lang: Lang, base: &str, ours: &str, theirs: &str) -> Result<(String, Vec<String>), String> {
+    structural_with(lang, base, ours, theirs, None)
+}
+
+/// [`structural`], with the three versions maybe parsed already (`early`, of these texts).
+fn structural_with(
+    lang: Lang,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    early: Option<Early>,
+) -> Result<(String, Vec<String>), String> {
     if base.trim().is_empty() {
         // added on both sides: two versions of one new file, nothing to tell which parts belong together
         return Err("the file was added on both sides".into());
@@ -176,15 +226,21 @@ pub fn structural(lang: Lang, base: &str, ours: &str, theirs: &str) -> Result<(S
     let mut parser = new_parser()?;
     // the three versions at once, each on its own thread: parsing is most of the merge's time
     let fresh = |s: &str| new_parser()?.parse(s, None).ok_or_else(|| "parse failed".to_string());
-    let (tb, to, tt) = std::thread::scope(|sc| {
-        let o = sc.spawn(|| fresh(ours));
-        let t = sc.spawn(|| fresh(theirs));
-        let b = fresh(base);
-        let join = |h: std::thread::ScopedJoinHandle<'_, Result<Tree, String>>| {
-            h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
-        };
-        (b, join(o), join(t))
-    });
+    let (tb, to, tt) = match early.filter(|e| e.lang == lang) {
+        Some(e) => {
+            let [b, o, t] = e.join();
+            (b, o, t)
+        }
+        None => std::thread::scope(|sc| {
+            let o = sc.spawn(|| fresh(ours));
+            let t = sc.spawn(|| fresh(theirs));
+            let b = fresh(base);
+            let join = |h: std::thread::ScopedJoinHandle<'_, Result<Tree, String>>| {
+                h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+            };
+            (b, join(o), join(t))
+        }),
+    };
     let (tb, to, tt) = (tb?, to?, tt?);
     let mut parse = |s: &str| parser.parse(s, None).ok_or_else(|| "parse failed".to_string());
     let (fb, fo, ft) = (file(lang, base, &tb), file(lang, ours, &to), file(lang, theirs, &tt));
