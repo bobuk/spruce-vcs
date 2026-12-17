@@ -4,7 +4,7 @@ use crate::git::Git;
 use std::path::{Path, PathBuf};
 
 /// Environment for git commands from the options: the caller's extras, then the identity.
-fn base_env(opts: &Options) -> Vec<(String, String)> {
+pub(crate) fn base_env(opts: &Options) -> Vec<(String, String)> {
     let mut env = opts.git_env.clone();
     if let Some(i) = &opts.identity {
         for k in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {

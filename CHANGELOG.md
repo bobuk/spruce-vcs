@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+**The repeat of a CM slot in one call, with 3 git processes: `slot::reuse`.** New public module
+`spruce_vcs_core::slot`: `slot::reuse(&Reuse) -> Result<Reused>`. `Reuse` (has `Default`) has the fields `slot` (the
+worktree), `slots` (the slots folder; `None`: the slot's parent), `branch` (`cm/<ticket>`), `start` (a revision),
+`keep` (`git clean -e` patterns), `external_id`, `description`, `identity` and `git_env`. `Reused` (serializable)
+has `branch`, `head` (the start commit), `record` (the record commit written now; `None` when the branch had one),
+`freed` (worktrees whose HEAD was detached), `settled` (`{ path, op, reset }` per ended operation) and `by_files`.
+What it does, in the order CM did it: it reads the worktrees and their HEADs from `<common>/worktrees/*` and frees
+the branch in the slots that hold it (checked out, or rebasing it), and in records whose folder is gone; a worktree
+outside the slots that holds it is an error (`branch_checked_out`) and nothing changes. It ends an unfinished merge,
+rebase, cherry-pick or revert, found from the state files, with cm-git `settle_slot`'s commands (git runs only
+then). It resolves `start` from the ref files, writes the branch record as cm-git `Spruce::write_adopt` does
+(`adopt`, base and head = the start commit, the identity as author; straight into the object store), unless the
+branch has one (which stays, as `Spruce::adopt` leaves it). Then one `git update-ref --stdin` moves the branch,
+creates the record and detaches the HEADs of the slots that give the branch up; `git switch -q --force --no-guess
+<branch>` puts the slot's HEAD, index and files on it; `git clean -q -d -x --force --force [-e <keep>]...` removes
+untracked and ignored files. Every git process runs with `-c core.hooksPath=/dev/null` (cm-git's `Git` runs with
+hooks off). In the usual case that is all: 3 git processes, no `Repo::open`, no `git config` (the config files are
+read: system, global, local, worktree, includes). Where the files cannot give a sure answer (reftable, SHA-256,
+`core.worktree`, `GIT_DIR` and every other `GIT_*` variable but the harmless ones such as `GIT_CONFIG_GLOBAL`,
+`GIT_TRACE*`, `GIT_SSH_COMMAND`, a config the reader does not understand) it runs CM's old commands (`worktree prune`
+/ `list`, `switch --force -C`, `clean`, `Repo::open` and the record) with the same result; signing settings
+(`commit.gpgsign`, `user.signingkey`, `i18n.commitencoding`) send only the record through git (`commit-tree`).
+`tests/slot_reuse.rs` checks it against the old CM path on twin repositories (plain repeat, unfinished merge and
+rebase, branch held by another slot or by a rebase there, untracked/ignored/kept files, branch that exists with and
+without a record, stale worktree record, reftable, `commit.gpgsign`, a `GIT_*` variable): same HEAD, branch, index,
+files, record (but its time), `git status --porcelain --ignored`. Nothing else changed; no field of `Options`,
+`Identity` or `Adopt` changed.
+
+`cargo run --release -p spruce-vcs-core --example slot_reuse_bench -- <repo> [--runs N]` times both paths on a clone
+of `<repo>` with `cm/*` branches, worktree slots and a local bare remote. On a Linux machine (git 2.53, a clone of the
+CM tree, 2970 files, 50 runs, a shared machine under load) the old CM 1633c35 sequence took 49 ms median (p95 55 ms,
+19 git processes: `worktree prune` 1.2 ms, `worktree list` 1.3, settle's `rev-parse` 1.3, `switch --force -C` 10.0,
+`clean -dxff` 4.4, the hook's `git config` x2 2.6, `Repo::open` 2.2, record write and `update-ref` 3.7,
+`remote get-url` 1.2, push of the record to the bare remote 20.7); `slot::reuse` took 16.9 ms median (p95 18.7 ms,
+3 git processes). The steps `slot::reuse` replaces (or that can wait, the push) are 95% of the old path's time; the
+hook config CM keeps is 5%.
+
+What CM must change (with the version bump), in spruce mode: replace `cm_git::release_branch` +
+`cm_git::reuse_slot` + `spruce_life::run_started` in `SlotPool::prepare` / `steps::spruce_adopt` with one
+`slot::reuse(&Reuse { slot, slots: Some(self.slots), branch, start, keep, external_id: Some(ticket.name),
+description: spruce_life::description(t), identity: Some(CM's identity), git_env: the remote env, .. })`; on an
+error keep the repair rule (`recreate`). The hooks (`install_push_guard`, `install_spruce_hooks`) and the slot's
+signing (`apply_signing`) stay with CM. Advice: do not push the record at the Run's start (`publish`: `remote get-url`
+and a push, 22 ms of the old path's 49): `ready` publishes the record anyway (`Spruce::ready` pushes it before and
+after `branch_ready`).
+
 **The CM row "train batch" costs spruce 6.8–7.1x less (trainrow#01).** `cargo run --release -p spruce-vcs-core
 --example train_bench -- --cm-row --runs 30` repeats the calls CM's train makes in spruce mode with no remote (per
 branch `Repo::open`, the record through `meta::write` + `Repo::update_local`, `Repo::open`, `branch_ready` and the
