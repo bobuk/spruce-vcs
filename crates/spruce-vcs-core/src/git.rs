@@ -28,6 +28,12 @@ impl Fast {
     pub(crate) fn new(odb: Odb, common_dir: PathBuf) -> Fast {
         Fast { objects: odb.dir.clone(), odb, common_dir, config: OnceLock::new() }
     }
+
+    /// With the config list already read (`Repo::open` keeps it between opens).
+    pub(crate) fn with_config(self, list: Vec<(String, String)>) -> Fast {
+        let _ = self.config.set(Some(list));
+        self
+    }
 }
 
 impl Git {
@@ -65,7 +71,7 @@ impl Git {
     }
 
     /// The last value of an environment variable for git commands: this `Git`'s, else the process's.
-    fn env_value(&self, k: &str) -> Option<String> {
+    pub(crate) fn env_value(&self, k: &str) -> Option<String> {
         self.envs.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone()).or_else(|| std::env::var(k).ok())
     }
 
@@ -91,6 +97,31 @@ impl Git {
                 )
             })
             .as_deref()
+    }
+
+    /// `git config -l -z --show-origin`: each entry with where it comes from (`file:<path>`, `command line:`, ...),
+    /// for `Repo::open` to keep. `None` when git cannot read the config.
+    pub(crate) fn read_config_origins(&self) -> Option<Vec<(String, String, String)>> {
+        let out = self.output(&["config", "-l", "-z", "--show-origin"], None).ok().filter(|o| o.status.success())?;
+        let mut parts = out.stdout.split(|&b| b == 0);
+        let mut found = vec![];
+        while let Some(origin) = parts.next() {
+            if origin.is_empty() {
+                break;
+            }
+            let entry = String::from_utf8_lossy(parts.next()?);
+            let (k, v) = match entry.split_once('\n') {
+                Some((k, v)) => (k.to_string(), v.to_string()),
+                None => (entry.to_string(), String::new()),
+            };
+            found.push((String::from_utf8_lossy(origin).into_owned(), k, v));
+        }
+        Some(found)
+    }
+
+    /// The whole config read once (one `git config -l -z` at most), `None` without a [`Fast`] handle.
+    pub(crate) fn config_cached(&self) -> Option<&[(String, String)]> {
+        self.config_list()
     }
 
     /// A git config value (the last one), like `git config --get <key>` for a key with no subsection. With a
@@ -582,7 +613,7 @@ pub(crate) fn classify(args: &[&str], out: &Output) -> Error {
 /// objects per step, and a git process per object costs more than the step itself.
 #[derive(Clone, Debug)]
 pub struct Odb {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
 }
 
 impl Odb {
@@ -915,6 +946,114 @@ impl<'a> Files<'a> {
             return is_sha1(text).then(|| Some(text.to_string()));
         }
         None
+    }
+
+    /// `git update-ref -m <msg> <name> <new> <old>` (`old` `None`: the ref must not exist) in this process, for a
+    /// plain ref of the files backend: `<name>.lock` is created exclusively (waiting for another writer's lock up to
+    /// `core.filesRefLockTimeout`, 100 ms, as git does), the old value checked against the loose file or
+    /// `packed-refs`, the new one written and renamed into place. The reflog is appended only when git would
+    /// (`core.logAllRefUpdates = always`, or the ref has a log already). `Some(Err)`: the ref is not at `old` or
+    /// another writer holds it (as git fails); `None`: left to git (a symbolic ref, a name clash with a folder, a
+    /// shared repository, a reflog without a known committer, a file that cannot be written).
+    pub(crate) fn update_ref(
+        &self,
+        git: &Git,
+        name: &str,
+        new: &str,
+        old: Option<&str>,
+        msg: &str,
+    ) -> Option<Result<()>> {
+        if !fast_ref_name(name) || !is_sha1(new) || old.is_some_and(|o| !is_sha1(o)) {
+            return None;
+        }
+        let config = git.config_cached()?;
+        let get = |k: &str| config.iter().rev().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str());
+        if get("core.sharedrepository").is_some()
+            || get("core.fsync").is_some()
+            || get("core.fsyncobjectfiles").is_some()
+        {
+            return None;
+        }
+        let timeout = match get("core.filesreflocktimeout") {
+            None => 100,
+            Some(v) => v.trim().parse::<i64>().ok().filter(|&t| t >= 0)?,
+        };
+        let path = self.common_dir.join(name);
+        let lock = self.common_dir.join(format!("{name}.lock"));
+        std::fs::create_dir_all(lock.parent()?).ok()?;
+        let start = std::time::Instant::now();
+        let mut pause = std::time::Duration::from_millis(1);
+        let mut file = loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+                Ok(f) => break f,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let waited = start.elapsed();
+                    let limit = std::time::Duration::from_millis(timeout as u64);
+                    if waited >= limit {
+                        return Some(Err(Error::new(
+                            GENERAL,
+                            "git",
+                            format!("cannot lock ref '{name}': unable to create '{}': File exists", lock.display()),
+                        )));
+                    }
+                    std::thread::sleep(pause.min(limit - waited));
+                    pause = (pause * 2).min(std::time::Duration::from_millis(20));
+                }
+                Err(_) => return None,
+            }
+        };
+        // the lock goes away with every way out but the rename
+        struct Held<'a>(&'a Path, bool);
+        impl Drop for Held<'_> {
+            fn drop(&mut self) {
+                if !self.1 {
+                    let _ = std::fs::remove_file(self.0);
+                }
+            }
+        }
+        let mut held = Held(&lock, false);
+        let current = match std::fs::read(&path) {
+            Ok(b) => {
+                let t = String::from_utf8(b).ok()?;
+                let t = t.trim_end_matches('\n');
+                if !is_sha1(t) {
+                    return None;
+                }
+                Some(t.to_string())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                packed_lines(&self.packed_refs()?)?.into_iter().find(|(_, n)| *n == name).map(|(id, _)| id.to_string())
+            }
+            Err(_) => return None,
+        };
+        if current.as_deref() != old {
+            let msg = match (&current, old) {
+                (Some(c), Some(o)) => format!("cannot lock ref '{name}': is at {c} but expected {o}"),
+                (Some(_), None) => format!("cannot lock ref '{name}': reference already exists"),
+                (None, _) => format!("cannot lock ref '{name}': unable to resolve reference '{name}'"),
+            };
+            return Some(Err(Error::new(GENERAL, "git", msg)));
+        }
+        file.write_all(format!("{new}\n").as_bytes()).ok()?;
+        drop(file);
+        let log = self.common_dir.join("logs").join(name);
+        let always = get("core.logallrefupdates").is_some_and(|v| v.eq_ignore_ascii_case("always"));
+        if always || log.is_file() {
+            let (_, committer) = git.env_idents()?;
+            let now = chrono::Local::now();
+            let line = format!(
+                "{} {new} {committer} {} {}\t{msg}\n",
+                old.unwrap_or("0000000000000000000000000000000000000000"),
+                now.timestamp(),
+                now.format("%z")
+            );
+            std::fs::create_dir_all(log.parent()?).ok()?;
+            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&log).ok()?;
+            f.write_all(line.as_bytes()).ok()?;
+        }
+        std::fs::rename(&lock, &path).ok()?;
+        held.1 = true;
+        Some(Ok(()))
     }
 
     /// A loose object's content, if it is of `kind`.

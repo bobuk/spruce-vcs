@@ -178,6 +178,14 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
+    // in this process when nothing needs git (see `snapshot.rs`); else `git add` + `write-tree` as below, on the
+    // same index file
+    if !git_reads_forced()
+        && same_common_dir(git_dir, repo).is_some()
+        && let Some(tree) = crate::snapshot::take(repo, dir, git_dir, &idx, exclude, &caches)
+    {
+        return Ok(tree);
+    }
     // a sparse worktree lacks the files outside its cone: a private index would record them as deleted. Its own
     // index has them (with the skip-worktree bit, as they were last checked out or merged), so the snapshot starts
     // from a copy of it and is not kept: the next one copies the index again
@@ -264,10 +272,18 @@ fn untracked_caches(repo: &Repo, dir: &Path, git_dir: &Path) -> Vec<String> {
             return hit.untracked;
         }
     }
-    let mut args: Vec<String> = ["ls-files", "--cached", "-z", "--"].map(String::from).to_vec();
-    args.extend(names.iter().map(|n| format!(":(top,glob)**/{n}/**")));
-    let Ok(tracked) = repo.git.at(dir).run_owned(&args) else { return names };
-    let has = |n: &str| tracked.split('\0').any(|p| p.split('/').rev().skip(1).any(|c| c == n));
+    // the real index read here when this reader knows its format (not split, sparse or v4); else `git ls-files`
+    let from_index = key.as_ref().and_then(|_| crate::snapshot::index_paths(&git_dir.join("index")));
+    let tracked: Vec<Vec<u8>> = match from_index {
+        Some(paths) => paths,
+        None => {
+            let mut args: Vec<String> = ["ls-files", "--cached", "-z", "--"].map(String::from).to_vec();
+            args.extend(names.iter().map(|n| format!(":(top,glob)**/{n}/**")));
+            let Ok(out) = repo.git.at(dir).run_owned(&args) else { return names };
+            out.split('\0').filter(|p| !p.is_empty()).map(|p| p.as_bytes().to_vec()).collect()
+        }
+    };
+    let has = |n: &str| tracked.iter().any(|p| p.split(|&b| b == b'/').rev().skip(1).any(|c| c == n.as_bytes()));
     let untracked: Vec<String> = names.iter().filter(|n| !has(n)).cloned().collect();
     if let Some(index) = key {
         let entry = UntrackedCaches { index, names, untracked: untracked.clone() };
@@ -324,14 +340,16 @@ std::thread_local! {
     static GIT_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Make the journal steps of this thread read the journal tip, HEAD and the tracked `snapshot_ignore` folders with
-/// git, as before they were read from the files: for tests and benchmarks that compare the two. Not for programs.
+/// Make the journal steps of this thread go through git as before spruce did them in process: the journal tip,
+/// HEAD and the tracked `snapshot_ignore` folders read with git, the snapshot taken with `git add` + `write-tree`,
+/// the journal ref moved with `git update-ref`, and `Repo::open` asking git again instead of using what it kept.
+/// For tests and benchmarks that compare the two ways. Not for programs.
 #[doc(hidden)]
 pub fn force_git_reads(on: bool) {
     GIT_READS.with(|c| c.set(on));
 }
 
-fn git_reads_forced() -> bool {
+pub(crate) fn git_reads_forced() -> bool {
     GIT_READS.with(|c| c.get())
 }
 
@@ -549,7 +567,7 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
         let mut parents: Vec<String> = tip.iter().cloned().collect();
         parents.extend(snapshot.iter().cloned());
         let c = repo.write_commit(&t, &parents, &format!("{}: {}", ev.kind, ev.summary))?;
-        match repo.git.run(&["update-ref", "-m", "spruce journal", &refname, &c, tip.as_deref().unwrap_or("")]) {
+        match update_ref(repo, files.as_ref(), &refname, &c, tip.as_deref()) {
             Ok(_) => return Ok(ev),
             Err(e) => {
                 let (now_tip, now_ev, _, _) = read_tip()?;
@@ -563,6 +581,25 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
         }
     }
     Err(Error::new(LOCKED, "busy", format!("journal {session} keeps moving; try again")))
+}
+
+/// Move the journal ref from `old` (`None`: it must not exist) to `new`, as `git update-ref -m "spruce journal"`
+/// would: by the ref files in this process when they allow it (see `Files::update_ref`), else with git.
+fn update_ref(
+    repo: &Repo,
+    files: Option<&crate::git::Files>,
+    refname: &str,
+    new: &str,
+    old: Option<&str>,
+) -> Result<()> {
+    const MSG: &str = "spruce journal";
+    if let Some(f) = files
+        && !git_reads_forced()
+        && let Some(done) = f.update_ref(&repo.git, refname, new, old, MSG)
+    {
+        return done;
+    }
+    repo.git.run(&["update-ref", "-m", MSG, refname, new, old.unwrap_or("")]).map(|_| ())
 }
 
 /// All events of a session, oldest first, with their commit ids.

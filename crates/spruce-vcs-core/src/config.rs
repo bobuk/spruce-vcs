@@ -203,3 +203,115 @@ fn merge(a: &mut toml::Value, b: toml::Value) {
         other => *a = other,
     }
 }
+
+/// Where git may keep the files outside the repository it reads config and attributes from, found without asking
+/// git (no process): `Repo::open` watches the config files to know when its kept copy of the config is stale, the
+/// snapshot reads the attribute files. The system files are where git builds put them: `/etc`, the git install's
+/// own `etc` and `share/git-core`, Homebrew's `etc`; every candidate is listed, existing or not (a file that
+/// appears is then noticed).
+#[derive(Debug, Default)]
+pub(crate) struct GitPaths {
+    /// The system config files (none with `GIT_CONFIG_NOSYSTEM`; only `GIT_CONFIG_SYSTEM` when set).
+    pub config_system: Vec<std::path::PathBuf>,
+    /// The global config files (the XDG one, then `~/.gitconfig`; or `GIT_CONFIG_GLOBAL`).
+    pub config_global: Vec<std::path::PathBuf>,
+    /// The system attributes files (none with `GIT_ATTR_NOSYSTEM`).
+    pub attr_system: Vec<std::path::PathBuf>,
+}
+
+/// [`GitPaths`] for the environment of `git`.
+pub(crate) fn git_paths(git: &crate::git::Git) -> GitPaths {
+    use std::path::{Path, PathBuf};
+    static PREFIXES: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    let prefixes = PREFIXES.get_or_init(|| {
+        let mut p = vec![PathBuf::from("/"), PathBuf::from("/opt/homebrew"), PathBuf::from("/usr/local")];
+        // the git that runs: `<prefix>/libexec/git-core/git` or `<prefix>/lib/git-core/git`
+        let exec = Path::new(crate::git::program());
+        let exec = exec.canonicalize().unwrap_or_else(|_| exec.to_path_buf());
+        if let Some(s) = exec.parent().map(|d| d.to_string_lossy().into_owned())
+            && let Some(prefix) = s.strip_suffix("/libexec/git-core").or_else(|| s.strip_suffix("/lib/git-core"))
+        {
+            p.push(PathBuf::from(prefix));
+        }
+        p
+    });
+    let usual = |name: &str| -> Vec<PathBuf> {
+        let mut c = vec![];
+        for p in prefixes {
+            c.push(p.join("etc").join(name));
+            c.push(p.join("share/git-core").join(name));
+        }
+        c.dedup();
+        c
+    };
+    let set = |k: &str| {
+        git.env_value(k).is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off"))
+    };
+    let mut paths = GitPaths::default();
+    if !set("GIT_CONFIG_NOSYSTEM") {
+        paths.config_system = match git.env_value("GIT_CONFIG_SYSTEM") {
+            Some(f) => vec![PathBuf::from(f)],
+            None => usual("gitconfig"),
+        };
+    }
+    if !set("GIT_ATTR_NOSYSTEM") {
+        paths.attr_system = usual("gitattributes");
+    }
+    match git.env_value("GIT_CONFIG_GLOBAL") {
+        Some(g) => paths.config_global.push(PathBuf::from(g)),
+        None => {
+            let home = git.env_value("HOME").filter(|h| !h.is_empty());
+            match git.env_value("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
+                Some(x) => paths.config_global.push(Path::new(&x).join("git/config")),
+                None => paths.config_global.extend(home.iter().map(|h| Path::new(h).join(".config/git/config"))),
+            }
+            paths.config_global.extend(home.iter().map(|h| Path::new(h).join(".gitconfig")));
+        }
+    }
+    paths
+}
+
+/// What tells that a file changed: device, inode, size, modification and change times (ns). `None`: no file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime_ns: i128,
+    ctime_ns: i128,
+}
+
+impl Stamp {
+    /// The file's stamp now; a folder only by its device and inode (its times change with every file in it).
+    pub(crate) fn of(p: &std::path::Path) -> Option<Stamp> {
+        let m = std::fs::metadata(p).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if m.is_dir() {
+                return Some(Stamp { dev: m.dev(), ino: m.ino(), size: 0, mtime_ns: 0, ctime_ns: 0 });
+            }
+            let ns = |s: i64, n: i64| s as i128 * 1_000_000_000 + n as i128;
+            Some(Stamp {
+                dev: m.dev(),
+                ino: m.ino(),
+                size: m.size(),
+                mtime_ns: ns(m.mtime(), m.mtime_nsec()),
+                ctime_ns: ns(m.ctime(), m.ctime_nsec()),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i128;
+            Some(Stamp { dev: 0, ino: 0, size: m.len(), mtime_ns: t, ctime_ns: t })
+        }
+    }
+
+    /// Changed long enough before `read` (ns since the epoch) that a later write in the same clock tick, with the
+    /// same size, cannot hide: 20 ms on a file system with fine times, 2 s where times are whole seconds.
+    pub(crate) fn settled_before(&self, read: i128) -> bool {
+        let fine = self.mtime_ns % 1_000_000_000 != 0;
+        let margin: i128 = if fine { 20_000_000 } else { 2_000_000_000 };
+        self.mtime_ns.max(self.ctime_ns) + margin < read
+    }
+}

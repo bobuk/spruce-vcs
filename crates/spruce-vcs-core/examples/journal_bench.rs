@@ -2,11 +2,20 @@
 //! snapshot, a step without one (the turn of `tests/journal_turn_cost.rs`). Prints the median and p95 turn time
 //! and the git processes per turn.
 //!
-//! `cargo run --release -p spruce-vcs-core --example journal_bench -- <repo> [--turns N] [--git-reads]`
+//! `cargo run --release -p spruce-vcs-core --example journal_bench -- <repo> [--cm] [--turns N] [--git-reads]
+//! [--at <rev>]`
 //!
 //! The clone is made in a temporary folder (`git clone --no-local`, so its objects are packed as in a real clone)
-//! and removed at the end. `--git-reads` reads the journal tip, HEAD and the tracked `snapshot_ignore` folders with
-//! git, as spruce did before it read them from the files.
+//! and removed at the end. `--git-reads` takes the steps through git (`journal::force_git_reads`): the tip, HEAD,
+//! the snapshot (`git add` + `write-tree`) and the ref update, as spruce did before it did them in process.
+//! `--at <rev>` checks the clone out at that commit (on `main`) first, to measure the same tree anywhere.
+//!
+//! `--cm` repeats what CM does, with a `Repo::open` for every step: a turn is a `prompt` step without a snapshot
+//! and a `turn` step with one; between them each turn makes 2 calls, a call being one `.rs` file changed in the
+//! worktree and a `tool` step with a snapshot that excludes `target`. Prints the median and p95 of a turn (its two
+//! steps) and of a call (its step, the file write not counted), the git processes per step, and the limits for
+//! the machine. Exits non-zero when a step fails (not when a limit is passed: the numbers are for a person).
+//! `JOURNAL_BENCH_VERBOSE=1` prints each step's time (and the git processes of the traced ones) to stderr.
 
 use serde_json::json;
 use spruce_vcs_core::journal::force_git_reads;
@@ -17,11 +26,13 @@ use std::time::Instant;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let (mut repo, mut turns, mut git_reads) = (None, 50usize, false);
+    let (mut repo, mut turns, mut git_reads, mut cm, mut at) = (None, 50usize, false, false, None);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--turns" => turns = args.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0).unwrap_or_else(|| usage()),
             "--git-reads" => git_reads = true,
+            "--cm" => cm = true,
+            "--at" => at = Some(args.next().unwrap_or_else(|| usage())),
             "-h" | "--help" => usage(),
             _ if repo.is_none() && !a.starts_with('-') => repo = Some(PathBuf::from(a)),
             _ => usage(),
@@ -31,7 +42,11 @@ fn main() {
     let src = src.canonicalize().unwrap_or_else(|e| fail(&format!("{}: {e}", src.display())));
     let tmp = std::env::temp_dir().join(format!("spruce-journal-bench-{}", std::process::id()));
     let dir = tmp.join("clone");
-    let res = run(&src, &tmp, &dir, turns, git_reads);
+    let res = if cm {
+        run_cm(&src, &tmp, &dir, turns, git_reads, at.as_deref())
+    } else {
+        run(&src, &tmp, &dir, turns, git_reads, at.as_deref())
+    };
     let _ = std::fs::remove_dir_all(&tmp);
     if let Err(e) = res {
         fail(&e);
@@ -39,7 +54,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: journal_bench <repo> [--turns N] [--git-reads]");
+    eprintln!("usage: journal_bench <repo> [--cm] [--turns N] [--git-reads] [--at <rev>]");
     std::process::exit(2)
 }
 
@@ -57,7 +72,8 @@ fn opts(trace: Option<&Path>) -> Options {
     }
 }
 
-fn run(src: &Path, tmp: &Path, dir: &Path, turns: usize, git_reads: bool) -> Result<(), String> {
+/// A clone of `src` in `dir` (inside `tmp`), on `main` at `at` when given, and its tracked files.
+fn clone(src: &Path, tmp: &Path, dir: &Path, at: Option<&str>) -> Result<String, String> {
     std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
     let out = Command::new("git")
         .args(["clone", "-q", "--no-local"])
@@ -68,8 +84,154 @@ fn run(src: &Path, tmp: &Path, dir: &Path, turns: usize, git_reads: bool) -> Res
     if !out.status.success() {
         return Err(format!("git clone: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
+    if let Some(rev) = at {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["checkout", "-q", "-B", "main", rev])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("git checkout {rev}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+    }
     let files = Command::new("git").current_dir(dir).args(["ls-files"]).output().map_err(|e| e.to_string())?;
-    let files = String::from_utf8_lossy(&files.stdout).to_string();
+    Ok(String::from_utf8_lossy(&files.stdout).to_string())
+}
+
+fn trace_len(t: &Path) -> usize {
+    std::fs::read_to_string(t).map(|t| t.len()).unwrap_or(0)
+}
+
+/// The git processes in the trace after `from` bytes.
+fn starts_after(trace: &Path, from: usize) -> usize {
+    let text = std::fs::read_to_string(trace).unwrap_or_default();
+    text.get(from..).unwrap_or_default().lines().filter(|l| l.contains(r#""event":"start""#)).count()
+}
+
+/// The median and p95 of `ms`.
+fn quantiles(ms: &mut [f64]) -> (f64, f64) {
+    ms.sort_by(f64::total_cmp);
+    let pick = |q: f64| ms[((ms.len() as f64 * q).ceil() as usize).clamp(1, ms.len()) - 1];
+    (pick(0.5), pick(0.95))
+}
+
+/// One CM step: `Repo::open`, then the step. `snapshot`: the worktree, with `exclude`.
+fn cm_step(dir: &Path, trace: Option<&Path>, kind: &str, n: usize, snapshot: bool) -> Result<(), String> {
+    let repo = Repo::open(dir, opts(trace)).map_err(|e| format!("Repo::open: {e}"))?;
+    let step = Step {
+        session: "bench-cm".into(),
+        kind: kind.into(),
+        summary: format!("{kind} {n}"),
+        data: json!({ "n": n }),
+        worktree: snapshot.then(|| dir.to_path_buf()),
+        exclude: if snapshot && kind == "tool" { vec!["target".into()] } else { vec![] },
+        ..Step::default()
+    };
+    repo.journal_record(step).map(|_| ()).map_err(|e| format!("{kind} step: {e}"))
+}
+
+fn run_cm(src: &Path, tmp: &Path, dir: &Path, turns: usize, git_reads: bool, at: Option<&str>) -> Result<(), String> {
+    const CALLS: usize = 2;
+    let files = clone(src, tmp, dir, at)?;
+    let file = files
+        .lines()
+        .find(|l| l.ends_with(".rs") && l.contains("/src/"))
+        .or_else(|| files.lines().find(|l| l.ends_with(".rs")))
+        .or_else(|| files.lines().next())
+        .ok_or("the repository has no files")?
+        .to_string();
+    let path = dir.join(&file);
+    let original = std::fs::read(&path).map_err(|e| e.to_string())?;
+    force_git_reads(git_reads);
+    let edit = |n: usize, c: usize| -> Result<(), String> {
+        let mut text = original.clone();
+        text.extend_from_slice(format!("\n// turn {n} call {c}\n").as_bytes());
+        std::fs::write(&path, text).map_err(|e| e.to_string())
+    };
+    // one turn: (prompt + turn ms, each call's ms); with a trace, the git processes of each step
+    let turn = |n: usize, trace: Option<&Path>, procs: &mut Vec<(String, usize)>| -> Result<(f64, Vec<f64>), String> {
+        let timed = |kind: &str, snapshot: bool, procs: &mut Vec<(String, usize)>| -> Result<f64, String> {
+            let before = trace.map_or(0, trace_len);
+            let t = Instant::now();
+            cm_step(dir, trace, kind, n, snapshot)?;
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if std::env::var_os("JOURNAL_BENCH_VERBOSE").is_some() {
+                eprintln!("{kind} {n}: {ms:.1} ms");
+                if let Some(tr) = trace {
+                    let text = std::fs::read_to_string(tr).unwrap_or_default();
+                    for l in text.get(before..).unwrap_or_default().lines().filter(|l| l.contains(r#""event":"start""#))
+                    {
+                        eprintln!("  {l}");
+                    }
+                }
+            }
+            if let Some(tr) = trace {
+                procs.push((kind.to_string(), starts_after(tr, before)));
+            }
+            Ok(ms)
+        };
+        let mut turn_ms = timed("prompt", false, procs)?;
+        let mut calls = vec![];
+        for c in 0..CALLS {
+            edit(n, c)?;
+            calls.push(timed("tool", true, procs)?);
+        }
+        turn_ms += timed("turn", true, procs)?;
+        Ok((turn_ms, calls))
+    };
+    // a first turn: the first snapshot of a clone reads every file and HEAD's packed tree
+    turn(0, None, &mut vec![])?;
+    let (mut turn_ms, mut call_ms) = (vec![], vec![]);
+    for n in 1..=turns {
+        let (t, c) = turn(n, None, &mut vec![])?;
+        turn_ms.push(t);
+        call_ms.extend(c);
+    }
+    // the processes of a few more turns, traced (outside the timing: tracing costs a little)
+    let trace = tmp.join("trace.json");
+    let mut procs = vec![];
+    // the first open with the trace's environment is a new one (`Repo::open` keeps what it learns per environment)
+    turn(turns + 1, Some(&trace), &mut vec![])?;
+    for n in turns + 2..=turns + 1 + turns.min(3) {
+        turn(n, Some(&trace), &mut procs)?;
+    }
+    let most = |kind: &str| procs.iter().filter(|(k, _)| k == kind).map(|(_, p)| *p).max().unwrap_or(0);
+    let (tm, tp) = quantiles(&mut turn_ms);
+    let (cmed, cp) = quantiles(&mut call_ms);
+    let way = if git_reads { "through git (as before)" } else { "in process" };
+    println!(
+        "journal_bench --cm: {turns} turns of {CALLS} calls in a clone of {}{} ({way}; calls edit {file})",
+        src.display(),
+        at.map(|a| format!(" at {a}")).unwrap_or_default()
+    );
+    println!("turn ms (prompt + turn step): median {tm:.1}, p95 {tp:.1}");
+    println!("call ms (tool step): median {cmed:.1}, p95 {cp:.1}");
+    println!(
+        "git processes per step (Repo::open included): prompt {}, tool {}, turn {}",
+        most("prompt"),
+        most("tool"),
+        most("turn")
+    );
+    // (turn median, turn p95, call median, call p95)
+    let (machine, limits) = if cfg!(target_os = "macos") {
+        ("macOS", (21.0, 32.6, 59.0, 73.2))
+    } else {
+        ("Linux", (11.2, 12.5, 12.6, 13.8))
+    };
+    let within = tm <= limits.0 && tp <= limits.1 && cmed <= limits.2 && cp <= limits.3;
+    println!(
+        "limits on {machine}: turn <= {:.1}/{:.1} ms, call <= {:.1}/{:.1} ms (median/p95): {}",
+        limits.0,
+        limits.1,
+        limits.2,
+        limits.3,
+        if within { "within" } else { "OVER" }
+    );
+    Ok(())
+}
+
+fn run(src: &Path, tmp: &Path, dir: &Path, turns: usize, git_reads: bool, at: Option<&str>) -> Result<(), String> {
+    let files = clone(src, tmp, dir, at)?;
     let file = ["README.md", "README"]
         .into_iter()
         .find(|f| files.lines().any(|l| l == *f))
@@ -80,7 +242,6 @@ fn run(src: &Path, tmp: &Path, dir: &Path, turns: usize, git_reads: bool) -> Res
     let original = std::fs::read(&path).map_err(|e| e.to_string())?;
     force_git_reads(git_reads);
 
-    let trace_len = |t: &Path| std::fs::read_to_string(t).map(|t| t.len()).unwrap_or(0);
     // a turn; with a trace, returns how long the trace was after `Repo::open`
     let turn = |n: usize, trace: Option<&Path>| -> Result<usize, String> {
         let repo = Repo::open(dir, opts(trace)).map_err(|e| e.to_string())?;
