@@ -44,6 +44,8 @@ impl World {
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
             .env("GIT_COMMITTER_NAME", "T")
             .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            // the test's own commits (`main`) are the same in every world, whatever second they are made in
+            .envs(DATES)
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -189,8 +191,10 @@ fn a_record_under_signing_settings_starts_no_git_process() {
     let plain_head = p.git(&["rev-parse", "main"]);
     let pc =
         meta::write(&plain_repo.git, &record(name, &plain_head), std::slice::from_ref(&plain_head), "start").unwrap();
-    // the two repositories' first commits differ in time only: compare with their heads made equal
-    assert_eq!(timeless(&p, &pc).replace(&plain_head, "<head>"), timeless(&w, &c).replace(&head, "<head>"));
+    // both worlds' `main` is the same commit (fixed dates): the records differ in time only
+    assert_eq!(plain_head, head);
+    assert_eq!(tree(&p, &pc), tree(&w, &c));
+    assert_eq!(timeless(&p, &pc), timeless(&w, &c));
 }
 
 #[test]
