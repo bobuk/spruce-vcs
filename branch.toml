@@ -1,0 +1,8 @@
+format = 1
+name = "cm/slotfast-02"
+author = "CM"
+created = "2026-12-17T00:40:27Z"
+base = "d269cdf8c6967401182c656a0a27db25d8b924c2"
+status = "open"
+head = "05ffd46bb81a698852290972cbad2cdbbbf1f769"
+external_id = "slotfast#02"
