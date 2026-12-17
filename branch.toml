@@ -3,9 +3,11 @@ name = "cm/racyns-01"
 author = "CM"
 created = "2026-12-17T13:32:30Z"
 base = "5f8de93f6ef6ab804a70e8d9be613bc116199d91"
-status = "open"
+status = "merged"
 head = "643a94a1f32ac6fa1fd642ec5b965ca8887d4424"
 ready_head = "643a94a1f32ac6fa1fd642ec5b965ca8887d4424"
+merged_as = "e3cfd1e31adde5cb81cfc3a26d6bebe2c31200de"
+merged_by = "CM"
 
 [[revisions]]
 n = 1
