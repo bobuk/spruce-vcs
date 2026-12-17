@@ -3,9 +3,11 @@ name = "cm/rel051-01"
 author = "CM"
 created = "2026-12-17T13:33:53Z"
 base = "a67734c1c97479e64381c84de868e12f7e54e49f"
-status = "open"
+status = "merged"
 head = "e081ee4ecbfba77ad118418771b501fd14c12b1f"
 ready_head = "e081ee4ecbfba77ad118418771b501fd14c12b1f"
+merged_as = "6dd1f667ca528f0d5b7c2c6dafd1e1c06efd5fc6"
+merged_by = "CM"
 
 [[revisions]]
 n = 1
