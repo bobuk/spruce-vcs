@@ -3,9 +3,11 @@ name = "cm/jstepfast-01"
 author = "CM"
 created = "2026-12-17T00:51:04Z"
 base = "d269cdf8c6967401182c656a0a27db25d8b924c2"
-status = "open"
+status = "merged"
 head = "57d774250d85de2990d5404cc8cb7887345c4ad6"
 ready_head = "a2f30637ad2fa3fed58062cc0851d0565ab395ea"
+merged_as = "fc48a5afb134b3710fb24b5fee89e69aea9b029a"
+merged_by = "CM"
 external_id = "jstepfast#01"
 
 [[revisions]]
