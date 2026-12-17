@@ -537,14 +537,31 @@ fn reftable_goes_through_git_with_the_same_result() {
 }
 
 #[test]
-fn signing_sends_the_record_through_git() {
+fn signing_keeps_the_record_in_process() {
+    // `git commit-tree` does not sign without `-S`: the record is the unsigned one the old path writes, with no
+    // git process (no `hash-object`, `mktree` or `commit-tree`), whatever the key
     let setup = |w: &World| {
         git(&w.repo, &["config", "commit.gpgsign", "true"]);
+        git(&w.repo, &["config", "user.signingkey", "/nonexistent/key"]);
         dirty(&w.slot(0));
     };
     let (procs, got) = twins("gpgsign", None, setup, 0, "cm/new", "main", &[]).unwrap();
     assert!(got.by_files && got.record.is_some());
+    let subs: Vec<&str> = procs.iter().map(|a| sub(a)).collect();
+    assert_eq!(subs, ["update-ref", "switch", "clean"]);
+    assert!(!procs.iter().any(|a| matches!(sub(a), "hash-object" | "mktree" | "commit-tree")), "{procs:?}");
+}
+
+#[test]
+fn a_commit_encoding_sends_only_the_records_commit_through_git() {
+    let setup = |w: &World| {
+        git(&w.repo, &["config", "i18n.commitEncoding", "ISO-8859-1"]);
+        dirty(&w.slot(0));
+    };
+    let (procs, got) = twins("encoding", None, setup, 0, "cm/new", "main", &[]).unwrap();
+    assert!(got.by_files && got.record.is_some());
     assert!(procs.iter().any(|a| sub(a) == "commit-tree"), "{procs:?}");
+    assert!(!procs.iter().any(|a| matches!(sub(a), "hash-object" | "mktree")), "{procs:?}");
 }
 
 #[test]
@@ -585,8 +602,9 @@ fn a_slot_with_a_relative_gitdir_gives_the_branch_up() {
 }
 
 #[test]
-fn a_signing_key_in_the_identity_sends_the_record_through_git() {
-    // no signing in the config files; the key of the request reaches git as `GIT_CONFIG_*`, as with `Repo::open`
+fn a_signing_key_in_the_identity_keeps_the_record_in_process() {
+    // the key of the request reaches git as `GIT_CONFIG_*`, as with `Repo::open`; `git commit-tree` would not sign
+    // with it, so the record is written in process, unsigned
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path(), None).unwrap();
     let trace = tmp.path().join("t.json");
@@ -595,7 +613,7 @@ fn a_signing_key_in_the_identity_sends_the_record_through_git() {
     let got = slot::reuse(&req).unwrap();
     assert!(got.by_files && got.record.is_some());
     let procs = starts(&trace);
-    assert!(procs.iter().any(|a| sub(a) == "commit-tree"), "{procs:?}");
+    assert!(!procs.iter().any(|a| matches!(sub(a), "hash-object" | "mktree" | "commit-tree")), "{procs:?}");
     let (m, c) = {
         let r = Repo::open(&w.slot(0), cm_options(&tmp.path().join("r.json"))).unwrap();
         meta::read(&r.git, "cm/new").unwrap().unwrap()

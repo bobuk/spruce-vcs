@@ -148,18 +148,13 @@ impl Git {
         Some(self.config_list()?.iter().any(|(k, _)| *k == key))
     }
 
-    /// The direct object writer, when commits of this repository can be written without git: a [`Fast`] handle,
-    /// no signing, no commit encoding (from the config read once).
+    /// The direct object writer, when commits of this repository can be written without git: a [`Fast`] handle and
+    /// no commit encoding (from the config read once). Signing settings (`commit.gpgsign`, `user.signingkey`) do
+    /// not count: `git commit-tree` without `-S` does not sign, so its commit is the one written here.
     fn plain_odb(&self) -> Option<&Odb> {
         let fast = self.fast.as_ref()?;
         let list = self.config_list()?;
-        let set = |key: &str| list.iter().any(|(k, _)| k.eq_ignore_ascii_case(key));
-        let gpgsign = list
-            .iter()
-            .rev()
-            .find(|(k, _)| k.eq_ignore_ascii_case("commit.gpgsign"))
-            .is_some_and(|(_, v)| !matches!(v.to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0"));
-        if gpgsign || set("user.signingkey") || set("i18n.commitencoding") {
+        if list.iter().any(|(k, _)| k.eq_ignore_ascii_case("i18n.commitencoding")) {
             return None;
         }
         Some(&fast.odb)
@@ -450,8 +445,11 @@ impl Git {
     }
 
     /// Like [`Git::hash_blob`], [`Git::mktree`] and [`Git::commit_tree`] together for a flat tree of files and
-    /// its commit: written straight into the object store when the repository allows it (see [`Fast`]) and the
-    /// author and committer are known, else through git. The commit is the one `git commit-tree` would make.
+    /// its commit. With a [`Fast`] handle the blobs and the tree are written straight into the object store; the
+    /// commit too when the config sets no commit encoding and the author and committer are known, else
+    /// `git commit-tree` writes it. Signing settings change nothing: `git commit-tree` does not sign without `-S`,
+    /// and records are not signed. Without a [`Fast`] handle everything goes through git (`hash-object`, `mktree`,
+    /// `commit-tree`). The commit is the one `git commit-tree` would make.
     pub(crate) fn write_files_commit(
         &self,
         files: &[(String, &[u8])],
@@ -459,23 +457,26 @@ impl Git {
         parents: &[String],
         msg: &str,
     ) -> Result<String> {
-        if let (Some(odb), Some((author, committer))) = (self.plain_odb(), self.env_idents()) {
-            let mut entries = Vec::with_capacity(files.len() + others.len());
+        let mut entries = Vec::with_capacity(files.len() + others.len());
+        let Some(fast) = self.fast.as_ref() else {
             for (name, data) in files {
-                entries.push((name.clone(), odb.blob(data)?));
+                entries.push((name.clone(), self.hash_blob(data)?));
             }
             entries.extend(others.iter().filter(|(n, _)| !files.iter().any(|(f, _)| f == n)).cloned());
-            let tree = odb.tree(&entries)?;
+            let tree = self.mktree(&entries)?;
+            return self.commit_tree(&tree, parents, msg);
+        };
+        let odb = &fast.odb;
+        for (name, data) in files {
+            entries.push((name.clone(), odb.blob(data)?));
+        }
+        entries.extend(others.iter().filter(|(n, _)| !files.iter().any(|(f, _)| f == n)).cloned());
+        let tree = odb.tree(&entries)?;
+        if let (Some(odb), Some((author, committer))) = (self.plain_odb(), self.env_idents()) {
             let now = chrono::Local::now();
             let when = format!("{} {}", now.timestamp(), now.format("%z"));
             return odb.commit_exact(&tree, parents, &format!("{author} {when}"), &format!("{committer} {when}"), msg);
         }
-        let mut entries = Vec::with_capacity(files.len() + others.len());
-        for (name, data) in files {
-            entries.push((name.clone(), self.hash_blob(data)?));
-        }
-        entries.extend(others.iter().filter(|(n, _)| !files.iter().any(|(f, _)| f == n)).cloned());
-        let tree = self.mktree(&entries)?;
         self.commit_tree(&tree, parents, msg)
     }
 
