@@ -197,7 +197,12 @@ fn append(repo: &Repo, mut op: Op) -> Result<Op> {
         let tree = repo.write_tree(&[("op.json".into(), blob)])?;
         let parents: Vec<String> = tip.iter().cloned().collect();
         let c = repo.write_commit(&tree, &parents, &format!("{} {}", op.seq, op.op))?;
-        if repo.git.run(&["update-ref", "-m", "spruce op", REF, &c, tip.as_deref().unwrap_or("")]).is_ok() {
+        // the ref file directly when git would do nothing more (no reflog, no hook), else `git update-ref`
+        let moved = match repo.git.set_spruce_refs(&[(REF, &c, tip.as_deref())]) {
+            Some(r) => r.is_ok(),
+            None => repo.git.run(&["update-ref", "-m", "spruce op", REF, &c, tip.as_deref().unwrap_or("")]).is_ok(),
+        };
+        if moved {
             return Ok(op);
         }
     }

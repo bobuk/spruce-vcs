@@ -21,14 +21,14 @@
 //! Where the files cannot give a sure answer (reftable, SHA-256, `core.worktree`, `GIT_DIR` and other `GIT_*`
 //! variables that change what git reads, a config the reader does not understand), the same repeat runs through git,
 //! command by command as CM did it before: the result is the same. Signing settings (`commit.gpgsign`,
-//! `user.signingkey`, `i18n.commitencoding`, anywhere in the config files) send only the record through git
-//! (`commit-tree`).
+//! `user.signingkey`, `i18n.commitencoding`, anywhere in the config files, or a key in [`Reuse::identity`]) send
+//! only the record through git (`commit-tree`).
 
 use crate::error::{Error, GENERAL, Result, USAGE};
 use crate::git::{Fast, Files, Git, Odb};
 use crate::meta::{self, BranchMeta, Status};
 use crate::repo::{Identity, Main, Options, RefUpdate, Repo};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// What [`reuse`] is asked to do.
 #[derive(Clone, Debug, Default)]
@@ -168,6 +168,8 @@ impl Plan {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
             Err(_) => return None,
         };
+        // `commondir` is `../..` in a linked worktree: the real path names the main worktree (its parent) rightly
+        let common = common.canonicalize().ok()?;
         if common.join("reftable").exists() {
             return None;
         }
@@ -208,29 +210,70 @@ impl Plan {
         if signs {
             config.push(("commit.gpgsign".into(), "true".into()));
         }
-
-        let slots = req.slots.clone().unwrap_or_else(|| req.slot.parent().map(Path::to_path_buf).unwrap_or_default());
-        let mut all = vec![slots.clone()];
-        if let Ok(real) = slots.canonicalize()
-            && real != slots
-        {
-            all.push(real);
+        // the request's key reaches git as `GIT_CONFIG_*` (`base_env`): the record is signed, as `Repo::open` does
+        if let Some(key) = req.identity.as_ref().and_then(|i| i.signing_key.as_ref()) {
+            config.push(("user.signingkey".into(), key.clone()));
+            config.push(("commit.gpgsign".into(), "true".into()));
         }
-        Some(Plan { git_dir, common, slots: all, config, main_checkout })
+
+        Some(Plan { git_dir, common, slots: slot_folders(req), config, main_checkout })
     }
 
     fn files(&self, env: &[(String, String)]) -> Option<Files<'_>> {
         Files::new(&self.git_dir, &self.common, env)
     }
 
+    /// `path` is [`normal`].
     fn under_slots(&self, path: &Path) -> bool {
-        self.slots.iter().any(|s| path.starts_with(s))
+        under(&self.slots, path)
     }
 
     /// The worktree gives the branch up: a slot, or a record `git worktree prune` would remove.
     fn frees(&self, w: &Worktree) -> bool {
         !w.own && (w.stale || self.under_slots(&w.path))
     }
+}
+
+/// A path made absolute, with `.` and `..` taken away by the names alone.
+fn lexical(p: &Path) -> PathBuf {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The real path of `p`; [`lexical`] when it is not there.
+fn normal(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| lexical(p))
+}
+
+/// The folder of the slots ([`Reuse::slots`], else the parent of the slot's real path), as given (absolute) and as
+/// its real path. Never an empty path, which every path would start with.
+fn slot_folders(req: &Reuse) -> Vec<PathBuf> {
+    let given = match &req.slots {
+        Some(s) => lexical(s),
+        None => normal(&req.slot).parent().map(Path::to_path_buf).unwrap_or_default(),
+    };
+    let mut all = vec![];
+    for p in [given.clone(), normal(&given)] {
+        if !p.as_os_str().is_empty() && !all.contains(&p) {
+            all.push(p);
+        }
+    }
+    all
+}
+
+/// `path` ([`normal`]) is in one of the `folders`.
+fn under(folders: &[PathBuf], path: &Path) -> bool {
+    folders.iter().any(|s| path.starts_with(s))
 }
 
 /// A branch name the transaction can carry as it is (git checks the rest).
@@ -262,6 +305,7 @@ fn worktrees(plan: &Plan) -> Option<Vec<Worktree>> {
         out.push(Worktree { head_ref, path, git_dir, own: is_own, stale });
     };
     if plan.main_checkout {
+        // `common` is a real path: its parent is the main worktree
         let path = plan.common.parent().map(Path::to_path_buf).unwrap_or_default();
         add("main-worktree/HEAD".into(), path, plan.common.clone(), false);
     }
@@ -277,8 +321,9 @@ fn worktrees(plan: &Plan) -> Option<Vec<Worktree>> {
                 // `gitdir` names the worktree's `.git` file; a record without it is git's to prune
                 let Ok(dot) = std::fs::read_to_string(git_dir.join("gitdir")) else { continue };
                 let dot = PathBuf::from(dot.trim_end_matches(['\n', '\r']));
+                // relative with `worktree.useRelativePaths`: from the record's folder
                 let dot = if dot.is_absolute() { dot } else { git_dir.join(dot) };
-                let path = dot.parent().map(Path::to_path_buf).unwrap_or_default();
+                let path = normal(&dot.parent().map(Path::to_path_buf).unwrap_or_default());
                 if !plain_branch(&id) {
                     return None;
                 }
@@ -413,6 +458,7 @@ fn by_files(req: &Reuse, plan: &Plan, env: Vec<(String, String)>) -> Result<Reus
         };
         let writer = git.clone().with_fast(Fast::with_config(
             Odb::new(objects.clone()),
+            plan.git_dir.clone(),
             plan.common.clone(),
             plan.config.clone(),
         ));
@@ -744,33 +790,44 @@ fn by_git(req: &Reuse, env: Vec<(String, String)>) -> Result<Reused> {
 
 fn by_git_after(req: &Reuse, env: Vec<(String, String)>, mut settled: Vec<Settled>) -> Result<Reused> {
     let git = Git::with_envs(&req.slot, env.clone());
-    let slots = req.slots.clone().unwrap_or_else(|| req.slot.parent().map(Path::to_path_buf).unwrap_or_default());
-    let real = slots.canonicalize().unwrap_or_else(|_| slots.clone());
+    let slots = slot_folders(req);
+    let own = normal(&req.slot);
     let full = format!("refs/heads/{}", req.branch);
     let wanted = format!("branch {full}");
     run(&git, &["worktree", "prune"], None)?;
     let list = run(&git, &["worktree", "list", "--porcelain"], None)?;
-    let mut freed = vec![];
+    // the worktrees that hold the branch, with their git dirs; one outside the slots is refused before any change
+    let mut holding = vec![];
     for entry in list.split("\n\n") {
-        let mut lines = entry.lines();
-        let Some(path) = lines.next().and_then(|l| l.strip_prefix("worktree ")) else { continue };
+        let Some(path) = entry.lines().next().and_then(|l| l.strip_prefix("worktree ")) else { continue };
         let path = PathBuf::from(path);
-        if !(path.starts_with(&slots) || path.starts_with(&real)) {
+        let checked_out = entry.lines().any(|l| l == wanted);
+        // a rebase leaves HEAD detached: its state files name the branch
+        let git_dir = if checked_out || entry.lines().any(|l| l == "detached") {
+            git.at(&path).run(&["rev-parse", "--absolute-git-dir"]).map(PathBuf::from).ok()
+        } else {
+            None
+        };
+        let rebases = git_dir.as_deref().and_then(rebasing);
+        if !(checked_out || rebases.as_deref() == Some(full.as_str())) {
             continue;
         }
+        let mine = normal(&path) == own;
+        if !mine && !under(&slots, &normal(&path)) {
+            return Err(checked_out_elsewhere(&req.branch, &path));
+        }
+        holding.push((path, git_dir, mine));
+    }
+    let mut freed = vec![];
+    for (path, git_dir, mine) in holding {
         let here = git.at(&path);
-        let git_dir = here.run(&["rev-parse", "--absolute-git-dir"]).map(PathBuf::from).ok();
-        let rebases = git_dir.as_deref().and_then(rebasing);
-        if lines.any(|l| l == wanted) || rebases.as_deref() == Some(full.as_str()) {
-            if let Some(op) = git_dir.as_deref().and_then(op_in) {
-                let reset = settle(&here, op)?;
-                settled.push(Settled { path: path.clone(), op, reset });
-            }
-            run(&here, &["switch", "-q", "--detach"], None)?;
-            let same = |p: &Path| p.canonicalize().ok();
-            if same(&path) != same(&req.slot) {
-                freed.push(path);
-            }
+        if let Some(op) = git_dir.as_deref().and_then(op_in) {
+            let reset = settle(&here, op)?;
+            settled.push(Settled { path: path.clone(), op, reset });
+        }
+        run(&here, &["switch", "-q", "--detach"], None)?;
+        if !mine {
+            freed.push(path);
         }
     }
     let own_dir = git.run(&["rev-parse", "--absolute-git-dir"]).map(PathBuf::from)?;
@@ -778,7 +835,11 @@ fn by_git_after(req: &Reuse, env: Vec<(String, String)>, mut settled: Vec<Settle
         let reset = settle(&git, op)?;
         settled.push(Settled { path: req.slot.clone(), op, reset });
     }
-    run(&git, &["switch", "-q", "--force", "-C", &req.branch, &req.start], None)?;
+    // the start as a commit before HEAD moves (`HEAD~1` is the slot's, as it is now), for the switch and the base
+    let base = git
+        .rev(&format!("{}^{{commit}}", req.start))
+        .ok_or_else(|| Error::not_found("commit", format!("no commit {}", req.start)))?;
+    run(&git, &["switch", "-q", "--force", "-C", &req.branch, &base], None)?;
     clean(&git, &req.keep)?;
 
     // the record, as cm-git `Spruce::adopt` / `write_adopt` writes it
@@ -797,10 +858,6 @@ fn by_git_after(req: &Reuse, env: Vec<(String, String)>, mut settled: Vec<Settle
     let record = if r.git.rev(&meta::meta_ref(&req.branch)).is_some() {
         None
     } else {
-        let base = r
-            .git
-            .rev(&format!("{}^{{commit}}", req.start))
-            .ok_or_else(|| Error::not_found("commit", format!("no commit {}", req.start)))?;
         let m = BranchMeta { base, ..record_meta(req, &r.user(), &head) };
         let c = meta::write(&r.git, &m, std::slice::from_ref(&head), "adopt")?;
         r.update_local(&[RefUpdate { src: Some(c.clone()), dst: meta::meta_ref(&req.branch), expect: None }])?;

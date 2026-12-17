@@ -11,6 +11,7 @@ pub mod branch_wait;
 pub mod config;
 pub mod error;
 pub mod git;
+pub mod gitfiles;
 mod ignore;
 pub mod journal;
 pub mod journal_history;

@@ -555,3 +555,98 @@ fn other_git_variables_go_through_git_with_the_same_result() {
     assert!(!got.by_files);
     assert!(procs.iter().any(|a| sub(a) == "switch"), "{procs:?}");
 }
+
+#[test]
+fn the_main_checkout_is_named_by_its_real_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = world(tmp.path(), None).unwrap();
+    git(&w.repo, &["switch", "-q", "cm/t"]);
+    let e = slot::reuse(&request(&w, &w.slot(0), "cm/t", "main", &[], &tmp.path().join("t.json"))).unwrap_err();
+    assert_eq!(e.slug, "branch_checked_out");
+    let repo = w.repo.canonicalize().unwrap();
+    assert!(e.message.contains(&format!("in {}, outside", repo.display())), "{}", e.message);
+    assert!(!e.message.contains("worktrees"), "{}", e.message);
+}
+
+#[test]
+fn a_slot_with_a_relative_gitdir_gives_the_branch_up() {
+    // `worktree.useRelativePaths`: `<common>/worktrees/1/gitdir` names the slot from the record's folder
+    let tmp = tempfile::tempdir().unwrap();
+    let w = world(tmp.path(), None).unwrap();
+    git(&w.slot(1), &["switch", "-q", "cm/t"]);
+    let record = PathBuf::from(git(&w.slot(1), &["rev-parse", "--absolute-git-dir"]));
+    write(&record.join("gitdir"), "../../../../slots/1/.git\n");
+    assert_eq!(git(&w.slot(1), &["symbolic-ref", "HEAD"]), "refs/heads/cm/t");
+    let got = slot::reuse(&request(&w, &w.slot(0), "cm/t", "main", &[], &tmp.path().join("t.json"))).unwrap();
+    assert!(got.by_files);
+    assert_eq!(got.freed, [w.slot(1).canonicalize().unwrap()]);
+    assert!(git_ok(&w.slot(1), &["symbolic-ref", "-q", "HEAD"]).is_none(), "slot 1 is detached");
+    assert_eq!(git(&w.slot(0), &["symbolic-ref", "HEAD"]), "refs/heads/cm/t");
+}
+
+#[test]
+fn a_signing_key_in_the_identity_sends_the_record_through_git() {
+    // no signing in the config files; the key of the request reaches git as `GIT_CONFIG_*`, as with `Repo::open`
+    let tmp = tempfile::tempdir().unwrap();
+    let w = world(tmp.path(), None).unwrap();
+    let trace = tmp.path().join("t.json");
+    let mut req = request(&w, &w.slot(0), "cm/new", "main", &[], &trace);
+    req.identity = Some(Identity { signing_key: Some("KEY".into()), ..identity() });
+    let got = slot::reuse(&req).unwrap();
+    assert!(got.by_files && got.record.is_some());
+    let procs = starts(&trace);
+    assert!(procs.iter().any(|a| sub(a) == "commit-tree"), "{procs:?}");
+    let (m, c) = {
+        let r = Repo::open(&w.slot(0), cm_options(&tmp.path().join("r.json"))).unwrap();
+        meta::read(&r.git, "cm/new").unwrap().unwrap()
+    };
+    assert_eq!(Some(c), got.record);
+    assert_eq!(m.base, git(&w.repo, &["rev-parse", "main"]));
+}
+
+#[test]
+fn a_relative_slot_leaves_worktrees_outside_its_folder() {
+    // the slot as `0` from the slots folder, no `slots`: the clone outside it keeps the branch
+    let tmp = tempfile::tempdir().unwrap();
+    let w = world(tmp.path(), None).unwrap();
+    git(&w.repo, &["switch", "-q", "cm/t"]);
+    let mut req = request(&w, Path::new("0"), "cm/t", "main", &[], &tmp.path().join("t.json"));
+    req.slots = None;
+    let back = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&w.slots).unwrap();
+    let res = slot::reuse(&req);
+    std::env::set_current_dir(back).unwrap();
+    assert_eq!(res.unwrap_err().slug, "branch_checked_out");
+    assert_eq!(git(&w.repo, &["symbolic-ref", "HEAD"]), "refs/heads/cm/t");
+}
+
+#[test]
+fn through_git_a_branch_outside_the_slots_is_refused() {
+    EXTRA_ENV.with(|e| e.borrow_mut().push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into())));
+    let tmp = tempfile::tempdir().unwrap();
+    let w = world(tmp.path(), None).unwrap();
+    git(&w.repo, &["switch", "-q", "cm/t"]);
+    let before = git(&w.slot(0), &["rev-parse", "HEAD"]);
+    let e = slot::reuse(&request(&w, &w.slot(0), "cm/t", "main", &[], &tmp.path().join("t.json"))).unwrap_err();
+    assert_eq!(e.slug, "branch_checked_out");
+    assert!(e.message.contains(&w.repo.canonicalize().unwrap().display().to_string()), "{}", e.message);
+    assert_eq!(git(&w.repo, &["symbolic-ref", "HEAD"]), "refs/heads/cm/t");
+    assert_eq!(git(&w.slot(0), &["symbolic-ref", "HEAD"]), "refs/heads/cm/old");
+    assert_eq!(git(&w.slot(0), &["rev-parse", "HEAD"]), before);
+}
+
+#[test]
+fn through_git_a_head_relative_start_is_the_slot_head_before_the_switch() {
+    EXTRA_ENV.with(|e| e.borrow_mut().push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into())));
+    let tmp = tempfile::tempdir().unwrap();
+    let w = world(tmp.path(), None).unwrap();
+    let want = git(&w.slot(0), &["rev-parse", "HEAD~1"]);
+    let got = slot::reuse(&request(&w, &w.slot(0), "cm/new", "HEAD~1", &[], &tmp.path().join("t.json"))).unwrap();
+    assert!(!got.by_files);
+    assert_eq!(got.head, want);
+    assert_eq!(git(&w.slot(0), &["rev-parse", "HEAD"]), want);
+    let r = Repo::open(&w.slot(0), cm_options(&tmp.path().join("r.json"))).unwrap();
+    let (m, _) = meta::read(&r.git, "cm/new").unwrap().unwrap();
+    assert_eq!(m.base, want);
+    assert_eq!(m.head, want);
+}

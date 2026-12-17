@@ -150,8 +150,9 @@ pub struct RefUpdate {
 impl Repo {
     /// Open the repository that contains `path` (any directory inside a worktree).
     ///
-    /// What git says about the repository (`rev-parse`) and its config (`config -l`) is kept in process memory: a
-    /// second open of the same path with the same git environment starts no git process. The config is read again
+    /// Where the repository is and its config are read from its files when they tell for sure (`gitfiles`), else
+    /// asked from git (`rev-parse`, `config -l`). What git said is kept in process memory: a second open of the same
+    /// path with the same git environment starts no git process. The config is read again
     /// when one of its files changes (size, times or inode: the repository's, the worktree's, the global and the
     /// system one), and never kept when it includes other files. `.spruce/config.toml` is read every time.
     pub fn open(path: &Path, opts: Options) -> Result<Repo> {
@@ -160,9 +161,14 @@ impl Repo {
         let forced = crate::journal::git_reads_forced();
         let known = if forced { None } else { opened_cache().lock().ok().and_then(|c| c.get(&key).cloned()) };
         let known = known.filter(|o| path.is_dir() && Stamp::of(&o.root.join(".git")) == o.dotgit);
-        let (root, git_dir, common_dir, format) = match &known {
-            Some(o) => (o.root.clone(), o.git_dir.clone(), o.common_dir.clone(), o.format.clone()),
-            None => {
+        let mut config_kept = known.as_ref().and_then(|o| o.config.clone()).filter(|c| c.fresh());
+        // where the repository is and its config: from the kept answer, else from the files when they tell (no
+        // process), else from git
+        let files = if config_kept.is_some() { None } else { crate::gitfiles::open(path, &env) };
+        let (root, git_dir, common_dir, format, files_config) = match (files, &known) {
+            (Some(f), _) => (f.root, f.git_dir, f.common_dir, f.format, Some(f.config)),
+            (None, Some(o)) => (o.root.clone(), o.git_dir.clone(), o.common_dir.clone(), o.format.clone(), None),
+            (None, None) => {
                 let g = Git::with_envs(path, env.clone());
                 let out = g
                     .run(&[
@@ -183,21 +189,18 @@ impl Repo {
                 let git_dir = PathBuf::from(lines.next().unwrap_or_default());
                 let common_dir = PathBuf::from(lines.next().unwrap_or_default());
                 let format = lines.next().unwrap_or_default().to_string();
-                (root, git_dir, common_dir, format)
+                (root, git_dir, common_dir, format, None)
             }
         };
         let overridden = opts.git_env.iter().any(|(k, _)| k == "GIT_OBJECT_DIRECTORY" || k == "GIT_INDEX_FILE");
         let odb = (format == "sha1" && !overridden).then(|| crate::git::Odb::new(common_dir.join("objects")));
         let mut git = Git::with_envs(&root, env);
-        let mut config_kept = known.as_ref().and_then(|o| o.config.clone()).filter(|c| c.fresh());
         if let Some(o) = &odb {
-            if config_kept.is_none() && !root.as_os_str().is_empty() {
+            if config_kept.is_none() && files_config.is_none() && !root.as_os_str().is_empty() {
                 config_kept = read_config(&git, &root, &git_dir, &common_dir);
             }
-            let fast = match &config_kept {
-                Some(c) => crate::git::Fast::with_config(o.clone(), common_dir.clone(), c.list.clone()),
-                None => crate::git::Fast::new(o.clone(), common_dir.clone()),
-            };
+            let config = config_kept.as_ref().map(|c| c.list.clone()).or(files_config);
+            let fast = crate::git::Fast::new(o.clone(), git_dir.clone(), common_dir.clone(), config);
             git = git.with_fast(fast);
         }
         if !forced && !root.as_os_str().is_empty() {
@@ -355,9 +358,11 @@ impl Repo {
         if in_op && self.remote_seen.lock().is_ok_and(|s| s.as_deref() == Some(self.remote.as_str())) {
             return true;
         }
-        // in an operation, a URL in the config read when the repository was opened is enough
+        // in an operation, a URL in the config read when the repository was opened is enough; else the config as
+        // it is now, from the files when they tell, else `git remote get-url`
         let has = (in_op && self.git.config_has_remote_url(&self.remote) == Some(true))
-            || self.git.ok(&["remote", "get-url", &self.remote]);
+            || crate::gitfiles::remote_configured(&self.git_dir, &self.common_dir, self.git.envs(), &self.remote)
+                .unwrap_or_else(|| self.git.ok(&["remote", "get-url", &self.remote]));
         if has
             && in_op
             && let Ok(mut s) = self.remote_seen.lock()
@@ -545,6 +550,12 @@ impl Repo {
     fn update_local_raw(&self, updates: &[RefUpdate]) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
+        }
+        // spruce's own refs: straight into the ref files when git would do nothing more (see `set_spruce_refs`)
+        let plain: Option<Vec<(&str, &str, Option<&str>)>> =
+            updates.iter().map(|u| Some((u.dst.as_str(), u.src.as_deref()?, u.expect.as_deref()))).collect();
+        if let Some(done) = plain.and_then(|p| self.git.set_spruce_refs(&p)) {
+            return done;
         }
         const ZERO: &str = "0000000000000000000000000000000000000000";
         let mut script = String::from("start\n");

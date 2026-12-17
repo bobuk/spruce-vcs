@@ -135,9 +135,9 @@ fn a_turn_starts_no_git_process() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = make_repo(tmp.path());
     let trace = tmp.path().join("trace.json");
-    // the first open in this environment asks git (rev-parse, config, var); the first step reads HEAD's tree
+    // the first open reads the repository's files (`gitfiles`), the first step HEAD's tree: no git either
     let (_, first) = turn(&dir, &trace, "warm", 0);
-    assert!(!first[2].is_empty(), "the first open asks git");
+    assert_none(&first);
     for (session, n) in [("s", 1), ("s", 2), ("other", 3)] {
         let (_, steps) = turn(&dir, &trace, session, n);
         assert_none(&steps);
@@ -146,12 +146,15 @@ fn a_turn_starts_no_git_process() {
     git(&dir, &["commit", "-qam", "edit"]);
     let (_, steps) = turn(&dir, &trace, "s", 4);
     assert_none(&steps);
-    // a config change: the next open reads it again, once
+    // a config change: the next open sees it, from the files, with no git
     git(&dir, &["config", "spruce.remote", "upstream"]);
     settle();
+    let (at, _) = started(&trace, 0);
+    let repo = Repo::open(&dir, Options { main: None, ..opts(&trace) }).unwrap();
+    assert_eq!(repo.main_ref(), "refs/remotes/upstream/main");
+    assert_eq!(started(&trace, at).1, Vec::<String>::new(), "an open after a config change");
     let (_, steps) = turn(&dir, &trace, "s", 5);
-    assert!(steps[2].iter().any(|a| a.starts_with("config")), "{steps:?}");
-    assert_limits(&steps, 0);
+    assert_none(&steps);
     let (_, steps) = turn(&dir, &trace, "s", 6);
     assert_none(&steps);
     // and the steps are those git gives (the same private index, taken in turns by both)
