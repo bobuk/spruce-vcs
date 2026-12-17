@@ -5,4 +5,12 @@ created = "2026-12-17T00:49:50Z"
 base = "d269cdf8c6967401182c656a0a27db25d8b924c2"
 status = "open"
 head = "e5aac1622be224d333d9b7c5bf9bdb4a57b3e88f"
+ready_head = "e5aac1622be224d333d9b7c5bf9bdb4a57b3e88f"
 external_id = "trainrow#01"
+
+[[revisions]]
+n = 1
+head = "e5aac1622be224d333d9b7c5bf9bdb4a57b3e88f"
+base = "d269cdf8c6967401182c656a0a27db25d8b924c2"
+time = "2026-12-17T00:50:13Z"
+desc = "9f060cfd2bc3ed71"
