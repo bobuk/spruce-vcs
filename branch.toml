@@ -3,9 +3,11 @@ name = "cm/slotfast-01"
 author = "CM"
 created = "2026-12-17T00:18:31Z"
 base = "bc8b7058278e5db92ea8067679a4c8d5ade8ac0b"
-status = "open"
+status = "merged"
 head = "55eb00330fc7c34802dfea6293be055ff45dd902"
 ready_head = "55eb00330fc7c34802dfea6293be055ff45dd902"
+merged_as = "05c9a3c165a7942c185eeca638f8a9b2e3873430"
+merged_by = "CM"
 external_id = "slotfast#01"
 
 [[revisions]]
