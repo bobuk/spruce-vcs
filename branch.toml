@@ -3,9 +3,11 @@ name = "cm/signrec-01"
 author = "CM"
 created = "2026-12-17T13:32:58Z"
 base = "86f62af77ddd7dac773f3ccbd4af4424f7a2db29"
-status = "open"
+status = "merged"
 head = "56d0e5c4f91484306b3d5aa2117a1337e91d2827"
 ready_head = "56d0e5c4f91484306b3d5aa2117a1337e91d2827"
+merged_as = "9985e32cf6c18b26e0e7c548c6a99de9d2def2ef"
+merged_by = "CM"
 
 [[revisions]]
 n = 1
