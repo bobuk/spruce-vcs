@@ -1,0 +1,1 @@
+journal_bench --after-checkout: the paused line starts with `after checkout:`
