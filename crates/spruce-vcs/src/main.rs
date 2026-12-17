@@ -3,6 +3,7 @@ mod agents;
 mod collide;
 mod color;
 mod explain;
+mod merge_cache;
 mod pricing;
 mod print;
 mod run;
@@ -1332,13 +1333,37 @@ fn code_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
         eprintln!("spruce: {path}: cannot read the merge inputs");
         return 2;
     };
-    // `merge.structural` from .spruce/config.toml; a bare repository has none: builtin. Only the config is read
-    // (git runs the driver once per file: no repository is opened)
-    let mode = work_tree_here()
-        .and_then(|(top, common)| spruce_vcs_core::config::Config::load(&top, &common).ok())
-        .map(|c| spruce_vcs_merge::Mode::parse(&c.merge.structural))
-        .unwrap_or(spruce_vcs_merge::Mode::Builtin);
-    let r = spruce_vcs_merge::merge(path, &b, &o, &t, mode);
+    // the worktree git runs the driver in, from its files (else `git rev-parse` when the config is needed); a
+    // result of the same inputs merged before comes from the cache there
+    let dirs = spruce_vcs_core::gitfiles::worktree_dirs(Path::new("."), &[]);
+    let cache = dirs.as_ref().and_then(|(top, common)| merge_cache::Cache::new(top, common, path, [&b, &o, &t]));
+    let r = match cache.as_ref().and_then(merge_cache::Cache::get) {
+        Some(r) => r,
+        None => {
+            // `merge.structural` from .spruce/config.toml, read only when the line merge leaves a conflict; a bare
+            // repository has none: builtin. Only the config is read (git runs the driver once per file: no
+            // repository is opened)
+            let mode = || {
+                dirs.clone()
+                    .or_else(work_tree_here)
+                    .and_then(|(top, common)| spruce_vcs_core::config::Config::load(&top, &common).ok())
+                    .map(|c| spruce_vcs_merge::Mode::parse(&c.merge.structural))
+                    .unwrap_or(spruce_vcs_merge::Mode::Builtin)
+            };
+            let asked = std::cell::Cell::new(None);
+            let r = spruce_vcs_merge::merge_files(path, [base, ours, theirs], &b, &o, &t, || {
+                let m = mode();
+                asked.set(Some(m));
+                m
+            });
+            if let Some(c) = &cache
+                && asked.get() != Some(spruce_vcs_merge::Mode::Mergiraf)
+            {
+                c.put(&r);
+            }
+            r
+        }
+    };
     if std::fs::write(ours, &r.text).is_err() {
         eprintln!("spruce: {path}: cannot write the result");
         return 2;
@@ -1378,6 +1403,22 @@ static JSON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 static COLOR: std::sync::OnceLock<color::When> = std::sync::OnceLock::new();
 
 fn main() {
+    // git runs the merge drivers once per file: their plain shape skips parsing the whole command line
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let [_, cmd, kind, files @ ..] = &args[..]
+        && cmd == "merge-driver"
+        && files.len() == 4
+        && files.iter().all(|f| !f.to_string_lossy().starts_with('-'))
+        && let Some(path) = files[3].to_str()
+    {
+        let (base, ours, theirs) = (Path::new(&files[0]), Path::new(&files[1]), Path::new(&files[2]));
+        if kind == "code" {
+            std::process::exit(code_driver(base, ours, theirs, path));
+        }
+        if kind == "lock" {
+            std::process::exit(lock_driver(base, ours, theirs, path));
+        }
+    }
     let cli = Cli::parse();
     JSON.store(cli.json, std::sync::atomic::Ordering::Relaxed);
     let _ = COLOR.set(cli.color);

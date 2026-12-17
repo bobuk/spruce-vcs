@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, OnceLock};
 
+/// How many commits [`Git::is_ancestor`] reads from the files before it asks git.
+const ANCESTRY_WALK: usize = 1000;
+
 /// Thin wrapper around the `git` binary.
 #[derive(Clone, Debug)]
 pub struct Git {
@@ -19,21 +22,25 @@ pub struct Git {
 pub(crate) struct Fast {
     odb: Odb,
     objects: PathBuf,
+    git_dir: PathBuf,
     common_dir: PathBuf,
     /// `git config -l -z` of the repository, read once (`None`: it could not be read).
     config: OnceLock<Option<Vec<(String, String)>>>,
 }
 
 impl Fast {
-    pub(crate) fn new(odb: Odb, common_dir: PathBuf) -> Fast {
-        Fast { objects: odb.dir.clone(), odb, common_dir, config: OnceLock::new() }
+    /// `config`: the config already read (from the files), else it is read with git when first needed.
+    pub(crate) fn new(odb: Odb, git_dir: PathBuf, common_dir: PathBuf, config: Option<Vec<(String, String)>>) -> Fast {
+        let once = OnceLock::new();
+        if let Some(c) = config {
+            let _ = once.set(Some(c));
+        }
+        Fast { objects: odb.dir.clone(), odb, git_dir, common_dir, config: once }
     }
 
     /// A handle whose config is already known (read from the config files by the caller): no `git config -l`.
-    pub(crate) fn with_config(odb: Odb, common_dir: PathBuf, config: Vec<(String, String)>) -> Fast {
-        let fast = Fast::new(odb, common_dir);
-        let _ = fast.config.set(Some(config));
-        fast
+    pub(crate) fn with_config(odb: Odb, git_dir: PathBuf, common_dir: PathBuf, config: Vec<(String, String)>) -> Fast {
+        Fast::new(odb, git_dir, common_dir, Some(config))
     }
 }
 
@@ -264,8 +271,144 @@ impl Git {
         !fast.common_dir.join("reftable").exists() && self.env_value("GIT_NAMESPACE").is_none_or(|v| v.is_empty())
     }
 
+    /// `git merge-base --is-ancestor a b`: from the loose commits when they settle it, else through git.
     pub fn is_ancestor(&self, a: &str, b: &str) -> bool {
-        self.ok(&["merge-base", "--is-ancestor", a, b])
+        match self.ancestor_from_files(a, b) {
+            Some(answer) => answer,
+            None => self.ok(&["merge-base", "--is-ancestor", a, b]),
+        }
+    }
+
+    /// The best common ancestor of `a` and `b`, as `git merge-base a b` prints it (`None`: none, or no such
+    /// commit). When one is an ancestor of the other, as the loose commits show, that one, with no process; else
+    /// git is asked.
+    pub fn merge_base(&self, a: &str, b: &str) -> Option<String> {
+        if self.ancestor_from_files(a, b) == Some(true) {
+            return self.fast_rev(a).flatten();
+        }
+        if self.ancestor_from_files(b, a) == Some(true) {
+            return self.fast_rev(b).flatten();
+        }
+        self.run(&["merge-base", a, b]).ok().filter(|s| !s.is_empty())
+    }
+
+    /// Whether `a` is an ancestor of `b` (or `b` itself), from the files: `Some(true)` when a walk from `b` over
+    /// loose commits reaches `a`, `Some(false)` when the walk read every commit `b` reaches and `a` is not one of
+    /// them, `None` when git must tell (a name the files do not resolve, a packed commit on the way, a shallow
+    /// clone or grafts, more than [`ANCESTRY_WALK`] commits).
+    fn ancestor_from_files(&self, a: &str, b: &str) -> Option<bool> {
+        let fast = self.fast.as_ref()?;
+        let files = Files::new(&fast.common_dir, &fast.common_dir, &self.envs)?;
+        if fast.common_dir.join("shallow").exists() || fast.common_dir.join("info/grafts").exists() {
+            return None;
+        }
+        let (a, b) = (self.fast_rev(a)??, self.fast_rev(b)??);
+        if a == b {
+            return Some(true);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut todo = std::collections::VecDeque::from([b]);
+        while let Some(c) = todo.pop_front() {
+            if seen.len() >= ANCESTRY_WALK {
+                return None;
+            }
+            let (_, parents) = files.commit_links(&c)?;
+            for p in parents {
+                if p == a {
+                    return Some(true);
+                }
+                if seen.insert(p.clone()) {
+                    todo.push_back(p);
+                }
+            }
+        }
+        Some(false)
+    }
+
+    /// Set refs under `refs/spruce/` in the loose ref files, as `git update-ref --stdin` with these old values
+    /// (`None`: the ref must not exist) would: each ref locked (`<ref>.lock`, created exclusively), its old value
+    /// checked under the lock, the new one written to the lock file and moved over the ref. `None` when nothing was
+    /// changed and git must do it: refs that are not plain files refs here (reftable, a namespace, a symbolic ref, a
+    /// name clash with a packed or loose ref), a reflog that git would write (an existing log, or
+    /// `core.logAllRefUpdates = always`), a `reference-transaction` hook or `core.hooksPath`, `core.sharedRepository`,
+    /// an object that is not here, a lock held by another writer, or an old value that does not match (git then says
+    /// what is wrong, as before).
+    pub(crate) fn set_spruce_refs(&self, ups: &[(&str, &str, Option<&str>)]) -> Option<Result<()>> {
+        let fast = self.fast.as_ref()?;
+        if !self.files_refs(fast) || ups.is_empty() {
+            return None;
+        }
+        let config = crate::gitfiles::config(&fast.git_dir, &fast.common_dir, &self.envs)?;
+        let get = |key: &str| config.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        if get("core.logallrefupdates").is_some_and(|v| v.eq_ignore_ascii_case("always"))
+            || get("core.hookspath").is_some()
+            || get("core.sharedrepository").is_some()
+            || fast.common_dir.join("hooks/reference-transaction").exists()
+        {
+            return None;
+        }
+        let packed = match std::fs::read_to_string(fast.common_dir.join("packed-refs")) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return None,
+        };
+        let packed = packed_lines(&packed)?;
+        for (i, (name, new, old)) in ups.iter().enumerate() {
+            if !name.starts_with("refs/spruce/") || !fast_ref_name(name) || !is_sha1(new) {
+                return None;
+            }
+            if old.is_some_and(|o| !is_sha1(o)) || ups[..i].iter().any(|(n, _, _)| n == name) {
+                return None;
+            }
+            let path = fast.common_dir.join(name);
+            if path.is_dir() || fast.common_dir.join("logs").join(name).exists() {
+                return None;
+            }
+            // a ref named like a folder of this one, or inside it: git refuses; let it say so
+            let clash = |n: &str| name.starts_with(&format!("{n}/")) || n.starts_with(&format!("{name}/"));
+            if packed.iter().any(|(_, n)| clash(n)) {
+                return None;
+            }
+            if matches!(object_kind(&fast.objects, new), Kind::Unknown) {
+                return None;
+            }
+        }
+        /// A lock file of ours, removed unless it was moved over its ref.
+        struct Lock(Option<PathBuf>);
+        impl Drop for Lock {
+            fn drop(&mut self) {
+                if let Some(p) = self.0.take() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let mut locks: Vec<(Lock, PathBuf)> = vec![];
+        for (name, new, old) in ups {
+            let path = fast.common_dir.join(name);
+            let lock = PathBuf::from(format!("{}.lock", path.display()));
+            std::fs::create_dir_all(path.parent()?).ok()?;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).ok()?;
+            let held = Lock(Some(lock.clone()));
+            let found = match read_ref(&fast.common_dir, name)? {
+                RefValue::Missing => None,
+                RefValue::Id(id) => Some(id),
+                RefValue::Symbolic(_) => return None,
+            };
+            if found.as_deref() != old.map(|o| o.to_ascii_lowercase()).as_deref() {
+                return None;
+            }
+            f.write_all(format!("{new}\n").as_bytes()).ok()?;
+            drop(f);
+            locks.push((held, path));
+        }
+        for (lock, path) in &mut locks {
+            let from = lock.0.take()?;
+            if let Err(e) = std::fs::rename(&from, &*path) {
+                lock.0 = Some(from);
+                return Some(Err(Error::new(GENERAL, "git", format!("cannot update {}: {e}", path.display()))));
+            }
+        }
+        Some(Ok(()))
     }
 
     pub fn hash_blob(&self, data: &[u8]) -> Result<String> {
@@ -520,10 +663,17 @@ pub(crate) struct CommitFiles {
 pub type IdBytes = (String, Vec<u8>);
 
 /// The git binary to run: the real one in `git --exec-path` when there is one. On macOS `/usr/bin/git` is an
-/// `xcrun` shim that costs ~10 ms per call, and spruce makes many calls. Found once per process.
+/// `xcrun` shim that costs ~10 ms per call, and spruce makes many calls. Found once per process; when git started
+/// this process (a merge driver, a hook), `GIT_EXEC_PATH` already names that directory and no git is asked.
 pub fn program() -> &'static std::ffi::OsStr {
     static PROGRAM: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
     PROGRAM.get_or_init(|| {
+        if let Some(dir) = std::env::var_os("GIT_EXEC_PATH").filter(|d| !d.is_empty()) {
+            let git = PathBuf::from(dir).join("git");
+            if git.is_file() {
+                return git.into_os_string();
+            }
+        }
         Command::new("git")
             .arg("--exec-path")
             .stdin(Stdio::null())
@@ -610,12 +760,19 @@ impl Odb {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let tmp = dir.join(format!("tmp_obj_spruce_{}_{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
-        std::fs::write(&tmp, miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1))?;
+        // small objects (records, commits, op-log entries) stored as they are: setting up the compressor costs more
+        // than compressing them saves; git reads any zlib stream
+        let data = if raw.len() <= STORED_MAX {
+            zlib_stored(&raw)
+        } else {
+            miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1)
+        };
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        // read-only, as git makes its loose objects
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o444));
-        }
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o444);
+        o.open(&tmp)?.write_all(&data)?;
         std::fs::rename(&tmp, &path)?;
         Ok(id)
     }
@@ -669,6 +826,33 @@ impl Odb {
         s.push_str(&format!("author {author}\ncommitter {committer}\n\n{msg}"));
         self.write("commit", s.as_bytes())
     }
+}
+
+/// Objects up to this size (with their header) are written uncompressed (see [`zlib_stored`]).
+const STORED_MAX: usize = 2048;
+
+/// `data` as a zlib stream of stored (uncompressed) deflate blocks.
+fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 16);
+    out.extend_from_slice(&[0x78, 0x01]);
+    let mut chunks = data.chunks(0xffff).peekable();
+    if chunks.peek().is_none() {
+        out.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    while let Some(c) = chunks.next() {
+        out.push(u8::from(chunks.peek().is_none()));
+        let n = c.len() as u16;
+        out.extend_from_slice(&n.to_le_bytes());
+        out.extend_from_slice(&(!n).to_le_bytes());
+        out.extend_from_slice(c);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in data {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    out
 }
 
 /// Characters git trims from the ends of names and emails.
@@ -1074,6 +1258,14 @@ fn is_sha1(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_zlib_streams_inflate_to_their_data() {
+        for n in [0usize, 1, 100, 2048, 70_000, 140_000] {
+            let data: Vec<u8> = (0..n).map(|i| (i * 7 % 251) as u8).collect();
+            assert_eq!(miniz_oxide::inflate::decompress_to_vec_zlib(&zlib_stored(&data)).unwrap(), data, "{n}");
+        }
+    }
 
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
         let out = Command::new("git")

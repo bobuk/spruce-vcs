@@ -92,7 +92,39 @@ impl Outcome {
 
 /// Merge one file (`path` picks the language).
 pub fn merge(path: &str, base: &[u8], ours: &[u8], theirs: &[u8], mode: Mode) -> Outcome {
-    let (text, clean) = match line_merge(base, ours, theirs) {
+    merge_with(path, base, ours, theirs, None, || mode)
+}
+
+/// [`merge`] for a merge driver: `files` are the base, ours and theirs files git gave it (`%O %A %B`, holding
+/// `base`, `ours` and `theirs`), so the line merge reads them where they are (no copies); `mode` is asked only when
+/// the line merge leaves a conflict (a clean one needs no config). The outcome is [`merge`]'s.
+pub fn merge_files(
+    path: &str,
+    files: [&Path; 3],
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+    mode: impl FnOnce() -> Mode,
+) -> Outcome {
+    merge_with(path, base, ours, theirs, Some(files), mode)
+}
+
+fn merge_with(
+    path: &str,
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+    files: Option<[&Path; 3]>,
+    mode: impl FnOnce() -> Mode,
+) -> Outcome {
+    // a merge driver parses the three versions while `git merge-file` runs: when the line merge conflicts, the
+    // structural merge finds them parsed (when it is clean, the parses are left to finish on their own)
+    let early = files.and_then(|_| Lang::of(path)).and_then(|lang| Early::start(lang, base, ours, theirs));
+    let line = match files {
+        Some([b, o, t]) => merge_file_at(b, o, t, ["ours", "base", "theirs"]),
+        None => line_merge(base, ours, theirs),
+    };
+    let (text, clean) = match line {
         Ok(r) => r,
         Err(e) => return Outcome::new(How::Conflict, ours.to_vec(), Some(e)),
     };
@@ -100,7 +132,7 @@ pub fn merge(path: &str, base: &[u8], ours: &[u8], theirs: &[u8], mode: Mode) ->
         return Outcome::new(How::Text, text, None);
     }
     let conflict = |note: String| Outcome::new(How::Conflict, text.clone(), Some(note));
-    match mode {
+    match mode() {
         Mode::Off => return Outcome::new(How::Conflict, text.clone(), None),
         Mode::Mergiraf => match mergiraf(path, base, ours, theirs) {
             Some(t) => return Outcome::new(How::Mergiraf, t, None),
@@ -114,7 +146,7 @@ pub fn merge(path: &str, base: &[u8], ours: &[u8], theirs: &[u8], mode: Mode) ->
     else {
         return conflict("not UTF-8".into());
     };
-    match structural(lang, b, o, t) {
+    match structural_with(lang, b, o, t, early) {
         Ok((s, conflicts)) if conflicts.is_empty() => Outcome::new(How::Structural, s.into_bytes(), None),
         // a conflict kept to whole declarations can be larger than the line merge's: then the line merge is clearer
         Ok((s, conflicts)) if marked_lines(s.as_bytes()) > marked_lines(&text) => conflict(format!(
@@ -131,19 +163,97 @@ pub fn merge(path: &str, base: &[u8], ours: &[u8], theirs: &[u8], mode: Mode) ->
     }
 }
 
+/// A version parsed, and cut into its declarations.
+type Parsed = Result<(Tree, File), String>;
+
+/// The parses of base, ours and theirs, started on their own threads before the line merge.
+struct Early {
+    lang: Lang,
+    trees: [std::thread::JoinHandle<Parsed>; 3],
+}
+
+impl Early {
+    /// Inputs larger than this are not parsed before the line merge says a structural merge is needed.
+    const MAX: usize = 4 << 20;
+
+    fn start(lang: Lang, base: &[u8], ours: &[u8], theirs: &[u8]) -> Option<Early> {
+        let grammar = lang.grammar()?;
+        if base.len() + ours.len() + theirs.len() > Self::MAX {
+            return None;
+        }
+        let text = |b: &[u8]| std::str::from_utf8(b).ok().map(String::from);
+        let (b, o, t) = (text(base)?, text(ours)?, text(theirs)?);
+        if b.trim().is_empty() {
+            return None;
+        }
+        let spawn = |s: String| {
+            let g = grammar.clone();
+            std::thread::spawn(move || {
+                let mut p = Parser::new();
+                p.set_language(&g).map_err(|e| e.to_string())?;
+                let tree = p.parse(&s, None).ok_or_else(|| "parse failed".to_string())?;
+                let f = file(lang, &s, &tree);
+                Ok((tree, f))
+            })
+        };
+        Some(Early { lang, trees: [spawn(b), spawn(o), spawn(t)] })
+    }
+
+    fn join(self) -> [Parsed; 3] {
+        self.trees.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+    }
+}
+
 /// Step 2 and 3: the declaration-level merge of three versions, checked by parsing the result. Returns the text and
 /// the declarations left with conflict markers.
 pub fn structural(lang: Lang, base: &str, ours: &str, theirs: &str) -> Result<(String, Vec<String>), String> {
+    structural_with(lang, base, ours, theirs, None)
+}
+
+/// [`structural`], with the three versions maybe parsed already (`early`, of these texts).
+fn structural_with(
+    lang: Lang,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    early: Option<Early>,
+) -> Result<(String, Vec<String>), String> {
     if base.trim().is_empty() {
         // added on both sides: two versions of one new file, nothing to tell which parts belong together
         return Err("the file was added on both sides".into());
     }
     let grammar = lang.grammar().ok_or("grammar not compiled in")?;
-    let mut parser = Parser::new();
-    parser.set_language(&grammar).map_err(|e| e.to_string())?;
+    let new_parser = || -> Result<Parser, String> {
+        let mut p = Parser::new();
+        p.set_language(&grammar).map_err(|e| e.to_string())?;
+        Ok(p)
+    };
+    let mut parser = new_parser()?;
+    // the three versions at once, each on its own thread (parsed and cut into declarations): parsing is most of the
+    // merge's time
+    let fresh = |s: &str| new_parser()?.parse(s, None).ok_or_else(|| "parse failed".to_string());
+    let cut = |s: &str| -> Parsed {
+        let tree = fresh(s)?;
+        let f = file(lang, s, &tree);
+        Ok((tree, f))
+    };
+    let (pb, po, pt) = match early.filter(|e| e.lang == lang) {
+        Some(e) => {
+            let [b, o, t] = e.join();
+            (b, o, t)
+        }
+        None => std::thread::scope(|sc| {
+            let o = sc.spawn(|| cut(ours));
+            let t = sc.spawn(|| cut(theirs));
+            let b = cut(base);
+            let join = |h: std::thread::ScopedJoinHandle<'_, Parsed>| {
+                h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+            };
+            (b, join(o), join(t))
+        }),
+    };
+    let ((tb, fb), (to, fo), (tt, ft)) = (pb?, po?, pt?);
     let mut parse = |s: &str| parser.parse(s, None).ok_or_else(|| "parse failed".to_string());
-    let (tb, to, tt) = (parse(base)?, parse(ours)?, parse(theirs)?);
-    let (fb, fo, ft) = (file(lang, base, &tb), file(lang, ours, &to), file(lang, theirs, &tt));
     let mut conflicts = vec![];
     let header = merge3_marked(&fb.header, &fo.header, &ft.header, "the file's header", &mut conflicts);
     let members = merge_list(&fb.members, &fo.members, &ft.members, &mut conflicts)?;
@@ -170,22 +280,64 @@ pub fn structural(lang: Lang, base: &str, ours: &str, theirs: &str) -> Result<(S
     let before = errors(&to).max(errors(&tt));
     // with conflicts, both ways of settling them must parse: the merge around them is sound
     let variants = if conflicts.is_empty() { vec![out.clone()] } else { vec![side(&out, true), side(&out, false)] };
-    for v in &variants {
-        // in JSON, taking one side of a conflict can leave a comma missing or one too many where it meets the
-        // merged rest: trivial to put right while settling it, so not held against the merge
-        let after = if lang == Lang::Json && !conflicts.is_empty() {
-            errors(&parse(&json_commas_text(v))?)
-        } else {
-            errors(&parse(v)?)
-        };
-        if after > before {
-            return Err(format!("the merged file does not parse ({after} syntax errors)"));
+    // the line counts are checked on another thread meanwhile; a syntax error is reported first, as before
+    std::thread::scope(|sc| -> Result<(), String> {
+        let counted = sc.spawn(|| miscounted(base, ours, theirs, &variants));
+        for (i, v) in variants.iter().enumerate() {
+            // in JSON, taking one side of a conflict can leave a comma missing or one too many where it meets the
+            // merged rest: trivial to put right while settling it, so not held against the merge
+            let v = if lang == Lang::Json && !conflicts.is_empty() { json_commas_text(v) } else { v.clone() };
+            // parsed again from the tree of the side it is closest to: only what changed is read anew
+            let (src, tree) = if i == 0 { (ours, &to) } else { (theirs, &tt) };
+            let tree = reparse(&mut parser, src, tree, &v)?;
+            // debug builds (every test) check the incremental parse against a fresh one
+            #[cfg(debug_assertions)]
+            {
+                let again = fresh(&v)?;
+                debug_assert_eq!(tree.root_node().to_sexp(), again.root_node().to_sexp(), "incremental parse of {v:?}");
+                debug_assert_eq!(errors(&tree), errors(&again));
+            }
+            let after = errors(&tree);
+            if after > before {
+                return Err(format!("the merged file does not parse ({after} syntax errors)"));
+            }
         }
-    }
-    if let Some(line) = miscounted(base, ours, theirs, &variants) {
-        return Err(format!("the merge would keep {line:?} a wrong number of times"));
-    }
+        if let Some(line) = counted.join().unwrap_or_else(|e| std::panic::resume_unwind(e)) {
+            return Err(format!("the merge would keep {line:?} a wrong number of times"));
+        }
+        Ok(())
+    })?;
+    // freeing the trees takes about as long as parsing one: on another thread, so the merge driver (a process that
+    // exits next) does not wait for it
+    std::thread::spawn(move || drop((tb, to, tt, parser)));
     Ok((out, conflicts))
+}
+
+/// `new` parsed incrementally from `old_tree`, the tree of `old`: the one edit that turns `old` into `new` (from the
+/// first byte that differs to the last) is applied to the tree, and the parser reads anew only what it touches. The
+/// tree is the one a fresh parse of `new` gives (tree-sitter's incremental parsing; `tests.rs` checks it on the
+/// merge corpus).
+pub(crate) fn reparse(parser: &mut Parser, old: &str, old_tree: &Tree, new: &str) -> Result<Tree, String> {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let max_tail = a.len().min(b.len()) - start;
+    let tail = a.iter().rev().zip(b.iter().rev()).take(max_tail).take_while(|(x, y)| x == y).count();
+    let point = |s: &[u8], at: usize| {
+        let row = s[..at].iter().filter(|&&c| c == b'\n').count();
+        let col = at - s[..at].iter().rposition(|&c| c == b'\n').map_or(0, |p| p + 1);
+        tree_sitter::Point { row, column: col }
+    };
+    let (old_end, new_end) = (a.len() - tail, b.len() - tail);
+    let mut tree = old_tree.clone();
+    tree.edit(&tree_sitter::InputEdit {
+        start_byte: start,
+        old_end_byte: old_end,
+        new_end_byte: new_end,
+        start_position: point(a, start),
+        old_end_position: point(a, old_end),
+        new_end_position: point(b, new_end),
+    });
+    parser.parse(new, Some(&tree)).ok_or_else(|| "parse failed".to_string())
 }
 
 /// A line the merge keeps a wrong number of times, judged by counting lines alone: where only one side changed how
@@ -869,13 +1021,14 @@ fn moves(b: &[Chunk], x: &[Chunk], y: &[Chunk]) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let mut taken = HashSet::new();
     for z in b.iter().filter(|z| leaf(z)) {
+        let Some(zy) = y.iter().find(|c| c.key == z.key) else { continue };
         let zt = z.text();
-        if content(&zt).len() < 3 {
+        // the cheap tests first: unchanged by `y`, or too short
+        if !leaf(zy) || zy.text() == zt || content(&zt).len() < 3 {
             continue;
         }
-        let Some(zy) = y.iter().find(|c| c.key == z.key) else { continue };
         let stays = x.iter().find(|c| c.key == z.key).is_some_and(|zx| share(&zt, &zx.text()) >= 0.5);
-        if stays || zy.text() == zt || !leaf(zy) {
+        if stays {
             continue;
         }
         let best = x
@@ -999,6 +1152,22 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], conflicts: &mut Vec<String>
 
 // ---------- external tools ----------
 
+/// The git binary: the one in `GIT_EXEC_PATH` when git started this process (a merge driver), else `git` from the
+/// path (on macOS `/usr/bin/git` is an `xcrun` shim that costs ~10 ms per call).
+fn git_program() -> std::ffi::OsString {
+    static PROGRAM: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+    PROGRAM
+        .get_or_init(|| {
+            std::env::var_os("GIT_EXEC_PATH")
+                .filter(|d| !d.is_empty())
+                .map(|d| Path::new(&d).join("git"))
+                .filter(|g| g.is_file())
+                .map(|g| g.into_os_string())
+                .unwrap_or_else(|| "git".into())
+        })
+        .clone()
+}
+
 fn which(tool: &str) -> bool {
     Command::new(tool).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
@@ -1019,10 +1188,15 @@ fn merge_file(base: &[u8], ours: &[u8], theirs: &[u8], labels: [&str; 3]) -> Res
         Ok(f)
     };
     let (b, o, t) = (p("base", base)?, p("ours", ours)?, p("theirs", theirs)?);
-    let out = Command::new("git")
+    merge_file_at(&b, &o, &t, labels)
+}
+
+/// [`merge_file`] of three files as they are (only read).
+fn merge_file_at(b: &Path, o: &Path, t: &Path, labels: [&str; 3]) -> Result<(Vec<u8>, bool), String> {
+    let out = Command::new(git_program())
         .args(["merge-file", "-p", "-L", labels[0], "-L", labels[1], "-L", labels[2]])
         .arg("--diff3")
-        .args([&o, &b, &t])
+        .args([o, b, t])
         .stderr(Stdio::null())
         .output()
         .map_err(|e| format!("git merge-file: {e}"))?;

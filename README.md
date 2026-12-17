@@ -580,6 +580,11 @@ pull` output (`structural`), in the branch's metadata and as a "structural merge
 is installed (it is GPL-licensed and never bundled). The grammars are cargo features of the `spruce` crate
 (`javascript`, `typescript`, `python`, `rust`, `go`, `lua`, `ruby`, `json`, `toml`; all on by default).
 
+A merge train merges the same three versions of a file several times (a gate, a check, the Batch itself). The driver
+keeps each result in `<common git dir>/spruce/merge-cache/` (at most 256 entries; the oldest go first), keyed by the
+three versions, the path, both spruce config files, and the `spruce` and `git` binaries; the same inputs again get
+the same result back without parsing anything. A `mergiraf` result is not kept. Deleting the folder is always safe.
+
 ### Merging through `git merge-tree` (programs such as the CM train)
 
 Programs that merge without a work tree (the CM train, servers holding bare copies) run `git merge-tree

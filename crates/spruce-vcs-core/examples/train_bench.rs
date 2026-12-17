@@ -9,6 +9,11 @@
 //!
 //! `cargo run --release -p spruce-vcs-core --example train_bench [-- --runs N]`
 //!
+//! `--cm-row`: the CM bench row "train batch" instead (see `cm_row/mod.rs`): the order of calls CM's train makes in
+//! spruce mode with no remote (three enqueues, two folds, the Batch, main moved, the records marked merged), and the
+//! same chain on plain git. Prints the median and p95 of both chains and their difference (spruce's overhead), and
+//! per step the times and the git and spruce processes, counted from `GIT_TRACE2_EVENT`.
+//!
 //! The merge driver is the `spruce` binary: `$SPRUCE_BIN`, else the one in this build's target directory (built
 //! with `cargo build -p spruce-vcs` of the same profile first when run through cargo).
 
@@ -18,6 +23,9 @@ use spruce_vcs_core::{Adopt, Identity, JournalPush, Main, Options, Repo};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+#[path = "cm_row/mod.rs"]
+mod cm_row;
 
 const BRANCHES: [&str; 3] = ["cm/alpha-01", "cm/beta-01", "cm/gamma-01"];
 const STEPS: [&str; 6] = ["adopt x3", "ready x3", "merge-tree x3", "update_local", "merged x3", "verify"];
@@ -283,16 +291,24 @@ fn ms(d: Duration) -> String {
 }
 
 fn main() -> Res<()> {
-    let (mut runs, mut verbose) = (20usize, false);
+    let (mut runs, mut verbose, mut row) = (20usize, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--runs" => runs = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0).ok_or("--runs N")?,
             "--verbose" | "-v" => verbose = true,
-            _ => return Err(format!("unknown argument {a}; usage: train_bench [--runs N] [--verbose]").into()),
+            "--cm-row" => row = true,
+            _ => {
+                return Err(
+                    format!("unknown argument {a}; usage: train_bench [--cm-row] [--runs N] [--verbose]").into()
+                );
+            }
         }
     }
     let bin = spruce_bin()?;
+    if row {
+        return cm_row_bench(&bin, runs, verbose);
+    }
     let git_version = git(Path::new("."), &["--version"], &[])?;
     println!("train_bench: {runs} runs, merge driver {}, {git_version}", bin.display());
     // one untimed run first (warm caches), then the timed ones, then one traced for the counts
@@ -361,6 +377,113 @@ fn main() -> Res<()> {
                     argv.clone()
                 };
                 println!("  {:>6.1}  {argv}", took * 1000.0);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `--cm-row`: both chains `runs` times (alternating, each in a fresh repository, after one untimed pair), then
+/// one traced run of each for the processes.
+fn cm_row_bench(bin: &Path, runs: usize, verbose: bool) -> Res<()> {
+    use cm_row::{Kind, STEPS};
+    let git_version = git(Path::new("."), &["--version"], &[])?;
+    println!("train_bench --cm-row: {runs} runs, merge driver {}, {git_version}", bin.display());
+    let run = |kind: Kind, trace: Option<&Path>| -> Res<(Vec<Duration>, Vec<cm_row::Counts>)> {
+        let dir = cm_row::tempdir("run")?;
+        let w = cm_row::setup(&dir, bin).map_err(|e| format!("setup: {e}"))?;
+        let res = match kind {
+            Kind::Spruce => cm_row::spruce_chain(&w, trace.map(|_| dir.join("trace2")).as_deref()),
+            Kind::Plain => cm_row::plain_chain(&w, trace.map(|_| dir.join("trace2")).as_deref()),
+        };
+        std::fs::remove_dir_all(&dir)?;
+        res
+    };
+    let kinds = [Kind::Spruce, Kind::Plain];
+    let mut per_step: Vec<Vec<Vec<Duration>>> = vec![vec![vec![]; STEPS.len()]; 2];
+    let mut whole: Vec<Vec<Duration>> = vec![vec![]; 2];
+    for n in 0..=runs {
+        for (k, kind) in kinds.iter().enumerate() {
+            let (times, _) = run(*kind, None)?;
+            if n == 0 {
+                continue;
+            }
+            whole[k].push(times.iter().sum());
+            for (i, t) in times.into_iter().enumerate() {
+                per_step[k][i].push(t);
+            }
+        }
+    }
+    let traced: Vec<Vec<cm_row::Counts>> =
+        kinds.iter().map(|k| run(*k, Some(Path::new("trace"))).map(|r| r.1)).collect::<Res<_>>()?;
+    let stat = |v: &[Duration]| {
+        let mut t = v.to_vec();
+        t.sort();
+        (percentile(&t, 0.5), percentile(&t, 0.95))
+    };
+    println!(
+        "{:<13} {:>8} {:>8} {:>5} {:>6} | {:>8} {:>8} {:>5} | {:>8}",
+        "step", "spruce", "p95", "git", "spruce", "git", "p95", "git", "overhead"
+    );
+    let (mut gs, mut ss, mut gp) = (0, 0, 0);
+    for (i, name) in STEPS.iter().enumerate() {
+        let (sm, sp) = stat(&per_step[0][i]);
+        let (pm, pp) = stat(&per_step[1][i]);
+        let (cs, cp) = (&traced[0][i], &traced[1][i]);
+        gs += cs.git;
+        ss += cs.spruce;
+        gp += cp.git;
+        println!(
+            "{name:<13} {:>8} {:>8} {:>5} {:>6} | {:>8} {:>8} {:>5} | {:>8}",
+            ms(sm),
+            ms(sp),
+            cs.git,
+            cs.spruce,
+            ms(pm),
+            ms(pp),
+            cp.git,
+            ms(sm.saturating_sub(pm))
+        );
+    }
+    let (sm, sp) = stat(&whole[0]);
+    let (pm, pp) = stat(&whole[1]);
+    println!(
+        "{:<13} {:>8} {:>8} {:>5} {:>6} | {:>8} {:>8} {:>5} | {:>8}",
+        "chain",
+        ms(sm),
+        ms(sp),
+        gs,
+        ss,
+        ms(pm),
+        ms(pp),
+        gp,
+        ms(sm.saturating_sub(pm))
+    );
+    println!(
+        "spruce overhead (spruce chain - plain git chain): median {} ms, p95 {} ms",
+        ms(sm.saturating_sub(pm)),
+        ms(sp.saturating_sub(pp))
+    );
+    println!(
+        "times in ms; left: the spruce chain, right: plain git; git: git processes (with those git and the merge \
+         drivers started), spruce: merge-driver processes git started"
+    );
+    if verbose {
+        for (kind, counted) in ["spruce", "plain git"].iter().zip(&traced) {
+            for (name, c) in STEPS.iter().zip(counted) {
+                println!("\n{kind}, {name}: the git commands it started (ms, traced run)");
+                for (_, argv, took) in &c.cmds {
+                    let argv = if argv.chars().count() > 150 {
+                        format!("{}…", argv.chars().take(150).collect::<String>())
+                    } else {
+                        argv.clone()
+                    };
+                    println!("  {:>6.1}  {argv}", took * 1000.0);
+                }
+                let nested: Vec<&String> = c.all_argv.iter().filter(|a| !c.cmds.iter().any(|x| &x.1 == *a)).collect();
+                if !nested.is_empty() {
+                    println!("  nested: {}", nested.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(" | "));
+                }
             }
         }
     }

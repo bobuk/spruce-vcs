@@ -48,6 +48,84 @@ signing (`apply_signing`) stay with CM. Advice: do not push the record at the Ru
 and a push, 22 ms of the old path's 49): `ready` publishes the record anyway (`Spruce::ready` pushes it before and
 after `branch_ready`).
 
+**The CM row "train batch" costs spruce 6.8–7.1x less (trainrow#01).** `cargo run --release -p spruce-vcs-core
+--example train_bench -- --cm-row --runs 30` repeats the calls CM's train makes in spruce mode with no remote (per
+branch `Repo::open`, the record through `meta::write` + `Repo::update_local`, `Repo::open`, `branch_ready` and the
+gate's `git merge-tree`; main+A+B+C folded through `git merge-tree` twice; the Batch: per branch `Repo::open`,
+`branch` + `meta::trailers`, `journal_history::Reader::sessions`, `git merge --no-ff`; `update_local` of main;
+`git log --first-parent`, `Repo::open`, `branch_merged` x3) on a 624-line Rust file that A and B change in
+neighbouring functions with a helper each at the same place, and the same chain on plain git; the overhead is the
+difference. Linux, AMD Ryzen 9 7950X3D (a shared machine, load ~22 on 32 threads), git 2.53.0, 30 runs, run back to
+back: the commit before the optimizations (`bd2c425`, `--cm-row` only), then the branch, twice.
+
+| step | before: median / p95 ms, git / spruce processes | after | plain git |
+| --- | --- | --- | --- |
+| enqueue x3 | 50.3 / 53.4, 39 / 0 | 7.9 / 8.6, 3 / 0 | 4.3 / 5.5, 3 |
+| fold x2 | 52.5 / 54.8, 18 / 2 | 27.8 / 29.7, 13 / 2 | 18.9 / 20.3, 12 |
+| batch x3 | 48.5 / 52.7, 21 / 1 | 27.3 / 28.9, 12 / 1 | 23.3 / 26.2, 12 |
+| update_local | 3.6 / 4.4, 3 / 0 | 1.5 / 1.7, 1 / 0 | 1.3 / 1.6, 1 |
+| merged x3 | 28.2 / 30.4, 21 / 0 | 3.6 / 3.9, 1 / 0 | 1.4 / 1.8, 1 |
+| chain | 184.0 / 190.4, 102 / 3 | 68.6 / 70.5, 30 / 3 | 49.3 / 52.1, 29 |
+| **spruce overhead** | **134.7 / 138.3** | **19.8 / 15.6** | |
+
+The second pair: 135.0 / 142.1 ms before, 19.1 / 20.7 ms after (7.1x / 6.9x). Git processes count those git and
+the merge drivers start; "spruce" is the merge-driver runs. `crates/spruce-vcs/tests/train_row_cost.rs` pins the
+new counts per step.
+
+- **`Repo::open` starts no process** when the files tell: `path` holds `.git` (a directory or a linked worktree's
+  gitfile), not bare, no `core.worktree`, owned by the user, no `GIT_DIR` / `GIT_WORK_TREE` / `GIT_COMMON_DIR` /
+  `GIT_CONFIG` / `GIT_CONFIG_PARAMETERS`. The config is read as `git config -l` lists it: the system file
+  (`$GIT_CONFIG_SYSTEM`, else asked once per process with `git var GIT_CONFIG_SYSTEM`), the global ones, the
+  repository's `config` and `config.worktree`, `GIT_CONFIG_COUNT` entries, by git's syntax; a file with an
+  `include`, a syntax git would reject or an unknown extension leaves it to git as before (`rev-parse`,
+  `config -l -z`). New public module `spruce_vcs_core::gitfiles` (`Found`, `open`, `worktree_dirs`, `config`,
+  `remote_configured`); `tests/gitfiles.rs` compares it with git.
+- **`has_remote`** reads the config files instead of `git remote get-url` (git when a `remotes/` or `branches/` file
+  is there, or the files cannot tell); the answer is git's.
+- **`Git::is_ancestor` and the merge bases** of `branch_adopt`, `branch_ready` (revisions) and the new
+  **`Git::merge_base` / `Repo::merge_base`** walk loose commits: one that reaches the other settles it with no
+  process; anything else (a packed commit on the way, a shallow clone, grafts, more than 1000 commits) asks git.
+- **Records and the operation log** (`refs/spruce/*`) are set in the ref files with git's lock-file protocol
+  (`<ref>.lock` created exclusively, the old value checked under the lock, renamed into place) when git would do
+  nothing more: no reflog to write (none exists, `core.logAllRefUpdates` is not `always`), no
+  `reference-transaction` hook or `core.hooksPath`, no `core.sharedRepository`, files refs, no name clash, the
+  object present, no other lock. Otherwise, and on any mismatch, `git update-ref` as before (same errors). Refs
+  outside `refs/spruce/` (main, branches) still go through git.
+- Loose objects of up to 2 KB (records, commits, op-log entries) are written as stored zlib streams (the compressor's
+  setup cost more than it saved), read-only from the start. Object ids and content are unchanged.
+- **`spruce merge-driver code`**: its plain command line skips the CLI parser; `git::program()` takes git from
+  `GIT_EXEC_PATH` (git sets it for drivers: no `git --exec-path`); `.spruce/config.toml` is found from the worktree's
+  files (no `git rev-parse`; `GIT_DIR` naming the same git dir and `-c` config that does not place the worktree are
+  fine) and read only when the line merge conflicts; the line merge runs `git merge-file` on git's own `%O %A %B`
+  (no temp copies). The structural merge parses the three versions on three threads, started while
+  `git merge-file` runs (new public `spruce_vcs_merge::merge_files`), parses the result incrementally from ours'
+  tree (debug builds and a corpus test check it against a fresh parse), counts lines beside it, and frees the trees
+  on another thread. The driver keeps each result in `<common git dir>/spruce/merge-cache/` (at most 256 entries)
+  keyed by the three versions, the path, both spruce config files and the `spruce` and `git` binaries: a train merges
+  the same versions in its gate, its Luau check and its Batch. One driver run on the bench file, over git's own merge
+  of it: ~17 ms before; now ~6.5 ms the first time and ~2.2 ms on a repeat.
+- Merge results, conflicts and the choice between structural and line merge are unchanged:
+  `cargo run --release -p spruce-vcs-merge --example replay -- .` prints the same before and after; records,
+  trailers, the journal and the op log keep their format; fetch, push, CAS and the retries on `remote_moved` are
+  untouched. `Options`, `Identity`, `Adopt` and JSON output are unchanged; nothing public was removed or renamed.
+
+What CM changes (with the version bump; the `spruce` binary on the Machines must be this version for the driver's
+part):
+
+- `crates/cm-git/src/spruce.rs`, `write_adopt`: `r.git.run(&["merge-base", &mh, &head]).ok()` →
+  `r.merge_base(&mh, &head)`: one git process less per adopt (3 in the row, ~3 ms here); the bench measures this new
+  call. Optional, outside the bench (CM's own processes): in `ready` and `merged`,
+  `Git::new(&self.path).run(&["rev-parse", "<x>^{commit}"])` → `self.repo.git.rev("<x>^{commit}")` (no process for a
+  full id), and in `publish`, `git remote get-url` → `self.repo.has_remote()` (no process; `open` already sets
+  `repo.remote`): 3 processes less per `ready` and per `merged`, 18 in the row, ~18 ms at this machine's ~1 ms per
+  git process.
+- `crates/cm-train/src/spruce.rs` (`merge_message`, `record_one`), `crates/cm-train/src/spruce_retry.rs`
+  (`record_landings`) and `crates/cm-api/src/spruce_life.rs` (`open`, `entered`, `run_started`): nothing but the
+  version. Their `Spruce::open` now starts no git process (was 2: `rev-parse`, `config -l`), `branch_ready` and
+  `branch_merged` none with no remote (were 6 each: `remote get-url` x3, `merge-base`, `update-ref` x2), the merge
+  driver 1 (`git merge-file`) on a structural merge and none on a repeat (was 3: `--exec-path`, `rev-parse`,
+  `merge-file`). Together: the row's spruce overhead from ~135 ms to ~19 ms on this machine.
+
 ## 0.4.1
 
 **A session's history with its changed paths, without git on a repeat: `journal_history`.** New public module

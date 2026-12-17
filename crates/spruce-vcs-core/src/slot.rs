@@ -458,6 +458,7 @@ fn by_files(req: &Reuse, plan: &Plan, env: Vec<(String, String)>) -> Result<Reus
         };
         let writer = git.clone().with_fast(Fast::with_config(
             Odb::new(objects.clone()),
+            plan.git_dir.clone(),
             plan.common.clone(),
             plan.config.clone(),
         ));

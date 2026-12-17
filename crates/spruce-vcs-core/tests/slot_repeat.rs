@@ -1,6 +1,6 @@
 //! The path CM runs when it reuses a slot and writes the branch record (cm-git `Spruce::write_adopt`): open with a
 //! local main and an identity, read a record that is not there, read the branch head twice and the base, write the
-//! record, set its ref. It starts at most 3 git processes; the record is the one the git path writes.
+//! record, set its ref. It starts no git process (3 before trainrow#01); the record is the one the git path writes.
 //!
 //! Git processes are counted from `GIT_TRACE2_EVENT` set through `Options.git_env`: one `start` event per process.
 
@@ -154,7 +154,8 @@ fn slot_repeat_starts_at_most_three_git_processes() {
         let (c, m) = write_adopt(&clone, &trace, &branch, &base);
         let subs = subcommands(&trace);
         assert!(subs.len() <= 3, "git processes on the slot-repeat path: {subs:?}");
-        assert_eq!(subs, ["rev-parse", "config", "update-ref"], "{:?}", starts(&trace));
+        // since trainrow#01 none: `Repo::open` reads the files, the record's ref is written as git writes it
+        assert_eq!(subs, Vec::<String>::new(), "{:?}", starts(&trace));
         reads_back(&clone, &tmp.path().join("read.json"), &c, &m);
 
         // the same record through git (`commit-tree`) is the same commit but for the second it was made in
