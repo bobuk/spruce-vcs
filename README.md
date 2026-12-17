@@ -842,10 +842,13 @@ The crate is not in the workspace's default members, so `cargo build` / `cargo t
 
 `journal_record(Step)` appends a step without agent hooks: the journal ref moves by compare-and-swap with retries
 (any number of writers per session), the snapshot of `step.worktree` minus `step.exclude` is built in spruce's own
-index (the user's index and branch are never touched), secrets are masked. It writes the step's objects directly
-into the object store (SHA-1 repositories) and runs four git processes per step: about 33 ms median for a
-2000-file repository on an Apple-silicon Mac (`cargo test -p spruce-vcs-core --release --test journal_record --
---ignored --test-threads=1`). Nothing is pushed until `journal_push()`, which follows the push policy. Data in `refs/spruce/*` carries a `format` number; older formats stay readable, and a newer one than
+index (the user's index and branch are never touched), secrets are masked. In a usual SHA-1 repository a step
+starts no git process: the snapshot is taken in process on spruce's own index (git's index format, git's ignore
+rules), the objects are written straight into the object store and the journal ref is moved by its files; a sparse
+worktree, attributes that convert files, `core.autocrlf` and the other cases spruce cannot be sure of go through git
+as before (see CHANGELOG). About 4 ms median for a 2000-file repository on Linux (`cargo test -p
+spruce-vcs-core --release --test journal_record -- --ignored --test-threads=1`); `journal_bench --cm` measures CM's
+turn and call. Nothing is pushed until `journal_push()`, which follows the push policy. Data in `refs/spruce/*` carries a `format` number; older formats stay readable, and a newer one than
 the library knows is an `Integrity` error.
 
 ## License

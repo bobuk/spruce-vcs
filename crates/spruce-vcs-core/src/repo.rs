@@ -149,12 +149,27 @@ pub struct RefUpdate {
 
 impl Repo {
     /// Open the repository that contains `path` (any directory inside a worktree).
+    ///
+    /// Where the repository is and its config are read from its files when they tell for sure (`gitfiles`), else
+    /// asked from git (`rev-parse`, `config -l`). What git said is kept in process memory: a second open of the same
+    /// path with the same git environment starts no git process. The config is read again
+    /// when one of its files changes (size, times or inode: the repository's, the worktree's, the global and the
+    /// system one), and never kept when it includes other files. `.spruce/config.toml` is read every time.
     pub fn open(path: &Path, opts: Options) -> Result<Repo> {
-        // where the repository is and its config: from the files when they tell (no process), else from git
-        let (root, git_dir, common_dir, format, files_config) = match crate::gitfiles::open(path, &base_env(&opts)) {
-            Some(f) => (f.root, f.git_dir, f.common_dir, f.format, Some(f.config)),
-            None => {
-                let g = Git::with_envs(path, base_env(&opts));
+        let env = base_env(&opts);
+        let key = open_key(path, &env);
+        let forced = crate::journal::git_reads_forced();
+        let known = if forced { None } else { opened_cache().lock().ok().and_then(|c| c.get(&key).cloned()) };
+        let known = known.filter(|o| path.is_dir() && Stamp::of(&o.root.join(".git")) == o.dotgit);
+        let mut config_kept = known.as_ref().and_then(|o| o.config.clone()).filter(|c| c.fresh());
+        // where the repository is and its config: from the kept answer, else from the files when they tell (no
+        // process), else from git
+        let files = if config_kept.is_some() { None } else { crate::gitfiles::open(path, &env) };
+        let (root, git_dir, common_dir, format, files_config) = match (files, &known) {
+            (Some(f), _) => (f.root, f.git_dir, f.common_dir, f.format, Some(f.config)),
+            (None, Some(o)) => (o.root.clone(), o.git_dir.clone(), o.common_dir.clone(), o.format.clone(), None),
+            (None, None) => {
+                let g = Git::with_envs(path, env.clone());
                 let out = g
                     .run(&[
                         "rev-parse",
@@ -179,9 +194,31 @@ impl Repo {
         };
         let overridden = opts.git_env.iter().any(|(k, _)| k == "GIT_OBJECT_DIRECTORY" || k == "GIT_INDEX_FILE");
         let odb = (format == "sha1" && !overridden).then(|| crate::git::Odb::new(common_dir.join("objects")));
-        let mut git = Git::with_envs(&root, base_env(&opts));
+        let mut git = Git::with_envs(&root, env);
         if let Some(o) = &odb {
-            git = git.with_fast(crate::git::Fast::new(o.clone(), git_dir.clone(), common_dir.clone(), files_config));
+            if config_kept.is_none() && files_config.is_none() && !root.as_os_str().is_empty() {
+                config_kept = read_config(&git, &root, &git_dir, &common_dir);
+            }
+            let config = config_kept.as_ref().map(|c| c.list.clone()).or(files_config);
+            let fast = crate::git::Fast::new(o.clone(), git_dir.clone(), common_dir.clone(), config);
+            git = git.with_fast(fast);
+        }
+        if !forced && !root.as_os_str().is_empty() {
+            let entry = Opened {
+                dotgit: Stamp::of(&root.join(".git")),
+                root: root.clone(),
+                git_dir: git_dir.clone(),
+                common_dir: common_dir.clone(),
+                format: format.clone(),
+                config: config_kept.filter(|c| c.cacheable),
+            };
+            if let Ok(mut c) = opened_cache().lock() {
+                // bounded: a long-lived process opening many repositories forgets them all now and then
+                if c.len() >= 256 {
+                    c.clear();
+                }
+                c.insert(key, entry);
+            }
         }
         // with a fast handle the whole config is read once (it also tells `meta::write` about signing)
         let cfg = |k: &str, d: &str| git.config_get(k).filter(|s| !s.is_empty()).unwrap_or_else(|| d.into());
@@ -437,7 +474,7 @@ impl Repo {
         if let Some(i) = &self.opts.identity {
             return i.name.clone();
         }
-        self.git.run(&["config", "user.name"]).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into())
+        self.git.config_get("user.name").filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into())
     }
 
     /// `Name <email>` of whoever acts: the identity in the options, else git's `user.name` / `user.email`.
@@ -447,7 +484,7 @@ impl Repo {
                 if let Some(i) = &self.opts.identity {
                     return format!("{} <{}>", i.name, i.email);
                 }
-                let email = self.git.run(&["config", "user.email"]).ok().filter(|s| !s.is_empty()).unwrap_or_default();
+                let email = self.git.config_get("user.email").filter(|s| !s.is_empty()).unwrap_or_default();
                 format!("{} <{email}>", self.user())
             })
             .clone()
@@ -701,6 +738,99 @@ impl Repo {
         }
         Ok(())
     }
+}
+
+use crate::config::Stamp;
+
+/// What `Repo::open` learned about a path, kept between opens (see [`Repo::open`]).
+#[derive(Clone)]
+struct Opened {
+    root: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+    format: String,
+    /// `<root>/.git` when it was learned: another file or folder there is another repository.
+    dotgit: Option<Stamp>,
+    config: Option<ConfigKept>,
+}
+
+/// The config list and the files it was read from.
+#[derive(Clone)]
+struct ConfigKept {
+    list: Vec<(String, String)>,
+    files: Vec<(PathBuf, Option<Stamp>)>,
+    /// When it was read (ns since the epoch).
+    read_at: i128,
+    /// No includes, every origin a file this list watches.
+    cacheable: bool,
+}
+
+impl ConfigKept {
+    /// Every file as it was when read, each written well before that.
+    fn fresh(&self) -> bool {
+        self.files.iter().all(|(p, s)| {
+            let now = Stamp::of(p);
+            now == *s && now.is_none_or(|s| s.settled_before(self.read_at))
+        })
+    }
+}
+
+/// Process-wide: (path, git environment, the process's git variables) → what an open learned.
+type OpenKey = (PathBuf, Vec<(String, String)>, Vec<(std::ffi::OsString, std::ffi::OsString)>);
+
+fn opened_cache() -> &'static std::sync::Mutex<std::collections::HashMap<OpenKey, Opened>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<OpenKey, Opened>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The key of an open: the absolute path, the environment spruce gives git and the process's own variables git
+/// reads (`GIT_*`, `HOME`, `XDG_CONFIG_HOME`).
+fn open_key(path: &Path, env: &[(String, String)]) -> OpenKey {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            let k = k.to_string_lossy();
+            k.starts_with("GIT_") || k == "HOME" || k == "XDG_CONFIG_HOME"
+        })
+        .collect();
+    vars.sort();
+    (abs, env.to_vec(), vars)
+}
+
+/// The config of the repository with where each entry comes from, and the files to watch: those it was read from,
+/// and where the repository's, the worktree's, the global and the system config would be.
+fn read_config(git: &Git, root: &Path, git_dir: &Path, common_dir: &Path) -> Option<ConfigKept> {
+    let paths = crate::config::git_paths(git);
+    let read_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i128;
+    let entries = git.read_config_origins()?;
+    let mut cacheable = true;
+    let mut files: Vec<PathBuf> = vec![common_dir.join("config"), git_dir.join("config.worktree")];
+    files.extend(paths.config_global.iter().cloned());
+    files.extend(paths.config_system.iter().cloned());
+    for (origin, k, _) in &entries {
+        let k = k.to_ascii_lowercase();
+        if k.starts_with("include.") || k.starts_with("includeif.") {
+            cacheable = false;
+        }
+        match origin.strip_prefix("file:") {
+            Some(f) => {
+                let p = root.join(f);
+                if !files.contains(&p) {
+                    files.push(p);
+                }
+            }
+            None if origin == "command line:" => {}
+            None => cacheable = false,
+        }
+    }
+    let files = files.into_iter().map(|p| (p.clone(), Stamp::of(&p))).collect();
+    let list = entries.into_iter().map(|(_, k, v)| (k, v)).collect();
+    Some(ConfigKept { list, files, read_at, cacheable })
 }
 
 /// How long a fetch keeps retrying while other fetches in the same clone hold or move its local refs.

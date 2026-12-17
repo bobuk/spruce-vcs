@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+**A journal step starts no git process.** A usual step (`Repo::journal_record`, `journal::append_from`) no longer
+runs `git add -A`, `git write-tree` and `git update-ref`, and a second `Repo::open` of the same path with the same
+`Options` no longer runs `rev-parse` and `config -l`:
+
+- The snapshot is taken in process (new `snapshot.rs`, `ignore.rs`): spruce reads and writes its private index
+  `<git dir>/spruce/snapshot-*.index` itself, the same file in git's format (version 2; 2 and 3 are read), walks the
+  worktree by stat against it (stat and folder listings on a few threads, as git preloads its index; a file is read
+  again when its stat data changed or it is not older than the index, git's "racy git" rule), writes new blobs and
+  trees through `Odb`, and keeps the trees of unchanged folders in the index's cache-tree (`TREE`) extension.
+  Ignore rules are git's (`.gitignore` per folder with git's `wildmatch`, `info/exclude`, `core.excludesFile`, the
+  step's `exclude`, `journal.snapshot_ignore`); a file the snapshot index tracks goes in even when ignored. The
+  tree is the one `git add -A --sparse` + `write-tree` give on the same index (`tests/journal_snapshot_same.rs`
+  compares them for each worktree state), and either way can follow the other on the same index file. The tracked
+  `snapshot_ignore` folders are read from the real index too (no `git ls-files`).
+- The journal ref moves by its files: `<ref>.lock` created exclusively (another writer's lock waited for up to
+  `core.filesRefLockTimeout`, as git does), the old value checked against the loose ref or `packed-refs`, the new
+  one renamed into place; the reflog is written only when git would (`core.logAllRefUpdates = always`, or a log
+  exists). Compare-and-swap and the retry on a race are as before.
+- `Repo::open` keeps the `rev-parse` answer and the config list in process memory, per path and git environment.
+  The config is read again when one of its files changes (size, times or inode: the repository's, the worktree's,
+  the global and the system one) or was written just before the read (20 ms; 2 s where file times are whole
+  seconds), and is not kept at all when it has `include`/`includeIf`; `.spruce/config.toml` is read every time.
+  When the repository's files answer for themselves (`gitfiles::open`), even the first open starts no git; what is
+  kept covers the cases they leave to git.
+
+Everything else goes through git exactly as before: a sparse worktree; an object format other than SHA-1;
+reftable; `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_COMMON_DIR` or `GIT_INDEX_VERSION`
+set; `.gitattributes`, `info/attributes` or a global or system attributes file naming `filter`, `text`, `eol`,
+`ident`, `crlf` or an `encoding`; `core.autocrlf` not false; `core.fileMode=false`; `core.symlinks=false`;
+`core.ignorecase=true`; a non-ASCII name with `core.precomposeunicode`; a submodule or nested repository; a split
+index, index v4 (`index.version=4`, `feature.manyFiles`), an unknown index extension; an `exclude` entry with glob
+characters; a file that cannot be read; `GIT_ATTR_SOURCE` or `attr.tree`; for the ref, a symbolic journal ref,
+`core.sharedRepository` or `core.fsync`. `journal::force_git_reads(true)` (doc-hidden) now also turns off the
+in-process snapshot, the in-process ref update and what `Repo::open` keeps, so tests and benchmarks compare both
+ways. Events, snapshots and journal refs, the JSON and the public structs (`Options`, `Identity`, `Adopt`, `Step`)
+are unchanged; **CM needs no change** (only the version bump).
+
+Measured with the new `journal_bench --cm` (a `Repo::open` per step as CM does; a turn is a `prompt` step and a
+`turn` step with a snapshot, a call one edited `.rs` file and a `tool` step with a snapshot excluding `target`; 50
+turns of 2 calls; `--at <rev>` checks the clone out at a commit) on a clone of CM at 1633c35 (2970 files), Linux,
+Ryzen 9 7950X3D, git 2.53, tmpfs, load average ~20 from other work: turn 4.9 ms median / 5.8 ms p95, call 5.3 /
+5.9, 0 git processes per step; through git (`--git-reads`) 28.6 / 32.3 and 25.9 / 28.4, with 4 processes for a
+`prompt` step and 7 for a step with a snapshot. On macOS `git init` sets `core.ignorecase = true` on a
+case-insensitive volume: there the snapshot still goes through git (`add`, `write-tree`), the rest is in process.
+`tests/journal_turn_cost.rs`: a second `Repo::open`, a step without a snapshot and a step with one after a file edit
+each start 0 git processes.
+
 **The repeat of a CM slot in one call, with 3 git processes: `slot::reuse`.** New public module
 `spruce_vcs_core::slot`: `slot::reuse(&Reuse) -> Result<Reused>`. `Reuse` (has `Default`) has the fields `slot` (the
 worktree), `slots` (the slots folder; `None`: the slot's parent), `branch` (`cm/<ticket>`), `start` (a revision),

@@ -119,3 +119,42 @@ fn ignored_excludes_snapshot() {
     env.ok(&a, &["restore", "--step", &step, "--session", "S-1", "target"]);
     assert!(a.join("target/debug/app").exists(), "ignored files are left alone");
 }
+
+/// Several `spruce journal record` processes on one session at once, each with a snapshot: the journal ref moves
+/// by compare-and-swap (its lock file taken by one process at a time), a writer that lost retries on the new tip,
+/// and no step is lost or numbered twice.
+#[test]
+fn parallel_writers_on_one_session_lose_no_step() {
+    let env = Env::new();
+    let a = env.root.join("app");
+    env.ok(&env.root, &["init", "app", "--local-main"]);
+    env.ok(&a, &["start", "--name", "par", "Parallel"]);
+    const WRITERS: usize = 6;
+    const EACH: usize = 4;
+    std::thread::scope(|s| {
+        for w in 0..WRITERS {
+            let (env, a) = (&env, &a);
+            s.spawn(move || {
+                for i in 0..EACH {
+                    std::fs::write(a.join(format!("w{w}.txt")), format!("{i}\n")).unwrap();
+                    let step = json!({ "kind": "tool", "summary": format!("w{w} {i}"), "worktree": "." });
+                    let (code, v) =
+                        env.spruce_in(a, &["journal", "record", "--session", "P", "-"], Some(&step.to_string()));
+                    assert_eq!(code, 0, "{v:#}");
+                }
+            });
+        }
+    });
+    let list = env.ok(&a, &["journal", "--session", "P"]);
+    let events = list["events"].as_array().unwrap();
+    let seqs: Vec<u64> = events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, (1..=(WRITERS * EACH) as u64).collect::<Vec<_>>(), "{list:#}");
+    let mut summaries: Vec<&str> = events.iter().map(|e| e["summary"].as_str().unwrap()).collect();
+    summaries.sort();
+    summaries.dedup();
+    assert_eq!(summaries.len(), WRITERS * EACH, "{list:#}");
+    // no lock file left behind
+    let refs = a.join(".git/refs/spruce/journal");
+    let left: Vec<_> = std::fs::read_dir(&refs).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["P"], "{left:?}");
+}
