@@ -1,0 +1,8 @@
+format = 1
+name = "cm/jstepfast-01"
+author = "CM"
+created = "2026-12-17T00:51:04Z"
+base = "d269cdf8c6967401182c656a0a27db25d8b924c2"
+status = "open"
+head = "57d774250d85de2990d5404cc8cb7887345c4ad6"
+external_id = "jstepfast#01"
