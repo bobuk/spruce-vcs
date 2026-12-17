@@ -5,16 +5,20 @@
 //! The worktree is walked folder by folder against the index: a tracked file whose stat data matches its entry, and
 //! is older than the index itself (git's "racy git" rule), is not read again; changed and new files are read and
 //! written as blobs, trees through [`Odb`]. A folder whose entries did not change keeps its tree from the index's
-//! cache-tree (`TREE`) extension. Ignore rules are git's: `.gitignore` per folder, `info/exclude`,
-//! `core.excludesFile`; tracked files are updated even when ignored. The tree is byte for byte the one git writes.
+//! cache-tree (`TREE`) extension. Ignore rules are git's: this module picks the files (`.gitignore` per folder, its
+//! rules applying below its folder; `info/exclude`; `core.excludesFile` or `$XDG_CONFIG_HOME/git/ignore`), and
+//! gix-ignore / gix-glob parse and match their patterns, case-sensitively; the last matching rule wins, from the
+//! deepest `.gitignore` up to the global files. An ignore file gix-ignore reads otherwise than git goes to git
+//! (`gix_ignore_differs`). Tracked files are updated even when ignored. The tree is byte for byte the one git writes.
 //!
 //! Whatever this cannot be sure of gives `None`, and the caller runs git as before: a sparse worktree, line-ending
 //! or filter attributes, `core.autocrlf`, `core.fileMode=false`, `core.symlinks=false`, `core.ignorecase`, a
 //! non-ASCII name with `core.precomposeunicode`, a submodule or nested repository, a split or v4 index, an unknown
-//! index extension, an `exclude` entry with glob characters, an unreadable file.
+//! index extension, an `exclude` entry with glob characters, an unreadable file, an ignore file gix-ignore reads
+//! otherwise than git.
 
 use crate::git::Odb;
-use crate::ignore::{PatternList, attributes_may_convert};
+use crate::ignore::attributes_may_convert;
 use crate::repo::Repo;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -521,10 +525,11 @@ mod unix {
         if let Some(f) = excludes_file
             && let Some(t) = read_optional(&f)?
         {
-            globals.push(PatternList::parse(&t, b""));
+            globals.push(ignore_list(&t, f, None)?);
         }
-        if let Some(t) = read_optional(&repo.common_dir.join("info/exclude"))? {
-            globals.push(PatternList::parse(&t, b""));
+        let exclude_file = repo.common_dir.join("info/exclude");
+        if let Some(t) = read_optional(&exclude_file)? {
+            globals.push(ignore_list(&t, exclude_file, None)?);
         }
         // the step's own excludes: plain paths only (a glob is left to git's pathspec matching)
         let mut user = vec![];
@@ -693,6 +698,57 @@ mod unix {
         }
     }
 
+    /// The patterns of one ignore file, parsed by gix-ignore.
+    type IgnoreList = gix_glob::search::pattern::List<gix_ignore::search::Ignore>;
+
+    /// `core.ignorecase` goes to git, so names compare as bytes.
+    const CASE: gix_glob::pattern::Case = gix_glob::pattern::Case::Sensitive;
+
+    /// The patterns of the ignore file `file` with the contents `text`. `root`: the worktree, for a `.gitignore`
+    /// (its rules apply below its own folder); `None` for the files that apply to the whole worktree. A `$x` line
+    /// is the file `$x` (no precious files, as in git).
+    fn ignore_list(text: &[u8], file: PathBuf, root: Option<&Path>) -> Result<IgnoreList, Bail> {
+        if gix_ignore_differs(text) {
+            return Err("an ignore file gix-ignore reads differently from git");
+        }
+        gix_glob::search::pattern::List::from_bytes(
+            text,
+            file,
+            root,
+            gix_ignore::search::Ignore { support_precious: false },
+        )
+        .map_err(|_| "an ignore file gix-ignore cannot place")
+    }
+
+    /// The ignore files whose patterns gix-ignore 0.24 reads otherwise than git (`dir.c`), found by
+    /// `gitignore_lines_gix_ignore_reads_otherwise_go_to_git`; these go to git rather than being parsed here:
+    /// - after git's UTF-8 BOM, a byte order mark of another encoding (gix-ignore drops it too, git keeps it);
+    /// - a NUL byte (git ends the line there);
+    /// - a `\r` as the last byte, with no `\n` after it (git drops it);
+    /// - a line of whitespace other than spaces alone, as `\t` or `!\t` (gix-ignore drops the line, git keeps it).
+    fn gix_ignore_differs(text: &[u8]) -> bool {
+        const BOMS: [&[u8]; 9] = [
+            &[0, 0, 0xfe, 0xff],
+            &[0x0e, 0xfe, 0xff],
+            &[0x2b, 0x2f, 0x76],
+            &[0x84, 0x31, 0x95, 0x33],
+            &[0xdd, 0x73, 0x66, 0x73],
+            &[0xf7, 0x64, 0x4c],
+            &[0xfb, 0xee, 0x28],
+            &[0xfe, 0xff],
+            &[0xff, 0xfe],
+        ];
+        let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
+        if BOMS.iter().any(|b| text.starts_with(b)) || text.contains(&0) || text.ends_with(b"\r") {
+            return true;
+        }
+        text.split(|&b| b == b'\n').any(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let line = line.strip_prefix(b"!").unwrap_or(line);
+            line.iter().all(u8::is_ascii_whitespace) && line.iter().any(|&b| b != b' ')
+        })
+    }
+
     /// A config path as git expands it: `~/` is the home folder, a relative path is relative to the worktree.
     fn expand_path(v: &str, home: Option<&str>, dir: &Path) -> Option<PathBuf> {
         if let Some(rest) = v.strip_prefix("~/") {
@@ -729,9 +785,9 @@ mod unix {
         old: &'a [Entry],
         out: Vec<Entry>,
         /// `.gitignore` of each folder from the root down to the one walked.
-        frames: Vec<PatternList>,
+        frames: Vec<IgnoreList>,
         /// `core.excludesFile`, then `info/exclude`.
-        globals: &'a [PatternList],
+        globals: &'a [IgnoreList],
         /// The step's excludes: (the path, the bracketed form `exclude_specs` passes to git).
         user: Vec<(Vec<u8>, Vec<u8>)>,
         caches: Vec<Vec<u8>>,
@@ -848,10 +904,11 @@ mod unix {
 
         /// Ignored by `.gitignore`, `info/exclude` or `core.excludesFile`.
         fn ignored(&self, path: &[u8], is_dir: bool) -> bool {
-            let base = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
+            let base = path.iter().rposition(|&b| b == b'/').map(|i| i + 1);
             for l in self.frames.iter().rev().chain(self.globals.iter().rev()) {
-                if let Some(hit) = l.matches(path, base, is_dir) {
-                    return hit;
+                let hit = gix_ignore::search::pattern_matching_relative_path(l, path.into(), base, Some(is_dir), CASE);
+                if let Some(m) = hit {
+                    return !m.pattern.is_negative();
                 }
             }
             false
@@ -948,15 +1005,14 @@ mod unix {
             let mut pushed = false;
             if !ignored {
                 let gi = disk.iter().any(|(n, k)| n == b".gitignore" && *k == Kind::File);
-                let list = if gi {
-                    let t = std::fs::read(abs.join(".gitignore")).map_err(|_| "cannot read .gitignore")?;
-                    PatternList::parse(&t, rel)
-                } else {
-                    PatternList::default()
-                };
-                if !list.is_empty() {
-                    self.frames.push(list);
-                    pushed = true;
+                if gi {
+                    let file = abs.join(".gitignore");
+                    let t = std::fs::read(&file).map_err(|_| "cannot read .gitignore")?;
+                    let list = ignore_list(&t, file, Some(self.root))?;
+                    if !list.patterns.is_empty() {
+                        self.frames.push(list);
+                        pushed = true;
+                    }
                 }
             }
             let key = |name: &[u8], dir: bool| -> Vec<u8> {
