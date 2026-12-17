@@ -333,7 +333,6 @@ impl Git {
         if !self.files_refs(fast) || ups.is_empty() {
             return None;
         }
-        Files::new(&fast.common_dir, &fast.common_dir, &self.envs)?;
         let config = crate::gitfiles::config(&fast.git_dir, &fast.common_dir, &self.envs)?;
         let get = |key: &str| config.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         if get("core.logallrefupdates").is_some_and(|v| v.eq_ignore_ascii_case("always"))
@@ -756,12 +755,19 @@ impl Odb {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let tmp = dir.join(format!("tmp_obj_spruce_{}_{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
-        std::fs::write(&tmp, miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1))?;
+        // small objects (records, commits, op-log entries) stored as they are: setting up the compressor costs more
+        // than compressing them saves; git reads any zlib stream
+        let data = if raw.len() <= STORED_MAX {
+            zlib_stored(&raw)
+        } else {
+            miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1)
+        };
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        // read-only, as git makes its loose objects
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o444));
-        }
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o444);
+        o.open(&tmp)?.write_all(&data)?;
         std::fs::rename(&tmp, &path)?;
         Ok(id)
     }
@@ -815,6 +821,33 @@ impl Odb {
         s.push_str(&format!("author {author}\ncommitter {committer}\n\n{msg}"));
         self.write("commit", s.as_bytes())
     }
+}
+
+/// Objects up to this size (with their header) are written uncompressed (see [`zlib_stored`]).
+const STORED_MAX: usize = 2048;
+
+/// `data` as a zlib stream of stored (uncompressed) deflate blocks.
+fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 16);
+    out.extend_from_slice(&[0x78, 0x01]);
+    let mut chunks = data.chunks(0xffff).peekable();
+    if chunks.peek().is_none() {
+        out.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    while let Some(c) = chunks.next() {
+        out.push(u8::from(chunks.peek().is_none()));
+        let n = c.len() as u16;
+        out.extend_from_slice(&n.to_le_bytes());
+        out.extend_from_slice(&(!n).to_le_bytes());
+        out.extend_from_slice(c);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in data {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    out
 }
 
 /// Characters git trims from the ends of names and emails.
@@ -1207,6 +1240,14 @@ fn is_sha1(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_zlib_streams_inflate_to_their_data() {
+        for n in [0usize, 1, 100, 2048, 70_000, 140_000] {
+            let data: Vec<u8> = (0..n).map(|i| (i * 7 % 251) as u8).collect();
+            assert_eq!(miniz_oxide::inflate::decompress_to_vec_zlib(&zlib_stored(&data)).unwrap(), data, "{n}");
+        }
+    }
 
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
         let out = Command::new("git")
