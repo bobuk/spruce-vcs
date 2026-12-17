@@ -5,4 +5,12 @@ created = "2026-12-17T01:47:45Z"
 base = "ef244f435a42ca4b6456ac0fb951e396164aaa30"
 status = "open"
 head = "bca73f235f39a671267ac219771eb1346f4dd23a"
+ready_head = "bca73f235f39a671267ac219771eb1346f4dd23a"
 external_id = "gixignore#01"
+
+[[revisions]]
+n = 1
+head = "bca73f235f39a671267ac219771eb1346f4dd23a"
+base = "ef244f435a42ca4b6456ac0fb951e396164aaa30"
+time = "2026-12-17T01:48:11Z"
+desc = "62fe944f49135c87"
