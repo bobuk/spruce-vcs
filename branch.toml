@@ -3,9 +3,11 @@ name = "cm/trainrow-01"
 author = "CM"
 created = "2026-12-17T00:49:50Z"
 base = "d269cdf8c6967401182c656a0a27db25d8b924c2"
-status = "open"
+status = "merged"
 head = "e5aac1622be224d333d9b7c5bf9bdb4a57b3e88f"
 ready_head = "e5aac1622be224d333d9b7c5bf9bdb4a57b3e88f"
+merged_as = "eecc81e029b2ca54bc596f83ebcf320a58dd7486"
+merged_by = "CM"
 external_id = "trainrow#01"
 
 [[revisions]]
