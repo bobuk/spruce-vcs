@@ -5,4 +5,12 @@ created = "2026-12-17T01:46:17Z"
 base = "ef244f435a42ca4b6456ac0fb951e396164aaa30"
 status = "open"
 head = "ef244f435a42ca4b6456ac0fb951e396164aaa30"
+ready_head = "c5bf938d14e601e7d99799221dccd8111e950079"
 external_id = "jstepfast#03"
+
+[[revisions]]
+n = 1
+head = "c5bf938d14e601e7d99799221dccd8111e950079"
+base = "c7890b32a9b4036b84bbb0134140d7a2ce6f86f4"
+time = "2026-12-17T02:16:12Z"
+desc = "60380ee9b7335180"
