@@ -20,9 +20,11 @@
 //!
 //! Where the files cannot give a sure answer (reftable, SHA-256, `core.worktree`, `GIT_DIR` and other `GIT_*`
 //! variables that change what git reads, a config the reader does not understand), the same repeat runs through git,
-//! command by command as CM did it before: the result is the same. Signing settings (`commit.gpgsign`,
-//! `user.signingkey`, `i18n.commitencoding`, anywhere in the config files, or a key in [`Reuse::identity`]) send
-//! only the record through git (`commit-tree`).
+//! command by command as CM did it before: the result is the same. An `i18n.commitencoding` anywhere
+//! in the config files, or no [`Reuse::identity`], sends only the record's commit through git (`commit-tree`); its
+//! blobs and tree are still written straight into the object store. Signing settings (`commit.gpgsign`,
+//! `user.signingkey`, a key in [`Reuse::identity`]) change nothing: `git commit-tree` does not sign without `-S`, so
+//! the record, unsigned, is written in process as without them.
 
 use crate::error::{Error, GENERAL, Result, USAGE};
 use crate::git::{Fast, Files, Git, Odb};
@@ -48,8 +50,8 @@ pub struct Reuse {
     pub external_id: Option<String>,
     /// The record's description (trimmed, as cm-git writes it).
     pub description: String,
-    /// The record's author and committer. `None`: git's `user.name` / `user.email` (then the record goes through
-    /// git).
+    /// The record's author and committer. `None`: git's `user.name` / `user.email` (then the record's commit goes
+    /// through git, `commit-tree`).
     pub identity: Option<Identity>,
     /// Extra environment for every git process, as `Options::git_env`.
     pub git_env: Vec<(String, String)>,
@@ -200,21 +202,8 @@ impl Plan {
                 return None;
             }
         }
-        // any signing or encoding setting anywhere (an include read here may be one git skips): the record goes
-        // through git, which knows its rules
-        let signs = config.iter().any(|(k, v)| {
-            (k == "commit.gpgsign" && !matches!(v.to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0"))
-                || k == "user.signingkey"
-                || k == "i18n.commitencoding"
-        });
-        if signs {
-            config.push(("commit.gpgsign".into(), "true".into()));
-        }
-        // the request's key reaches git as `GIT_CONFIG_*` (`base_env`): the record is signed, as `Repo::open` does
-        if let Some(key) = req.identity.as_ref().and_then(|i| i.signing_key.as_ref()) {
-            config.push(("user.signingkey".into(), key.clone()));
-            config.push(("commit.gpgsign".into(), "true".into()));
-        }
+        // the record writer reads `config`: an `i18n.commitencoding` anywhere sends the record's commit through git
+        // (`commit-tree`); signing settings do not, as `git commit-tree` does not sign without `-S`
 
         Some(Plan { git_dir, common, slots: slot_folders(req), config, main_checkout })
     }

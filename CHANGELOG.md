@@ -13,6 +13,11 @@
 - `examples/journal_bench.rs`: flag `--after-checkout` (with `--cm`): 10 rounds of every tracked file
   rewritten as by a checkout, then 3 CM turns at once; prints one `after checkout:` line (first and later
   snapshot steps, median/p95 ms, the most files a later step read).
+- **Branch records under signing settings** (`ready`, `merged`, `mutate`, `slot::reuse`): `commit.gpgsign` and
+  `user.signingkey` no longer send the record through git, as `git commit-tree` never signed it (no `-S`); it is
+  written in process, unsigned and byte for byte as before (0 git processes instead of 4). With a commit encoding
+  or no identity in the environment the blobs and the tree are written in process and only `commit-tree` goes
+  through git; CM changes nothing.
 - CM needs no change: no public struct and no JSON output changed (only bump the version at release).
 
 ## 0.5.0

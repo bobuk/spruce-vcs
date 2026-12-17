@@ -220,15 +220,17 @@ fn rev_reads_ref_files_as_rev_parse_does() {
 }
 
 #[test]
-fn signed_records_go_through_commit_tree() {
+fn signing_settings_keep_the_record_in_process() {
     let tmp = tempfile::tempdir().unwrap();
     let (clone, base) = slot(tmp.path(), 1, None).unwrap();
-    // `git commit-tree` itself does not sign for `commit.gpgsign` (only `-S` does); what matters is that such a
-    // repository's records stay with git, which knows its signing rules
+    // `git commit-tree` itself does not sign for `commit.gpgsign` (only `-S` does): the record is the unsigned one
+    // git would write, written in process
     git(&clone, &["config", "commit.gpgsign", "true"]);
+    git(&clone, &["config", "user.signingkey", "/nonexistent/key"]);
     let trace = tmp.path().join("trace.json");
     let (c, m) = write_adopt(&clone, &trace, "cm/t-00", &base);
-    assert!(subcommands(&trace).iter().any(|s| s == "commit-tree"), "{:?}", starts(&trace));
+    let subs = subcommands(&trace);
+    assert!(!subs.iter().any(|s| matches!(s.as_str(), "hash-object" | "mktree" | "commit-tree")), "{subs:?}");
     reads_back(&clone, &tmp.path().join("read.json"), &c, &m);
 }
 
