@@ -5,4 +5,12 @@ created = "2026-12-17T00:40:27Z"
 base = "d269cdf8c6967401182c656a0a27db25d8b924c2"
 status = "open"
 head = "05ffd46bb81a698852290972cbad2cdbbbf1f769"
+ready_head = "05ffd46bb81a698852290972cbad2cdbbbf1f769"
 external_id = "slotfast#02"
+
+[[revisions]]
+n = 1
+head = "05ffd46bb81a698852290972cbad2cdbbbf1f769"
+base = "d269cdf8c6967401182c656a0a27db25d8b924c2"
+time = "2026-12-17T00:40:49Z"
+desc = "3ec2db06e95f4cf8"
