@@ -3,9 +3,11 @@ name = "cm/gixignore-01"
 author = "CM"
 created = "2026-12-17T01:47:45Z"
 base = "ef244f435a42ca4b6456ac0fb951e396164aaa30"
-status = "open"
+status = "merged"
 head = "bca73f235f39a671267ac219771eb1346f4dd23a"
 ready_head = "bca73f235f39a671267ac219771eb1346f4dd23a"
+merged_as = "c7890b32a9b4036b84bbb0134140d7a2ce6f86f4"
+merged_by = "CM"
 external_id = "gixignore#01"
 
 [[revisions]]
