@@ -18,6 +18,11 @@
   written in process, unsigned and byte for byte as before (0 git processes instead of 4). With a commit encoding
   or no identity in the environment the blobs and the tree are written in process and only `commit-tree` goes
   through git; CM changes nothing.
+  rewritten as by a checkout, a pause past the `recent` margin (30 ms; 2.1 s where file times are whole
+  seconds), then 3 CM turns; prints an `after checkout:` line (first and later snapshot steps, median/p95 ms,
+  the most files a later step read). The same rounds with no pause go on a line of their own
+  (`no pause after checkout:`): there the steps that follow within the margin read the checkout's files again,
+  by the `recent` rule, which stays as it is (Linux updates file times by the clock tick).
 - CM needs no change: no public struct and no JSON output changed (only bump the version at release).
 
 ## 0.5.0
