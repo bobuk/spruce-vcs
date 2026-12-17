@@ -5,21 +5,24 @@
 //! The worktree is walked folder by folder against the index: a tracked file whose stat data matches its entry, and
 //! is older than the index itself (git's "racy git" rule), is not read again; changed and new files are read and
 //! written as blobs, trees through [`Odb`]. A folder whose entries did not change keeps its tree from the index's
-//! cache-tree (`TREE`) extension. Ignore rules are git's: `.gitignore` per folder, `info/exclude`,
-//! `core.excludesFile`; tracked files are updated even when ignored. The tree is byte for byte the one git writes.
+//! cache-tree (`TREE`) extension. Ignore rules are git's: this module picks the files (`.gitignore` per folder, its
+//! rules applying below its folder; `info/exclude`; `core.excludesFile` or `$XDG_CONFIG_HOME/git/ignore`), and
+//! gix-ignore / gix-glob parse and match their patterns; the last matching rule wins, from the deepest `.gitignore`
+//! up to the global files. An ignore file gix-ignore reads otherwise than git goes to git (`gix_ignore_differs`).
+//! Tracked files are updated even when ignored. The tree is byte for byte the one git writes.
 //!
 //! `core.ignorecase` (set by `git init` on macOS and Windows) is followed as git does: ignore patterns match ASCII
-//! letters in either case. Where git would also look a name up in the index ignoring case (a file renamed only in
+//! letters in either case (gix-glob's `Case::Fold`, git's `WM_CASEFOLD`). Where git would also look a name up in the index ignoring case (a file renamed only in
 //! case, names in one folder that differ only in case, a non-ASCII name the file system may fold) it is left to git.
 //!
 //! Whatever this cannot be sure of gives `None`, and the caller runs git as before: a sparse worktree, line-ending
 //! or filter attributes, `core.autocrlf`, `core.fileMode=false`, `core.symlinks=false`, a name that differs only
 //! in case under `core.ignorecase`, a non-ASCII name with `core.precomposeunicode` or `core.ignorecase`, a
 //! submodule or nested repository, a split or v4 index, an unknown index extension, an `exclude` entry with glob
-//! characters, an unreadable file.
+//! characters, an unreadable file, an ignore file gix-ignore reads otherwise than git.
 
 use crate::git::Odb;
-use crate::ignore::{PatternList, attributes_may_convert};
+use crate::ignore::attributes_may_convert;
 use crate::repo::Repo;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -385,6 +388,92 @@ fn idx_has(d: &[u8], oid: &[u8; 20]) -> bool {
     false
 }
 
+/// An ignore file with a pattern gix-glob's `Case::Fold` matches otherwise than git's `WM_CASEFOLD`. gix-glob
+/// lowercases the whole pattern; git folds the text and the pattern's plain characters, but not a letter after `\`
+/// or in a bracket expression (`[A]` matches nothing then, as `\A` does), and it tries a range once more with the
+/// text's letter in upper case (gix-glob with both ends in upper case, and reversed). The same in both: a range of
+/// two lower-case letters in order, a range whose ends are both not letters and in order, an upper-case letter in a
+/// bracket expression that also holds it in lower case (`[Dd]`: the upper one matches nothing in git, the lower one
+/// both cases). Anything else with an upper-case letter in a bracket expression or after `\` goes to git.
+fn gix_fold_differs(text: &[u8]) -> bool {
+    text.split(|&b| b == b'\n').any(|line| {
+        let p = line.strip_suffix(b"\r").unwrap_or(line);
+        let mut i = 0;
+        while i < p.len() {
+            match p[i] {
+                b'\\' => {
+                    if p.get(i + 1).is_some_and(u8::is_ascii_uppercase) {
+                        return true;
+                    }
+                    i += 2;
+                }
+                b'[' => match class_fold_differs(p, i + 1) {
+                    Some(end) => i = end + 1,
+                    None => return true,
+                },
+                _ => i += 1,
+            }
+        }
+        false
+    })
+}
+
+/// The bracket expression of `p` from `j` (just after its `[`): `Some(index of its closing ])` when gix-glob folds
+/// it as git does, `None` when not (or when it does not close, with an upper-case letter in the rest).
+fn class_fold_differs(p: &[u8], mut j: usize) -> Option<usize> {
+    if matches!(p.get(j), Some(b'!' | b'^')) {
+        j += 1;
+    }
+    let letter = |c: u8| c.is_ascii_alphabetic();
+    let mut members: Vec<u8> = vec![];
+    let mut prev: Option<u8> = None;
+    let mut first = true;
+    loop {
+        let Some(&c) = p.get(j) else {
+            return if p.iter().any(u8::is_ascii_uppercase) { None } else { Some(p.len()) };
+        };
+        if c == b']' && !first {
+            break;
+        }
+        first = false;
+        if c == b'\\' {
+            let n = *p.get(j + 1)?;
+            if n.is_ascii_uppercase() {
+                return None;
+            }
+            members.push(n);
+            prev = Some(n);
+            j += 2;
+        } else if c == b'-' && prev.is_some() && p.get(j + 1).is_some_and(|&n| n != b']') {
+            let lo = prev.take().expect("checked");
+            let mut hi = p[j + 1];
+            j += 2;
+            if hi == b'\\' {
+                hi = *p.get(j)?;
+                j += 1;
+            }
+            let same =
+                lo <= hi && ((lo.is_ascii_lowercase() && hi.is_ascii_lowercase()) || (!letter(lo) && !letter(hi)));
+            if !same {
+                return None;
+            }
+        } else if c == b'[' && p.get(j + 1) == Some(&b':') {
+            let close = j + 2 + p[j + 2..].iter().position(|&b| b == b']')?;
+            if p[j..close].iter().any(u8::is_ascii_uppercase) {
+                return None;
+            }
+            prev = None;
+            j = close + 1;
+        } else {
+            members.push(c);
+            prev = Some(c);
+            j += 1;
+        }
+    }
+    let lone_upper = members.iter().any(|&m| m.is_ascii_uppercase() && !members.contains(&m.to_ascii_lowercase()));
+    if lone_upper { None } else { Some(j) }
+}
+
 /// A file name git would refuse to add (`verify_path`: `.git` and what NTFS or HFS+ read as `.git`): left to git,
 /// which says so.
 fn suspicious_name(name: &[u8]) -> bool {
@@ -526,10 +615,11 @@ mod unix {
         if let Some(f) = excludes_file
             && let Some(t) = read_optional(&f)?
         {
-            globals.push(PatternList::parse(&t, b""));
+            globals.push(ignore_list(&t, f, None, icase)?);
         }
-        if let Some(t) = read_optional(&repo.common_dir.join("info/exclude"))? {
-            globals.push(PatternList::parse(&t, b""));
+        let exclude_file = repo.common_dir.join("info/exclude");
+        if let Some(t) = read_optional(&exclude_file)? {
+            globals.push(ignore_list(&t, exclude_file, None, icase)?);
         }
         // the step's own excludes: plain paths only (a glob is left to git's pathspec matching)
         let mut user = vec![];
@@ -699,6 +789,57 @@ mod unix {
         }
     }
 
+    /// The patterns of one ignore file, parsed by gix-ignore.
+    type IgnoreList = gix_glob::search::pattern::List<gix_ignore::search::Ignore>;
+
+    /// The patterns of the ignore file `file` with the contents `text`. `root`: the worktree, for a `.gitignore`
+    /// (its rules apply below its own folder); `None` for the files that apply to the whole worktree. A `$x` line
+    /// is the file `$x` (no precious files, as in git). `icase`: `core.ignorecase`, matched with `Case::Fold`.
+    fn ignore_list(text: &[u8], file: PathBuf, root: Option<&Path>, icase: bool) -> Result<IgnoreList, Bail> {
+        if gix_ignore_differs(text) {
+            return Err("an ignore file gix-ignore reads differently from git");
+        }
+        if icase && gix_fold_differs(text) {
+            return Err("an ignore pattern gix-glob folds otherwise than git");
+        }
+        gix_glob::search::pattern::List::from_bytes(
+            text,
+            file,
+            root,
+            gix_ignore::search::Ignore { support_precious: false },
+        )
+        .map_err(|_| "an ignore file gix-ignore cannot place")
+    }
+
+    /// The ignore files whose patterns gix-ignore 0.24 reads otherwise than git (`dir.c`), found by
+    /// `gitignore_lines_gix_ignore_reads_otherwise_go_to_git`; these go to git rather than being parsed here:
+    /// - after git's UTF-8 BOM, a byte order mark of another encoding (gix-ignore drops it too, git keeps it);
+    /// - a NUL byte (git ends the line there);
+    /// - a `\r` as the last byte, with no `\n` after it (git drops it);
+    /// - a line of whitespace other than spaces alone, as `\t` or `!\t` (gix-ignore drops the line, git keeps it).
+    fn gix_ignore_differs(text: &[u8]) -> bool {
+        const BOMS: [&[u8]; 9] = [
+            &[0, 0, 0xfe, 0xff],
+            &[0x0e, 0xfe, 0xff],
+            &[0x2b, 0x2f, 0x76],
+            &[0x84, 0x31, 0x95, 0x33],
+            &[0xdd, 0x73, 0x66, 0x73],
+            &[0xf7, 0x64, 0x4c],
+            &[0xfb, 0xee, 0x28],
+            &[0xfe, 0xff],
+            &[0xff, 0xfe],
+        ];
+        let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
+        if BOMS.iter().any(|b| text.starts_with(b)) || text.contains(&0) || text.ends_with(b"\r") {
+            return true;
+        }
+        text.split(|&b| b == b'\n').any(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let line = line.strip_prefix(b"!").unwrap_or(line);
+            line.iter().all(u8::is_ascii_whitespace) && line.iter().any(|&b| b != b' ')
+        })
+    }
+
     /// A config path as git expands it: `~/` is the home folder, a relative path is relative to the worktree.
     fn expand_path(v: &str, home: Option<&str>, dir: &Path) -> Option<PathBuf> {
         if let Some(rest) = v.strip_prefix("~/") {
@@ -735,9 +876,9 @@ mod unix {
         old: &'a [Entry],
         out: Vec<Entry>,
         /// `.gitignore` of each folder from the root down to the one walked.
-        frames: Vec<PatternList>,
+        frames: Vec<IgnoreList>,
         /// `core.excludesFile`, then `info/exclude`.
-        globals: &'a [PatternList],
+        globals: &'a [IgnoreList],
         /// The step's excludes: (the path, the bracketed form `exclude_specs` passes to git).
         user: Vec<(Vec<u8>, Vec<u8>)>,
         caches: Vec<Vec<u8>>,
@@ -856,10 +997,12 @@ mod unix {
 
         /// Ignored by `.gitignore`, `info/exclude` or `core.excludesFile`.
         fn ignored(&self, path: &[u8], is_dir: bool) -> bool {
-            let base = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
+            let base = path.iter().rposition(|&b| b == b'/').map(|i| i + 1);
+            let case = if self.icase { gix_glob::pattern::Case::Fold } else { gix_glob::pattern::Case::Sensitive };
             for l in self.frames.iter().rev().chain(self.globals.iter().rev()) {
-                if let Some(hit) = l.matches(path, base, is_dir, self.icase) {
-                    return hit;
+                let hit = gix_ignore::search::pattern_matching_relative_path(l, path.into(), base, Some(is_dir), case);
+                if let Some(m) = hit {
+                    return !m.pattern.is_negative();
                 }
             }
             false
@@ -966,15 +1109,14 @@ mod unix {
             let mut pushed = false;
             if !ignored {
                 let gi = disk.iter().any(|(n, k)| n == b".gitignore" && *k == Kind::File);
-                let list = if gi {
-                    let t = std::fs::read(abs.join(".gitignore")).map_err(|_| "cannot read .gitignore")?;
-                    PatternList::parse(&t, rel)
-                } else {
-                    PatternList::default()
-                };
-                if !list.is_empty() {
-                    self.frames.push(list);
-                    pushed = true;
+                if gi {
+                    let file = abs.join(".gitignore");
+                    let t = std::fs::read(&file).map_err(|_| "cannot read .gitignore")?;
+                    let list = ignore_list(&t, file, Some(self.root), self.icase)?;
+                    if !list.patterns.is_empty() {
+                        self.frames.push(list);
+                        pushed = true;
+                    }
                 }
             }
             let key = |name: &[u8], dir: bool| -> Vec<u8> {
@@ -1229,6 +1371,20 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patterns_gix_folds_otherwise_than_git_are_seen() {
+        // git: `[A]x` and `\\Ax` match nothing, `x[#-a]` takes `xB`, `[z-a]` nothing; gix-glob folds them
+        for t in ["[A]x", "\\Ax", "x[#-a]", "[A-C]x", "[Z-y]", "[z-a]", "[[:UPPER:]]", "[a\\B]", "[Ab"] {
+            assert!(gix_fold_differs(t.as_bytes()), "{t}");
+        }
+        for t in
+            ["*.LOG", "[Dd]ebug/", "[bB]in", "[a-z]x", "[0-9]", "[[:upper:]]", "\\#x", "[!a]", "[]a]", "Foo/**/Bar"]
+        {
+            assert!(!gix_fold_differs(t.as_bytes()), "{t}");
+        }
+        assert!(gix_fold_differs(b"ok\n# c\n[Q]1\n"));
+    }
 
     #[test]
     fn names_git_refuses_are_seen() {

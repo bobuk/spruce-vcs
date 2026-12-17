@@ -88,8 +88,8 @@ impl Pair {
         self.step_as(exclude, false)
     }
 
-    /// [`Pair::step`]; `to_git`: the step in process must go to git instead (a case it leaves to git).
-    fn step_as(&mut self, exclude: &[&str], to_git: bool) -> String {
+    /// [`Pair::step`]; `via_git`: the step in process must have gone to git instead.
+    fn step_as(&mut self, exclude: &[&str], via_git: bool) -> String {
         self.steps += 1;
         let step = |dir: &Path| Step {
             session: "s".into(),
@@ -105,8 +105,8 @@ impl Pair {
         let fast = repo.journal_record(step(&self.fast)).unwrap();
         let text = std::fs::read_to_string(&self.trace).unwrap_or_default();
         let started: Vec<&str> = text[before..].lines().filter(|l| l.contains(r#""event":"start""#)).collect();
-        if to_git {
-            assert!(started.iter().any(|l| l.contains(r#""write-tree""#)), "step {} did not go to git", self.steps);
+        if via_git {
+            assert!(!started.is_empty(), "step {} did not go to git", self.steps);
         } else {
             assert!(started.is_empty(), "step {} went to git: {started:?}", self.steps);
         }
@@ -176,6 +176,148 @@ fn nested_ignores_with_negation_globstar_and_classes() {
     // a pattern changed in a nested file, a negation removed
     p.apply(|d| write(d, "a/b/.gitignore", "*.o\n"));
     p.step(&[]);
+}
+
+/// Each of `yes` is in the snapshot `files` (`ls-tree` lines), none of `no` is.
+fn assert_in_out(files: &str, yes: &[&str], no: &[&str]) {
+    let has = |f: &str| files.lines().any(|l| l.split_once(' ').is_some_and(|(_, p)| p == f));
+    for f in yes {
+        assert!(has(f), "{f:?} missing:\n{files}");
+    }
+    for f in no {
+        assert!(!has(f), "{f:?} snapshotted:\n{files}");
+    }
+}
+
+#[test]
+fn gitignore_patterns_parsed_by_gix_ignore_match_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = Pair::new(tmp.path(), &[("README", "r\n")]);
+    p.apply(|d| {
+        write(
+            d,
+            ".gitignore",
+            concat!(
+                // `!` and a folder: a file below an ignored folder does not come back
+                "dir/\n!dir/keep\n*.bak\n!keep.bak\n",
+                // `**` at the start, in the middle and at the end
+                "**/logs\nmid/**/z.txt\ncache/**\n",
+                // a slash in the middle, no stars: anchored to this folder
+                "doc/x.txt\n",
+                // a folder pattern against a file of the same name
+                "name/\n",
+                // escapes; unescaped trailing spaces go, an escaped one stays
+                "\\#hash\n\\!bang\nsp\\ \ntrail   \n",
+                // overridden below
+                "*.dat\n",
+                "$houdini\n",
+                // the cases of the removed unit test `ignore_lines_are_parsed_as_git_does`
+                "# c\n*.log  \nbuild/\n!keep.log\n/root.txt\r\n\n",
+            ),
+        );
+        write(d, "nested/.gitignore", "!*.dat\n");
+        write(d, "sub/.gitignore", "doc/x.txt\n");
+        write(d, "src/.gitignore", "/x\nd/*.c\n");
+        write(d, "crlf/.gitignore", "\u{feff}*.tmp\r\nbare\r\n# c\r\n");
+        for f in [
+            "dir/keep",
+            "dir/other",
+            "a.bak",
+            "keep.bak",
+            "logs/a",
+            "x/y/logs/b",
+            "mid/z.txt",
+            "mid/a/b/z.txt",
+            "mid/z.txt.no",
+            "cache/a/b",
+            "cache",
+            "doc/x.txt",
+            "a/doc/x.txt",
+            "sub/doc/x.txt",
+            "sub/a/doc/x.txt",
+            "name",
+            "n/name/f",
+            "#hash",
+            "!bang",
+            "sp ",
+            "sp",
+            "trail",
+            "trail ",
+            "a.dat",
+            "nested/b.dat",
+            "nested/deeper/c.dat",
+            "$houdini",
+            "houdini",
+            "a/x.log",
+            "keep.log",
+            "build",
+            "a/build/f",
+            "root.txt",
+            "a/root.txt",
+            "src/x",
+            "src/d/a.c",
+            "src/e/d/a.c",
+            "crlf/a.tmp",
+            "crlf/bare",
+            "crlf/c",
+            "a.tmp",
+            // last in the listing, which the `git` helper trims: `trail ` keeps its space
+            "zz",
+        ] {
+            if f != "cache" {
+                write(d, f, f);
+            }
+        }
+    });
+    let t = p.step(&[]);
+    assert_in_out(
+        &p.files(&t),
+        &[
+            "keep.bak",
+            "mid/z.txt.no",
+            "a/doc/x.txt",
+            "sub/a/doc/x.txt",
+            "name",
+            "sp",
+            "trail ",
+            "nested/b.dat",
+            "nested/deeper/c.dat",
+            "houdini",
+            "keep.log",
+            "build",
+            "a/root.txt",
+            "src/e/d/a.c",
+            "crlf/c",
+            "a.tmp",
+            "zz",
+        ],
+        &[
+            "dir/keep",
+            "dir/other",
+            "a.bak",
+            "logs/a",
+            "x/y/logs/b",
+            "mid/z.txt",
+            "mid/a/b/z.txt",
+            "cache/a/b",
+            "doc/x.txt",
+            "sub/doc/x.txt",
+            "n/name/f",
+            "#hash",
+            "!bang",
+            "sp ",
+            "trail",
+            "a.dat",
+            "$houdini",
+            "a/x.log",
+            "a/build/f",
+            "root.txt",
+            "src/x",
+            "src/d/a.c",
+            "crlf/a.tmp",
+            "crlf/bare",
+        ],
+    );
 }
 
 #[test]
@@ -367,9 +509,11 @@ fn ignorecase_patterns_in_process_and_case_renames_through_git() {
     let mut p = Pair::new(tmp.path(), &[("Doc.txt", "d\n"), ("src/Main.rs", "m\n")]);
     p.apply(|d| {
         git(d, &["config", "core.ignorecase", "true"]);
-        write(d, ".gitignore", "*.LOG\nBuild/\n[A-C]x.txt\n[[:upper:]]*.md\n/Top.txt\n");
+        write(d, ".gitignore", "*.LOG\nBuild/\n[a-c]x.txt\n[[:upper:]]*.md\n/Top.txt\n[Dd]ebug/\n");
         write(d, "src/.gitignore", "!KEEP.log\n");
-        for f in ["a.log", "src/keep.log", "build/out", "bx.txt", "dx.txt", "notes.md", "top.txt", "c/top.txt"] {
+        let files =
+            ["a.log", "src/keep.log", "build/out", "Bx.txt", "dx.txt", "notes.md", "top.txt", "c/top.txt", "DEBUG/o"];
+        for f in files {
             write(d, f, f);
         }
     });
@@ -379,11 +523,28 @@ fn ignorecase_patterns_in_process_and_case_renames_through_git() {
     for f in ["src/keep.log", "dx.txt", "c/top.txt", "Doc.txt", "src/Main.rs"] {
         assert!(has(f), "{f} missing:\n{files}");
     }
-    for f in ["a.log", "build/out", "bx.txt", "notes.md", "top.txt"] {
+    for f in ["a.log", "build/out", "Bx.txt", "notes.md", "top.txt", "DEBUG/o"] {
         assert!(!has(f), "{f} snapshotted:\n{files}");
     }
     // an edit: still in process
     p.apply(|d| write(d, "src/Main.rs", "m2\n"));
+    p.step(&[]);
+    // patterns git folds otherwise than gix-glob (a letter alone in a class or after `\`, a range with an upper-case
+    // end): the ignore file goes to git, and the tree is git's
+    p.apply(|d| {
+        write(d, "quirk/.gitignore", "[Q]1\n\\Q2\n[A-C]3\n");
+        // each in its own folder: `q1` and `Q1` are one file on a case-insensitive file system
+        for (i, f) in ["q1", "Q1", "q2", "Q2", "b3"].iter().enumerate() {
+            write(d, &format!("quirk/d{i}/{f}"), f);
+        }
+    });
+    let t = p.step_as(&[], true);
+    let files = p.files(&t);
+    for f in ["d0/q1", "d1/Q1", "d2/q2", "d3/Q2"] {
+        assert!(files.contains(&format!("quirk/{f}")), "{f} missing (git folds no letter alone in a class):\n{files}");
+    }
+    assert!(!files.contains("quirk/d4/b3"), "{files}");
+    p.apply(|d| std::fs::remove_dir_all(d.join("quirk")).unwrap());
     p.step(&[]);
     // a file renamed only in case (in two moves, as on a case-insensitive file system): git decides
     p.apply(|d| {
@@ -391,4 +552,49 @@ fn ignorecase_patterns_in_process_and_case_renames_through_git() {
         std::fs::rename(d.join("tmp-name"), d.join("doc.txt")).unwrap();
     });
     p.step_as(&[], true);
+}
+
+#[test]
+fn gitignore_lines_gix_ignore_reads_otherwise_go_to_git() {
+    // (the `.gitignore`, the files): gix-ignore 0.24 reads these lines otherwise than git, so the snapshot goes to
+    // git, and the tree is still git's
+    let cases: &[(&[u8], &[&str])] = &[
+        // git drops a `\r` before the end of the file, gix-ignore keeps it
+        (b"lonecr\r", &["lonecr", "lonecr\r"]),
+        // git ends a line at a NUL
+        (b"nul\0tail\n", &["nul", "nul-tail"]),
+        // gix-ignore drops a line of whitespace, git keeps a tab or a `\r` as a pattern
+        (b"\t\n", &["\t", "x"]),
+        (b"*\n!\t\n", &["\t", "x"]),
+        (b"\r\r\n", &["\r", "x"]),
+        // git skips the UTF-8 byte order mark only, gix-ignore those of other encodings too
+        (b"\xff\xfeab\nx\n", &["ab", "x"]),
+        (b"+/v8ab\nx\n", &["ab", "+/v8ab", "x"]),
+    ];
+    for (ignore, files) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = Pair::new(tmp.path(), &[("README", "r\n")]);
+        p.apply(|d| {
+            std::fs::write(d.join(".gitignore"), ignore).unwrap();
+            for f in *files {
+                write(d, f, "x");
+            }
+        });
+        p.step_as(&[], true);
+        // the same file in a folder below, and as `info/exclude`
+        p.apply(|d| {
+            std::fs::remove_file(d.join(".gitignore")).unwrap();
+            write(d, "sub/.gitignore", "");
+            std::fs::write(d.join("sub/.gitignore"), ignore).unwrap();
+            for f in *files {
+                write(d, &format!("sub/{f}"), "x");
+            }
+        });
+        p.step_as(&[], true);
+        p.apply(|d| {
+            std::fs::remove_file(d.join("sub/.gitignore")).unwrap();
+            std::fs::write(d.join(".git/info/exclude"), ignore).unwrap();
+        });
+        p.step_as(&[], true);
+    }
 }

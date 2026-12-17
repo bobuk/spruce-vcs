@@ -11,8 +11,15 @@ runs `git add -A`, `git write-tree` and `git update-ref`, and a second `Repo::op
   worktree by stat against it (stat and folder listings on a few threads, as git preloads its index; a file is read
   again when its stat data changed or it is not older than the index, git's "racy git" rule), writes new blobs and
   trees through `Odb`, and keeps the trees of unchanged folders in the index's cache-tree (`TREE`) extension.
-  Ignore rules are git's (`.gitignore` per folder with git's `wildmatch`, `info/exclude`, `core.excludesFile`, the
-  step's `exclude`, `journal.snapshot_ignore`); a file the snapshot index tracks goes in even when ignored. The
+  Ignore rules are git's (`.gitignore` per folder, `info/exclude`, `core.excludesFile`, the step's `exclude`,
+  `journal.snapshot_ignore`); a file the snapshot index tracks goes in even when ignored. The patterns of the ignore
+  files are parsed and matched by the gix-ignore 0.24 and gix-glob 0.29 libraries (ASCII case folded under
+`core.ignorecase=true`, the default of `git init` on macOS, else case-sensitive; no precious
+  `$` files: `$x` is the file `$x`); `ignore.rs` keeps only the check of attributes files. spruce still picks the
+  files to read (a `.gitignore` per folder, applying below its folder; `info/exclude`; `core.excludesFile` or
+  `$XDG_CONFIG_HOME/git/ignore`) and the last matching rule wins, the deepest `.gitignore` first. An ignore file
+  gix-ignore reads otherwise than git sends the snapshot to git: a NUL byte, a `\r` as its last byte, a line of
+  whitespace other than spaces alone (such as a tab), or the byte order mark of an encoding other than UTF-8. The
   tree is the one `git add -A --sparse` + `write-tree` give on the same index (`tests/journal_snapshot_same.rs`
   compares them for each worktree state), and either way can follow the other on the same index file. The tracked
   `snapshot_ignore` folders are read from the real index too (no `git ls-files`).
@@ -31,21 +38,26 @@ Everything else goes through git exactly as before: a sparse worktree; an object
 reftable; `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_COMMON_DIR` or `GIT_INDEX_VERSION`
 set; `.gitattributes`, `info/attributes` or a global or system attributes file naming `filter`, `text`, `eol`,
 `ident`, `crlf` or an `encoding`; `core.autocrlf` not false; `core.fileMode=false`; `core.symlinks=false`;
-`core.ignorecase=true`; a non-ASCII name with `core.precomposeunicode`; a submodule or nested repository; a split
+under `core.ignorecase=true`, a name met in two cases in one folder (on disk or in the index, as a rename that changes
+only the case), a non-ASCII name, a `.gitignore`/`.gitattributes`/`.gitmodules` spelled in another case, or an
+ignore pattern gix-glob folds otherwise than git (an upper-case letter after `\` or alone in a bracket expression,
+a range with an upper-case end, a reversed range); a non-ASCII name with `core.precomposeunicode`; a submodule or nested repository; a split
 index, index v4 (`index.version=4`, `feature.manyFiles`), an unknown index extension; an `exclude` entry with glob
 characters; a file that cannot be read; `GIT_ATTR_SOURCE` or `attr.tree`; for the ref, a symbolic journal ref,
 `core.sharedRepository` or `core.fsync`. `journal::force_git_reads(true)` (doc-hidden) now also turns off the
 in-process snapshot, the in-process ref update and what `Repo::open` keeps, so tests and benchmarks compare both
 ways. Events, snapshots and journal refs, the JSON and the public structs (`Options`, `Identity`, `Adopt`, `Step`)
-are unchanged; **CM needs no change** (only the version bump).
+are unchanged; **CM needs no change** (only the version bump). spruce-vcs-core has new dependencies, `gix-ignore`
+0.24 and `gix-glob` 0.29 (rust-version 1.88, as the workspace); its public API does not change, and CM needs no
+change for them.
 
 Measured with the new `journal_bench --cm` (a `Repo::open` per step as CM does; a turn is a `prompt` step and a
 `turn` step with a snapshot, a call one edited `.rs` file and a `tool` step with a snapshot excluding `target`; 50
 turns of 2 calls; `--at <rev>` checks the clone out at a commit) on a clone of CM at 1633c35 (2970 files), Linux,
 Ryzen 9 7950X3D, git 2.53, tmpfs, load average ~20 from other work: turn 4.9 ms median / 5.8 ms p95, call 5.3 /
 5.9, 0 git processes per step; through git (`--git-reads`) 28.6 / 32.3 and 25.9 / 28.4, with 4 processes for a
-`prompt` step and 7 for a step with a snapshot. On macOS `git init` sets `core.ignorecase = true` on a
-case-insensitive volume: there the snapshot still goes through git (`add`, `write-tree`), the rest is in process.
+`prompt` step and 7 for a step with a snapshot. On macOS (`core.ignorecase = true`, Apple M-series, APFS) the same
+benchmark gives turn 9.6 / 13.8 ms and call 10.1 / 13.7 ms, also with 0 git processes per step.
 `tests/journal_turn_cost.rs`: a second `Repo::open`, a step without a snapshot and a step with one after a file edit
 each start 0 git processes.
 
