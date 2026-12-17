@@ -3,7 +3,9 @@
 //! format (version 2; 2 and 3 are read), so either way of taking a snapshot can follow the other.
 //!
 //! The worktree is walked folder by folder against the index: a tracked file whose stat data matches its entry, and
-//! is older than the index itself (git's "racy git" rule), is not read again; changed and new files are read and
+//! is older than the index itself (git's "racy git" rule: by (seconds, nanoseconds) when both the entry and the
+//! index file have nanoseconds, else by whole seconds; as new as the index is racy, see [`older_than_index`]), is
+//! not read again; changed and new files are read and
 //! written as blobs, trees through [`Odb`]. A folder whose entries did not change keeps its tree from the index's
 //! cache-tree (`TREE`) extension. Ignore rules are git's: this module picks the files (`.gitignore` per folder, its
 //! rules applying below its folder; `info/exclude`; `core.excludesFile` or `$XDG_CONFIG_HOME/git/ignore`), and
@@ -249,7 +251,7 @@ struct Node {
 /// The index file for `entries` (version 2) with the cache-tree of `root`, checksum included. Entries read just
 /// now whose files changed within the last second, and entries kept unseen that were racy in the old index, get a
 /// zero size ("smudged", as git does): the next reader, git or this one, reads them again.
-fn serialize(entries: &[Entry], root: &Node, now: u128, old_mtime: Option<u32>) -> Vec<u8> {
+fn serialize(entries: &[Entry], root: &Node, now: u128, old_mtime: Option<(u32, u32)>) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + entries.len() * 96);
     out.extend_from_slice(b"DIRC");
     out.extend_from_slice(&2u32.to_be_bytes());
@@ -257,7 +259,7 @@ fn serialize(entries: &[Entry], root: &Node, now: u128, old_mtime: Option<u32>) 
     for e in entries {
         let smudge = match e.seen {
             Seen::Read => recent(&e.st, now),
-            Seen::Kept => old_mtime.is_none_or(|m| e.st.mtime >= m),
+            Seen::Kept => old_mtime.is_none_or(|m| !older_than_index(&e.st, m)),
             Seen::Clean => false,
         };
         let size = if smudge { 0 } else { e.st.size };
@@ -280,6 +282,14 @@ fn serialize(entries: &[Entry], root: &Node, now: u128, old_mtime: Option<u32>) 
     let sum = sha1_smol::Sha1::from(&out).digest().bytes();
     out.extend_from_slice(&sum);
     out
+}
+
+/// An entry whose stat data still matches its file is clean only when its mtime is strictly older than the index
+/// file's `idx` (seconds, nanoseconds): by both parts when both have nanoseconds, else (a file system or an index
+/// with whole seconds) by seconds alone. As new as the index means racy: the file may have changed after it was
+/// read, within the same tick, and it is read again.
+fn older_than_index(st: &Stat, idx: (u32, u32)) -> bool {
+    if st.mtime_ns != 0 && idx.1 != 0 { (st.mtime, st.mtime_ns) < idx } else { st.mtime < idx.0 }
 }
 
 /// The file may have changed again within the clock tick of its modification time after it was read (the read
@@ -647,7 +657,8 @@ mod unix {
         let (old, old_mtime) = match std::fs::File::open(index) {
             Ok(mut f) => {
                 use std::io::Read;
-                let mtime = f.metadata().map_err(|_| "index unreadable")?.mtime() as u32;
+                let m = f.metadata().map_err(|_| "index unreadable")?;
+                let mtime = (m.mtime() as u32, m.mtime_nsec() as u32);
                 let mut data = vec![];
                 f.read_to_end(&mut data).map_err(|_| "index unreadable")?;
                 (parse(&data, false)?, Some(mtime))
@@ -666,7 +677,7 @@ mod unix {
             user,
             caches: caches.iter().map(|c| c.as_bytes().to_vec()).collect(),
             // with no index file every entry is new anyway
-            idx_mtime: old_mtime.unwrap_or(0),
+            idx_mtime: old_mtime.unwrap_or((0, 0)),
             odb,
             precompose,
             icase,
@@ -882,7 +893,8 @@ mod unix {
         /// The step's excludes: (the path, the bracketed form `exclude_specs` passes to git).
         user: Vec<(Vec<u8>, Vec<u8>)>,
         caches: Vec<Vec<u8>>,
-        idx_mtime: u32,
+        /// The old index file's mtime: (seconds, nanoseconds).
+        idx_mtime: (u32, u32),
         odb: &'a Odb,
         precompose: bool,
         /// `core.ignorecase`: patterns match in either case; a name met in two cases goes to git.
@@ -1019,6 +1031,7 @@ mod unix {
             };
             let id = self.odb.blob(&data).map_err(|_| "cannot write a blob")?;
             self.read_any = true;
+            crate::journal::count_snapshot_read(data.len() as u64);
             Ok(Entry { path: path.to_vec(), st: stat_of(meta), mode, oid: hex20(&id)?, seen: Seen::Read })
         }
 
@@ -1039,7 +1052,7 @@ mod unix {
             let mode = mode_of(&meta).ok_or("a tracked path is no longer a file")?;
             let st = stat_of(&meta);
             let smudged = e.st.size == 0 && e.oid != EMPTY_BLOB;
-            if !smudged && e.mode == mode && e.st.same(&st) && e.st.mtime < self.idx_mtime {
+            if !smudged && e.mode == mode && e.st.same(&st) && older_than_index(&e.st, self.idx_mtime) {
                 return Ok(Some(Entry { seen: Seen::Clean, ..e.clone() }));
             }
             let old = self.old;
@@ -1384,6 +1397,25 @@ mod tests {
             assert!(!gix_fold_differs(t.as_bytes()), "{t}");
         }
         assert!(gix_fold_differs(b"ok\n# c\n[Q]1\n"));
+    }
+
+    #[test]
+    fn racy_compare_uses_nanoseconds_when_both_have_them() {
+        let st = |s, ns| Stat { mtime: s, mtime_ns: ns, ..Stat::default() };
+        // smaller by nanoseconds within the same second: clean
+        assert!(older_than_index(&st(100, 10), (100, 20)));
+        // an earlier second: clean, whatever the nanoseconds
+        assert!(older_than_index(&st(99, 999_999_999), (100, 1)));
+        assert!(older_than_index(&st(99, 0), (100, 0)));
+        // equal: racy
+        assert!(!older_than_index(&st(100, 20), (100, 20)));
+        // newer: racy
+        assert!(!older_than_index(&st(100, 30), (100, 20)));
+        assert!(!older_than_index(&st(101, 1), (100, 20)));
+        // no nanoseconds on one side, the same second: racy
+        assert!(!older_than_index(&st(100, 0), (100, 20)));
+        assert!(!older_than_index(&st(100, 10), (100, 0)));
+        assert!(!older_than_index(&st(100, 0), (100, 0)));
     }
 
     #[test]
