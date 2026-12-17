@@ -85,6 +85,11 @@ impl Pair {
     /// A step with a snapshot (minus `exclude`) in each; the two trees must be equal, and the one in process
     /// must have started no git process. Returns the tree.
     fn step(&mut self, exclude: &[&str]) -> String {
+        self.step_as(exclude, false)
+    }
+
+    /// [`Pair::step`]; `to_git`: the step in process must go to git instead (a case it leaves to git).
+    fn step_as(&mut self, exclude: &[&str], to_git: bool) -> String {
         self.steps += 1;
         let step = |dir: &Path| Step {
             session: "s".into(),
@@ -100,7 +105,11 @@ impl Pair {
         let fast = repo.journal_record(step(&self.fast)).unwrap();
         let text = std::fs::read_to_string(&self.trace).unwrap_or_default();
         let started: Vec<&str> = text[before..].lines().filter(|l| l.contains(r#""event":"start""#)).collect();
-        assert!(started.is_empty(), "step {} went to git: {started:?}", self.steps);
+        if to_git {
+            assert!(started.iter().any(|l| l.contains(r#""write-tree""#)), "step {} did not go to git", self.steps);
+        } else {
+            assert!(started.is_empty(), "step {} went to git: {started:?}", self.steps);
+        }
         force_git_reads(true);
         let repo = Repo::open(&self.slow, self.opts()).unwrap();
         let slow = repo.journal_record(step(&self.slow));
@@ -130,7 +139,7 @@ fn nested_ignores_with_negation_globstar_and_classes() {
     let mut p = Pair::new(tmp.path(), &[("README", "r\n")]);
     p.apply(|d| {
         write(d, ".gitignore", "*.log\n!keep.log\nbuild/\n/top.txt\n**/gen/**\ntmp[0-9]\n# c\n\\#hash\n");
-        write(d, "a/.gitignore", "!*.log\n*.o\nsub/**/x.txt\n[[:upper:]]*.md\n");
+        write(d, "a/.gitignore", "!*.log\n*.o\nsub/**/x.txt\n[[:digit:]]*.md\n");
         write(d, "a/b/.gitignore", "*.o\n!important.o\n");
         for f in [
             "x.log",
@@ -148,7 +157,7 @@ fn nested_ignores_with_negation_globstar_and_classes() {
             "a/z.o",
             "a/sub/q/r/x.txt",
             "a/sub/x.txt",
-            "a/Readme.md",
+            "a/1.md",
             "a/readme.md",
             "a/b/important.o",
             "a/b/other.o",
@@ -161,7 +170,7 @@ fn nested_ignores_with_negation_globstar_and_classes() {
     for f in ["keep.log", "c/top.txt", "tmpx", "a/y.log", "a/readme.md", "a/b/important.o"] {
         assert!(files.lines().any(|l| l.ends_with(&format!(" {f}"))), "{f} missing:\n{files}");
     }
-    for f in ["x.log", "top.txt", "build/out", "gen/a", "tmp1", "#hash", "a/z.o", "a/sub/q/r/x.txt", "a/Readme.md"] {
+    for f in ["x.log", "top.txt", "build/out", "gen/a", "tmp1", "#hash", "a/z.o", "a/sub/q/r/x.txt", "a/1.md"] {
         assert!(!files.lines().any(|l| l.ends_with(&format!(" {f}"))), "{f} snapshotted:\n{files}");
     }
     // a pattern changed in a nested file, a negation removed
@@ -348,4 +357,38 @@ fn many_steps_in_a_row() {
         trees.push(p.step(&[]));
         assert_eq!(trees[trees.len() - 1], trees[trees.len() - 2]);
     }
+}
+
+/// `core.ignorecase` (what `git init` sets on macOS), set on any file system: patterns match in either case, in
+/// process; a name in two cases (a rename that changes only the case) is left to git.
+#[test]
+fn ignorecase_patterns_in_process_and_case_renames_through_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = Pair::new(tmp.path(), &[("Doc.txt", "d\n"), ("src/Main.rs", "m\n")]);
+    p.apply(|d| {
+        git(d, &["config", "core.ignorecase", "true"]);
+        write(d, ".gitignore", "*.LOG\nBuild/\n[A-C]x.txt\n[[:upper:]]*.md\n/Top.txt\n");
+        write(d, "src/.gitignore", "!KEEP.log\n");
+        for f in ["a.log", "src/keep.log", "build/out", "bx.txt", "dx.txt", "notes.md", "top.txt", "c/top.txt"] {
+            write(d, f, f);
+        }
+    });
+    let t = p.step(&[]);
+    let files = p.files(&t);
+    let has = |f: &str| files.lines().any(|l| l.split_once(' ').map(|x| x.1) == Some(f));
+    for f in ["src/keep.log", "dx.txt", "c/top.txt", "Doc.txt", "src/Main.rs"] {
+        assert!(has(f), "{f} missing:\n{files}");
+    }
+    for f in ["a.log", "build/out", "bx.txt", "notes.md", "top.txt"] {
+        assert!(!has(f), "{f} snapshotted:\n{files}");
+    }
+    // an edit: still in process
+    p.apply(|d| write(d, "src/Main.rs", "m2\n"));
+    p.step(&[]);
+    // a file renamed only in case (in two moves, as on a case-insensitive file system): git decides
+    p.apply(|d| {
+        std::fs::rename(d.join("Doc.txt"), d.join("tmp-name")).unwrap();
+        std::fs::rename(d.join("tmp-name"), d.join("doc.txt")).unwrap();
+    });
+    p.step_as(&[], true);
 }

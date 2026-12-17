@@ -1,10 +1,12 @@
 //! git's ignore rules, for the in-process snapshot (`snapshot.rs`): `wildmatch` (a port of git's `wildmatch.c`)
 //! and the patterns of `.gitignore`, `info/exclude` and `core.excludesFile` (`dir.c`: `add_patterns_from_buffer`,
-//! `parse_path_pattern`, `match_basename`, `match_pathname`, `last_matching_pattern_from_list`). Case-sensitive
-//! only: a repository with `core.ignorecase` is left to git.
+//! `parse_path_pattern`, `match_basename`, `match_pathname`, `last_matching_pattern_from_list`). With
+//! `core.ignorecase` the patterns match as git's do then: ASCII letters in either case (`WM_CASEFOLD`).
 
 /// `*` and `?` do not match `/` (git's `WM_PATHNAME`).
 pub(crate) const PATHNAME: u8 = 1;
+/// ASCII letters match in either case (git's `WM_CASEFOLD`, set by `core.ignorecase`).
+pub(crate) const CASEFOLD: u8 = 2;
 
 const MATCH: i8 = 0;
 const NOMATCH: i8 = 1;
@@ -24,12 +26,18 @@ fn is_glob_special(c: u8) -> bool {
 fn dowild(p: &[u8], mut pi: usize, t: &[u8], mut ti: usize, flags: u8) -> i8 {
     let at = |s: &[u8], i: usize| s.get(i).copied().unwrap_or(0);
     let pathname = flags & PATHNAME != 0;
+    let fold = flags & CASEFOLD != 0;
+    let low = |c: u8| if fold { c.to_ascii_lowercase() } else { c };
     while at(p, pi) != 0 {
         let mut p_ch = at(p, pi);
-        let t_ch = at(t, ti);
+        let mut t_ch = at(t, ti);
         if t_ch == 0 && p_ch != b'*' {
             return ABORT_ALL;
         }
+        // as git: the text character and the pattern's own are folded here (not those read further on, as
+        // the one after `\` or in a class)
+        t_ch = low(t_ch);
+        p_ch = low(p_ch);
         match p_ch {
             b'?' => {
                 if pathname && t_ch == b'/' {
@@ -87,9 +95,14 @@ fn dowild(p: &[u8], mut pi: usize, t: &[u8], mut ti: usize, flags: u8) -> i8 {
                     // a literal after the star: skip to where it is (not past a slash the star cannot match)
                     let pc = at(p, pi);
                     if !is_glob_special(pc) {
+                        let pc = low(pc);
                         loop {
                             tc = at(t, ti);
-                            if tc == 0 || (!match_slash && tc == b'/') || tc == pc {
+                            if tc == 0 || (!match_slash && tc == b'/') {
+                                break;
+                            }
+                            tc = low(tc);
+                            if tc == pc {
                                 break;
                             }
                             ti += 1;
@@ -147,7 +160,12 @@ fn dowild(p: &[u8], mut pi: usize, t: &[u8], mut ti: usize, flags: u8) -> i8 {
                                 return ABORT_ALL;
                             }
                         }
-                        if t_ch <= p_ch && t_ch >= prev_ch {
+                        if (t_ch <= p_ch && t_ch >= prev_ch)
+                            || (fold
+                                && t_ch.is_ascii_lowercase()
+                                && t_ch.to_ascii_uppercase() <= p_ch
+                                && t_ch.to_ascii_uppercase() >= prev_ch)
+                        {
                             matched = true;
                         }
                         p_ch = 0; // so that prev_ch becomes 0
@@ -182,7 +200,7 @@ fn dowild(p: &[u8], mut pi: usize, t: &[u8], mut ti: usize, flags: u8) -> i8 {
                                 b"print" => c.is_ascii_graphic() || c == b' ',
                                 b"punct" => c.is_ascii_punctuation(),
                                 b"space" => matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c),
-                                b"upper" => c.is_ascii_uppercase(),
+                                b"upper" => c.is_ascii_uppercase() || (fold && c.is_ascii_lowercase()),
                                 b"xdigit" => c.is_ascii_hexdigit(),
                                 _ => return ABORT_ALL,
                             };
@@ -265,18 +283,20 @@ impl PatternList {
     }
 
     /// The last pattern that matches `path` (from the root of the worktree; `basename` its last part): `Some(true)`
-    /// excluded, `Some(false)` re-included by a `!` pattern, `None` no pattern matches.
-    pub(crate) fn matches(&self, path: &[u8], basename: &[u8], is_dir: bool) -> Option<bool> {
+    /// excluded, `Some(false)` re-included by a `!` pattern, `None` no pattern matches. `fold`: `core.ignorecase`
+    /// (the folder of the list is the walked path's own prefix, so only the patterns need folding).
+    pub(crate) fn matches(&self, path: &[u8], basename: &[u8], is_dir: bool, fold: bool) -> Option<bool> {
+        let cf = if fold { CASEFOLD } else { 0 };
         for p in self.patterns.iter().rev() {
             if p.must_be_dir && !is_dir {
                 continue;
             }
             let hit = if p.no_dir {
-                wildmatch(&p.pat, basename, 0)
+                wildmatch(&p.pat, basename, cf)
             } else {
                 let Some(name) = path.strip_prefix(&self.base[..]) else { continue };
                 let pat = p.pat.strip_prefix(b"/").unwrap_or(&p.pat);
-                wildmatch(pat, name, PATHNAME)
+                wildmatch(pat, name, PATHNAME | cf)
             };
             if hit {
                 return Some(!p.negative);
@@ -430,18 +450,53 @@ mod tests {
     }
 
     #[test]
+    fn casefold_follows_git() {
+        // checked with `git -c core.ignorecase=true check-ignore --no-index` (git 2.x): a letter after `\` or alone
+        // in a class is not folded, ranges and `[:upper:]`/`[:lower:]` are
+        let cases: &[(&str, &str, bool)] = &[
+            ("*.LOG", "a.log", true),
+            ("*.log", "A.LOG", true),
+            ("[A]x", "ax", false),
+            ("[A]x", "Ax", false),
+            ("[a]x", "Ax", true),
+            ("[A-C]x", "bx", true),
+            ("[a-c]x", "Bx", true),
+            ("[[:upper:]]x", "ax", true),
+            ("[[:lower:]]x", "Ax", true),
+            ("\\Ax", "Ax", false),
+            ("\\Ax", "ax", false),
+            ("\\ax", "Ax", true),
+            ("d/*.TXT", "D/x.txt", true),
+            ("*X", "abx", true),
+            ("Foo*", "foobar", true),
+            ("[B-a]", "A", true),
+            ("[Z-y]", "z", true),
+            ("[!A]x", "ax", true),
+            ("sub/**/X.txt", "sub/q/x.txt", true),
+        ];
+        for (p, t, want) in cases {
+            assert_eq!(wildmatch(p.as_bytes(), t.as_bytes(), PATHNAME | CASEFOLD), *want, "{p} on {t}");
+        }
+        assert!(!wildmatch(b"*.LOG", b"a.log", PATHNAME));
+        let l = PatternList::parse(b"Build/\n/Top.txt\n", b"");
+        assert_eq!(l.matches(b"build", b"build", true, true), Some(true));
+        assert_eq!(l.matches(b"top.TXT", b"top.TXT", false, true), Some(true));
+        assert_eq!(l.matches(b"build", b"build", true, false), None);
+    }
+
+    #[test]
     fn ignore_lines_are_parsed_as_git_does() {
         let l = PatternList::parse(b"\xef\xbb\xbf# c\n*.log  \nbuild/\n!keep.log\n/root.txt\r\nsp\\ \n\n", b"");
-        assert_eq!(l.matches(b"a/x.log", b"x.log", false), Some(true));
-        assert_eq!(l.matches(b"keep.log", b"keep.log", false), Some(false));
-        assert_eq!(l.matches(b"build", b"build", false), None);
-        assert_eq!(l.matches(b"a/build", b"build", true), Some(true));
-        assert_eq!(l.matches(b"root.txt", b"root.txt", false), Some(true));
-        assert_eq!(l.matches(b"a/root.txt", b"root.txt", false), None);
-        assert_eq!(l.matches(b"sp ", b"sp ", false), Some(true));
+        assert_eq!(l.matches(b"a/x.log", b"x.log", false, false), Some(true));
+        assert_eq!(l.matches(b"keep.log", b"keep.log", false, false), Some(false));
+        assert_eq!(l.matches(b"build", b"build", false, false), None);
+        assert_eq!(l.matches(b"a/build", b"build", true, false), Some(true));
+        assert_eq!(l.matches(b"root.txt", b"root.txt", false, false), Some(true));
+        assert_eq!(l.matches(b"a/root.txt", b"root.txt", false, false), None);
+        assert_eq!(l.matches(b"sp ", b"sp ", false, false), Some(true));
         let sub = PatternList::parse(b"/x\nd/*.c\n", b"src/");
-        assert_eq!(sub.matches(b"src/x", b"x", false), Some(true));
-        assert_eq!(sub.matches(b"src/d/a.c", b"a.c", false), Some(true));
-        assert_eq!(sub.matches(b"src/e/d/a.c", b"a.c", false), None);
+        assert_eq!(sub.matches(b"src/x", b"x", false, false), Some(true));
+        assert_eq!(sub.matches(b"src/d/a.c", b"a.c", false, false), Some(true));
+        assert_eq!(sub.matches(b"src/e/d/a.c", b"a.c", false, false), None);
     }
 }

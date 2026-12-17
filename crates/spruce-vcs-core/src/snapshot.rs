@@ -8,10 +8,15 @@
 //! cache-tree (`TREE`) extension. Ignore rules are git's: `.gitignore` per folder, `info/exclude`,
 //! `core.excludesFile`; tracked files are updated even when ignored. The tree is byte for byte the one git writes.
 //!
+//! `core.ignorecase` (set by `git init` on macOS and Windows) is followed as git does: ignore patterns match ASCII
+//! letters in either case. Where git would also look a name up in the index ignoring case (a file renamed only in
+//! case, names in one folder that differ only in case, a non-ASCII name the file system may fold) it is left to git.
+//!
 //! Whatever this cannot be sure of gives `None`, and the caller runs git as before: a sparse worktree, line-ending
-//! or filter attributes, `core.autocrlf`, `core.fileMode=false`, `core.symlinks=false`, `core.ignorecase`, a
-//! non-ASCII name with `core.precomposeunicode`, a submodule or nested repository, a split or v4 index, an unknown
-//! index extension, an `exclude` entry with glob characters, an unreadable file.
+//! or filter attributes, `core.autocrlf`, `core.fileMode=false`, `core.symlinks=false`, a name that differs only
+//! in case under `core.ignorecase`, a non-ASCII name with `core.precomposeunicode` or `core.ignorecase`, a
+//! submodule or nested repository, a split or v4 index, an unknown index extension, an `exclude` entry with glob
+//! characters, an unreadable file.
 
 use crate::git::Odb;
 use crate::ignore::{PatternList, attributes_may_convert};
@@ -461,7 +466,6 @@ mod unix {
         let truthy = |k: &str| get(k).is_none_or(|v| matches!(v.as_str(), "true" | "yes" | "on" | "1"));
         for k in [
             "core.autocrlf",
-            "core.ignorecase",
             "core.sparsecheckout",
             "core.splitindex",
             "core.ignorestat",
@@ -484,6 +488,7 @@ mod unix {
             return Err("index.version, core.worktree or attr.tree");
         }
         let precompose = !falsy("core.precomposeunicode");
+        let icase = !falsy("core.ignorecase");
         if git_dir.join("info/sparse-checkout").exists() {
             return Err("sparse checkout");
         }
@@ -574,6 +579,7 @@ mod unix {
             idx_mtime: old_mtime.unwrap_or(0),
             odb,
             precompose,
+            icase,
             read_any: false,
             listed: HashMap::new(),
             stats: vec![],
@@ -738,6 +744,8 @@ mod unix {
         idx_mtime: u32,
         odb: &'a Odb,
         precompose: bool,
+        /// `core.ignorecase`: patterns match in either case; a name met in two cases goes to git.
+        icase: bool,
         /// A file was read (its entry changed, or at least its stat data).
         read_any: bool,
         /// Folders of the old index listed ahead (in parallel), by path (`a/b/`).
@@ -850,7 +858,7 @@ mod unix {
         fn ignored(&self, path: &[u8], is_dir: bool) -> bool {
             let base = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
             for l in self.frames.iter().rev().chain(self.globals.iter().rev()) {
-                if let Some(hit) = l.matches(path, base, is_dir) {
+                if let Some(hit) = l.matches(path, base, is_dir, self.icase) {
                     return hit;
                 }
             }
@@ -926,6 +934,16 @@ mod unix {
                 if suspicious_name(&name) {
                     return Err("a name git refuses");
                 }
+                if self.icase {
+                    if !name.is_ascii() {
+                        return Err("a non-ASCII name with core.ignorecase");
+                    }
+                    // git opens `.gitignore` by that name, which such a file system also finds in another case
+                    let special: [&[u8]; 3] = [b".gitignore", b".gitattributes", b".gitmodules"];
+                    if special.iter().any(|s| name.eq_ignore_ascii_case(s) && name != *s) {
+                        return Err("a .gitignore, .gitattributes or .gitmodules named in another case");
+                    }
+                }
                 match name.as_slice() {
                     b".gitattributes" => {
                         if kind == Kind::Link {
@@ -995,6 +1013,19 @@ mod unix {
                 }
             }
             olds.sort_by(|a, b| a.0.cmp(&b.0));
+            if self.icase {
+                // git finds an entry by its name in any case (`index_file_exists` with `ignore_case`, the folder
+                // of a new file adjusted to the index's): a name here in two cases, on disk or in the index, is
+                // left to it
+                let mut seen: HashMap<Vec<u8>, &[u8]> = HashMap::new();
+                for n in disk.iter().map(|d| d.1.as_slice()).chain(olds.iter().map(|o| o.1.as_slice())) {
+                    if let Some(prev) = seen.insert(n.to_ascii_lowercase(), n)
+                        && prev != n
+                    {
+                        return Err("a name in two cases with core.ignorecase");
+                    }
+                }
+            }
             let (mut a, mut b) = (0, 0);
             while a < disk.len() || b < olds.len() {
                 let take_disk = match (disk.get(a), olds.get(b)) {
