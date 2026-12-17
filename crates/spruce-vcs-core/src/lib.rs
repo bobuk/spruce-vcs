@@ -33,6 +33,7 @@ pub mod repo;
 pub mod review;
 pub mod revisions;
 pub mod search;
+pub mod slot;
 pub mod sparse;
 pub mod stack;
 pub mod usage;
