@@ -3,9 +3,11 @@ name = "direct/merge-api"
 author = "CM"
 created = "2026-12-18T13:21:49Z"
 base = "cc8ee1e404ebc93724750370b1e77ca83a54ae72"
-status = "open"
+status = "merged"
 head = "9ce8d6fe62e67bb32bd864b94d949d0365c58518"
 ready_head = "9ce8d6fe62e67bb32bd864b94d949d0365c58518"
+merged_as = "b86981fb60007f8ffaaba2797c362f6a86349f7b"
+merged_by = "CM"
 external_id = "r266#01"
 
 [[revisions]]
