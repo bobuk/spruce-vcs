@@ -41,7 +41,8 @@ pub fn verify(repo: &Repo) -> Result<Out> {
             (true, false) => "ok~ ",
             (false, _) => "!! ",
         };
-        human.push_str(&format!("{mark}{} {:<40} landed by {who}\n", short(&l.commit), first_line(&l.title)));
+        let pending = if c.record_pending { " (record not published yet)" } else { "" };
+        human.push_str(&format!("{mark}{} {:<40} landed by {who}{pending}\n", short(&l.commit), first_line(&l.title)));
         // accepted ones after the rest, `~` instead of the kind's indentation
         for v in c.violations.iter().filter(|v| !v.accepted) {
             human.push_str(&format!("     {}: {}\n", v.kind, v.message));

@@ -536,6 +536,9 @@ enum BranchCmd {
         external_id: Option<String>,
         #[arg(long)]
         push: bool,
+        /// Stacked on this open branch (as `spruce start --on`)
+        #[arg(long)]
+        on: Option<String>,
     },
     /// Record that another program landed the branch on main as COMMIT
     Merged {
@@ -1093,9 +1096,9 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             BranchCmd::List { all, ready } => branch::list(repo, all, ready),
             BranchCmd::Show { name } => branch::show(repo, name),
             BranchCmd::Reopen { name } => branch::reopen(repo, name),
-            BranchCmd::Adopt { name, base, desc, desc_file, external_id, push } => {
+            BranchCmd::Adopt { name, base, desc, desc_file, external_id, push, on } => {
                 let description = desc.or(text_arg(desc_file)?).unwrap_or_default();
-                branch::adopt(repo, spruce_vcs_core::Adopt { name, base, description, external_id, push })
+                branch::adopt(repo, spruce_vcs_core::Adopt { name, base, description, external_id, push, parent: on })
             }
             BranchCmd::Merged { name, commit, by } => branch::merged(repo, &name, &commit, by),
             BranchCmd::Revisions { name } => {

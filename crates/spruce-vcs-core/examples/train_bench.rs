@@ -158,6 +158,7 @@ fn chain(work: &Path, bin: &Path, trace: Option<&Path>) -> Res<(Vec<Duration>, V
                 description: format!("Land {b}"),
                 external_id: Some(b.replace("cm/", "")),
                 push: true,
+                parent: None,
             };
             repo.branch_adopt(a)?;
         }

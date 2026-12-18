@@ -21,7 +21,108 @@ pub struct Adopt {
     /// Publish the branch and its metadata to the remote. Without it the metadata stays local; with main on the
     /// remote, a fetch (which mirrors `refs/spruce/branches/*`) drops unpublished metadata.
     pub push: bool,
+    /// Stacked on this open branch (as `spruce start --on`): it lands after the parent, with its own changes only.
+    /// The default base is then the merge base with the parent's head, not with main.
+    pub parent: Option<String>,
 }
+
+/// Why [`Repo::branch_merge`] did not land a branch.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum MergeError {
+    /// The branch conflicts with `main` (the main it was merged with) in these files.
+    Conflict {
+        paths: Vec<String>,
+        main: String,
+    },
+    /// Main is not what `expect_main` / `expect_tree` said (or kept moving): the main now and, when the merge on
+    /// it was made, its tree.
+    MainMoved {
+        main: Option<String>,
+        tree: Option<String>,
+    },
+    /// Stacked on an open branch: land that one first.
+    ParentOpen {
+        parent: String,
+    },
+    /// The branch changes nothing relative to main.
+    Empty,
+    /// No head to land: the branch is not published and no head was given.
+    Unpublished,
+    AlreadyMerged,
+    Closed,
+    NoDescription,
+    /// The branch has files left conflicted by a pull.
+    UnresolvedConflicts {
+        paths: Vec<String>,
+    },
+    /// Anything else (bad options, locks, git, network…).
+    Other(Error),
+}
+
+impl MergeError {
+    /// The error's slug, as the CLI's JSON `kind` says it.
+    pub fn slug(&self) -> &str {
+        match self {
+            MergeError::Conflict { .. } => "conflict",
+            MergeError::MainMoved { .. } => "main_moved",
+            MergeError::ParentOpen { .. } => "parent_open",
+            MergeError::Empty => "empty",
+            MergeError::Unpublished => "unpublished",
+            MergeError::AlreadyMerged => "already_merged",
+            MergeError::Closed => "closed",
+            MergeError::NoDescription => "no_description",
+            MergeError::UnresolvedConflicts { .. } => "unresolved_conflicts",
+            MergeError::Other(e) => &e.slug,
+        }
+    }
+}
+
+impl From<Error> for MergeError {
+    fn from(e: Error) -> Self {
+        let s = |k: &str| e.data.get(k).and_then(|v| v.as_str()).map(String::from);
+        let paths = || -> Vec<String> {
+            match &e.kind {
+                crate::error::ErrorKind::Conflict { paths } if !paths.is_empty() => paths.clone(),
+                _ => e.data["conflict_paths"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect())
+                    .unwrap_or_default(),
+            }
+        };
+        match e.slug.as_str() {
+            "conflict" => MergeError::Conflict { paths: paths(), main: s("main").unwrap_or_default() },
+            "main_moved" => MergeError::MainMoved { main: s("main"), tree: s("tree") },
+            "parent_open" => MergeError::ParentOpen { parent: s("parent").unwrap_or_default() },
+            "empty" => MergeError::Empty,
+            "unpublished" => MergeError::Unpublished,
+            "already_merged" => MergeError::AlreadyMerged,
+            "closed" => MergeError::Closed,
+            "no_description" => MergeError::NoDescription,
+            "unresolved_conflicts" => MergeError::UnresolvedConflicts { paths: paths() },
+            _ => MergeError::Other(e),
+        }
+    }
+}
+
+impl std::fmt::Display for MergeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MergeError::Conflict { paths, .. } => write!(f, "conflicts with main in {}", paths.join(", ")),
+            MergeError::MainMoved { .. } => write!(f, "main moved"),
+            MergeError::ParentOpen { parent } => write!(f, "stacked on {parent}, which is not merged yet"),
+            MergeError::Empty => write!(f, "changes nothing relative to main"),
+            MergeError::Unpublished => write!(f, "has no pushed commits"),
+            MergeError::AlreadyMerged => write!(f, "already merged"),
+            MergeError::Closed => write!(f, "closed"),
+            MergeError::NoDescription => write!(f, "has no description"),
+            MergeError::UnresolvedConflicts { paths } => write!(f, "has conflicted files: {}", paths.join(", ")),
+            MergeError::Other(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for MergeError {}
 
 /// One step of work recorded by a program without agent hooks (`Repo::journal_record`).
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -246,9 +347,28 @@ impl Repo {
             .clone()
             .or_else(|| found[2].clone())
             .ok_or_else(|| Error::not_found("branch", format!("no git branch named '{}'", a.name)))?;
+        // stacked: the parent head this branch took in (its merge base with the parent)
+        let parent_head = match &a.parent {
+            Some(p) => {
+                let (pm, _) = meta::read(&self.git, p)?.ok_or_else(|| meta::not_found(p))?;
+                if pm.status != Status::Open {
+                    return Err(Error::new(
+                        USAGE,
+                        "parent_not_open",
+                        format!("{p} is {}: stack on open branches only", pm.status.as_str()),
+                    ));
+                }
+                let ph = crate::stack::head_of(self, &pm);
+                Some(self.git.merge_base(&ph, &head).unwrap_or(ph))
+            }
+            None => None,
+        };
         let base = match &a.base {
             Some(b) => found[5].clone().ok_or_else(|| Error::not_found("commit", format!("no commit {b}")))?,
-            None => found[4].as_ref().and_then(|mh| self.git.merge_base(mh, &head)).unwrap_or_else(|| head.clone()),
+            None => match &parent_head {
+                Some(ph) => ph.clone(),
+                None => found[4].as_ref().and_then(|mh| self.git.merge_base(mh, &head)).unwrap_or_else(|| head.clone()),
+            },
         };
         let m = BranchMeta {
             format: meta::FORMAT,
@@ -264,6 +384,8 @@ impl Repo {
             merged_by: None,
             external_id: a.external_id,
             description: a.description.trim().to_string(),
+            parent: a.parent,
+            parent_head,
             ..Default::default()
         };
         let c = meta::write(&self.git, &m, std::slice::from_ref(&head), "adopt")?;
@@ -276,6 +398,24 @@ impl Repo {
             self.update_local(&[meta_up])?;
         }
         Ok(m)
+    }
+
+    /// Squash-merge `name` into main, as `spruce merge` does, with the options a program needs (see
+    /// [`MergeOpts`](crate::ops::merge::MergeOpts): a given head, the main and tree it must land on, a landing with
+    /// no network, no auto-pull, more trailers). A dry run writes nothing and returns `commit: None`.
+    pub fn branch_merge(
+        &self,
+        name: &str,
+        opts: &crate::ops::merge::MergeOpts,
+    ) -> std::result::Result<crate::ops::merge::Merged, MergeError> {
+        let go = || crate::ops::merge::land(self, name, opts).map(|(m, _, _)| m);
+        let res = if opts.dry_run {
+            go()
+        } else {
+            let args = vec!["branch_merge".to_string(), name.to_string()];
+            self.op("merge", &args, go)
+        };
+        res.map_err(MergeError::from)
     }
 
     /// Record that another program landed `name` on main as commit `merged_as`, by `merged_by` (`Name <email>`;

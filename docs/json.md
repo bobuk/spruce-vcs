@@ -174,7 +174,7 @@ below are next to `error`.
 | `warnings` | array of object | Stale entries of `.spruce/verify.toml`: `kind` (`accept_not_checked`: the commit is not a checked commit of main; `accept_nothing`: it has no violations; `accept_unused_kind`: it has no violation of a kind the entry lists), `commit`, `message`. Not violations. |
 | `people` | bool | `.spruce/people.toml` exists on main (otherwise landers are not checked). |
 | `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
-| `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted). |
+| `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted), `record_pending` (bool: with a local main, a landing not on the remote's main yet whose record here is missing or still open, as a fetch left it; not a violation). |
 | `marks` | array of object | Every mark, and every `refs/marks/*` without metadata, by name. |
 | `marks[].name` | string | The mark. |
 | `marks[].target` | string | The target in its `mark.toml` (for `no_meta`: what `refs/marks/<name>` points to). |
@@ -289,6 +289,27 @@ A refused checkpoint, `finish`, `ready` or `merge` exits 5 with `error.kind` `lo
 
 Both report `structural` (array of string): the files the code merge driver merged by declarations because a line
 merge conflicted (empty when none).
+
+## `spruce merge NAME`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `merged` | string | The branch landed. |
+| `commit` | string | Its squash commit on main. |
+| `tree` | string | The squash commit's tree. |
+| `main_before` | string | Main it was merged into (the squash commit's parent). |
+| `head` | string | The branch head that was landed. |
+| `was_ready` | bool | It was marked ready. |
+| `stat` | string | `git diff --shortstat` of main and the merged tree. |
+| `journals` | array of string | Journal sessions named in the commit (`Spruce-Journal`). |
+| `auto_pull` | object | `updated`, `skipped`: the other worktrees main was brought into. |
+| `structural` | array of string | See above. |
+
+With `--dry-run` (nothing is written): `mergeable` (true), `certified` (bool: not `--offline`), `ready`, `tree` (the
+merged tree), `stat`, `main` (the main it was merged with), `head` (the head it would land), `structural`.
+A refused merge has `error.kind` `main_moved` (data: `main`, the main now; `tree` and `expected_main` /
+`expected_tree` when the library caller set them), `conflict` (data: `conflict_paths`, `certified`, `main`) or
+`parent_open` (data: `parent`), among others.
 
 ## `spruce merge --stack NAME`
 
