@@ -1,0 +1,1 @@
+spruce 0.6.0: branch_merge API for programs, adopt --on, verify with unpublished records
