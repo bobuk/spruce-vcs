@@ -550,7 +550,7 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
         RefUpdate { src: Some(commit.clone()), dst: format!("refs/heads/{name}"), expect: None },
         RefUpdate { src: Some(mc), dst: meta_ref(&name), expect: None },
     ])?;
-    let out = crate::ops::merge::merge_in(repo, name, false, false)?;
+    let out = crate::ops::merge::merge_in(repo, name, &crate::ops::merge::MergeOpts::default())?;
     Ok(out.data["commit"].as_str().unwrap_or_default().to_string())
 }
 

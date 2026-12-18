@@ -40,6 +40,9 @@ pub struct Checked {
     pub violations: Vec<Violation>,
     /// The reason from `.spruce/verify.toml` when some of `violations` are accepted (None: none are).
     pub accepted: Option<String>,
+    /// A local landing (local main) not on the remote's main yet, whose record here is missing or still open: a
+    /// fetch brought the remote's copy of a record that is not published yet. Not a violation.
+    pub record_pending: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -196,15 +199,28 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         Some(i) => (&all[..=i], all.len() - i - 1),
         None => (&all[..0], all.len()),
     };
+    // with a local main, the landings not on the remote's main yet are local: their records may be too
+    let published = match repo.is_local_main() && repo.has_remote() {
+        true => Some(repo.git.rev(&format!("refs/remotes/{}/{}", repo.remote, repo.main))),
+        false => None,
+    };
+    let local_only = |c: &str| match &published {
+        Some(Some(p)) => !repo.git.is_ancestor(c, p),
+        Some(None) => true,
+        None => false,
+    };
     let mut checked = vec![];
     for l in checked_part {
         let mut v = vec![];
+        let mut pending = false;
         match &l.branch {
             None => v.push(violation("no_trailers", "a commit on main that is not a spruce landing".into())),
             Some(b) => match metas.get(b) {
+                None if local_only(&l.commit) => pending = true,
                 None => v.push(violation("no_meta", format!("no metadata for branch {b}"))),
                 // a landing that was reverted later (`spruce op undo`): the branch was reopened or closed since
                 Some(m) if m.reverted.iter().any(|r| r.merged_as == l.commit) => {}
+                Some(m) if m.status == Status::Open && local_only(&l.commit) => pending = true,
                 Some(m) if m.status != Status::Merged => {
                     v.push(violation("meta_not_merged", format!("{b} is {} in its metadata", m.status.as_str())))
                 }
@@ -238,7 +254,14 @@ pub fn verify(repo: &Repo) -> Result<Report> {
                 }
             }
         }
-        checked.push(Checked { landing: l.clone(), role, on_behalf_of: sponsor, violations: v, accepted: None });
+        checked.push(Checked {
+            landing: l.clone(),
+            role,
+            on_behalf_of: sponsor,
+            violations: v,
+            accepted: None,
+            record_pending: pending,
+        });
     }
     let warnings = match &accepts {
         Some(a) => apply_accepts(a, &mut checked, &all[checked_part.len()..]),

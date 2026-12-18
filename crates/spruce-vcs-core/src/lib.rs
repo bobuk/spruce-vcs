@@ -43,9 +43,10 @@ pub mod usage;
 pub mod util;
 pub mod why;
 
-pub use api::{Adopt, Step};
+pub use api::{Adopt, MergeError, Step};
 pub use error::{Error, ErrorKind, Result};
 pub use marks::Mark;
 pub use meta::{BranchMeta, trailers};
+pub use ops::merge::{MergeOpts, Merged};
 pub use output::Out;
 pub use repo::{Identity, JournalPush, Main, MainMode, Options, Repo};

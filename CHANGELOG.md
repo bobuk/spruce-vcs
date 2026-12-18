@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.6.0
+
+**What CM changes for 0.6.0:**
+
+1. Bump the pinned `spruce-vcs-core` to 0.6.0 and the `spruce` binary on Machines to 0.6.0.
+2. `Adopt` has a new field `parent: Option<String>`: the struct literal in `cm-git/src/spruce.rs` (`write_adopt`)
+   needs `parent: None` (or `..Adopt::default()`). `Options`, `Identity`, `Step` and `BranchMeta` did not change.
+3. `landing::Checked` has a new field `record_pending: bool` (CM only reads it).
+4. `ops::merge::merge_in(repo, name, dry_run, offline)` is now `merge_in(repo, name, &MergeOpts)`; CM does not call
+   it. To land through spruce, call `Repo::branch_merge` (below). JSON output only gained fields.
+
+- **`Repo::branch_merge(name, &MergeOpts) -> Result<Merged, MergeError>`**: the landing of `spruce merge` for a
+  program. `MergeOpts::default()` is exactly what the CLI does. The options:
+  - `head`: land this commit instead of the branch's published head, so a branch that was never pushed lands. In a
+    push landing the remote branch is deleted only when it is at that head.
+  - `expect_main`, `expect_tree`: when main (after the fetch, if any) or the merged tree is not this, the call fails
+    at once with `main_moved` and does not retry onto the new main; the error data has the new `main` and the
+    `tree` the merge gives on it (and the expected values). A push lost to a record or branch change is still
+    retried while main stays the expected one. Without them the retry is as before; its final `main_moved` gains
+    `main`.
+  - `local_only` (a local main only, else `remote_main`): no fetch and no push. Main, the record and the branch
+    delete go in one local ref transaction (`git update-ref --stdin`); the branch is left out of it when a
+    worktree has it checked out or it is not at the landed head, and `cleanup_local` runs as before. Locks are not
+    released and journals are not pushed: the caller publishes the record later. The head defaults to the local
+    branch.
+  - `auto_pull: false`: no auto-pull into other worktrees after the landing (`auto_pull` is then
+    `{"updated": [], "skipped": []}`).
+  - `trailers`: more `Key: value` lines after spruce's own trailers and `Spruce-Journal` lines (e.g.
+    `Committed-By: CM`); a key of letters, digits and `-`, a value on one line, else `bad_trailer`.
+  - `dry_run`, `offline`: as `--dry-run`, `--offline`.
+  `Merged`: `branch`, `commit` (`None` for a dry run), `tree`, `main_before`, `head`, `structural`, `ready`,
+  `certified`, `stat`, `journals`, `auto_pull`. `MergeError`: `Conflict { paths, main }`, `MainMoved { main, tree }`,
+  `ParentOpen { parent }`, `Empty`, `Unpublished`, `AlreadyMerged`, `Closed`, `NoDescription`,
+  `UnresolvedConflicts { paths }`, `Other(Error)`; `slug()` gives the CLI's error kind. A real landing is recorded in
+  the operation log as `merge`.
+- **`spruce merge --dry-run --json`** also gives `main`, `head` and `structural` beside `tree`. A landing's JSON
+  gains `tree`, `main_before` and `head`. The `conflict` error is now `ErrorKind::Conflict` with its paths (same
+  code and slug) and its data gains `main`; `parent_open` gains `parent`.
+- **Stacks by adoption**: `Adopt.parent` (`spruce branch adopt NAME --on PARENT`) adopts a branch stacked on an
+  open branch, as `spruce start --on` makes one: the record gets `parent` and `parent_head` (the merge base with the
+  parent's head), and the default base is that head. A parent that is not tracked is `unknown_branch`, one that is
+  not open `parent_not_open`.
+- **`verify` with a local main and a remote**: a landing that is not on the remote's main yet, whose record here is
+  missing or still open (a fetch brought the remote's copy, or pruned a record never published), is not a violation:
+  `record_pending: true`, and `(record not published yet)` in the human output. Once main is published, such a
+  landing is a violation again (`no_meta`, `meta_not_merged`).
+- A journal step of kind `tool` without a snapshot (`Step` with no `worktree` and no `tree`) already worked; a test
+  now covers it.
+
 ## 0.5.1
 
 Released 2026-12-17.

@@ -53,7 +53,8 @@ fn opts(trace: &Path) -> Options {
 #[test]
 fn the_structs_cm_builds_are_unchanged() {
     // as `opts`: an exhaustive literal of `Adopt`, the third struct CM builds
-    let a = Adopt { name: "t".into(), base: None, description: "d".into(), external_id: None, push: false };
+    let a =
+        Adopt { name: "t".into(), base: None, description: "d".into(), external_id: None, push: false, parent: None };
     let o = opts(Path::new("/dev/null"));
     assert_eq!((a.name.as_str(), a.push, o.cwd.is_none()), ("t", false, true));
 }

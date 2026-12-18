@@ -146,7 +146,7 @@ pub fn post(root: &Path, target: &str, headers: &[(String, String)], body: &[u8]
                 Verdict::Approve => "Approved.".to_string(),
             })
         }
-        "merge" => merge_cmd::merge_in(&repo, name.clone(), false, false).map(|o| o.human),
+        "merge" => merge_cmd::merge_in(&repo, name.clone(), &merge_cmd::MergeOpts::default()).map(|o| o.human),
         "close" => {
             let reason = Some(field("reason")).filter(|r| !r.is_empty());
             branch_cmd::close_in(&repo, vec![name.clone()], reason).map(|o| o.human)

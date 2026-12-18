@@ -36,6 +36,10 @@ fn full_cycle_conflicts_and_journal() {
     assert_eq!(v["branches"][0]["name"], "add-hello");
     let v = env.ok(&b, &["merge", "add-hello", "--dry-run"]);
     assert_eq!(v["mergeable"], true);
+    // what it would merge, and into what: main, the landed head and the structural files beside the tree
+    assert_eq!(v["main"].as_str(), Some(env.git(&b, &["rev-parse", "origin/main"]).as_str()));
+    assert_eq!(v["head"].as_str(), Some(env.git(&b, &["rev-parse", "origin/add-hello"]).as_str()));
+    assert_eq!(v["structural"], serde_json::json!([]));
     env.ok(&b, &["merge", "add-hello"]);
     let msg = env.git(&b, &["log", "-1", "--format=%B", "origin/main"]);
     assert!(msg.starts_with("Add hello file"), "{msg}");

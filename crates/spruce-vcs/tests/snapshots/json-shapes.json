@@ -227,6 +227,7 @@
         "merged_by": "string",
         "merged_by_source": "string",
         "on_behalf_of": "null",
+        "record_pending": "bool",
         "role": "null",
         "time": "string",
         "title": "string",

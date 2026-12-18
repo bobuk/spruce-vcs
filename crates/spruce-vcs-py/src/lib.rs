@@ -241,7 +241,8 @@ impl Repo {
     }
 
     /// Track a branch another program made.
-    #[pyo3(signature = (name, description, base=None, external_id=None, push=false))]
+    #[pyo3(signature = (name, description, base=None, external_id=None, push=false, parent=None))]
+    #[allow(clippy::too_many_arguments)]
     fn branch_adopt<'py>(
         &self,
         py: Python<'py>,
@@ -250,8 +251,9 @@ impl Repo {
         base: Option<String>,
         external_id: Option<String>,
         push: bool,
+        parent: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.branch_adopt(Adopt { name, base, description, external_id, push }).map(branch))
+        call(py, || self.inner.branch_adopt(Adopt { name, base, description, external_id, push, parent }).map(branch))
     }
 
     /// Ids of all journal sessions.
