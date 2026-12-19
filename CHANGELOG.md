@@ -4,6 +4,8 @@
 
 **What CM changes for this release:**
 
+0. `config::Worktree.fsmonitor` is `spruce_vcs_core::fsmonitor::Mode` (was `bool`), and `Config` has a new field
+   `git: GitSection` (`timeout_secs`); code that builds them as literals needs the new types.
 1. `BranchMeta` has a new field `pr: Option<spruce_vcs_core::pr::PrRef>` and `MergeOpts` a new field
    `gh: Option<spruce_vcs_core::pr::Gh>`: struct literals need `pr: None` / `gh: None` (or `..Default::default()`).
    `Options`, `Identity`, `Adopt` and `Step` did not change.
@@ -44,6 +46,23 @@
   - Library: `spruce_vcs_core::pr` with `Gh`, `PrRef`, `PrState`, `PrTask`, `OpenPr`, `PrSynced`, `Discussion` and
     `Repo::pr_adopt`, `pr_open`, `pr_sync`, `pr_of`, `pr_discussion`, `pr_trailers`, `pr_reply`, `pr_attach`.
   - New dependencies: `gix-url` (remote URLs), `sha2` (attachment names).
+- **fsmonitor hardening**. A stuck git fsmonitor daemon (macOS: "watching", but FSEvents no longer reach it) made
+  every `git status` hang.
+  - Deadline: git commands that may wait on the daemon (status, diff, ls-files, add, commit, update-index, checkout,
+    switch, merge, reset, stash, worktree, restore, rm, ...) get `[git] timeout_secs` (default 20; 0 = none). Past
+    it, with `core.fsmonitor` on, spruce kills the command, stops the worktree's daemon (`git fsmonitor--daemon
+    stop`, then SIGTERM on macOS to the git process holding its `fsmonitor--daemon.ipc`, found with `lsof`) and
+    runs the command again with `-c core.fsmonitor=false` when that is safe (reads always; add/commit when the
+    index and HEAD's reflog did not change; others when they left no lock and no change); else error
+    `git_timeout`. With fsmonitor off a slow command is simply waited for. One warning line on stderr.
+  - Network commands (fetch, push, pull, clone, ls-remote) always run with `-c core.fsmonitor=false` and no deadline.
+  - `worktree.fsmonitor` is `"auto"` by default: on only for repositories with 20 000 tracked files or more (index
+    entry count); `true`/`false` keep working. `worktree remove`/`prune` stop the removed worktree's daemon.
+  - `spruce doctor [--fix]`: fsmonitor daemons (macOS) and the leaked ones whose repository is gone; `--fix` stops
+    them.
+  - Library: `Git::with_timeout`, `Git::with_program`, `git::DEFAULT_TIMEOUT`, module `fsmonitor` (`Mode`,
+    `wanted`, `is_on`, `stop`, `daemons`, `take_warnings`). For CM: `config::Worktree.fsmonitor` is now
+    `fsmonitor::Mode` (was `bool`) and `Config` has a new `git: GitSection`. Tests set `core.fsmonitor = false`.
 
 ## 0.6.0
 

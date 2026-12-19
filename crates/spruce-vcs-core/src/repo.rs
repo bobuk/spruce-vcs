@@ -254,6 +254,7 @@ impl Repo {
             config.journal.push = p.as_str().into();
         }
         let cwd = opts.cwd.clone().unwrap_or_else(|| root.clone());
+        let git = git.with_timeout(config.git.timeout());
         Ok(Repo {
             git,
             root,

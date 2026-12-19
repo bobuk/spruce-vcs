@@ -414,6 +414,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<OpCmd>,
     },
+    /// Check this machine for trouble spruce can see: git fsmonitor daemons leaked by repositories that are gone
+    /// (macOS); --fix stops them
+    Doctor {
+        #[arg(long)]
+        fix: bool,
+    },
     /// Print a shell completion script (e.g. `spruce completions zsh > ~/.zfunc/_spruce`)
     Completions { shell: clap_complete::Shell },
 }
@@ -950,6 +956,7 @@ fn run(cmd: Cmd) -> Result<Out> {
             Ok(Out::new(human, serde_json::json!({ "configured": true, "attributes_added": added, "bare": false })))
         }
         Cmd::Completions { shell } => Ok(completions(shell)),
+        Cmd::Doctor { fix } => spruce_vcs_core::fsmonitor::doctor_cmd(fix),
         Cmd::Ls { remote, recursive, rev, path } => {
             let (rev, path) = match (rev, path) {
                 (Some(spec), None) if spec.contains(':') => {
@@ -1108,6 +1115,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         Cmd::Init { .. }
         | Cmd::Clone { .. }
         | Cmd::Completions { .. }
+        | Cmd::Doctor { .. }
         | Cmd::MergeDriver { .. }
         | Cmd::Ls { .. }
         | Cmd::Cat { .. } => {
@@ -1545,7 +1553,12 @@ fn main() {
     }
     // `mark follow --json` prints one JSON line per event: its result is one line too
     let lines = cli.json && matches!(&cli.cmd, Cmd::Mark { cmd: Some(MarkCmd::Follow { .. }) });
-    match run(cli.cmd) {
+    let result = run(cli.cmd);
+    // a stuck fsmonitor daemon spruce stopped on the way
+    for w in spruce_vcs_core::fsmonitor::take_warnings() {
+        eprintln!("spruce: warning: {w}");
+    }
+    match result {
         Ok(out) if lines => println!("{}", spruce_vcs_core::output::ok_json(&out)),
         Ok(out) => print::print_ok(&out, cli.json, cli.color),
         Err(e) => {

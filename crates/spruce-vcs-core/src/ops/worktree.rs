@@ -76,8 +76,9 @@ pub fn default_dir(repo: &Repo, branch: &str) -> PathBuf {
 pub fn prepare(repo: &Repo, dir: &Path) -> crate::prepare::Prepared {
     let t = Instant::now();
     let cfg = &repo.config.worktree;
-    if cfg.fsmonitor {
-        enable_fsmonitor(&repo.git.at(dir));
+    let wt = repo.git.at(dir);
+    if crate::fsmonitor::wanted(cfg.fsmonitor, &wt) {
+        enable_fsmonitor(&wt);
     }
     let src_root = main_root(repo);
     let rules = crate::prepare::rules_for(repo, dir);
@@ -221,6 +222,11 @@ fn remove_one(repo: &Repo, w: &Wt, force: bool) -> Result<()> {
     {
         return Err(Error::new(DIRTY, "unpushed", format!("{b} has commits the remote does not have"))
             .next(format!("cd {} && spruce push", w.path.display())));
+    }
+    // its fsmonitor daemon would outlive it
+    let wt = repo.git.at(&w.path);
+    if crate::fsmonitor::is_on(&wt) {
+        crate::fsmonitor::stop(&wt);
     }
     let main = repo.git.at(main_root(repo));
     let p = w.path.to_string_lossy();

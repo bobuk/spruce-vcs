@@ -307,6 +307,29 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
 - **attach** `<commit> <n|url>`: дискуссия PR для коммита, посаженного до `spruce pr` или мимо него: в мету задачи,
   которая его посадила (`merged_as`), а если такой нет — в новую пустую задачу `pr-<n>` со статусом merged.
 
+## 6b. Демон fsmonitor
+
+Встроенный демон git (`core.fsmonitor`, macOS/Windows) ускоряет `status` и снимки журнала, но может зависнуть:
+на Mac после нескольких дней «watching», а FSEvents до него не доходят, и каждый запрос ждёт его сокет вечно
+(`git status` > 15 с против 0,05 с без него); `git fsmonitor--daemon stop` его не останавливает. Поэтому:
+
+- **Когда включать**: `worktree.fsmonitor = "auto"` (по умолчанию) включает его в новом worktree только для
+  репозиториев с ≥ 20 000 отслеживаемых файлов (число записей из заголовка индекса); `true`/`false` — как раньше.
+- **Срок**: команды git, которые могут ждать демона (`status`, `diff`, `ls-files`, `add`, `commit`, `update-index`,
+  `checkout`, `switch`, `merge`, `reset`, `stash`, `worktree`, `restore`, `rm`, ...), идут через одно место
+  (`Git::output`) со сроком `[git] timeout_secs` (20 с; 0 — без срока). По истечении срока спрашивается
+  `core.fsmonitor`: выключен — команда просто долгая, ждём дальше. Включён — процесс git убивается, демон этого
+  worktree останавливается (`git fsmonitor--daemon stop` не дольше 5 с, затем на macOS SIGTERM процессу git,
+  который держит `fsmonitor--daemon.ipc` этого worktree, по `lsof`), `index.lock`, оставленный убитым процессом,
+  удаляется, и команда повторяется один раз с `-c core.fsmonitor=false`, если это безопасно: чтение — всегда;
+  `add`/`commit`/`update-index` — если индекс и reflog HEAD не менялись; остальные — только если не было ни их
+  `index.lock`, ни изменений индекса, HEAD, `MERGE_HEAD`, `ORIG_HEAD`, `worktrees/`; иначе ошибка `git_timeout`
+  («проверьте `git status`»). Одна строка предупреждения на stderr (библиотека копит их: `fsmonitor::take_warnings`).
+- **Сеть** (`fetch`, `push`, `pull`, `clone`, `ls-remote`) всегда идёт с `-c core.fsmonitor=false` и без срока:
+  зависший демон её не держит, а большая передача не обрывается.
+- **Уборка**: `worktree remove`/`prune` останавливают демон удаляемого worktree. `spruce doctor` показывает демоны
+  пользователя (macOS: `ps` + `lsof`) и утёкшие — чей сокет (или рабочая папка) исчез; `--fix` шлёт им SIGTERM.
+
 ## 7. Уровни принуждения
 
 Голый git-сервер чужие правила не исполняет, поэтому два режима:

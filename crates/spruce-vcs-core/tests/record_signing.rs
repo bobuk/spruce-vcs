@@ -32,6 +32,10 @@ impl World {
             ("XDG_CONFIG_HOME".into(), self.home.join(".config").to_string_lossy().into()),
             ("GIT_CONFIG_GLOBAL".into(), self.config.to_string_lossy().into()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            // no fsmonitor daemon for test repositories
+            ("GIT_CONFIG_COUNT".into(), "1".into()),
+            ("GIT_CONFIG_KEY_0".into(), "core.fsmonitor".into()),
+            ("GIT_CONFIG_VALUE_0".into(), "false".into()),
         ]
     }
 
