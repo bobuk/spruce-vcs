@@ -9,20 +9,35 @@ use serde_json::json;
 pub fn log(repo: &Repo, n: Option<usize>) -> Result<Out> {
     repo.fetch_soft()?;
     let ls = repo.log(Some(n.unwrap_or(20)))?;
+    // the PR of each landing: its task's, or the task a PR was attached to for that commit
+    let metas: Vec<_> = crate::meta::list(&repo.git).unwrap_or_default().into_iter().map(|(m, _)| m).collect();
+    let pr_of = |l: &crate::landing::Landing| {
+        metas
+            .iter()
+            .find(|m| m.merged_as.as_deref() == Some(l.commit.as_str()))
+            .or_else(|| metas.iter().find(|m| Some(&m.name) == l.branch.as_ref()))
+            .and_then(|m| m.pr.clone())
+    };
     let mut human = String::new();
+    let mut rows = vec![];
     for l in &ls {
+        let pr = pr_of(l);
         human.push_str(&format!(
-            "{} {:<40} {}{}\n",
+            "{} {:<40} {}{}{}\n",
             short(&l.commit),
             first_line(&l.title),
             l.branch.as_deref().map(|b| format!("[{b}] ")).unwrap_or_default(),
+            pr.as_ref().map(|p| format!("#{} ", p.number)).unwrap_or_default(),
             l.merged_by
         ));
+        let mut v = serde_json::to_value(l)?;
+        v["pr"] = json!(pr);
+        rows.push(v);
     }
     if ls.is_empty() {
         human = format!("{} has no commits", repo.main);
     }
-    Ok(Out::new(human, json!({ "main": repo.main, "commits": ls })))
+    Ok(Out::new(human, json!({ "main": repo.main, "commits": rows })))
 }
 
 pub fn verify(repo: &Repo) -> Result<Out> {

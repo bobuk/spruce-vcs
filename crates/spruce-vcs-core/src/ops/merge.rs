@@ -30,6 +30,10 @@ pub struct MergeOpts {
     /// Land with no network (a local main only): main, the record and the branch delete in one local ref
     /// transaction; no fetch, nothing pushed, locks not released (the caller publishes the record later).
     pub local_only: bool,
+    /// Sync the task's PR (`spruce pr sync`) through this gh before landing; `None`: no sync (the PR trailers
+    /// come from what was synced before). Skipped for `dry_run`, `offline` and `local_only`; a failed sync does not
+    /// stop the landing.
+    pub gh: Option<crate::pr::Gh>,
 }
 
 impl Default for MergeOpts {
@@ -43,6 +47,7 @@ impl Default for MergeOpts {
             auto_pull: true,
             trailers: vec![],
             local_only: false,
+            gh: None,
         }
     }
 }
@@ -74,11 +79,22 @@ pub struct Merged {
 }
 
 pub fn merge(repo: &Repo, branch: Option<String>, dry_run: bool, offline: bool) -> Result<Out> {
+    merge_with(repo, branch, dry_run, offline, None)
+}
+
+/// `merge`, syncing the task's PR through `gh` first (see [`MergeOpts::gh`]).
+pub fn merge_with(
+    repo: &Repo,
+    branch: Option<String>,
+    dry_run: bool,
+    offline: bool,
+    gh: Option<crate::pr::Gh>,
+) -> Result<Out> {
     let name = match branch {
         Some(b) => b,
         None => repo.require_branch()?,
     };
-    merge_in(repo, name, &MergeOpts { dry_run, offline, ..MergeOpts::default() })
+    merge_in(repo, name, &MergeOpts { dry_run, offline, gh, ..MergeOpts::default() })
 }
 
 pub fn merge_in(repo: &Repo, name: String, opts: &MergeOpts) -> Result<Out> {
@@ -154,6 +170,12 @@ pub(crate) fn land(
     let name = name.to_string();
     let no_fetch = opts.offline || opts.local_only;
     let current = repo.current_branch().as_deref() == Some(name.as_str());
+    // the PR's last word goes into the record before it lands; GitHub out of reach changes nothing
+    if let Some(gh) = opts.gh.as_ref().filter(|_| !opts.dry_run && !no_fetch)
+        && meta::read(&repo.git, &name).ok().flatten().is_some_and(|(m, _)| m.pr.is_some() && m.status == Status::Open)
+    {
+        let _ = crate::pr::sync_quietly(repo, gh, &name);
+    }
     let mut last = None;
     for _ in 0..3 {
         if !no_fetch {
@@ -257,6 +279,15 @@ pub(crate) fn land(
         let mut msg = format!("{}\n\n{}", m.description.trim(), meta::trailers(&landed));
         for s in &sessions {
             msg.push_str(&format!("Spruce-Journal: {s}\n"));
+        }
+        if let Some(pr) = &m.pr {
+            let d = crate::pr::discussion_at(repo, &old);
+            let lander = crate::pr::email_of(&repo.identity_string());
+            for (k, v) in crate::pr::trailers_of(pr, d.as_ref(), &lander) {
+                if !opts.trailers.iter().any(|(ok, ov)| ok.eq_ignore_ascii_case(&k) && ov.trim() == v) {
+                    msg.push_str(&format!("{k}: {v}\n"));
+                }
+            }
         }
         for (k, v) in &opts.trailers {
             msg.push_str(&format!("{k}: {}\n", v.trim()));

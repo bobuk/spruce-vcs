@@ -22,6 +22,8 @@ pub enum Kind {
     Prompt,
     Message,
     Tool,
+    /// PR discussions kept by `spruce pr sync`: body, comments, reviews, line comments.
+    Pr,
     All,
 }
 
@@ -31,12 +33,13 @@ impl Kind {
             "prompt" | "prompts" => Kind::Prompt,
             "message" | "messages" | "reply" => Kind::Message,
             "tool" | "tools" => Kind::Tool,
+            "pr" | "prs" => Kind::Pr,
             "all" | "" => Kind::All,
             _ => {
                 return Err(Error::new(
                     USAGE,
                     "bad_type",
-                    format!("unknown type '{s}' (expected prompt, message, tool or all)"),
+                    format!("unknown type '{s}' (expected prompt, message, tool, pr or all)"),
                 ));
             }
         })
@@ -47,6 +50,7 @@ impl Kind {
             Kind::Prompt => "prompt",
             Kind::Message => "message",
             Kind::Tool => "tool",
+            Kind::Pr => "pr",
             Kind::All => "all",
         }
     }
@@ -57,6 +61,7 @@ impl Kind {
             Kind::Prompt => user_prompt,
             Kind::Message => matches!(kind, "message" | "thinking"),
             Kind::Tool => matches!(kind, "tool" | "tool.call"),
+            Kind::Pr => kind == "pr",
             Kind::All => true,
         }
     }
@@ -298,6 +303,16 @@ pub struct Hit {
     pub snippet: String,
     /// Highlighted ranges in `snippet`, in characters (Unicode scalar values), end exclusive.
     pub matches: Vec<(usize, usize)>,
+    /// A hit in a PR discussion (`type` = `pr`; `session` is empty, `step` the GitHub id, 0 for the PR's text):
+    /// `owner/name#n`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+    /// Who wrote it (PR hits).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Where it is on GitHub (PR hits).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 pub struct Found {
@@ -397,14 +412,82 @@ pub fn search(repo: &Repo, query: &str, o: &Opts) -> Result<Found> {
                     field,
                     snippet,
                     matches,
+                    pr: None,
+                    author: None,
+                    url: None,
                 });
             }
         }
+    }
+    if matches!(o.kind, Kind::All | Kind::Pr) && o.session.is_none() {
+        hits.extend(pr_hits(repo, &terms, o.branch.as_deref())?);
     }
     hits.sort_by_key(|h| std::cmp::Reverse((ts_ms(&h.time), h.step)));
     let total = hits.len();
     hits.truncate(o.limit);
     Ok(Found { terms, total, hits })
+}
+
+/// Hits in the PR discussions of every task (or of `branch`).
+fn pr_hits(repo: &Repo, terms: &[String], branch: Option<&str>) -> Result<Vec<Hit>> {
+    let tasks: Vec<(String, String)> = crate::meta::list(&repo.git)?
+        .into_iter()
+        .filter(|(m, _)| m.pr.is_some() && branch.is_none_or(|b| b == m.name))
+        .map(|(m, c)| (m.name, c))
+        .collect();
+    let specs: Vec<String> = tasks.iter().map(|(_, c)| format!("{c}:{}", crate::pr::FILE)).collect();
+    let mut hits = vec![];
+    for ((name, _), blob) in tasks.iter().zip(repo.git.read_many(&specs)?) {
+        let Some(d) = blob.and_then(|b| toml::from_str::<crate::pr::Discussion>(&String::from_utf8_lossy(&b)).ok())
+        else {
+            continue;
+        };
+        let key = format!("{}#{}", d.repo, d.number);
+        let mut docs: Vec<(u64, &str, &str, &str, String, String)> =
+            vec![(0, "body", &d.created, &d.author, d.url.clone(), format!("{} {}", d.title, d.body))];
+        docs.extend(
+            d.comments
+                .iter()
+                .map(|c| (c.id, "comment", c.time.as_str(), c.author.as_str(), c.url.clone(), c.body.clone())),
+        );
+        docs.extend(
+            d.reviews
+                .iter()
+                .filter(|r| !r.body.trim().is_empty())
+                .map(|r| (r.id, "review", r.time.as_str(), r.author.as_str(), r.url.clone(), r.body.clone())),
+        );
+        docs.extend(d.line_comments.iter().map(|c| {
+            let at = format!("{}:{} {}", c.path, c.line.or(c.original_line).unwrap_or(0), c.body);
+            (c.id, "line_comment", c.time.as_str(), c.author.as_str(), c.url.clone(), at)
+        }));
+        for (id, field, time, author, url, text) in docs {
+            let doc = Doc {
+                seq: id,
+                time: time.to_string(),
+                kind: "pr".into(),
+                branch: Some(name.clone()),
+                user_prompt: false,
+                fields: vec![(field.to_string(), squash(&text))],
+            };
+            if let Some((field, snippet, matches)) = match_doc(&doc, terms) {
+                hits.push(Hit {
+                    session: String::new(),
+                    step: id,
+                    kind: "pr".into(),
+                    branch: Some(name.clone()),
+                    time: doc.time,
+                    user_prompt: false,
+                    field,
+                    snippet,
+                    matches,
+                    pr: Some(key.clone()),
+                    author: Some(author.to_string()),
+                    url: Some(url),
+                });
+            }
+        }
+    }
+    Ok(hits)
 }
 
 /// `snippet` with its matches wrapped by `open`/`close`, each plain piece passed through `plain`.
@@ -436,6 +519,16 @@ pub fn cmd(repo: &Repo, query: Vec<String>, o: Opts, color: bool) -> Result<Out>
     };
     for h in &f.hits {
         let when = h.time.get(..16).unwrap_or(&h.time).replace('T', " ");
+        if let Some(pr) = &h.pr {
+            human.push_str(&format!(
+                "\n\n{pr}  {} @{}  {}  {when}\n    {}",
+                h.field,
+                h.author.as_deref().unwrap_or(""),
+                h.branch.as_deref().unwrap_or("-"),
+                mark(h, str::to_string, open, close)
+            ));
+            continue;
+        }
         human.push_str(&format!(
             "\n\n{}  #{:<4} {:<8} {}  {when}\n    {}",
             &h.session[..h.session.len().min(8)],
@@ -450,7 +543,9 @@ pub fn cmd(repo: &Repo, query: Vec<String>, o: Opts, color: bool) -> Result<Out>
         json!({ "query": query, "terms": f.terms, "type": o.kind.as_str(), "deep": o.deep, "total": f.total,
                 "results": f.hits }),
     );
-    if let Some(h) = f.hits.first() {
+    if let Some(h) = f.hits.first().filter(|h| h.pr.is_some()) {
+        out = out.next(format!("spruce pr show {}", h.branch.as_deref().unwrap_or("")));
+    } else if let Some(h) = f.hits.first() {
         out = out.next(format!("spruce journal show {} --session {}", h.step, h.session));
     }
     if f.total == 0 && !o.deep {

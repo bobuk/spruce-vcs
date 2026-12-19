@@ -1,5 +1,6 @@
 //! Branch metadata lives in `refs/spruce/branches/<name>`: one commit per event,
-//! tree = branch.toml + description.md (+ review.toml, see `review.rs`), parents = [previous meta, branch head].
+//! tree = branch.toml + description.md (+ review.toml, see `review.rs`; pr.toml and its attachments, see `pr`),
+//! parents = [previous meta, branch head].
 
 use crate::error::{Error, INTEGRITY, Result, USAGE};
 use crate::git::Git;
@@ -121,6 +122,9 @@ pub struct BranchMeta {
     /// Landings of this branch that were reverted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reverted: Vec<Reverted>,
+    /// Its GitHub pull request (`spruce pr`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<crate::pr::PrRef>,
     #[serde(skip)]
     pub description: String,
 }
@@ -321,16 +325,31 @@ pub(crate) fn change<T>(
     event: impl Fn(&T) -> String,
     f: impl Fn(&mut BranchMeta, &T) -> Result<()>,
 ) -> Result<BranchMeta> {
+    change_files(repo, name, check, event, |m, v, _| f(m, v).map(|_| vec![]))
+}
+
+/// `change` that also writes files of the meta commit: `f` gets the files the commit carries now (name, blob id)
+/// and returns the ones to add or replace.
+pub(crate) fn change_files<T>(
+    repo: &Repo,
+    name: &str,
+    check: impl Fn() -> Result<T>,
+    event: impl Fn(&T) -> String,
+    f: impl Fn(&mut BranchMeta, &T, &[(String, String)]) -> Result<Vec<(String, String)>>,
+) -> Result<BranchMeta> {
     let mut last = None;
     for _ in 0..3 {
         repo.fetch_branch(name)?;
         let v = check()?;
         let r = read_with(&repo.git, name, &[&repo.published_ref(name)])?.ok_or_else(|| not_found(name))?;
         let (mut m, old) = (r.meta, r.commit);
-        f(&mut m, &v)?;
+        let files = f(&mut m, &v, &r.carried)?;
+        let mut carried: Vec<(String, String)> =
+            r.carried.into_iter().filter(|(n, _)| !files.iter().any(|(f, _)| f == n)).collect();
+        carried.extend(files);
         let head = r.more[0].clone().unwrap_or_else(|| m.head.clone());
         m.head = head.clone();
-        let new = write_carried(&repo.git, &m, &[old.clone(), head], &event(&v), &r.carried)?;
+        let new = write_carried(&repo.git, &m, &[old.clone(), head], &event(&v), &carried)?;
         match repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }]) {
             Ok(()) => return Ok(m),
             Err(e) if e.slug == "remote_moved" => last = Some(e),

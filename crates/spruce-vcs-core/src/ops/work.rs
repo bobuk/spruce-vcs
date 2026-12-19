@@ -81,13 +81,14 @@ pub fn push_in(repo: &Repo, force: bool) -> Result<Out> {
     let head = repo.head().ok_or_else(|| Error::new(USAGE, "no_commits", "nothing to push"))?;
     let remote = repo.remote_head(&b);
     let mut ups = vec![];
+    let mut pr = None;
     match meta::read(&repo.git, &b)? {
         Some((m, _)) if m.status != Status::Open => {
             return Err(Error::new(USAGE, "branch_closed", format!("{b} is {}", m.status.as_str()))
                 .next(format!("spruce branch reopen {b}"))
                 .next("spruce start \"<summary>\""));
         }
-        Some(_) => {}
+        Some((m, _)) => pr = m.pr,
         None => {
             let m = fresh_meta(repo, &b, &head);
             let c = meta::write(&repo.git, &m, std::slice::from_ref(&head), "start")?;
@@ -108,11 +109,19 @@ pub fn push_in(repo: &Repo, force: bool) -> Result<Out> {
     let pushed = !ups.is_empty();
     repo.push(&ups)?;
     let journals = journal::push_journals(repo);
+    let pr_push = pr.as_ref().and_then(|p| crate::pr::push_to_pr_remote(repo, p, &b, &head, force));
     let dirty = repo.is_dirty()?;
-    let human = if pushed { format!("pushed {b} at {}", short(&head)) } else { format!("{b} is up to date") };
+    let mut human = if pushed { format!("pushed {b} at {}", short(&head)) } else { format!("{b} is up to date") };
+    if let Some(p) = &pr_push {
+        human.push_str(&match p["error"].as_str() {
+            Some(e) => format!("\ncould not update the PR's branch on {}: {e}", p["remote"].as_str().unwrap_or("")),
+            None => format!("\nPR branch on {} updated", p["remote"].as_str().unwrap_or("")),
+        });
+    }
     let out = Out::new(
         human,
-        json!({ "branch": b, "head": head, "pushed": pushed, "uncommitted_changes": dirty, "journal": journals }),
+        json!({ "branch": b, "head": head, "pushed": pushed, "uncommitted_changes": dirty, "journal": journals,
+                "pr_push": pr_push }),
     );
     Ok(if dirty { out.next("spruce commit --push") } else { out.next("spruce finish") })
 }

@@ -28,6 +28,7 @@ pub mod ops;
 pub mod output;
 pub mod overlap;
 pub mod people;
+pub mod pr;
 pub mod prepare;
 pub mod redact;
 pub mod remote_read;

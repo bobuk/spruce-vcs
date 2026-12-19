@@ -96,8 +96,13 @@ automatically into the git journal by hooks — you do not need to do anything f
 - `spruce usage [--branch B] [--session S] [--since 7d]` shows tokens and estimated cost of agent work (by model,
   branch, session); `spruce journal resync --all` recounts it from transcripts.
 - `spruce search <words or "a phrase">` finds earlier prompts, replies and tool calls in the journal
-  (`--type prompt|message|tool`, `--branch B`); use it to look up why something was decided before.
+  (`--type prompt|message|tool|pr`, `--branch B`; `pr` searches PR discussions); use it to look up why something
+  was decided before.
 - `spruce revert <task>` undoes a merged task through a new branch (a human merges it).
+- GitHub PRs (through the user's `gh` login): `spruce pr sync` keeps a task's PR discussion in its records;
+  `spruce pr show` prints it (comment ids, line comments, CI, attachments: `--files <dir>` writes them out); a
+  review that requested changes shows in `spruce review`/`spruce status` like a spruce one. Answer with
+  `spruce pr reply --to <id> --body "<text>"`. `spruce pr open` only when the user asks; it pushes code only.
 - To try another approach from an earlier point of a session: `spruce start --from-step N "<summary>"` (see
   `spruce journal list`); the new task starts from the working tree at that step.
 - Before editing files a merge cannot combine (images, binaries, generated files): `spruce lock <path>`. If a

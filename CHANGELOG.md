@@ -1,5 +1,50 @@
 # Changelog
 
+## Unreleased
+
+**What CM changes for this release:**
+
+1. `BranchMeta` has a new field `pr: Option<spruce_vcs_core::pr::PrRef>` and `MergeOpts` a new field
+   `gh: Option<spruce_vcs_core::pr::Gh>`: struct literals need `pr: None` / `gh: None` (or `..Default::default()`).
+   `Options`, `Identity`, `Adopt` and `Step` did not change.
+2. To land a copy of a task (`cm/land-<name>`, no metadata) with its PR's trailers, call
+   `repo.pr_trailers(<task>)` and pass the pairs in `MergeOpts.trailers` (or append them to the commit message).
+   `branch_merge` of the task itself adds them on its own; with `MergeOpts.gh` set it syncs the PR first.
+3. `search::Kind` has a new variant `Pr` and `search::Hit` new fields `pr`, `author`, `url`. JSON output only gained
+   fields.
+
+- **`spruce pr`** (decision d-0014): GitHub pull requests as part of a task, through the user's `gh` login (spruce
+  keeps no token; `SPRUCE_GH` names another `gh`).
+  - `pr adopt N [--remote R] [--name NAME]`: the PR's head (`refs/pull/N/head`, one full refspec, `--no-prune`)
+    becomes task `pr-N`, adopted and published like `branch adopt`; `pr = {host, repo, number, url, author,
+    head_repo, head_branch}` in its metadata; then a sync.
+  - `pr open [TASK] [--title] [--body|--body-file] [--draft] [--base]`: pushes the task to origin when
+    `viewerPermission` allows (else, or when that push is refused, to the fork: `gh repo fork --remote=false` once,
+    remote `fork`), then `gh pr create`; the body ends with `made with spruce`. Only code is pushed (one refspec,
+    `--no-follow-tags`): never the journal or other spruce refs. The remote is kept in the metadata (`pr.remote`)
+    and `spruce push` of the task pushes its code there too (JSON `pr_push`).
+  - `pr sync [TASK]`: the whole PR in `pr.toml` next to `review.toml` in the task's meta commit (pushed with the
+    other records): body, comments, reviews, line comments (path, line, side, commit, reply_to), timeline events
+    (labels, assignments, review requests, state changes), CI check runs and statuses, the commits' authors. REST
+    through `gh api --paginate`; a second sync adds only what is new (by GitHub id). Text is redacted first.
+    Attachments linked from the texts (`*/user-attachments/*`, `*.githubusercontent.com`) are downloaded with
+    `gh api <url>` into blobs `pr-file-<sha256>.<ext>` of the meta commit (flat, next to `pr.toml`), at most 10 MiB
+    each and 50 MiB per task; others keep their URL with `fetched = false` and a `reason`, and never fail the sync.
+    A new review that requests changes (approves) becomes a spruce `request_changes` (`approve`) comment by
+    `github:@login`, so `spruce review` and `spruce status` show it with spruce's rules.
+  - `pr reply [TASK] [--to ID] --body TEXT` (a line comment's thread, or a quoting comment), `pr show [TASK|COMMIT]
+    [--files DIR]`, `pr attach COMMIT N|URL` (a commit landed outside `spruce pr`: the task that landed it, else a
+    new merged task `pr-N`), `pr list`.
+  - `spruce merge` of a task with a PR syncs it last (not for dry runs, offline or `local_only`; an unreachable
+    GitHub does not stop the landing) and adds `PR: owner/name#N` and one `Co-authored-by` per author of the PR's
+    commits but the lander (GitHub's `<id>+<login>@users.noreply.github.com` when the email is missing).
+  - `spruce why FILE:LINE` names the task's PR and the line comments on that line (`pr`, `pr_comments`); `spruce why
+    FILE` lists PRs (`tasks[].pr`, `prs`); `spruce log` marks landings with `#N` (`commits[].pr`); `spruce search`
+    searches PR discussions too (`--type pr`; the viewer's search has a `pr` tab).
+  - Library: `spruce_vcs_core::pr` with `Gh`, `PrRef`, `PrState`, `PrTask`, `OpenPr`, `PrSynced`, `Discussion` and
+    `Repo::pr_adopt`, `pr_open`, `pr_sync`, `pr_of`, `pr_discussion`, `pr_trailers`, `pr_reply`, `pr_attach`.
+  - New dependencies: `gix-url` (remote URLs), `sha2` (attachment names).
+
 ## 0.6.0
 
 **What CM changes for 0.6.0:**

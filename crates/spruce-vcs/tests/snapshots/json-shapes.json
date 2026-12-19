@@ -93,6 +93,7 @@
         ],
         "merged_by": "string",
         "merged_by_source": "string",
+        "pr": "null",
         "time": "string",
         "title": "string"
       }
@@ -250,6 +251,7 @@
   "why": {
     "ok": "bool",
     "path": "string",
+    "prs": [],
     "recommended_next_commands": [
       "string"
     ],
@@ -259,6 +261,7 @@
         "branch_from": "string",
         "commit": "string",
         "merge_commit": "null",
+        "pr": "null",
         "prompts": [
           {
             "seq": "number",
@@ -280,6 +283,8 @@
     "merge_commit": "null",
     "ok": "bool",
     "path": "string",
+    "pr": "null",
+    "pr_comments": [],
     "recommended_next_commands": [
       "string"
     ],

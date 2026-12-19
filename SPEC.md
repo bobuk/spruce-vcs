@@ -104,6 +104,7 @@ refs/spruce/branches/<branch>         история метаданных вет
 refs/spruce/marks/<mark>              история марки (moves, rollback, pause, log)
 refs/marks/<mark>                     прямой указатель на коммит, удобно для `git checkout`
 refs/spruce/journal/<session>         журнал шагов агента (см. раздел 6)
+  (в мета-коммите ветки ещё review.toml, pr.toml и pr-file-* — раздел 6a)
 .spruce/ (в дереве main)              политика репо: config.toml, owners, people.toml, allowed_signers
 ```
 
@@ -256,6 +257,55 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
   `.env`-файлов, которые агент читал или писал. Свои шаблоны — `journal.redact_patterns = [...]` (группа
   `(?P<secret>…)` маскирует только её). Вложения (полный транскрипт) маскируются теми же правилами. Битый шаблон —
   ошибка записи: лучше не записать шаг, чем записать секрет.
+
+## 6a. Pull requests GitHub (`spruce pr`)
+
+Решение d-0014 (2026-12-19). Единственное место, где spruce говорит с API хостинга, и то необязательно: всё идёт
+через `gh` пользователя (его логин; spruce не хранит токенов). Остальные команды работают без него. GitLab через
+`glab` — возможно, позже.
+
+- **adopt** `<n> [--remote R] [--name N]`: голова PR (`refs/pull/<n>/head`, один полный refspec с `--no-prune`, так
+  что fetch больше ничего не трогает) становится задачей `pr-<n>`, как `branch adopt`: описание = заголовок и
+  тело PR, ветка и мета публикуются. В мете `pr = {host, repo, number, url, author, head_repo, head_branch}`, затем
+  сразу `sync`.
+- **open** `[<task>] [--title] [--body|--body-file] [--draft] [--base]`: если `gh repo view --json viewerPermission`
+  говорит, что пушить в origin можно (ADMIN/MAINTAIN/WRITE), ветка задачи пушится туда (CAS, как обычно); иначе (или
+  если push отказан) — один раз `gh repo fork --remote=false`, remote `fork` (уже настроенный `fork` берётся как
+  есть) и push туда. Пушится **только код**: один refspec `<head>:refs/heads/<task>`, `--no-follow-tags`; журнал и
+  прочие refs spruce в fork и в `pr open` не уходят никогда. `gh pr create`: заголовок — первая строка описания,
+  тело — остальное; тело кончается одной строкой `made with spruce`. В мету — `pr` с `remote`, куда пушили:
+  следующий `spruce push` задачи пушит её код и туда (та же ветка), и PR обновляется.
+- **sync** `[<task>]`: вся дискуссия PR — в `pr.toml` рядом с `review.toml` в мета-коммите задачи, поэтому едет на
+  remote с остальными записями: тело, комментарии, ревью с вердиктом, комментарии к строкам (path, line,
+  original_line, side, commit, reply_to, review), события (метки, назначения, запросы ревью, смены состояния —
+  из timeline), CI (check runs и статусы головы, последнее состояние по id), коммиты PR с авторами. Только REST
+  через `gh api --paginate`. Второй sync добавляет только новое (ключ — id GitHub; правки текста обновляют запись).
+  Текст сначала проходит `redact` (правила журнала и `journal.redact_patterns`).
+  **Вложения**: картинки и файлы по ссылкам из текстов (`<host>/user-attachments/...`, `*.githubusercontent.com`)
+  качаются через `gh api <url>` и лежат блобами в мета-коммите: `pr-file-<sha256>.<ext>` (плоско, рядом с
+  `pr.toml`: дерево меты остаётся плоским, его переносит каждый следующий мета-коммит). В `pr.toml` — URL без
+  query (подписанные URL несут там токен), `fetched`, `path`, `sha256`, `size`. Предел: 10 MiB на файл, 50 MiB на
+  задачу; больше или не скачалось (вложения приватных репозиториев требуют сессии браузера) — остаётся URL,
+  `fetched = false` и `reason`; sync из-за этого не падает. `too_big`/`over_task_cap` не перекачиваются, прочие
+  отказы — пробуются в следующий sync.
+  **Вердикты**: новое ревью GitHub `CHANGES_REQUESTED` становится записью `request_changes` в `review.toml`
+  (автор `github:@login`, head = коммит ревью), `APPROVED` — `approve`. Дальше правила spruce: запрос открыт, пока
+  голова та же и ветку не отметили ready (или не одобрили) после него; `spruce review` и `spruce status` его
+  показывают. Запрос на текущую голову снимает ready, как `spruce review --request-changes`.
+- **reply** `[<task>] [--to <id>] --body <text>`: комментарий к PR; с `--to` на комментарий к строке — ответ в его
+  ветке обсуждения (GitHub отвечает только корню ветки — его spruce и находит); на обычный комментарий — новый
+  комментарий с цитатой. Затем sync.
+- **merge** задачи с PR: перед посадкой последний sync (не при `--dry-run`, офлайн и `local_only`; недоступный
+  GitHub посадку не останавливает), затем трейлеры `PR: <owner>/<repo>#<n>` и по одному `Co-authored-by: Name
+  <email>` на каждого автора коммитов PR (из `pr.toml`; нет email — `<id>+<login>@users.noreply.github.com`; сажающий
+  не попадает). Библиотека: `MergeOpts.gh` включает sync; `Repo::pr_trailers(task)` отдаёт те же трейлеры программе,
+  которая сажает копию ветки сама (CM сажает `cm/land-<name>` без меты).
+- **Видимость**: `why FILE:LINE` называет PR задачи и комментарии к этой строке; `why FILE` — PR задач;
+  `log` помечает коммиты `#<n>`; `search` ищет и в дискуссиях (`--type pr`; в `all` тоже); `pr show <task|commit>
+  [--files DIR]` — дискуссия по времени, вложения списком (`--files` выписывает их в DIR); `pr list` — открытые
+  задачи с PR и состояние на момент последнего sync.
+- **attach** `<commit> <n|url>`: дискуссия PR для коммита, посаженного до `spruce pr` или мимо него: в мету задачи,
+  которая его посадила (`merged_as`), а если такой нет — в новую пустую задачу `pr-<n>` со статусом merged.
 
 ## 7. Уровни принуждения
 

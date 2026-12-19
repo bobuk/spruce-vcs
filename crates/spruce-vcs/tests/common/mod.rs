@@ -19,7 +19,9 @@ impl Env {
         let gitconfig = root.join("gitconfig");
         std::fs::write(
             &gitconfig,
-            "[user]\n\tname = Tester\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n",
+            // no fsmonitor daemon in test repositories: spruce turns it on for worktrees (macOS) unless it is set,
+            // and parallel fetches block on a daemon's IPC socket
+            "[user]\n\tname = Tester\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tfsmonitor = false\n",
         )
         .unwrap();
         Env { _tmp: tmp, root, gitconfig }

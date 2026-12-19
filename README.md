@@ -271,6 +271,24 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce serve status` | Whether a viewer is running for this repository. |
 | `spruce serve stop` | Stop it. |
 
+### GitHub pull requests
+
+Through your `gh` login (spruce stores no token); nothing else in spruce needs GitHub.
+
+| Command | What it does |
+|---|---|
+| `spruce pr adopt N [--remote R] [--name NAME]` | PR N becomes task `pr-N` (its head fetched, adopted and published like `branch adopt`), its discussion synced. |
+| `spruce pr open [TASK] [--title T] [--body B \| --body-file F] [--draft] [--base B]` | Push the task to origin, or to your fork (made once with `gh repo fork`, remote `fork`) when you cannot push there, and open a PR; title and body default to the description, the body ends with `made with spruce`. Only code is pushed, never the journal. Later `spruce push` keeps the PR's branch up to date. |
+| `spruce pr sync [TASK]` | Keep the PR's discussion in the task's records (`pr.toml` next to `review.toml`, pushed with them): body, comments, reviews, line comments, labels/assignments/review requests, CI checks, commit authors, and attachments (images and files from the texts, up to 10 MiB each and 50 MiB per task; others kept as links). Only what is new. Text is redacted. A GitHub review that requests changes (or approves) is a spruce review comment by `github:@login`. |
+| `spruce pr show [TASK\|COMMIT] [--files DIR]` | The discussion in order, with comment ids and attachments; `--files` writes the attachments into DIR. |
+| `spruce pr reply [TASK] [--to ID] --body TEXT` | Comment on the PR, or reply to comment ID (in its thread for a line comment); then sync. |
+| `spruce pr attach COMMIT N\|URL` | Keep a PR's discussion for a commit landed before or outside `spruce pr` (in the task that landed it, else a new merged task `pr-N`). |
+| `spruce pr list` | Open tasks with a PR and its state as last synced. |
+
+`spruce merge` of a task with a PR syncs it once more (not offline; a GitHub that cannot be reached does not stop
+the landing) and adds `PR: owner/name#N` and one `Co-authored-by` per author of the PR's commits. `spruce why`,
+`log` and `search --type pr` show PRs too. `SPRUCE_GH` names another `gh` program.
+
 ### Reading files without a clone
 
 For an agent that needs one file of another repository, or of a branch it does not have.
@@ -311,7 +329,7 @@ with its files. The cache can be deleted at any time.
 | `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Re-import prompts and replies the journal lacks from the agent transcript and recount token usage. |
 | `spruce journal prune [--older-than 30d] [--dry-run] [--remote]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. |
 | `spruce journal stats` | Number of sessions and events, and the size of journal objects. |
-| `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
+| `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|pr\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal and of PR discussions kept by `spruce pr sync` (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
 | `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. |
 | `spruce journal record --type T [--session ID] [--agent NAME] [--summary S] [--data JSON\|-] [--no-snapshot] [--keep]` | Record an event — for agents without built-in hooks. `--keep` marks the session kept: `journal prune` never deletes it, and every later step carries the mark (for programs whose journal is their history, not a trace of finished work). |
 | `spruce journal record [--session ID] STEP\|-` | Record one step given as JSON (a file, or `-` for stdin): `{"session", "kind", "summary", "agent", "data": {…}, "worktree", "exclude": [...], "tree", "branch", "time", "keep"}`. `tree` or `worktree`, not both: `worktree` (relative to the current directory) is snapshotted without the `exclude` paths; `tree` (a tree, a commit or a ref such as `refs/cm/history/t/3`) is the snapshot itself, the worktree is not read, the branch is only `branch` (else none), and a commit's first parent is the snapshot's parent; an unknown tree is `unknown_tree` (exit 2). Without either no snapshot is taken. Several writers may record into one session at once. |

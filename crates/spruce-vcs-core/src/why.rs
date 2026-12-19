@@ -381,9 +381,22 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
                 }
                 None => h.push("  step    no agent journal for this commit".into()),
             }
+            // the task's PR and what reviewers said on this line
+            let pr = o.branch.as_deref().and_then(|b| crate::pr::of_task(repo, b));
+            let pr_comments = match &pr {
+                Some((_, Some(d))) => crate::pr::comments_on(d, &o.path, o.line),
+                _ => vec![],
+            };
+            if let Some((p, _)) = &pr {
+                h.push(format!("  pr      {} {}", p.key(), p.url));
+            }
+            for c in &pr_comments {
+                h.push(format!("  review  @{}: {}", c.author, one_line(&c.body, 90)));
+            }
             let data = json!({
                 "path": o.path, "line": o.line, "text": o.text, "commit": o.commit, "title": o.title,
                 "branch": o.branch, "branch_from": o.branch_from, "merge_commit": o.merge_commit, "step": o.step.as_ref().map(step_json),
+                "pr": pr.as_ref().map(|(p, _)| p), "pr_comments": pr_comments,
             });
             let mut out = Out::new(h.join("\n"), data);
             for n in out_next {
@@ -393,14 +406,17 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
         }
         None => {
             let tasks = file(repo, rev.as_deref(), &rel, 30)?;
+            let prs = crate::pr::by_task(repo);
+            let pr_of = |t: &Task| t.branch.as_ref().and_then(|b| prs.get(b));
             let mut h = vec![];
             for t in &tasks {
                 h.push(format!(
-                    "{} {}  {}{}",
+                    "{} {}  {}{}{}",
                     short(&t.commit),
                     t.time.get(..10).unwrap_or(""),
                     if t.title.is_empty() { "(checkpoints)" } else { &t.title },
-                    t.branch.as_ref().map(|b| format!("  [{b}]")).unwrap_or_default()
+                    t.branch.as_ref().map(|b| format!("  [{b}]")).unwrap_or_default(),
+                    pr_of(t).map(|p| format!("  {} {}", p.key(), p.url)).unwrap_or_default()
                 ));
                 for (_, p) in &t.prompts {
                     h.push(format!("    › {}", one_line(&prompt_text(p), 100)));
@@ -413,11 +429,18 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
                 .iter()
                 .map(|t| {
                     json!({ "commit": t.commit, "title": t.title, "branch": t.branch, "branch_from": t.branch_from,
-                            "merge_commit": t.merge_commit, "time": t.time,
+                            "merge_commit": t.merge_commit, "time": t.time, "pr": pr_of(t),
                             "prompts": t.prompts.iter().map(|(s, p)| json!({ "session": s, "seq": p.seq, "time": p.time, "text": prompt_text(p) })).collect::<Vec<_>>() })
                 })
                 .collect();
-            Ok(Out::new(h.join("\n"), json!({ "path": rel, "tasks": rows })).next(format!("spruce why {rel}:<line>")))
+            let listed: Vec<&crate::pr::PrRef> = tasks.iter().filter_map(pr_of).fold(vec![], |mut v, p| {
+                if !v.contains(&p) {
+                    v.push(p);
+                }
+                v
+            });
+            Ok(Out::new(h.join("\n"), json!({ "path": rel, "tasks": rows, "prs": listed }))
+                .next(format!("spruce why {rel}:<line>")))
         }
     }
 }
