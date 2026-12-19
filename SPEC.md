@@ -268,16 +268,29 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
   что fetch больше ничего не трогает) становится задачей `pr-<n>`, как `branch adopt`: описание = заголовок и
   тело PR, ветка и мета публикуются. В мете `pr = {host, repo, number, url, author, head_repo, head_branch}`, затем
   сразу `sync`.
-- **open** `[<task>] [--title] [--body|--body-file] [--draft] [--base]`: если `gh repo view --json viewerPermission`
-  говорит, что пушить в origin можно (ADMIN/MAINTAIN/WRITE), ветка задачи пушится туда (CAS, как обычно); иначе (или
-  если push отказан) — один раз `gh repo fork --remote=false`, remote `fork` (уже настроенный `fork` берётся как
-  есть) и push туда. Пушится **только код**: один refspec `<head>:refs/heads/<task>`, `--no-follow-tags`; журнал и
+- **open** `[<task>] [--remote R] [--title] [--body|--body-file] [--draft] [--base]`: PR идёт в репозиторий remote
+  `R` (по умолчанию origin). Если `gh repo view --json viewerPermission` говорит, что пушить туда можно
+  (ADMIN/MAINTAIN/WRITE), ветка задачи пушится туда (в origin — CAS, как обычно); иначе (или если push отказан) —
+  fork: уже настроенный remote `fork` берётся как есть, иначе `gh repo fork --remote=false` (если fork уже есть, gh
+  его и вернёт) и push **по URL** fork, без нового remote в конфиге клона; схема URL — как у remote апстрима (ssh
+  `git@<тот же host или алиас>:<login>/<name>.git`, если он ssh, иначе https), чтобы подошла настроенная
+  авторизация. Нельзя ни пушить, ни форкнуть — ошибка `cannot_fork`: «you cannot push to {repo} and it cannot be
+  forked ({причина от gh}); ask the owner to allow forks of {repo} or to give you write access». Пушится **только код**: один refspec `<head>:refs/heads/<task>`, `--no-follow-tags`; журнал и
   прочие refs spruce в fork и в `pr open` не уходят никогда. `gh pr create`: заголовок — первая строка описания,
-  тело — остальное; тело кончается одной строкой `made with spruce`. В мету — `pr` с `remote`, куда пушили:
-  следующий `spruce push` задачи пушит её код и туда (та же ветка), и PR обновляется.
+  тело — остальное; тело кончается одной строкой `made with spruce`. В мету — `pr` с `remote` (имя remote или URL
+  fork), куда пушили: следующий `spruce push` задачи пушит её код и туда (та же ветка), и PR обновляется. Записи
+  (мета с `pr`) идут туда же, куда всегда идут записи задачи; если этот remote их не принимает (origin, куда
+  пушить нельзя) — остаются локально.
+- **Записи только локально**: `Options.local_records` (для программ со своими записями, например CM, и для клонов
+  чужих репозиториев): на remote уходит только код (`refs/heads/*`); мета задач (с `review.toml`, `pr.toml`), марки,
+  локи и журналы пишутся в локальные refs и не пушатся, а fetch их не зеркалирует и не удаляет.
+- **Хосты**: ssh-алиас в URL remote (`git@github-work:o/n.git`, Host из `~/.ssh/config`) разрешается через
+  `ssh -G <алиас>` (читает конфиг, никуда не соединяется) в настоящий `hostname`; remote без хоста (путь) —
+  через `gh repo view --json nameWithOwner,url`.
 - **sync** `[<task>]`: вся дискуссия PR — в `pr.toml` рядом с `review.toml` в мета-коммите задачи, поэтому едет на
   remote с остальными записями: тело, комментарии, ревью с вердиктом, комментарии к строкам (path, line,
-  original_line, side, commit, reply_to, review), события (метки, назначения, запросы ревью, смены состояния —
+  original_line, side, commit, reply_to, review), тип автора (`author_type`: User, Bot, ... — `user.type` GitHub;
+  у комментариев, ревью и комментариев к строкам), review decision PR (GraphQL `reviewDecision`), события (метки, назначения, запросы ревью, смены состояния —
   из timeline), CI (check runs и статусы головы, последнее состояние по id), коммиты PR с авторами. Только REST
   через `gh api --paginate`. Второй sync добавляет только новое (ключ — id GitHub; правки текста обновляют запись).
   Текст сначала проходит `redact` (правила журнала и `journal.redact_patterns`).

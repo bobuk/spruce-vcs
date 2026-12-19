@@ -107,7 +107,8 @@ impl FakeGh {
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake image bytes";
 
 fn user(login: &str, id: u64) -> Value {
-    json!({ "login": login, "id": id })
+    let kind = if login.ends_with("[bot]") { "Bot" } else { "User" };
+    json!({ "login": login, "id": id, "type": kind })
 }
 
 /// The canned GitHub side of PR o/n#7 with head `sha`.
@@ -187,6 +188,11 @@ fn serve_pr7(f: &FakeGh, sha: &str) {
         json!({ "statuses": [{ "id": 601, "context": "lint", "state": "failure", "description": "2 warnings",
                 "target_url": "https://ci/601", "updated_at": "2026-12-01T10:11:00Z" }] }),
     );
+    f.json(
+        "19-decision",
+        "api graphql -f query=* -f owner=o -f name=n -F number=7",
+        json!({ "data": { "repository": { "pullRequest": { "reviewDecision": "CHANGES_REQUESTED" } } } }),
+    );
     f.route("20-img", "*user-attachments/assets/img1", PNG);
     f.fail("21-file", "*user-attachments/files/9/log.txt", "HTTP 404: Not Found");
 }
@@ -237,6 +243,8 @@ fn adopt_syncs_the_whole_discussion() {
         d.comments[0].body
     );
     assert_eq!(d.reviews[0].state, "changes_requested");
+    assert_eq!((d.comments[0].author_type.as_str(), d.reviews[0].author_type.as_str()), ("User", "User"));
+    assert_eq!(d.review_decision.as_deref(), Some("CHANGES_REQUESTED"));
     assert_eq!(d.line_comments.len(), 2);
     assert_eq!(d.line_comments[1].reply_to, Some(301));
     assert_eq!(d.events.len(), 1, "only the events worth keeping: {:?}", d.events);
@@ -296,6 +304,7 @@ fn adopt_syncs_the_whole_discussion() {
     );
     let s = repo.pr_sync(&f.gh(), "pr-7").unwrap();
     assert_eq!((s.reviews, s.verdicts), (1, 1));
+    assert_eq!((s.review_decision.as_deref(), s.head.as_str()), (Some("CHANGES_REQUESTED"), sha.as_str()));
     let m = repo.branch("pr-7").unwrap();
     assert!(!spruce_vcs_core::review::changes_requested(&repo, &m), "the approval ends the change request");
     assert_eq!(repo.pr_discussion("pr-7").unwrap().unwrap().reviews.len(), 2);
@@ -470,4 +479,88 @@ fn attachments_over_the_cap_keep_only_the_link() {
     let before = tries();
     repo.pr_sync(&f.gh(), "pr-7").unwrap();
     assert_eq!(tries(), before);
+}
+
+/// The canned answers `pr open` needs for o/n, with the login's permission there.
+fn serve_open(f: &FakeGh, permission: &str, n: u64, head_repo: &str) {
+    f.json(
+        "10-repo",
+        "repo view --json nameWithOwner,url",
+        json!({ "nameWithOwner": "o/n", "url": "https://github.com/o/n" }),
+    );
+    f.json("11-perm", "repo view o/n --json viewerPermission", json!({ "viewerPermission": permission }));
+    f.json("12-user", "api user", json!({ "login": "me" }));
+    serve_created(f, n, head_repo);
+}
+
+#[test]
+fn open_forks_by_url_without_adding_a_remote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _, _) = world(tmp.path());
+    let fork = tmp.path().join("fork.git");
+    git(tmp.path(), &["init", "-q", "--bare", fork.to_str().unwrap()]);
+    let f = FakeGh::new(tmp.path());
+    serve_open(&f, "READ", 11, "me/n");
+    f.route("13-fork", "repo fork o/n --remote=false --clone=false", b"");
+    task(&repo, "fix");
+    // the fork's URL (https, as origin is not ssh) leads to the local bare repository
+    let url = "https://github.com/me/n.git";
+    git(&repo.root, &["config", &format!("url.{}.insteadOf", fork.display()), url]);
+    let pr = repo.pr_open(&f.gh(), "fix", &OpenPr::default()).unwrap();
+    assert_eq!(pr.remote.as_deref(), Some(url));
+    assert!(f.calls().iter().any(|c| c.starts_with("repo fork o/n")));
+    assert_eq!(git(&repo.root, &["remote"]), "origin", "no remote added");
+    assert_eq!(git(&fork, &["for-each-ref", "--format=%(refname)"]), "refs/heads/fix");
+    std::fs::write(repo.root.join("fix.txt"), "z\n").unwrap();
+    work::commit(&repo, vec![], true, false).unwrap();
+    assert_eq!(git(&fork, &["rev-parse", "refs/heads/fix"]), git(&repo.root, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn open_says_why_when_it_can_neither_push_nor_fork() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _, _) = world(tmp.path());
+    let f = FakeGh::new(tmp.path());
+    serve_open(&f, "READ", 12, "me/n");
+    f.fail("13-fork", "repo fork o/n --remote=false --clone=false", "forking is disabled for this repository");
+    task(&repo, "fix");
+    let e = repo.pr_open(&f.gh(), "fix", &OpenPr::default()).unwrap_err();
+    assert_eq!(e.slug, "cannot_fork");
+    assert!(e.message.starts_with("you cannot push to o/n and it cannot be forked ("), "{}", e.message);
+    assert!(e.message.contains("forking is disabled") && e.message.contains("ask the owner to allow forks of o/n"));
+}
+
+#[test]
+fn open_to_another_remote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _, _) = world(tmp.path());
+    let upstream = tmp.path().join("upstream.git");
+    git(tmp.path(), &["init", "-q", "--bare", upstream.to_str().unwrap()]);
+    git(&repo.root, &["remote", "add", "upstream", upstream.to_str().unwrap()]);
+    let f = FakeGh::new(tmp.path());
+    serve_open(&f, "WRITE", 13, "o/n");
+    task(&repo, "feat");
+    let o = OpenPr { remote: Some("upstream".into()), ..OpenPr::default() };
+    let pr = repo.pr_open(&f.gh(), "feat", &o).unwrap();
+    assert_eq!(pr.remote.as_deref(), Some("upstream"));
+    assert_eq!(git(&upstream, &["for-each-ref", "--format=%(refname)"]), "refs/heads/feat", "code only");
+}
+
+#[test]
+fn local_records_keep_every_record_out_of_the_remote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, bare, _) = world(tmp.path());
+    let repo = Repo::open(&tmp.path().join("work"), Options { local_records: true, ..opts() }).unwrap();
+    let f = FakeGh::new(tmp.path());
+    serve_open(&f, "WRITE", 14, "o/n");
+    let spruce_refs = || git(&bare, &["for-each-ref", "--format=%(refname)", "refs/spruce/"]);
+    let before = spruce_refs();
+    task(&repo, "feat");
+    let pr = repo.pr_open(&f.gh(), "feat", &OpenPr::default()).unwrap();
+    assert_eq!(pr.number, 14);
+    assert!(!git(&bare, &["rev-parse", "refs/heads/feat"]).is_empty(), "the code is on the remote");
+    assert_eq!(spruce_refs(), before, "no record went to the remote");
+    // a fetch does not drop them
+    repo.fetch().unwrap();
+    assert_eq!(repo.pr_of("feat").unwrap().unwrap().number, 14);
 }

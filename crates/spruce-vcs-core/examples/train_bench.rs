@@ -55,6 +55,7 @@ fn options(extra: &[(String, String)]) -> Options {
         main: Some(Main::Local("main".into())),
         cwd: None,
         agent: None,
+        local_records: false,
     }
 }
 

@@ -39,7 +39,8 @@ pub struct PrRef {
     /// `owner/name` the PR's branch lives in (a fork), when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_repo: Option<String>,
-    /// The git remote `spruce push` also pushes the task to (`pr open` to a fork); `None`: the task's own remote.
+    /// Where `spruce push` also pushes the task's code (a remote name, or the fork's URL: `pr open` adds no
+    /// remote); `None` or the task remote: nothing more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
     /// The PR's branch name in `head_repo`, when known.
@@ -87,6 +88,8 @@ pub struct PrTask {
 /// rest; base: main).
 #[derive(Clone, Debug, Default)]
 pub struct OpenPr {
+    /// The git remote of the repository the PR goes to (default: the task remote, `origin`).
+    pub remote: Option<String>,
     pub title: Option<String>,
     pub body: Option<String>,
     pub base: Option<String>,
@@ -111,6 +114,11 @@ pub struct PrSynced {
     pub files_skipped: usize,
     /// GitHub reviews turned into spruce review comments (request changes, approve).
     pub verdicts: usize,
+    /// GitHub's review decision: `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` (`None`: no review required,
+    /// or GitHub did not say).
+    pub review_decision: Option<String>,
+    /// The PR's head commit.
+    pub head: String,
 }
 
 /// The discussion kept in meta commit `commit` (`None`: none there).

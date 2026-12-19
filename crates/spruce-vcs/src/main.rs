@@ -620,6 +620,9 @@ enum PrCmd {
     Open {
         /// The task (default: the current branch)
         task: Option<String>,
+        /// The remote of the repository the PR goes to (default: origin)
+        #[arg(long)]
+        remote: Option<String>,
         #[arg(long)]
         title: Option<String>,
         #[arg(long)]
@@ -1375,9 +1378,9 @@ fn pr_cmd(repo: &Repo, cmd: PrCmd) -> Result<Out> {
     let gh = gh();
     match cmd {
         PrCmd::Adopt { number, remote, name } => pr::adopt_cmd(repo, &gh, number, remote, name),
-        PrCmd::Open { task, title, body, body_file, draft, base } => {
+        PrCmd::Open { task, remote, title, body, body_file, draft, base } => {
             let body = body.or(text_arg(body_file)?);
-            pr::open_cmd(repo, &gh, task, &spruce_vcs_core::pr::OpenPr { title, body, base, draft })
+            pr::open_cmd(repo, &gh, task, &spruce_vcs_core::pr::OpenPr { remote, title, body, base, draft })
         }
         PrCmd::Sync { task } => pr::sync_cmd(repo, &gh, task),
         PrCmd::Show { target, files } => pr::show_cmd(repo, target, files.map(|f| cwd().join(f)).as_deref()),

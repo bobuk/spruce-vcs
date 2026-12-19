@@ -94,19 +94,38 @@ fn push_code(repo: &Repo, remote: &str, head: &str, branch: &str) -> Result<()> 
     repo.git.run(&["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, &spec]).map(|_| ())
 }
 
-/// The user's fork of `upstream` as remote `fork` (made once with `gh repo fork`); (remote, owner of the fork).
-fn fork(repo: &Repo, gh: &Gh, upstream: &GhRepo) -> Result<(String, String)> {
+/// Where to push the task for a PR to `upstream` when the user cannot push there: a remote named `fork` when the
+/// clone has one, else the user's fork (made with `gh repo fork` when there is none yet) by URL, in the scheme of
+/// `upstream_url`; no remote is added. (push destination, owner of the fork).
+fn fork(repo: &Repo, gh: &Gh, upstream: &GhRepo, upstream_url: &str) -> Result<(String, String)> {
     let user: serde_json::Value = gh.api(&repo.root, &upstream.host, "user")?;
     let login = user["login"].as_str().unwrap_or_default().to_string();
-    if repo.git.ok(&["remote", "get-url", "fork"]) {
-        let url = repo.git.run(&["remote", "get-url", "fork"])?;
+    if let Ok(url) = repo.git.run(&["remote", "get-url", "fork"]) {
         let owner = gh::parse_remote_url(&url).map(|r| r.repo.split('/').next().unwrap_or_default().to_string());
         return Ok(("fork".into(), owner.unwrap_or(login)));
     }
-    gh.run(&repo.root, &["repo", "fork", &upstream.arg(), "--remote=false", "--clone=false"])?;
-    let url = format!("https://{}/{login}/{}.git", upstream.host, upstream.name());
-    repo.git.run(&["remote", "add", "fork", &url])?;
-    Ok(("fork".into(), login))
+    if let Err(e) = gh.run(&repo.root, &["repo", "fork", &upstream.arg(), "--remote=false", "--clone=false"]) {
+        let why = e.message.trim_start_matches(&format!("gh repo fork {}: ", upstream.arg())).to_string();
+        let r = &upstream.repo;
+        return Err(Error::new(
+            USAGE,
+            "cannot_fork",
+            format!(
+                "you cannot push to {r} and it cannot be forked ({why}); ask the owner to allow forks of {r} or to \
+                 give you write access"
+            ),
+        ));
+    }
+    Ok((gh::fork_url(upstream_url, &upstream.host, &login, upstream.name()), login))
+}
+
+/// Put `pr` in the task's metadata here only (the records stay local: nothing is pushed).
+fn record_local(repo: &Repo, name: &str, pr: &PrRef, event: &str) -> Result<()> {
+    let (mut m, old) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
+    m.pr = Some(pr.clone());
+    let head = repo.local_head(name).unwrap_or_else(|| m.head.clone());
+    let c = meta::write(&repo.git, &m, &[old.clone(), head], event)?;
+    repo.update_local(&[RefUpdate { src: Some(c), dst: meta_ref(name), expect: Some(old) }])
 }
 
 pub(crate) fn open(repo: &Repo, gh: &Gh, branch: &str, o: &OpenPr) -> Result<PrRef> {
@@ -127,32 +146,47 @@ pub(crate) fn open(repo: &Repo, gh: &Gh, branch: &str, o: &OpenPr) -> Result<PrR
         .local_head(branch)
         .or_else(|| repo.remote_head(branch))
         .ok_or_else(|| Error::new(USAGE, "unpublished", format!("{branch} has no commits")))?;
-    let upstream = gh::repo_of_remote(repo, gh, &repo.remote)?;
-    // the task remote when the login may push there, else a fork
-    let mut target = None;
+    // the repository the PR goes to: the task remote, or the one asked for
+    let up_remote = o.remote.clone().unwrap_or_else(|| repo.remote.clone());
+    let up_url = repo.git.run(&["remote", "get-url", &up_remote]).map_err(|_| {
+        Error::new(USAGE, "no_remote", format!("remote '{up_remote}' is not configured")).next("git remote -v")
+    })?;
+    let upstream = gh::repo_of_remote(repo, gh, &up_remote)?;
+    let own = up_remote == repo.remote;
+    // there when the login may push to it, else a fork
+    let mut pushed = false;
     if can_push(repo, gh, &upstream)? {
-        let published = repo.remote_head(branch);
-        if let Some(p) = &published
-            && *p != head
-            && !repo.git.is_ancestor(p, &head)
-        {
-            return Err(Error::new(CONFLICT, "diverged", format!("the remote {branch} has commits you don't have"))
+        let done = if own {
+            let published = repo.remote_head(branch);
+            if let Some(p) = &published
+                && *p != head
+                && !repo.git.is_ancestor(p, &head)
+            {
+                return Err(Error::new(
+                    CONFLICT,
+                    "diverged",
+                    format!("the remote {branch} has commits you don't have"),
+                )
                 .next("spruce pull"));
-        }
-        let up = RefUpdate { src: Some(head.clone()), dst: format!("refs/heads/{branch}"), expect: published.clone() };
-        match if published.as_deref() == Some(head.as_str()) { Ok(()) } else { repo.push(&[up]) } {
-            Ok(()) => target = Some((repo.remote.clone(), None)),
+            }
+            let up =
+                RefUpdate { src: Some(head.clone()), dst: format!("refs/heads/{branch}"), expect: published.clone() };
+            if published.as_deref() == Some(head.as_str()) { Ok(()) } else { repo.push(&[up]) }
+        } else {
+            push_code(repo, &up_remote, &head, branch)
+        };
+        match done {
+            Ok(()) => pushed = true,
             Err(e) if push_denied(&e) => {}
             Err(e) => return Err(e),
         }
     }
-    let (remote, owner) = match target {
-        Some(t) => t,
-        None => {
-            let (remote, owner) = fork(repo, gh, &upstream)?;
-            push_code(repo, &remote, &head, branch)?;
-            (remote, Some(owner))
-        }
+    let (dest, owner) = if pushed {
+        (up_remote.clone(), None)
+    } else {
+        let (dest, owner) = fork(repo, gh, &upstream, &up_url)?;
+        push_code(repo, &dest, &head, branch)?;
+        (dest, Some(owner))
     };
     let (title, body) = title_body(&m.description, o);
     let base = o.base.clone().unwrap_or_else(|| repo.main.clone());
@@ -175,8 +209,14 @@ pub(crate) fn open(repo: &Repo, gh: &Gh, branch: &str, o: &OpenPr) -> Result<PrR
     pr.url = if pr.url.is_empty() { url } else { pr.url };
     pr.number = number;
     pr.head_branch = Some(branch.to_string());
-    pr.remote = Some(remote);
-    record(repo, branch, &pr, "pr open").map_err(|e| {
+    pr.remote = Some(dest);
+    // the records go where the task's records go (with `local_records`: here); when that remote refuses them
+    // (the repository the user cannot push to), here only
+    let recorded = match record(repo, branch, &pr, "pr open") {
+        Err(e) if own && !pushed && push_denied(&e) => record_local(repo, branch, &pr, "pr open"),
+        r => r.map(|_| ()),
+    };
+    recorded.map_err(|e| {
         let msg = format!("opened {} but could not record it: {}", pr.url, e.message);
         Error::new(e.code(), &e.slug, msg).data(serde_json::json!({ "pr": pr }))
     })?;

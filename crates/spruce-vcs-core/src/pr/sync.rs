@@ -29,7 +29,10 @@ pub(crate) struct Fetched {
     events: Vec<Value>,
     commits: Vec<Value>,
     checks: Vec<PrCheck>,
+    review_decision: Option<String>,
 }
+
+const DECISION: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision}}}";
 
 pub(crate) fn no_pr(branch: &str) -> Error {
     Error::new(USAGE, "no_pr", format!("{branch} has no pull request"))
@@ -55,7 +58,15 @@ pub(crate) fn fetch(repo: &Repo, gh: &Gh, pr: &PrRef) -> Result<Fetched> {
             checks.extend(list.iter().filter_map(|r| data::status_of(r, &sha)));
         }
     }
+    // only GraphQL tells the review decision: best effort
+    let (owner, name) = pr.repo.split_once('/').unwrap_or_default();
+    let number = n.to_string();
+    let review_decision = gh
+        .graphql(dir, host, DECISION, &[("owner", owner), ("name", name)], &[("number", number.as_str())])
+        .ok()
+        .and_then(|d| d["repository"]["pullRequest"]["reviewDecision"].as_str().map(String::from));
     Ok(Fetched {
+        review_decision,
         comments: pages(format!("{base}/issues/{n}/comments?per_page=100"))?,
         reviews: pages(format!("{base}/pulls/{n}/reviews?per_page=100"))?,
         line_comments: pages(format!("{base}/pulls/{n}/comments?per_page=100"))?,
@@ -231,7 +242,10 @@ fn merge(d: &mut Discussion, f: &Fetched, pr: &PrRef, red: &Redactor, n: &mut Pr
     for c in f.commits.iter().filter_map(data::commit_of) {
         n.commits += upsert(&mut d.commits, c.clone(), |x| x.sha == c.sha) as usize;
     }
+    d.review_decision = f.review_decision.clone();
     n.state = d.state;
+    n.review_decision = d.review_decision.clone();
+    n.head = d.head_sha.clone();
     new_reviews
 }
 

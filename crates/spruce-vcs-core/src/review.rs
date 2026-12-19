@@ -100,7 +100,7 @@ pub fn changes_requested(repo: &Repo, m: &BranchMeta) -> bool {
 /// Fetch just this branch's metadata, quietly (offline is fine), so a fresh review shows up in `spruce status`.
 pub fn refresh(repo: &Repo, name: &str) {
     let r = meta_ref(name);
-    if repo.has_remote() {
+    if repo.has_remote() && !repo.opts.local_records {
         let _ = repo.git.run(&["fetch", "--quiet", "--no-write-fetch-head", &repo.remote, &format!("+{r}:{r}")]);
     }
 }

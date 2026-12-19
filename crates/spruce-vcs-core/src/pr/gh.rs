@@ -127,6 +127,34 @@ impl Gh {
         serde_json::from_str(&out).map_err(|e| Error::new(GENERAL, "gh_output", format!("gh api {path}: {e}")))
     }
 
+    /// `gh api graphql -f query=Q -f k=v ... -F k=n ...`: the `data` object. `strings` go as they are (`-f`),
+    /// `typed` as JSON numbers or booleans (`-F`).
+    pub fn graphql(
+        &self,
+        dir: &Path,
+        host: &str,
+        query: &str,
+        strings: &[(&str, &str)],
+        typed: &[(&str, &str)],
+    ) -> Result<Value> {
+        let q = format!("query={query}");
+        let kv = |l: &[(&str, &str)]| l.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>();
+        let (fs, ts) = (kv(strings), kv(typed));
+        let mut args = vec!["api", "graphql"];
+        Self::host_args(host, &mut args);
+        args.extend(["-f", q.as_str()]);
+        for f in &fs {
+            args.extend(["-f", f.as_str()]);
+        }
+        for f in &ts {
+            args.extend(["-F", f.as_str()]);
+        }
+        let out = self.run(dir, &args)?;
+        let v: Value =
+            serde_json::from_str(&out).map_err(|e| Error::new(GENERAL, "gh_output", format!("gh api graphql: {e}")))?;
+        Ok(v["data"].clone())
+    }
+
     /// The bytes at `url` through `gh api` (so GitHub hosts get the user's login), at most `cap` bytes. `Err`: why
     /// not (`too_big`, or what gh said).
     pub fn download(&self, dir: &Path, url: &str, cap: u64) -> std::result::Result<Vec<u8>, String> {
@@ -193,7 +221,14 @@ pub fn repo_of_remote(repo: &Repo, gh: &Gh, remote: &str) -> Result<GhRepo> {
     let url = repo.git.run(&["remote", "get-url", remote]).map_err(|_| {
         Error::new(USAGE, "no_remote", format!("remote '{remote}' is not configured")).next("git remote -v")
     })?;
-    if let Some(r) = parse_remote_url(&url) {
+    if let Some(mut r) = parse_remote_url(&url) {
+        // an ssh host alias (`git@github-work:o/n.git`, a Host of ~/.ssh/config): its real host name
+        if is_ssh(&url)
+            && r.host != "github.com"
+            && let Some(h) = ssh_hostname(&r.host)
+        {
+            r.host = h;
+        }
         return Ok(r);
     }
     let v: Value = serde_json::from_str(&gh.run(&repo.root, &["repo", "view", "--json", "nameWithOwner,url"])?)
@@ -206,9 +241,59 @@ pub fn repo_of_remote(repo: &Repo, gh: &Gh, remote: &str) -> Result<GhRepo> {
     Ok(GhRepo { host, repo: name })
 }
 
+fn is_ssh(url: &str) -> bool {
+    gix_url::parse(url.trim()).is_ok_and(|u| u.scheme == gix_url::Scheme::Ssh)
+}
+
+/// The `hostname` ssh would connect to for `alias` (`ssh -G`, which reads the config and connects nowhere).
+fn ssh_hostname(alias: &str) -> Option<String> {
+    if alias.starts_with('-') {
+        return None;
+    }
+    let out = std::process::Command::new("ssh").args(["-G", alias]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    parse_ssh_g(&String::from_utf8_lossy(&out.ok().filter(|o| o.status.success())?.stdout))
+}
+
+/// `hostname` of `ssh -G` output.
+pub(crate) fn parse_ssh_g(out: &str) -> Option<String> {
+    out.lines().find_map(|l| l.strip_prefix("hostname ")).map(|h| h.trim().to_string()).filter(|h| !h.is_empty())
+}
+
+/// The URL to push to `owner/name` (a fork) in the scheme of `upstream_url`: ssh (same user and host alias, so
+/// the user's ssh setup fits) when the upstream is ssh, https otherwise.
+pub fn fork_url(upstream_url: &str, host: &str, owner: &str, name: &str) -> String {
+    match gix_url::parse(upstream_url.trim()) {
+        Ok(u) if u.scheme == gix_url::Scheme::Ssh && u.host().is_some() => {
+            let user = u.user().unwrap_or("git");
+            let h = u.host().unwrap_or(host);
+            match u.port {
+                Some(p) => format!("ssh://{user}@{h}:{p}/{owner}/{name}.git"),
+                None => format!("{user}@{h}:{owner}/{name}.git"),
+            }
+        }
+        Ok(u) if u.host().is_some() => format!("https://{}/{owner}/{name}.git", u.host().unwrap_or(host)),
+        _ => format!("https://{host}/{owner}/{name}.git"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_aliases_and_fork_urls() {
+        assert_eq!(parse_ssh_g("user git\nhostname github.com\nport 22\n"), Some("github.com".into()));
+        assert_eq!(parse_ssh_g("user git\n"), None);
+        assert!(
+            is_ssh("git@github-work:o/n.git")
+                && is_ssh("ssh://git@github.com/o/n")
+                && !is_ssh("https://github.com/o/n")
+        );
+        assert_eq!(fork_url("git@github-work:o/n.git", "github.com", "me", "n"), "git@github-work:me/n.git");
+        assert_eq!(fork_url("ssh://git@ghe.x:2222/o/n", "ghe.x", "me", "n"), "ssh://git@ghe.x:2222/me/n.git");
+        assert_eq!(fork_url("https://github.com/o/n.git", "github.com", "me", "n"), "https://github.com/me/n.git");
+        assert_eq!(fork_url("/tmp/remote.git", "github.com", "me", "n"), "https://github.com/me/n.git");
+    }
 
     #[test]
     fn remote_urls() {

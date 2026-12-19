@@ -4,6 +4,10 @@
 
 **What CM changes for this release:**
 
+0. `Options` has a new field `local_records: bool` (default false): CM sets it to keep task records, `pr.toml`,
+   marks, locks and journals out of the remote; only `refs/heads/*` is pushed, and fetches leave local records
+   alone. `OpenPr` has a new field `remote: Option<String>` (the PR's repository; default the task remote), and
+   `PrSynced` new fields `review_decision: Option<String>` and `head: String`.
 0. `config::Worktree.fsmonitor` is `spruce_vcs_core::fsmonitor::Mode` (was `bool`), and `Config` has a new field
    `git: GitSection` (`timeout_secs`); code that builds them as literals needs the new types.
 1. `BranchMeta` has a new field `pr: Option<spruce_vcs_core::pr::PrRef>` and `MergeOpts` a new field
@@ -43,6 +47,13 @@
   - `spruce why FILE:LINE` names the task's PR and the line comments on that line (`pr`, `pr_comments`); `spruce why
     FILE` lists PRs (`tasks[].pr`, `prs`); `spruce log` marks landings with `#N` (`commits[].pr`); `spruce search`
     searches PR discussions too (`--type pr`; the viewer's search has a `pr` tab).
+  - `pr open --remote R` targets another remote. A fork is pushed to by URL in the scheme of the upstream remote
+    (ssh with the same host alias when it is ssh, else https); no `fork` remote is added (an existing one is used).
+    No push and no fork: error `cannot_fork` saying why and what to ask the owner. Records go where the task's
+    records go; when that remote refuses them, the PR is recorded locally. An ssh host alias in a remote URL is
+    resolved with `ssh -G`. Comments, reviews and line comments keep `author_type` (`User`, `Bot`, ...);
+    `PrSynced` and `pr.toml` carry the PR's `review_decision` (GraphQL), `PrSynced` its `head`.
+  - `Options.local_records`: only code goes to the remote; every spruce record stays local.
   - Library: `spruce_vcs_core::pr` with `Gh`, `PrRef`, `PrState`, `PrTask`, `OpenPr`, `PrSynced`, `Discussion` and
     `Repo::pr_adopt`, `pr_open`, `pr_sync`, `pr_of`, `pr_discussion`, `pr_trailers`, `pr_reply`, `pr_attach`.
   - New dependencies: `gix-url` (remote URLs), `sha2` (attachment names).

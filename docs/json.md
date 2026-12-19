@@ -423,13 +423,14 @@ For a line:
 
 The `pr` object (in the task's `branch.toml` too): `host` (`github.com` or an Enterprise host), `repo`
 (`owner/name`), `number`, `url`, `author` (GitHub login), and when known `head_repo` (`owner/name` of the PR's
-branch), `head_branch`, `remote` (the git remote `spruce push` also pushes the task to: `pr open` to a fork).
+branch), `head_branch`, `remote` (where `spruce push` also pushes the task's code: a remote name, or the fork's
+URL after `pr open` to a fork).
 
 | Command | Fields |
 |---|---|
 | `pr adopt N` | `branch`, `head`, `pr`. |
 | `pr open [TASK]` | `branch`, `pr`. |
-| `pr sync [TASK]` | `branch`, `synced`: `branch`, `pr`, `state` (`open`, `draft`, `merged`, `closed`), and counts of what was new: `comments`, `reviews`, `line_comments`, `events`, `checks`, `commits`, `files` (attachments downloaded), `files_skipped` (kept as links only), `verdicts` (reviews turned into spruce review comments). |
+| `pr sync [TASK]` | `branch`, `synced`: `branch`, `pr`, `state` (`open`, `draft`, `merged`, `closed`), and counts of what was new: `comments`, `reviews`, `line_comments`, `events`, `checks`, `commits`, `files` (attachments downloaded), `files_skipped` (kept as links only), `verdicts` (reviews turned into spruce review comments), `review_decision` (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or null), `head` (the PR's head commit). |
 | `pr reply [TASK]` | `branch`, `url` (the new comment), `to` (number or null). |
 | `pr attach COMMIT N` | `branch`, `commit`, `pr`. |
 | `pr list` | `tasks`: `branch`, `pr`, `state` (or `not synced`), `changes_requested` (bool), `comments` (number), `synced` (time or null). |
@@ -438,8 +439,9 @@ branch), `head_branch`, `remote` (the git remote `spruce push` also pushes the t
 `timeline` is every item in time order, each with `type`: `body`, `comment`, `review` (`state`: `approved`,
 `changes_requested`, `commented`, `dismissed`), `line_comment` (`path`, `line`, `side`, `commit`, `reply_to`),
 `event` (`event`: `labeled`, `assigned`, `review_requested`, `closed`, `merged`, ...; `detail`) or `check` (`name`,
-`status`, `conclusion`, `commit`); and `id`, `time`, `author`, `text`, `url` where they apply. `discussion` is
-`pr.toml` as it is: `title`, `state`, `base`, `head_branch`, `head_sha`, `head_repo`, `created`, `synced`, `body`
+`status`, `conclusion`, `commit`); and `id`, `time`, `author`, `text`, `url` where they apply (comments, reviews
+and line comments in `discussion` also have `author_type`: GitHub's `User`, `Bot`, ...). `discussion` is
+`pr.toml` as it is: `title`, `state`, `base`, `head_branch`, `head_sha`, `head_repo`, `review_decision`, `created`, `synced`, `body`
 and the lists `comment`, `review`, `line_comment`, `event`, `check`, `commit` (`sha`, `name`, `email`, `login`,
 `user_id`, `title`), `file` (`url` without its query, `from`, `fetched`, `path` of the blob in the meta commit,
 `sha256`, `size`, `reason` when not fetched: `too_big`, `over_task_cap`, or what the download said). `extracted`

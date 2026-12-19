@@ -117,6 +117,11 @@ pub struct Options {
     /// Name written as the agent of journal events that operations record themselves (restore, undo);
     /// `None`: `user`.
     pub agent: Option<String>,
+    /// Keep spruce's records local: only code (`refs/heads/*`) goes to the remote. Task metadata (with `review.toml`,
+    /// `pr.toml`), marks, locks and journals are written to local refs and never pushed, and fetches do not
+    /// mirror (or prune) them. For a program that keeps its own records (CM) or a clone of someone else's
+    /// repository.
+    pub local_records: bool,
 }
 
 impl Default for Options {
@@ -129,6 +134,7 @@ impl Default for Options {
             main: None,
             cwd: None,
             agent: None,
+            local_records: false,
         }
     }
 }
@@ -377,6 +383,9 @@ impl Repo {
     /// when `journal.fetch` says so).
     pub fn fetch(&self) -> Result<()> {
         let heads = format!("+refs/heads/*:refs/remotes/{}/*", self.remote);
+        if self.opts.local_records {
+            return self.fetch_specs(vec![heads], false);
+        }
         let specs = [
             heads.as_str(),
             "+refs/spruce/branches/*:refs/spruce/branches/*",
@@ -399,6 +408,9 @@ impl Repo {
             format!("+refs/spruce/branches/{name}*:refs/spruce/branches/{name}*"),
             format!("+refs/heads/{name}*:refs/remotes/{r}/{name}*"),
         ];
+        if self.opts.local_records {
+            specs.remove(0);
+        }
         if !self.is_local_main() {
             specs.push(format!("+refs/heads/{0}*:refs/remotes/{r}/{0}*", self.main));
         }
@@ -599,6 +611,18 @@ impl Repo {
     }
 
     fn push_with(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
+        if self.opts.local_records && self.has_remote() {
+            // code to the remote, records here
+            let copy = |u: &RefUpdate| RefUpdate { src: u.src.clone(), dst: u.dst.clone(), expect: u.expect.clone() };
+            let (code, records): (Vec<RefUpdate>, Vec<RefUpdate>) =
+                updates.iter().map(copy).partition(|u| u.dst.starts_with("refs/heads/"));
+            self.push_all(&code, new)?;
+            return self.update_local(&records);
+        }
+        self.push_all(updates, new)
+    }
+
+    fn push_all(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
         }

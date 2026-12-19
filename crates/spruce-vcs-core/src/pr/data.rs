@@ -30,6 +30,9 @@ pub struct Discussion {
     pub head_sha: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_repo: Option<String>,
+    /// GitHub's review decision as last synced: `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_decision: Option<String>,
     #[serde(default)]
     pub created: String,
     /// When spruce last synced it.
@@ -58,6 +61,9 @@ pub struct Discussion {
 pub struct PrComment {
     pub id: u64,
     pub author: String,
+    /// GitHub's type of the author: `User`, `Bot`, `Organization`, ...
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author_type: String,
     pub time: String,
     #[serde(default)]
     pub updated: String,
@@ -72,6 +78,9 @@ pub struct PrComment {
 pub struct PrReview {
     pub id: u64,
     pub author: String,
+    /// GitHub's type of the author: `User`, `Bot`, `Organization`, ...
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author_type: String,
     pub time: String,
     pub state: String,
     #[serde(default)]
@@ -88,6 +97,9 @@ pub struct PrReview {
 pub struct LineComment {
     pub id: u64,
     pub author: String,
+    /// GitHub's type of the author: `User`, `Bot`, `Organization`, ...
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author_type: String,
     pub time: String,
     #[serde(default)]
     pub updated: String,
@@ -220,6 +232,7 @@ pub(crate) fn comment_of(v: &Value) -> Option<PrComment> {
     Some(PrComment {
         id: v["id"].as_u64()?,
         author: login(&v["user"]),
+        author_type: s(&v["user"], "type"),
         time: s(v, "created_at"),
         updated: s(v, "updated_at"),
         body: s(v, "body"),
@@ -235,6 +248,7 @@ pub(crate) fn review_of(v: &Value) -> Option<PrReview> {
     Some(PrReview {
         id: v["id"].as_u64()?,
         author: login(&v["user"]),
+        author_type: s(&v["user"], "type"),
         time: s(v, "submitted_at"),
         state,
         body: s(v, "body"),
@@ -247,6 +261,7 @@ pub(crate) fn line_comment_of(v: &Value) -> Option<LineComment> {
     Some(LineComment {
         id: v["id"].as_u64()?,
         author: login(&v["user"]),
+        author_type: s(&v["user"], "type"),
         time: s(v, "created_at"),
         updated: s(v, "updated_at"),
         body: s(v, "body"),
