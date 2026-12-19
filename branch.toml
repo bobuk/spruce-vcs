@@ -1,0 +1,7 @@
+format = 1
+name = "direct/spruce-pr"
+author = "Grigory Bakunov"
+created = "2026-12-19T22:04:23Z"
+base = "7a1202d8d84d784fe0b6fc36d2109d07fff92ebb"
+status = "open"
+head = "01e4c2ab3c747927a880ed9bacd1e2a4f11022fb"
