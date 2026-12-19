@@ -251,7 +251,8 @@ impl Git {
         for (k, v) in &self.envs {
             c.env(k, v);
         }
-        let mut child = c.spawn().map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
+        let mut child =
+            spawn(&mut c).map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
         let writer = input.map(|data| {
             let mut stdin = child.stdin.take().expect("stdin piped");
             let data = data.to_vec();
@@ -678,7 +679,8 @@ impl Git {
         for (k, v) in &self.envs {
             c.env(k, v);
         }
-        let mut child = c.spawn().map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
+        let mut child =
+            spawn(&mut c).map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
         let mut stdin = child.stdin.take().expect("stdin piped");
         let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout piped"));
         // without --buffer, cat-file flushes after each object: ask for the commit, read it, then ask the rest
@@ -1467,6 +1469,26 @@ fn packed_lines(text: &str) -> Option<Vec<(&str, &str)>> {
 
 fn is_sha1(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `ETXTBSY`, the same number on Linux and macOS.
+const TEXT_FILE_BUSY: i32 = 26;
+
+/// Spawns `c`, again a few times while the program is "text file busy": on Linux a program
+/// file that was just written can still be open for writing in a child another thread
+/// forked meanwhile (it closes on that child's exec), and exec refuses it for that moment.
+fn spawn(c: &mut Command) -> std::io::Result<std::process::Child> {
+    let mut wait = std::time::Duration::from_millis(1);
+    for _ in 0..12 {
+        match c.spawn() {
+            Err(e) if e.raw_os_error() == Some(TEXT_FILE_BUSY) => {
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(std::time::Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+    c.spawn()
 }
 
 #[cfg(test)]

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **git starts again while its program is "text file busy".** On Linux a program file just written (a wrapper, a fake in a test) can be refused by exec for a moment while another thread's fork still holds it open; spruce retries the start a few times instead of failing with `git_missing`.
+
 **What CM changes for this release:**
 
 0. `Options` has a new field `local_records: bool` (default false): CM sets it to keep task records, `pr.toml`,
