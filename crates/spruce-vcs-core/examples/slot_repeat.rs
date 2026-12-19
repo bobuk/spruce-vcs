@@ -41,6 +41,7 @@ fn options(trace: &Path) -> Options {
         main: Some(Main::Local("main".into())),
         cwd: None,
         agent: None,
+        local_records: false,
     }
 }
 

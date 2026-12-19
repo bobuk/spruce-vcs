@@ -11,6 +11,10 @@ fn isolated() -> Vec<(String, String)> {
     vec![
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        // no fsmonitor daemon for test repositories
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        ("GIT_CONFIG_KEY_0".into(), "core.fsmonitor".into()),
+        ("GIT_CONFIG_VALUE_0".into(), "false".into()),
         ("GIT_AUTHOR_DATE".into(), "2026-12-14T12:00:00Z".into()),
         ("GIT_COMMITTER_DATE".into(), "2026-12-14T12:00:00Z".into()),
     ]

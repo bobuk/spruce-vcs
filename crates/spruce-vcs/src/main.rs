@@ -210,6 +210,11 @@ enum Cmd {
         #[arg(long, requires = "dry_run")]
         offline: bool,
     },
+    /// GitHub pull requests of tasks, through your `gh` login: adopt, open, sync, show, reply, attach, list
+    Pr {
+        #[command(subcommand)]
+        cmd: PrCmd,
+    },
     /// Review comments of a branch; with --comment add one (optionally requesting changes or approving)
     Review {
         branch: Option<String>,
@@ -364,7 +369,7 @@ enum Cmd {
         /// Words (all must match) and "quoted phrases"; case-insensitive
         #[arg(required = true)]
         query: Vec<String>,
-        /// prompt, message, tool or all
+        /// prompt, message, tool, pr (PR discussions) or all
         #[arg(long = "type", default_value = "all")]
         kind: String,
         /// Only steps that belong to this branch
@@ -408,6 +413,12 @@ enum Cmd {
     Op {
         #[command(subcommand)]
         cmd: Option<OpCmd>,
+    },
+    /// Check this machine for trouble spruce can see: git fsmonitor daemons leaked by repositories that are gone
+    /// (macOS); --fix stops them
+    Doctor {
+        #[arg(long)]
+        fix: bool,
     },
     /// Print a shell completion script (e.g. `spruce completions zsh > ~/.zfunc/_spruce`)
     Completions { shell: clap_complete::Shell },
@@ -590,6 +601,70 @@ enum BranchCmd {
         #[arg(long)]
         by: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum PrCmd {
+    /// Make PR N a task (`pr-N`): its head is fetched, adopted and published, its discussion synced
+    Adopt {
+        number: u64,
+        /// The remote the PR is in (default: the task remote, origin)
+        #[arg(long)]
+        remote: Option<String>,
+        /// Task name (default: pr-N)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Push the task (to origin, or to your fork when you cannot push there) and open a PR for it; title and body
+    /// default to the task description. Only code is pushed, never the journal
+    Open {
+        /// The task (default: the current branch)
+        task: Option<String>,
+        /// The remote of the repository the PR goes to (default: origin)
+        #[arg(long)]
+        remote: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long, conflicts_with = "body")]
+        body_file: Option<PathBuf>,
+        #[arg(long)]
+        draft: bool,
+        /// The branch to merge into (default: main)
+        #[arg(long)]
+        base: Option<String>,
+    },
+    /// Keep the PR's discussion in the task's records (pr.toml): body, comments, reviews, line comments, events,
+    /// CI checks, attachments; only what is new
+    Sync {
+        /// The task (default: the current branch)
+        task: Option<String>,
+    },
+    /// The PR's discussion in order, attachments listed
+    Show {
+        /// A task, or a commit landed by one (default: the current branch)
+        target: Option<String>,
+        /// Write the kept attachments into DIR
+        #[arg(long, value_name = "DIR")]
+        files: Option<PathBuf>,
+    },
+    /// Comment on the PR, or with --to reply to a comment (in its thread for a line comment); then sync
+    Reply {
+        /// The task (default: the current branch)
+        task: Option<String>,
+        /// GitHub id of the comment answered (`spruce pr show` lists them)
+        #[arg(long, value_name = "COMMENT_ID")]
+        to: Option<u64>,
+        #[arg(long, required_unless_present = "body_file")]
+        body: Option<String>,
+        #[arg(long, conflicts_with = "body")]
+        body_file: Option<PathBuf>,
+    },
+    /// Keep the discussion of a PR (number or URL) for a commit landed before or outside `spruce pr`
+    Attach { commit: String, pr: String },
+    /// Open tasks with a PR and its state as last synced
+    List,
 }
 
 #[derive(Subcommand)]
@@ -884,6 +959,7 @@ fn run(cmd: Cmd) -> Result<Out> {
             Ok(Out::new(human, serde_json::json!({ "configured": true, "attributes_added": added, "bare": false })))
         }
         Cmd::Completions { shell } => Ok(completions(shell)),
+        Cmd::Doctor { fix } => spruce_vcs_core::fsmonitor::doctor_cmd(fix),
         Cmd::Ls { remote, recursive, rev, path } => {
             let (rev, path) = match (rev, path) {
                 (Some(spec), None) if spec.contains(':') => {
@@ -1042,6 +1118,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         Cmd::Init { .. }
         | Cmd::Clone { .. }
         | Cmd::Completions { .. }
+        | Cmd::Doctor { .. }
         | Cmd::MergeDriver { .. }
         | Cmd::Ls { .. }
         | Cmd::Cat { .. } => {
@@ -1087,7 +1164,8 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             };
             merge::merge_stack(repo, name)
         }
-        Cmd::Merge { branch, dry_run, offline, .. } => merge::merge(repo, branch, dry_run, offline),
+        Cmd::Merge { branch, dry_run, offline, .. } => merge::merge_with(repo, branch, dry_run, offline, Some(gh())),
+        Cmd::Pr { cmd } => pr_cmd(repo, cmd),
         Cmd::Review { branch, comment, request_changes, approve } => {
             review::review(repo, branch, comment, request_changes, approve)
         }
@@ -1287,6 +1365,34 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
     }
 }
 
+/// The `gh` spruce runs: `$SPRUCE_GH`, else `gh` from `PATH`.
+fn gh() -> spruce_vcs_core::pr::Gh {
+    match std::env::var_os("SPRUCE_GH").filter(|p| !p.is_empty()) {
+        Some(p) => spruce_vcs_core::pr::Gh { program: PathBuf::from(p), env: vec![] },
+        None => spruce_vcs_core::pr::Gh::default(),
+    }
+}
+
+fn pr_cmd(repo: &Repo, cmd: PrCmd) -> Result<Out> {
+    use spruce_vcs_core::pr::cmd as pr;
+    let gh = gh();
+    match cmd {
+        PrCmd::Adopt { number, remote, name } => pr::adopt_cmd(repo, &gh, number, remote, name),
+        PrCmd::Open { task, remote, title, body, body_file, draft, base } => {
+            let body = body.or(text_arg(body_file)?);
+            pr::open_cmd(repo, &gh, task, &spruce_vcs_core::pr::OpenPr { remote, title, body, base, draft })
+        }
+        PrCmd::Sync { task } => pr::sync_cmd(repo, &gh, task),
+        PrCmd::Show { target, files } => pr::show_cmd(repo, target, files.map(|f| cwd().join(f)).as_deref()),
+        PrCmd::Reply { task, to, body, body_file } => {
+            let body = body.or(text_arg(body_file)?).unwrap_or_default();
+            pr::reply_cmd(repo, &gh, task, to, &body)
+        }
+        PrCmd::Attach { commit, pr: n } => pr::attach_cmd(repo, &gh, &commit, &n),
+        PrCmd::List => pr::list_cmd(repo),
+    }
+}
+
 fn completions(shell: clap_complete::Shell) -> Out {
     let mut buf = vec![];
     clap_complete::generate(shell, &mut Cli::command(), "spruce", &mut buf);
@@ -1450,7 +1556,12 @@ fn main() {
     }
     // `mark follow --json` prints one JSON line per event: its result is one line too
     let lines = cli.json && matches!(&cli.cmd, Cmd::Mark { cmd: Some(MarkCmd::Follow { .. }) });
-    match run(cli.cmd) {
+    let result = run(cli.cmd);
+    // a stuck fsmonitor daemon spruce stopped on the way
+    for w in spruce_vcs_core::fsmonitor::take_warnings() {
+        eprintln!("spruce: warning: {w}");
+    }
+    match result {
         Ok(out) if lines => println!("{}", spruce_vcs_core::output::ok_json(&out)),
         Ok(out) => print::print_ok(&out, cli.json, cli.color),
         Err(e) => {

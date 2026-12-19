@@ -1,7 +1,7 @@
 # spruce `--json` output
 
 `spruce --json <command>` prints one JSON object on stdout. This page documents the output of the commands that
-programs build on: `status`, `branch list`, `journal`, `log`, `verify`, `mark`, `why`, `ls`, `cat`, and `serve`. Their fields are an interface: new
+programs build on: `status`, `branch list`, `journal`, `log`, `verify`, `mark`, `why`, `pr`, `ls`, `cat`, and `serve`. Their fields are an interface: new
 fields may be added, existing ones are not renamed, removed or given another type. Read fields by name and ignore
 those you do not know. `crates/spruce-vcs/tests/json_shapes.rs` checks the shapes against
 `crates/spruce-vcs/tests/snapshots/json-shapes.json` and checks that this page names every field.
@@ -161,6 +161,7 @@ Errors: `no_session`, `no_kind`, `bad_data`, `tree_and_worktree`, `tree_and_excl
 | `commits[].merged_by` | string | Who landed it: `Spruce-Merged-By`, else the committer. |
 | `commits[].merged_by_source` | string | `trailer` or `committer`. |
 | `commits[].journals` | array of string | Journal sessions of the task (`Spruce-Journal`). |
+| `commits[].pr` | object or null | The GitHub PR of the task that landed it (or attached to the commit with `spruce pr attach`): the `pr` object of [`spruce pr`](#spruce-pr). |
 
 ## `spruce verify`
 
@@ -399,6 +400,8 @@ For a file:
 | `tasks[].merge_commit` | string or null | Full sha of the merge commit that landed it on main, or null. |
 | `tasks[].time` | string | When it landed. |
 | `tasks[].prompts` | array of object | Prompts of the task's journal: `session`, `seq`, `time`, `text`. |
+| `tasks[].pr` | object or null | The task's GitHub PR (the `pr` object of [`spruce pr`](#spruce-pr)). |
+| `prs` | array of object | The PRs of those tasks, each once. |
 
 For a line:
 
@@ -413,6 +416,41 @@ For a line:
 | `branch_from` | string or null | How `branch` was found: `commit` (the commit's own `Spruce-Branch` trailer, as a `spruce merge` squash writes it), `merge` (the trailers of the merge commit that brought the commit onto main: `git merge --no-ff`, a Merge button, a merge train), `metadata` (branch metadata: the branch recorded as landed by that merge or commit, or a branch whose base..head holds the commit), `current_branch` (the current branch: an uncommitted line, or a checkpoint no branch holds). Null when there is no branch. |
 | `merge_commit` | string or null | Full sha of the merge commit on main's first-parent chain that brought the commit in, or null when the commit sits on that chain itself (a squash landing or a direct commit). |
 | `step` | object | The journal step that wrote the line: `session`, `seq`, `time`, `type`, `summary`, and `prompt` (`seq`, `time`, `text`: the prompt it answered). |
+| `pr` | object or null | The task's GitHub PR (the `pr` object of [`spruce pr`](#spruce-pr)). |
+| `pr_comments` | array of object | The PR's line comments on this line (by the PR's diff numbering, then or now): the `line_comment` entries of `pr.toml` (`id`, `author`, `time`, `body`, `path`, `line`, `original_line`, `side`, `commit`, `reply_to`, `url`, ...). |
+
+## `spruce pr`
+
+The `pr` object (in the task's `branch.toml` too): `host` (`github.com` or an Enterprise host), `repo`
+(`owner/name`), `number`, `url`, `author` (GitHub login), and when known `head_repo` (`owner/name` of the PR's
+branch), `head_branch`, `remote` (where `spruce push` also pushes the task's code: a remote name, or the fork's
+URL after `pr open` to a fork).
+
+| Command | Fields |
+|---|---|
+| `pr adopt N` | `branch`, `head`, `pr`. |
+| `pr open [TASK]` | `branch`, `pr`. |
+| `pr sync [TASK]` | `branch`, `synced`: `branch`, `pr`, `state` (`open`, `draft`, `merged`, `closed`), and counts of what was new: `comments`, `reviews`, `line_comments`, `events`, `checks`, `commits`, `files` (attachments downloaded), `files_skipped` (kept as links only), `verdicts` (reviews turned into spruce review comments), `review_decision` (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or null), `head` (the PR's head commit). |
+| `pr reply [TASK]` | `branch`, `url` (the new comment), `to` (number or null). |
+| `pr attach COMMIT N` | `branch`, `commit`, `pr`. |
+| `pr list` | `tasks`: `branch`, `pr`, `state` (or `not synced`), `changes_requested` (bool), `comments` (number), `synced` (time or null). |
+| `pr show [TASK\|COMMIT]` | `branch`, `pr`, `state`, `title`, `timeline`, `discussion`, `extracted`. |
+
+`timeline` is every item in time order, each with `type`: `body`, `comment`, `review` (`state`: `approved`,
+`changes_requested`, `commented`, `dismissed`), `line_comment` (`path`, `line`, `side`, `commit`, `reply_to`),
+`event` (`event`: `labeled`, `assigned`, `review_requested`, `closed`, `merged`, ...; `detail`) or `check` (`name`,
+`status`, `conclusion`, `commit`); and `id`, `time`, `author`, `text`, `url` where they apply (comments, reviews
+and line comments in `discussion` also have `author_type`: GitHub's `User`, `Bot`, ...). `discussion` is
+`pr.toml` as it is: `title`, `state`, `base`, `head_branch`, `head_sha`, `head_repo`, `review_decision`, `created`, `synced`, `body`
+and the lists `comment`, `review`, `line_comment`, `event`, `check`, `commit` (`sha`, `name`, `email`, `login`,
+`user_id`, `title`), `file` (`url` without its query, `from`, `fetched`, `path` of the blob in the meta commit,
+`sha256`, `size`, `reason` when not fetched: `too_big`, `over_task_cap`, or what the download said). `extracted`
+(with `--files DIR`, else null): `url`, `file` of each attachment written.
+
+`spruce search` hits in PR discussions have `type` `pr`, an empty `session`, `step` = the GitHub id (0 for the PR's
+own text), `field` (`body`, `comment`, `review`, `line_comment`), and `pr` (`owner/name#n`), `author`, `url`.
+`spruce push` gains `pr_push`: null, or `remote`, `pushed`, `error` when the task's PR branch lives on another
+remote.
 
 ## `spruce sparse` (`list`, `set`, `add`, `disable`)
 

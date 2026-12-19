@@ -174,7 +174,7 @@ pub fn push(repo: &Repo) -> Value {
                            "error": format!("unknown journal.push '{mode}' (all | metadata | none)") });
         }
     };
-    if !repo.has_remote() {
+    if !repo.has_remote() || repo.opts.local_records {
         return json!({ "pushed": false, "mode": mode });
     }
     if ns == Ns::Meta

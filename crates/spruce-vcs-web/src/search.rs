@@ -59,7 +59,7 @@ pub fn page_html(repo: &Repo, query: &str) -> Result<Option<String>> {
     }
     let opts = Opts { kind: Kind::All, branch: branch.clone(), session: None, deep: false, limit: usize::MAX };
     let found = search::search(repo, &q, &opts)?;
-    let tabs: String = [Kind::All, Kind::Prompt, Kind::Message, Kind::Tool]
+    let tabs: String = [Kind::All, Kind::Prompt, Kind::Message, Kind::Tool, Kind::Pr]
         .iter()
         .map(|&k| {
             let c = found.hits.iter().filter(|h| k.accepts(&h.kind, h.user_prompt)).count();
@@ -76,6 +76,21 @@ pub fn page_html(repo: &Repo, query: &str) -> Result<Option<String>> {
         .iter()
         .take(n)
         .map(|h| {
+            if let Some(pr) = &h.pr {
+                // a PR discussion: the hit links to GitHub
+                return format!(
+                    "<a class=\"row\" href=\"{}\"><div class=\"title snip\">{}</div>\
+                     <div class=\"sub\"><span>{}</span><code>{}</code><span>{}</span><span>{}</span></div>\
+                     <div class=\"side\">{}</div></a>",
+                    esc(h.url.as_deref().unwrap_or("#")),
+                    search::mark(h, esc, "<mark>", "</mark>"),
+                    esc(pr),
+                    esc(h.author.as_deref().unwrap_or("")),
+                    esc(h.branch.as_deref().unwrap_or("-")),
+                    ago(&h.time),
+                    pill("plain", &h.field)
+                );
+            }
             format!(
                 "<a class=\"row\" href=\"/journal/{}/{}\"><div class=\"title snip\">{}</div>\
                  <div class=\"sub\"><span>#{}</span><code>{}</code><span>{}</span><span>{}</span></div>\

@@ -13,7 +13,14 @@ use std::process::Command;
 
 /// Git config of the machine is not read: only what the test sets.
 fn isolated() -> Vec<(String, String)> {
-    vec![("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()), ("GIT_CONFIG_NOSYSTEM".into(), "1".into())]
+    vec![
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        // no fsmonitor daemon for test repositories
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        ("GIT_CONFIG_KEY_0".into(), "core.fsmonitor".into()),
+        ("GIT_CONFIG_VALUE_0".into(), "false".into()),
+    ]
 }
 
 fn git_ok(dir: &Path, args: &[&str]) -> Option<String> {
@@ -72,6 +79,7 @@ fn cm_options(trace: &Path) -> Options {
         main: Some(Main::Local("main".into())),
         cwd: None,
         agent: None,
+        local_records: false,
     }
 }
 

@@ -9,7 +9,14 @@ use std::path::{Path, PathBuf};
 fn opts() -> Options {
     Options {
         identity: Some(Identity { name: "Runner".into(), email: "runner@example.com".into(), signing_key: None }),
-        git_env: vec![("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()), ("GIT_CONFIG_NOSYSTEM".into(), "1".into())],
+        git_env: vec![
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            // no fsmonitor daemon for test repositories
+            ("GIT_CONFIG_COUNT".into(), "1".into()),
+            ("GIT_CONFIG_KEY_0".into(), "core.fsmonitor".into()),
+            ("GIT_CONFIG_VALUE_0".into(), "false".into()),
+        ],
         ..Options::default()
     }
 }

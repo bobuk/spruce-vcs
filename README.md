@@ -219,6 +219,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce agent install <claude\|codex\|gemini\|cursor> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex: `.codex/` or `$CODEX_HOME` / `~/.codex`; Gemini CLI: `.gemini/` or `~/.gemini`; Cursor: `.cursor/hooks.json` or `~/.cursor`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. `--absolute` makes hooks call this binary by absolute path. |
 | `spruce agent uninstall <claude\|codex\|gemini\|cursor> [--global \| --local]` | Remove spruce hooks and the skill. |
 | `spruce completions <bash\|zsh\|fish\|elvish\|powershell>` | Print a shell completion script. |
+| `spruce doctor [--fix]` | git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). JSON: `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`. |
 
 ### Working on a task
 
@@ -271,6 +272,24 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce serve status` | Whether a viewer is running for this repository. |
 | `spruce serve stop` | Stop it. |
 
+### GitHub pull requests
+
+Through your `gh` login (spruce stores no token); nothing else in spruce needs GitHub.
+
+| Command | What it does |
+|---|---|
+| `spruce pr adopt N [--remote R] [--name NAME]` | PR N becomes task `pr-N` (its head fetched, adopted and published like `branch adopt`), its discussion synced. |
+| `spruce pr open [TASK] [--remote R] [--title T] [--body B \| --body-file F] [--draft] [--base B]` | Push the task to remote R (default origin), or, when you cannot push there, to your fork (`gh repo fork` once; pushed by URL in the remote's scheme, no remote added; an existing `fork` remote is used), and open a PR; title and body default to the description, the body ends with `made with spruce`. Only code is pushed, never the journal. Later `spruce push` keeps the PR's branch up to date. When the task's remote refuses records, the PR is recorded locally. |
+| `spruce pr sync [TASK]` | Keep the PR's discussion in the task's records (`pr.toml` next to `review.toml`, pushed with them): body, comments, reviews, line comments, labels/assignments/review requests, CI checks, commit authors, and attachments (images and files from the texts, up to 10 MiB each and 50 MiB per task; others kept as links). Only what is new. Text is redacted. A GitHub review that requests changes (or approves) is a spruce review comment by `github:@login`. |
+| `spruce pr show [TASK\|COMMIT] [--files DIR]` | The discussion in order, with comment ids and attachments; `--files` writes the attachments into DIR. |
+| `spruce pr reply [TASK] [--to ID] --body TEXT` | Comment on the PR, or reply to comment ID (in its thread for a line comment); then sync. |
+| `spruce pr attach COMMIT N\|URL` | Keep a PR's discussion for a commit landed before or outside `spruce pr` (in the task that landed it, else a new merged task `pr-N`). |
+| `spruce pr list` | Open tasks with a PR and its state as last synced. |
+
+`spruce merge` of a task with a PR syncs it once more (not offline; a GitHub that cannot be reached does not stop
+the landing) and adds `PR: owner/name#N` and one `Co-authored-by` per author of the PR's commits. `spruce why`,
+`log` and `search --type pr` show PRs too. `SPRUCE_GH` names another `gh` program.
+
 ### Reading files without a clone
 
 For an agent that needs one file of another repository, or of a branch it does not have.
@@ -311,7 +330,7 @@ with its files. The cache can be deleted at any time.
 | `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Re-import prompts and replies the journal lacks from the agent transcript and recount token usage. |
 | `spruce journal prune [--older-than 30d] [--dry-run] [--remote]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. |
 | `spruce journal stats` | Number of sessions and events, and the size of journal objects. |
-| `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
+| `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|pr\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal and of PR discussions kept by `spruce pr sync` (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
 | `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. |
 | `spruce journal record --type T [--session ID] [--agent NAME] [--summary S] [--data JSON\|-] [--no-snapshot] [--keep]` | Record an event — for agents without built-in hooks. `--keep` marks the session kept: `journal prune` never deletes it, and every later step carries the mark (for programs whose journal is their history, not a trace of finished work). |
 | `spruce journal record [--session ID] STEP\|-` | Record one step given as JSON (a file, or `-` for stdin): `{"session", "kind", "summary", "agent", "data": {…}, "worktree", "exclude": [...], "tree", "branch", "time", "keep"}`. `tree` or `worktree`, not both: `worktree` (relative to the current directory) is snapshotted without the `exclude` paths; `tree` (a tree, a commit or a ref such as `refs/cm/history/t/3`) is the snapshot itself, the worktree is not read, the branch is only `branch` (else none), and a commit's first parent is the snapshot's parent; an unknown tree is `unknown_tree` (exit 2). Without either no snapshot is taken. Several writers may record into one session at once. |
@@ -404,8 +423,11 @@ dir = "../{repo}-{branch}"  # where new worktrees go, relative to the main workt
 rules = []                  # uv, pip, node, bundler, go, cargo; [] = detect from the files in the tree
 prepare = ""                # a command run in every new worktree after the rules
 copy = []                   # more ignored folders cloned copy-on-write from the main worktree
-fsmonitor = true            # git's file-system monitor and untracked cache (fast status and snapshots)
+fsmonitor = "auto"          # git's file-system monitor and untracked cache: auto (20000+ tracked files) | true | false
 auto_pull = true            # after `spruce merge` and at the end of every agent turn, merge a new main into task worktrees when clean
+
+[git]
+timeout_secs = 20           # deadline for git commands that may wait on the fsmonitor daemon; 0 = none
 
 [merge]
 structural = "builtin"      # source files: merge by declarations where a line merge conflicts | mergiraf | off
@@ -445,7 +467,8 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `journal.warn_conflicts` | `true` | Right after an agent edits a file, tell it when another open task's version of that file would conflict with its own. |
 | `worktree.dir` | `"../{repo}-{branch}"` | Worktree location template (`{repo}` = main worktree directory name, `{branch}` with `/` → `~`, which no branch name can contain: `cm/t1` → `cm~t1`). |
 | `worktree.copy` | `["target", "node_modules"]` | Ignored directories cloned copy-on-write into new worktrees. Tracked paths are never copied. |
-| `worktree.fsmonitor` | `true` | Enable git's built-in `core.fsmonitor` (macOS) and `core.untrackedCache` unless already set. |
+| `worktree.fsmonitor` | `"auto"` | Enable git's built-in `core.fsmonitor` (macOS, Windows) and `core.untrackedCache` in new worktrees unless already set: `auto` only for repositories with 20 000 tracked files or more (the index entry count), `true` always, `false` never. Removing a worktree (`worktree remove`, `worktree prune`) stops its daemon. |
+| `git.timeout_secs` | `20` | A git command that may wait on the fsmonitor daemon (`status`, `diff`, `ls-files`, `add`, `commit`, `checkout`, `switch`, `merge`, `reset`, `stash`, `worktree`, ...) and runs longer while `core.fsmonitor` is on is taken for a stuck daemon: spruce kills it, stops the daemon (`git fsmonitor--daemon stop`, then SIGTERM on macOS when it still holds its socket), and runs the command again with `-c core.fsmonitor=false` when that is safe (reads always; `add`/`commit` when the index and HEAD did not change; others only when they left no trace, else the error `git_timeout`), with a warning on stderr. Network commands (`fetch`, `push`, `pull`, `clone`, `ls-remote`) always run without fsmonitor and have no deadline. `0`: no deadline. |
 | `worktree.auto_pull` | `true` | After `spruce merge`, merge the new `main` into clean worktrees of other open branches when it merges cleanly (never leaves a conflict), and push them if they were in sync with the remote. A worktree busy at that moment gets it at the end of its agent's turn, right after the turn's checkpoint (with `journal.checkpoint_on_stop`); the agent's next prompt is told what came in, or, when main would conflict, where (once per state of `main`). |
 | `merge.structural` | `"builtin"` | How `spruce merge-driver code` merges source files a line merge cannot: `builtin` (by declarations), `mergiraf` (the external tool, when installed; else builtin), `off` (line merge only). |
 | `locks.required` | `[]` | Gitignore-like globs of paths a branch must hold a lock on (`spruce lock`) to checkpoint, finish or merge a change to them. |

@@ -138,6 +138,7 @@ impl Bench {
             main: Some(Main::Local(self.main.clone())),
             cwd: None,
             agent: None,
+            local_records: false,
         };
         let r = Repo::open(repo, opts).unwrap();
         lap();

@@ -33,8 +33,11 @@ dir = "../{repo}-{branch}"   # where `spruce start --worktree` / `spruce agent r
 rules = []                  # how to prepare a new worktree: uv, pip, node, bundler, go, cargo; [] = detect from files
 prepare = ""                # a command run in every new worktree after the rules (for anything else)
 copy = []                   # more ignored folders to clone copy-on-write from the main worktree into new ones
-fsmonitor = true            # enable git's file-system monitor and untracked cache (fast status and snapshots)
+fsmonitor = "auto"          # git's file-system monitor and untracked cache (fast status and snapshots): auto (repositories with 20000+ files) | true | false
 auto_pull = true            # after `spruce merge` and at the end of every agent turn, merge a new main into task worktrees when clean
+
+[git]
+timeout_secs = 20           # a git command that may wait on the fsmonitor daemon (status, add, commit, ...) and runs longer is taken for a stuck daemon: stopped, the daemon too, run again without fsmonitor; 0 = never
 
 [merge]
 structural = "builtin"      # source files both sides changed: builtin (merge by declarations, see `spruce merge-driver code`) | mergiraf (if installed) | off
@@ -57,6 +60,7 @@ pub struct Config {
     pub worktree: Worktree,
     pub locks: Locks,
     pub merge: Merge,
+    pub git: GitSection,
     /// `[pricing."<model>"]`: USD per million tokens, over the caller's built-in table (see usage.rs)
     pub pricing: std::collections::BTreeMap<String, crate::usage::PriceOverride>,
     /// The whole merged config, for sections that programs using spruce-vcs-core define themselves.
@@ -77,6 +81,27 @@ impl Default for Merge {
     }
 }
 
+/// `[git]`: how spruce runs git.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct GitSection {
+    /// Seconds a git command that may wait on the fsmonitor daemon may run before the daemon is taken for stuck
+    /// (see `Git::output`); 0: no deadline.
+    pub timeout_secs: u64,
+}
+
+impl Default for GitSection {
+    fn default() -> Self {
+        GitSection { timeout_secs: crate::git::DEFAULT_TIMEOUT.as_secs() }
+    }
+}
+
+impl GitSection {
+    pub fn timeout(&self) -> Option<std::time::Duration> {
+        (self.timeout_secs > 0).then(|| std::time::Duration::from_secs(self.timeout_secs))
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Locks {
@@ -94,7 +119,8 @@ pub struct Worktree {
     pub prepare: String,
     /// Extra ignored folders cloned from the main worktree (the rules clone `target` and `node_modules`).
     pub copy: Vec<String>,
-    pub fsmonitor: bool,
+    /// `auto` (on for repositories with `fsmonitor::AUTO_FILES` tracked files or more), `true`, `false`.
+    pub fsmonitor: crate::fsmonitor::Mode,
     pub auto_pull: bool,
 }
 
@@ -105,7 +131,7 @@ impl Default for Worktree {
             rules: vec![],
             prepare: String::new(),
             copy: vec![],
-            fsmonitor: true,
+            fsmonitor: crate::fsmonitor::Mode::Auto,
             auto_pull: true,
         }
     }

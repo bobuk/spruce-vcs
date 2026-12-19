@@ -104,6 +104,7 @@ refs/spruce/branches/<branch>         история метаданных вет
 refs/spruce/marks/<mark>              история марки (moves, rollback, pause, log)
 refs/marks/<mark>                     прямой указатель на коммит, удобно для `git checkout`
 refs/spruce/journal/<session>         журнал шагов агента (см. раздел 6)
+  (в мета-коммите ветки ещё review.toml, pr.toml и pr-file-* — раздел 6a)
 .spruce/ (в дереве main)              политика репо: config.toml, owners, people.toml, allowed_signers
 ```
 
@@ -256,6 +257,91 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
   `.env`-файлов, которые агент читал или писал. Свои шаблоны — `journal.redact_patterns = [...]` (группа
   `(?P<secret>…)` маскирует только её). Вложения (полный транскрипт) маскируются теми же правилами. Битый шаблон —
   ошибка записи: лучше не записать шаг, чем записать секрет.
+
+## 6a. Pull requests GitHub (`spruce pr`)
+
+Решение d-0014 (2026-12-19). Единственное место, где spruce говорит с API хостинга, и то необязательно: всё идёт
+через `gh` пользователя (его логин; spruce не хранит токенов). Остальные команды работают без него. GitLab через
+`glab` — возможно, позже.
+
+- **adopt** `<n> [--remote R] [--name N]`: голова PR (`refs/pull/<n>/head`, один полный refspec с `--no-prune`, так
+  что fetch больше ничего не трогает) становится задачей `pr-<n>`, как `branch adopt`: описание = заголовок и
+  тело PR, ветка и мета публикуются. В мете `pr = {host, repo, number, url, author, head_repo, head_branch}`, затем
+  сразу `sync`.
+- **open** `[<task>] [--remote R] [--title] [--body|--body-file] [--draft] [--base]`: PR идёт в репозиторий remote
+  `R` (по умолчанию origin). Если `gh repo view --json viewerPermission` говорит, что пушить туда можно
+  (ADMIN/MAINTAIN/WRITE), ветка задачи пушится туда (в origin — CAS, как обычно); иначе (или если push отказан) —
+  fork: уже настроенный remote `fork` берётся как есть, иначе `gh repo fork --remote=false` (если fork уже есть, gh
+  его и вернёт) и push **по URL** fork, без нового remote в конфиге клона; схема URL — как у remote апстрима (ssh
+  `git@<тот же host или алиас>:<login>/<name>.git`, если он ssh, иначе https), чтобы подошла настроенная
+  авторизация. Нельзя ни пушить, ни форкнуть — ошибка `cannot_fork`: «you cannot push to {repo} and it cannot be
+  forked ({причина от gh}); ask the owner to allow forks of {repo} or to give you write access». Пушится **только код**: один refspec `<head>:refs/heads/<task>`, `--no-follow-tags`; журнал и
+  прочие refs spruce в fork и в `pr open` не уходят никогда. `gh pr create`: заголовок — первая строка описания,
+  тело — остальное; тело кончается одной строкой `made with spruce`. В мету — `pr` с `remote` (имя remote или URL
+  fork), куда пушили: следующий `spruce push` задачи пушит её код и туда (та же ветка), и PR обновляется. Записи
+  (мета с `pr`) идут туда же, куда всегда идут записи задачи; если этот remote их не принимает (origin, куда
+  пушить нельзя) — остаются локально.
+- **Записи только локально**: `Options.local_records` (для программ со своими записями, например CM, и для клонов
+  чужих репозиториев): на remote уходит только код (`refs/heads/*`); мета задач (с `review.toml`, `pr.toml`), марки,
+  локи и журналы пишутся в локальные refs и не пушатся, а fetch их не зеркалирует и не удаляет.
+- **Хосты**: ssh-алиас в URL remote (`git@github-work:o/n.git`, Host из `~/.ssh/config`) разрешается через
+  `ssh -G <алиас>` (читает конфиг, никуда не соединяется) в настоящий `hostname`; remote без хоста (путь) —
+  через `gh repo view --json nameWithOwner,url`.
+- **sync** `[<task>]`: вся дискуссия PR — в `pr.toml` рядом с `review.toml` в мета-коммите задачи, поэтому едет на
+  remote с остальными записями: тело, комментарии, ревью с вердиктом, комментарии к строкам (path, line,
+  original_line, side, commit, reply_to, review), тип автора (`author_type`: User, Bot, ... — `user.type` GitHub;
+  у комментариев, ревью и комментариев к строкам), review decision PR (GraphQL `reviewDecision`), события (метки, назначения, запросы ревью, смены состояния —
+  из timeline), CI (check runs и статусы головы, последнее состояние по id), коммиты PR с авторами. Только REST
+  через `gh api --paginate`. Второй sync добавляет только новое (ключ — id GitHub; правки текста обновляют запись).
+  Текст сначала проходит `redact` (правила журнала и `journal.redact_patterns`).
+  **Вложения**: картинки и файлы по ссылкам из текстов (`<host>/user-attachments/...`, `*.githubusercontent.com`)
+  качаются через `gh api <url>` и лежат блобами в мета-коммите: `pr-file-<sha256>.<ext>` (плоско, рядом с
+  `pr.toml`: дерево меты остаётся плоским, его переносит каждый следующий мета-коммит). В `pr.toml` — URL без
+  query (подписанные URL несут там токен), `fetched`, `path`, `sha256`, `size`. Предел: 10 MiB на файл, 50 MiB на
+  задачу; больше или не скачалось (вложения приватных репозиториев требуют сессии браузера) — остаётся URL,
+  `fetched = false` и `reason`; sync из-за этого не падает. `too_big`/`over_task_cap` не перекачиваются, прочие
+  отказы — пробуются в следующий sync.
+  **Вердикты**: новое ревью GitHub `CHANGES_REQUESTED` становится записью `request_changes` в `review.toml`
+  (автор `github:@login`, head = коммит ревью), `APPROVED` — `approve`. Дальше правила spruce: запрос открыт, пока
+  голова та же и ветку не отметили ready (или не одобрили) после него; `spruce review` и `spruce status` его
+  показывают. Запрос на текущую голову снимает ready, как `spruce review --request-changes`.
+- **reply** `[<task>] [--to <id>] --body <text>`: комментарий к PR; с `--to` на комментарий к строке — ответ в его
+  ветке обсуждения (GitHub отвечает только корню ветки — его spruce и находит); на обычный комментарий — новый
+  комментарий с цитатой. Затем sync.
+- **merge** задачи с PR: перед посадкой последний sync (не при `--dry-run`, офлайн и `local_only`; недоступный
+  GitHub посадку не останавливает), затем трейлеры `PR: <owner>/<repo>#<n>` и по одному `Co-authored-by: Name
+  <email>` на каждого автора коммитов PR (из `pr.toml`; нет email — `<id>+<login>@users.noreply.github.com`; сажающий
+  не попадает). Библиотека: `MergeOpts.gh` включает sync; `Repo::pr_trailers(task)` отдаёт те же трейлеры программе,
+  которая сажает копию ветки сама (CM сажает `cm/land-<name>` без меты).
+- **Видимость**: `why FILE:LINE` называет PR задачи и комментарии к этой строке; `why FILE` — PR задач;
+  `log` помечает коммиты `#<n>`; `search` ищет и в дискуссиях (`--type pr`; в `all` тоже); `pr show <task|commit>
+  [--files DIR]` — дискуссия по времени, вложения списком (`--files` выписывает их в DIR); `pr list` — открытые
+  задачи с PR и состояние на момент последнего sync.
+- **attach** `<commit> <n|url>`: дискуссия PR для коммита, посаженного до `spruce pr` или мимо него: в мету задачи,
+  которая его посадила (`merged_as`), а если такой нет — в новую пустую задачу `pr-<n>` со статусом merged.
+
+## 6b. Демон fsmonitor
+
+Встроенный демон git (`core.fsmonitor`, macOS/Windows) ускоряет `status` и снимки журнала, но может зависнуть:
+на Mac после нескольких дней «watching», а FSEvents до него не доходят, и каждый запрос ждёт его сокет вечно
+(`git status` > 15 с против 0,05 с без него); `git fsmonitor--daemon stop` его не останавливает. Поэтому:
+
+- **Когда включать**: `worktree.fsmonitor = "auto"` (по умолчанию) включает его в новом worktree только для
+  репозиториев с ≥ 20 000 отслеживаемых файлов (число записей из заголовка индекса); `true`/`false` — как раньше.
+- **Срок**: команды git, которые могут ждать демона (`status`, `diff`, `ls-files`, `add`, `commit`, `update-index`,
+  `checkout`, `switch`, `merge`, `reset`, `stash`, `worktree`, `restore`, `rm`, ...), идут через одно место
+  (`Git::output`) со сроком `[git] timeout_secs` (20 с; 0 — без срока). По истечении срока спрашивается
+  `core.fsmonitor`: выключен — команда просто долгая, ждём дальше. Включён — процесс git убивается, демон этого
+  worktree останавливается (`git fsmonitor--daemon stop` не дольше 5 с, затем на macOS SIGTERM процессу git,
+  который держит `fsmonitor--daemon.ipc` этого worktree, по `lsof`), `index.lock`, оставленный убитым процессом,
+  удаляется, и команда повторяется один раз с `-c core.fsmonitor=false`, если это безопасно: чтение — всегда;
+  `add`/`commit`/`update-index` — если индекс и reflog HEAD не менялись; остальные — только если не было ни их
+  `index.lock`, ни изменений индекса, HEAD, `MERGE_HEAD`, `ORIG_HEAD`, `worktrees/`; иначе ошибка `git_timeout`
+  («проверьте `git status`»). Одна строка предупреждения на stderr (библиотека копит их: `fsmonitor::take_warnings`).
+- **Сеть** (`fetch`, `push`, `pull`, `clone`, `ls-remote`) всегда идёт с `-c core.fsmonitor=false` и без срока:
+  зависший демон её не держит, а большая передача не обрывается.
+- **Уборка**: `worktree remove`/`prune` останавливают демон удаляемого worktree. `spruce doctor` показывает демоны
+  пользователя (macOS: `ps` + `lsof`) и утёкшие — чей сокет (или рабочая папка) исчез; `--fix` шлёт им SIGTERM.
 
 ## 7. Уровни принуждения
 

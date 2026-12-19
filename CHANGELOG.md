@@ -1,5 +1,82 @@
 # Changelog
 
+## 0.7.0
+
+- **git starts again while its program is "text file busy".** On Linux a program file just written (a wrapper, a fake in a test) can be refused by exec for a moment while another thread's fork still holds it open; spruce retries the start a few times instead of failing with `git_missing`.
+
+**What CM changes for this release:**
+
+0. `Options` has a new field `local_records: bool` (default false): CM sets it to keep task records, `pr.toml`,
+   marks, locks and journals out of the remote; only `refs/heads/*` is pushed, and fetches leave local records
+   alone. `OpenPr` has a new field `remote: Option<String>` (the PR's repository; default the task remote), and
+   `PrSynced` new fields `review_decision: Option<String>` and `head: String`.
+0. `config::Worktree.fsmonitor` is `spruce_vcs_core::fsmonitor::Mode` (was `bool`), and `Config` has a new field
+   `git: GitSection` (`timeout_secs`); code that builds them as literals needs the new types.
+1. `BranchMeta` has a new field `pr: Option<spruce_vcs_core::pr::PrRef>` and `MergeOpts` a new field
+   `gh: Option<spruce_vcs_core::pr::Gh>`: struct literals need `pr: None` / `gh: None` (or `..Default::default()`).
+   `Options`, `Identity`, `Adopt` and `Step` did not change.
+2. To land a copy of a task (`cm/land-<name>`, no metadata) with its PR's trailers, call
+   `repo.pr_trailers(<task>)` and pass the pairs in `MergeOpts.trailers` (or append them to the commit message).
+   `branch_merge` of the task itself adds them on its own; with `MergeOpts.gh` set it syncs the PR first.
+3. `search::Kind` has a new variant `Pr` and `search::Hit` new fields `pr`, `author`, `url`. JSON output only gained
+   fields.
+
+- **`spruce pr`** (decision d-0014): GitHub pull requests as part of a task, through the user's `gh` login (spruce
+  keeps no token; `SPRUCE_GH` names another `gh`).
+  - `pr adopt N [--remote R] [--name NAME]`: the PR's head (`refs/pull/N/head`, one full refspec, `--no-prune`)
+    becomes task `pr-N`, adopted and published like `branch adopt`; `pr = {host, repo, number, url, author,
+    head_repo, head_branch}` in its metadata; then a sync.
+  - `pr open [TASK] [--title] [--body|--body-file] [--draft] [--base]`: pushes the task to origin when
+    `viewerPermission` allows (else, or when that push is refused, to the fork: `gh repo fork --remote=false` once,
+    remote `fork`), then `gh pr create`; the body ends with `made with spruce`. Only code is pushed (one refspec,
+    `--no-follow-tags`): never the journal or other spruce refs. The remote is kept in the metadata (`pr.remote`)
+    and `spruce push` of the task pushes its code there too (JSON `pr_push`).
+  - `pr sync [TASK]`: the whole PR in `pr.toml` next to `review.toml` in the task's meta commit (pushed with the
+    other records): body, comments, reviews, line comments (path, line, side, commit, reply_to), timeline events
+    (labels, assignments, review requests, state changes), CI check runs and statuses, the commits' authors. REST
+    through `gh api --paginate`; a second sync adds only what is new (by GitHub id). Text is redacted first.
+    Attachments linked from the texts (`*/user-attachments/*`, `*.githubusercontent.com`) are downloaded with
+    `gh api <url>` into blobs `pr-file-<sha256>.<ext>` of the meta commit (flat, next to `pr.toml`), at most 10 MiB
+    each and 50 MiB per task; others keep their URL with `fetched = false` and a `reason`, and never fail the sync.
+    A new review that requests changes (approves) becomes a spruce `request_changes` (`approve`) comment by
+    `github:@login`, so `spruce review` and `spruce status` show it with spruce's rules.
+  - `pr reply [TASK] [--to ID] --body TEXT` (a line comment's thread, or a quoting comment), `pr show [TASK|COMMIT]
+    [--files DIR]`, `pr attach COMMIT N|URL` (a commit landed outside `spruce pr`: the task that landed it, else a
+    new merged task `pr-N`), `pr list`.
+  - `spruce merge` of a task with a PR syncs it last (not for dry runs, offline or `local_only`; an unreachable
+    GitHub does not stop the landing) and adds `PR: owner/name#N` and one `Co-authored-by` per author of the PR's
+    commits but the lander (GitHub's `<id>+<login>@users.noreply.github.com` when the email is missing).
+  - `spruce why FILE:LINE` names the task's PR and the line comments on that line (`pr`, `pr_comments`); `spruce why
+    FILE` lists PRs (`tasks[].pr`, `prs`); `spruce log` marks landings with `#N` (`commits[].pr`); `spruce search`
+    searches PR discussions too (`--type pr`; the viewer's search has a `pr` tab).
+  - `pr open --remote R` targets another remote. A fork is pushed to by URL in the scheme of the upstream remote
+    (ssh with the same host alias when it is ssh, else https); no `fork` remote is added (an existing one is used).
+    No push and no fork: error `cannot_fork` saying why and what to ask the owner. Records go where the task's
+    records go; when that remote refuses them, the PR is recorded locally. An ssh host alias in a remote URL is
+    resolved with `ssh -G`. Comments, reviews and line comments keep `author_type` (`User`, `Bot`, ...);
+    `PrSynced` and `pr.toml` carry the PR's `review_decision` (GraphQL), `PrSynced` its `head`.
+  - `Options.local_records`: only code goes to the remote; every spruce record stays local.
+  - Library: `spruce_vcs_core::pr` with `Gh`, `PrRef`, `PrState`, `PrTask`, `OpenPr`, `PrSynced`, `Discussion` and
+    `Repo::pr_adopt`, `pr_open`, `pr_sync`, `pr_of`, `pr_discussion`, `pr_trailers`, `pr_reply`, `pr_attach`.
+  - New dependencies: `gix-url` (remote URLs), `sha2` (attachment names).
+- **fsmonitor hardening**. A stuck git fsmonitor daemon (macOS: "watching", but FSEvents no longer reach it) made
+  every `git status` hang.
+  - Deadline: git commands that may wait on the daemon (status, diff, ls-files, add, commit, update-index, checkout,
+    switch, merge, reset, stash, worktree, restore, rm, ...) get `[git] timeout_secs` (default 20; 0 = none). Past
+    it, with `core.fsmonitor` on, spruce kills the command, stops the worktree's daemon (`git fsmonitor--daemon
+    stop`, then SIGTERM on macOS to the git process holding its `fsmonitor--daemon.ipc`, found with `lsof`) and
+    runs the command again with `-c core.fsmonitor=false` when that is safe (reads always; add/commit when the
+    index and HEAD's reflog did not change; others when they left no lock and no change); else error
+    `git_timeout`. With fsmonitor off a slow command is simply waited for. One warning line on stderr.
+  - Network commands (fetch, push, pull, clone, ls-remote) always run with `-c core.fsmonitor=false` and no deadline.
+  - `worktree.fsmonitor` is `"auto"` by default: on only for repositories with 20 000 tracked files or more (index
+    entry count); `true`/`false` keep working. `worktree remove`/`prune` stop the removed worktree's daemon.
+  - `spruce doctor [--fix]`: fsmonitor daemons (macOS) and the leaked ones whose repository is gone; `--fix` stops
+    them.
+  - Library: `Git::with_timeout`, `Git::with_program`, `git::DEFAULT_TIMEOUT`, module `fsmonitor` (`Mode`,
+    `wanted`, `is_on`, `stop`, `daemons`, `take_warnings`). For CM: `config::Worktree.fsmonitor` is now
+    `fsmonitor::Mode` (was `bool`) and `Config` has a new `git: GitSection`. Tests set `core.fsmonitor = false`.
+
 ## 0.6.0
 
 **What CM changes for 0.6.0:**

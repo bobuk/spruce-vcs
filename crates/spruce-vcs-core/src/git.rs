@@ -7,6 +7,10 @@ use std::sync::{Arc, OnceLock};
 /// How many commits [`Git::is_ancestor`] reads from the files before it asks git.
 const ANCESTRY_WALK: usize = 1000;
 
+/// How long a git command that may wait on the fsmonitor daemon (status, diff, add, commit, checkout, ...) may run
+/// before spruce suspects a stuck daemon (see [`Git::output`]). `[git] timeout_secs` changes it.
+pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Thin wrapper around the `git` binary.
 #[derive(Clone, Debug)]
 pub struct Git {
@@ -14,6 +18,22 @@ pub struct Git {
     envs: Vec<(String, String)>,
     /// The repository's files, read without a git process (see [`Fast`]); `None`: everything through git.
     fast: Option<Arc<Fast>>,
+    /// The fsmonitor deadline and the git binary when they are not the defaults (one pointer: `Git` is everywhere).
+    run: Option<Arc<RunWith>>,
+}
+
+#[derive(Debug, Clone)]
+struct RunWith {
+    /// `None`: wait as long as git takes.
+    timeout: Option<std::time::Duration>,
+    /// Another git binary than [`program`] (tests).
+    program: Option<std::ffi::OsString>,
+}
+
+impl Default for RunWith {
+    fn default() -> Self {
+        RunWith { timeout: Some(DEFAULT_TIMEOUT), program: None }
+    }
 }
 
 /// What `Repo::open` learned about a SHA-1 repository with no object-directory or index overrides: where its
@@ -46,11 +66,27 @@ impl Fast {
 
 impl Git {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Git { dir: dir.into(), envs: vec![], fast: None }
+        Git::with_envs(dir, vec![])
     }
 
     pub fn with_envs(dir: impl Into<PathBuf>, envs: Vec<(String, String)>) -> Self {
-        Git { dir: dir.into(), envs, fast: None }
+        Git { dir: dir.into(), envs, fast: None, run: None }
+    }
+
+    fn run_with(&self) -> RunWith {
+        self.run.as_deref().cloned().unwrap_or_default()
+    }
+
+    /// The fsmonitor deadline of commands that may wait on the daemon (`None`: none); see [`Git::output`].
+    pub fn with_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.run = Some(Arc::new(RunWith { timeout, ..self.run_with() }));
+        self
+    }
+
+    /// Run this git binary instead of the one [`program`] finds.
+    pub fn with_program(mut self, program: impl Into<std::ffi::OsString>) -> Self {
+        self.run = Some(Arc::new(RunWith { program: Some(program.into()), ..self.run_with() }));
+        self
     }
 
     pub(crate) fn with_fast(mut self, fast: Fast) -> Self {
@@ -65,7 +101,7 @@ impl Git {
     /// The same environment in another directory.
     pub fn at(&self, dir: impl Into<PathBuf>) -> Git {
         // another directory may be another repository: its files are not the ones `fast` knows
-        Git { dir: dir.into(), envs: self.envs.clone(), fast: None }
+        Git { dir: dir.into(), envs: self.envs.clone(), fast: None, run: self.run.clone() }
     }
 
     pub fn with_env(&self, k: &str, v: &str) -> Git {
@@ -179,8 +215,32 @@ impl Git {
         Some((ident("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL")?, ident("GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")?))
     }
 
+    /// Run git. A command that may wait on the fsmonitor daemon gets a deadline (see `fsmonitor::guarded`): when
+    /// it runs past it and `core.fsmonitor` is on, the daemon is taken for stuck: the command is killed, the
+    /// daemon stopped, and the command run again without fsmonitor when that is safe. Network commands (fetch,
+    /// push, clone, ...) never use fsmonitor, so a stuck daemon cannot hold them and a slow transfer has no deadline.
     pub fn output(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
-        let mut c = Command::new(program());
+        crate::fsmonitor::guarded(self, args, input)
+    }
+
+    /// The fsmonitor deadline this runner applies.
+    pub(crate) fn timeout(&self) -> Option<std::time::Duration> {
+        self.run.as_ref().map_or(Some(DEFAULT_TIMEOUT), |r| r.timeout)
+    }
+
+    /// Spawn git with `args`; wait at most `deadline` for it, then ask `give_up`: `true` kills it (`Ok(None)`),
+    /// `false` waits for it to end.
+    pub(crate) fn spawn_wait(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        deadline: Option<std::time::Duration>,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Option<Output>> {
+        let mut c = match self.run.as_ref().and_then(|r| r.program.as_deref()) {
+            Some(p) => Command::new(p),
+            None => Command::new(program()),
+        };
         c.current_dir(&self.dir)
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -191,7 +251,8 @@ impl Git {
         for (k, v) in &self.envs {
             c.env(k, v);
         }
-        let mut child = c.spawn().map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
+        let mut child =
+            spawn(&mut c).map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
         let writer = input.map(|data| {
             let mut stdin = child.stdin.take().expect("stdin piped");
             let data = data.to_vec();
@@ -199,11 +260,31 @@ impl Git {
                 let _ = stdin.write_all(&data);
             })
         });
-        let out = child.wait_with_output()?;
+        let Some(limit) = deadline else {
+            let out = child.wait_with_output()?;
+            if let Some(w) = writer {
+                let _ = w.join();
+            }
+            return Ok(Some(out));
+        };
+        let pid = child.id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        let out = match rx.recv_timeout(limit) {
+            Ok(out) => out?,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if give_up() => {
+                // the waiting thread ends once the killed process's pipes close
+                crate::fsmonitor::kill(pid, true);
+                return Ok(None);
+            }
+            Err(_) => rx.recv().map_err(|_| Error::new(GENERAL, "git", "lost the git process"))??,
+        };
         if let Some(w) = writer {
             let _ = w.join();
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
     pub fn run(&self, args: &[&str]) -> Result<String> {
@@ -598,7 +679,8 @@ impl Git {
         for (k, v) in &self.envs {
             c.env(k, v);
         }
-        let mut child = c.spawn().map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
+        let mut child =
+            spawn(&mut c).map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
         let mut stdin = child.stdin.take().expect("stdin piped");
         let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout piped"));
         // without --buffer, cat-file flushes after each object: ask for the commit, read it, then ask the rest
@@ -1387,6 +1469,26 @@ fn packed_lines(text: &str) -> Option<Vec<(&str, &str)>> {
 
 fn is_sha1(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `ETXTBSY`, the same number on Linux and macOS.
+const TEXT_FILE_BUSY: i32 = 26;
+
+/// Spawns `c`, again a few times while the program is "text file busy": on Linux a program
+/// file that was just written can still be open for writing in a child another thread
+/// forked meanwhile (it closes on that child's exec), and exec refuses it for that moment.
+fn spawn(c: &mut Command) -> std::io::Result<std::process::Child> {
+    let mut wait = std::time::Duration::from_millis(1);
+    for _ in 0..12 {
+        match c.spawn() {
+            Err(e) if e.raw_os_error() == Some(TEXT_FILE_BUSY) => {
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(std::time::Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+    c.spawn()
 }
 
 #[cfg(test)]
