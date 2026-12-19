@@ -783,7 +783,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "spruce-vcs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "clap",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "spruce-vcs-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "gix-glob",
@@ -819,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "spruce-vcs-merge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "tempfile",
  "tree-sitter",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "spruce-vcs-py"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "pyo3",
  "serde",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "spruce-vcs-web"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "serde",
