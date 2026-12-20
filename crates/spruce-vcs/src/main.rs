@@ -7,6 +7,7 @@ mod merge_cache;
 mod pricing;
 mod print;
 mod run;
+mod throwaway;
 mod transcripts;
 
 use clap::{CommandFactory, Parser, Subcommand};
@@ -147,6 +148,23 @@ enum Cmd {
     Worktree {
         #[command(subcommand)]
         cmd: Option<WorktreeCmd>,
+    },
+    /// Run a command in a throwaway worktree at a commit (default: HEAD, committed work only); the worktree is
+    /// removed when the command ends, also on Ctrl-C or SIGTERM. The exit code is the command's (127: it cannot
+    /// start)
+    Run {
+        /// The revision to check out (a commit, a branch, a task, `main`)
+        #[arg(long)]
+        rev: Option<String>,
+        /// Check PATH out from REV into the worktree (a file or a folder, relative to the root; repeatable)
+        #[arg(long = "take", value_name = "REV:PATH")]
+        takes: Vec<String>,
+        /// Keep the worktree and print its path
+        #[arg(long)]
+        keep: bool,
+        /// The command and its arguments
+        #[arg(last = true, required = true, value_name = "CMD")]
+        command: Vec<String>,
     },
     /// Checkpoint all changes (no staging, no message)
     Commit {
@@ -1124,6 +1142,9 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         | Cmd::Cat { .. } => {
             unreachable!("handled in run")
         }
+        Cmd::Run { .. } => {
+            unreachable!("handled in main")
+        }
         Cmd::Start { summary, name, on, from_step, session, worktree, dir, paths, full } => {
             let origin = match (on, from_step) {
                 (Some(p), _) => branch::Origin::On(p),
@@ -1553,6 +1574,16 @@ fn main() {
             std::process::exit(e.code());
         }
         std::process::exit(0);
+    }
+    if let Cmd::Run { rev, takes, keep, command } = cli.cmd {
+        let code = match open_repo() {
+            Ok(repo) => throwaway::main(&repo, throwaway::Args { rev, takes, keep, command }, cli.json, cli.color),
+            Err(e) => {
+                print::print_err(&e, cli.json, cli.color);
+                e.code()
+            }
+        };
+        std::process::exit(code);
     }
     // `mark follow --json` prints one JSON line per event: its result is one line too
     let lines = cli.json && matches!(&cli.cmd, Cmd::Mark { cmd: Some(MarkCmd::Follow { .. }) });

@@ -40,6 +40,8 @@ toml.workspace = true
 chrono.workspace = true
 regex.workspace = true
 sha1_smol = "1"
+signal-hook = { version = "0.3", features = ["extended-siginfo"] }
+libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true

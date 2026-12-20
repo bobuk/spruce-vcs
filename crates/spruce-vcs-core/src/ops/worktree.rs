@@ -257,7 +257,8 @@ pub fn prune(repo: &Repo, dry_run: bool) -> Result<Out> {
     let _ = repo.fetch_soft();
     let here = canonical(&repo.root);
     let (mut removed, mut kept) = (vec![], vec![]);
-    for w in all(repo).into_iter().filter(|w| !w.main) {
+    let runs = super::throwaway::prune(repo, dry_run, &mut removed, &mut kept);
+    for w in all(repo).into_iter().filter(|w| !w.main && !runs.contains(&w.path)) {
         let (b, status, final_head) = match w.branch.clone() {
             Some(b) => {
                 let Some((m, _)) = meta::read(&repo.git, &b).ok().flatten() else { continue };
