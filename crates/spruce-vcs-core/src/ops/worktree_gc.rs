@@ -51,13 +51,15 @@ pub fn cache_rules(repo: &Repo) -> PathRules {
     PathRules::lenient(&repo.config)
 }
 
-/// `rel` (from the root) is of class `cache` by its own first matching rule; a cache folder is not walked, so its
-/// files are never asked about.
+/// `rel` (from the root) is of class `cache` or `hidden` by its own first matching rule: rebuildable or noise
+/// (`target/`, `.DS_Store` that Finder writes, `__pycache__/`). Such a folder is not walked, so its files are never
+/// asked about.
 fn is_cache(rules: &PathRules, rel: &str, is_dir: bool) -> bool {
-    rules.first(rel.as_bytes(), is_dir).is_some_and(|i| rules.rules[i].class == Class::Cache)
+    rules.first(rel.as_bytes(), is_dir).is_some_and(|i| matches!(rules.rules[i].class, Class::Cache | Class::Hidden))
 }
 
-/// The first file under `dir` (not `.git`, not of class `cache`) changed after `since_ns` (ns since the epoch).
+/// The first file under `dir` (not `.git`, not of class `cache` or `hidden`) changed after `since_ns` (ns since the
+/// epoch).
 /// Folders count by the files in them, not by their own times.
 pub fn touched_after(dir: &Path, since_ns: i128, caches: &PathRules) -> Option<PathBuf> {
     let mut stack = vec![(dir.to_path_buf(), String::new())];
@@ -588,12 +590,13 @@ mod tests {
         c.raw = t;
         let rules = PathRules::lenient(&c);
         let d = tempfile::tempdir().unwrap();
-        for f in ["build/x.o", "out/y", "web/node_modules/m.js", ".env"] {
+        for f in ["build/x.o", "out/y", "web/node_modules/m.js", ".DS_Store", "src/__pycache__/a.pyc", ".env"] {
             let p = d.path().join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, "x").unwrap();
         }
-        // `[paths]` cache, `worktree.copy` and the built-in node_modules are caches; `.env` (local) is not
+        // `[paths]` cache, `worktree.copy`, the built-in node_modules and the hidden .DS_Store and __pycache__ do
+        // not count; `.env` (local) does
         assert_eq!(touched_after(d.path(), 0, &rules), Some(PathBuf::from(".env")));
         std::fs::remove_file(d.path().join(".env")).unwrap();
         assert_eq!(touched_after(d.path(), 0, &rules), None);
