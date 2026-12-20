@@ -236,6 +236,9 @@ pub struct Verdict {
 #[derive(Clone, Debug, Default)]
 pub struct PathRules {
     pub rules: Vec<PathRule>,
+    /// Paths (files or folders, relative to the root) that are `source` whatever the rules say: for snapshots, the
+    /// tracked ones the rules would leave out (see [`PathRules::tracked_exceptions`]).
+    pub exempt: std::collections::HashSet<Vec<u8>>,
 }
 
 impl PathRules {
@@ -245,7 +248,7 @@ impl PathRules {
         let rules = RULES.get_or_init(|| {
             BUILT_IN.iter().map(|r| PathRule::parse(r, Origin::BuiltIn).expect("a built-in rule parses")).collect()
         });
-        PathRules { rules: rules.clone() }
+        PathRules { rules: rules.clone(), exempt: Default::default() }
     }
 
     /// The rules `config` gives: `[paths] rules`, the old keys, the built-in rules. A rule that does not parse is an
@@ -307,7 +310,7 @@ impl PathRules {
             }
         }
         rules.extend(built_in.rules);
-        (PathRules { rules }, bad)
+        (PathRules { rules, exempt: Default::default() }, bad)
     }
 
     /// Fill in the config lines the project's rules are on: the first line of `.spruce/config.toml` under `root`, or
@@ -342,9 +345,10 @@ impl PathRules {
         self.rules.iter().position(|r| r.matches(path, is_dir))
     }
 
-    /// `path` itself (not its folders) is left out by its first matching rule: a class other than `source`.
+    /// `path` itself (not its folders) is left out: not exempt, and its first matching rule has a class other than
+    /// `source`.
     pub fn leaves_out(&self, path: &[u8], is_dir: bool) -> bool {
-        self.first(path, is_dir).is_some_and(|i| self.rules[i].class != Class::Source)
+        !self.exempt.contains(path) && self.first(path, is_dir).is_some_and(|i| self.rules[i].class != Class::Source)
     }
 
     /// The class of `path` (relative to the root; `/` at either end is ignored), folder by folder from the top.
@@ -354,53 +358,51 @@ impl PathRules {
         for (i, _) in b.iter().enumerate().filter(|(_, c)| **c == b'/') {
             if let Some(r) = self.first(&b[..i], true)
                 && self.rules[r].class != Class::Source
+                && !self.exempt.contains(&b[..i])
             {
                 return Verdict { class: self.rules[r].class, rule: Some(r), at: p[..i].to_string() };
             }
         }
         match self.first(b, is_dir) {
+            Some(_) if self.exempt.contains(b) => Verdict { class: Class::Source, rule: None, at: p.to_string() },
             Some(r) => Verdict { class: self.rules[r].class, rule: Some(r), at: p.to_string() },
             None => Verdict { class: Class::Source, rule: None, at: p.to_string() },
         }
     }
 
-    /// The rules as written, one per line: what tells two lists apart.
+    /// The rules as written, one per line, then the exempt paths: what tells two lists apart.
     pub fn signature(&self) -> String {
-        self.rules.iter().map(|r| r.text()).collect::<Vec<_>>().join("\n")
+        let mut exempt: Vec<String> = self.exempt.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        exempt.sort();
+        let rules = self.rules.iter().map(|r| r.text());
+        rules.chain(exempt.into_iter().map(|p| format!("exempt {p}"))).collect::<Vec<_>>().join("\n")
     }
 
-    /// The indexes of the rules that leave something out (not `source`) and match a path of `tracked` (relative to
-    /// the root) or one of its folders.
-    pub fn matching_tracked(&self, tracked: &[Vec<u8>]) -> Vec<usize> {
-        let mut open: Vec<usize> = (0..self.rules.len()).filter(|&i| self.rules[i].class != Class::Source).collect();
-        let mut hit = vec![];
+    /// The paths of `tracked` (relative to the root), or their folders, that these rules would leave out: what a
+    /// journal snapshot keeps all the same (git has them). Each is where the rules decide, the highest folder first:
+    /// a tracked `vendor/` folder of class `cache` is one path, not every file in it.
+    pub fn tracked_exceptions(&self, tracked: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let mut found: Vec<Vec<u8>> = vec![];
         let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
         for path in tracked {
-            if open.is_empty() {
-                break;
-            }
             let dirs = path.iter().enumerate().filter(|(_, c)| **c == b'/').map(|(i, _)| (&path[..i], true));
             for (level, is_dir) in dirs.chain(std::iter::once((path.as_slice(), false))) {
                 if is_dir && !seen.insert(level) {
                     continue;
                 }
-                open.retain(|&i| {
-                    let m = self.rules[i].matches(level, is_dir);
-                    if m {
-                        hit.push(i);
-                    }
-                    !m
-                });
+                if self.leaves_out(level, is_dir) {
+                    found.push(level.to_vec());
+                }
             }
         }
-        hit.sort_unstable();
-        hit
+        found
     }
 
-    /// These rules without the ones at `drop` (sorted indexes).
-    pub fn without(&self, drop: &[usize]) -> PathRules {
-        let rules = self.rules.iter().enumerate().filter(|(i, _)| drop.binary_search(i).is_err());
-        PathRules { rules: rules.map(|(_, r)| r.clone()).collect() }
+    /// These rules with `paths` exempt.
+    pub fn with_exempt(&self, paths: impl IntoIterator<Item = Vec<u8>>) -> PathRules {
+        let mut r = self.clone();
+        r.exempt.extend(paths);
+        r
     }
 }
 

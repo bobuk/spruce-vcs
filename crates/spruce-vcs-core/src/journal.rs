@@ -165,10 +165,14 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
     use std::hash::{Hash, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let caches = untracked_caches(repo, dir, git_dir);
+    let all = crate::paths::PathRules::lenient(&repo.config);
+    let mut caches = untracked_caches(repo, dir, git_dir);
+    // a `source` rule before them keeps them in
+    caches.retain(|n| all.classify(n, true).class != crate::paths::Class::Source);
+    let rules = snapshot_rules(repo, dir, git_dir, &all);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     // a different exclusion set gets its own index: entries a wider one added would otherwise stay
-    (exclude, &caches).hash(&mut h);
+    (exclude, &caches, rules.signature()).hash(&mut h);
     let sd = git_dir.join("spruce");
     std::fs::create_dir_all(&sd)?;
     let idx = sd.join(format!("snapshot-{:016x}.index", h.finish()));
@@ -182,7 +186,7 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
     // same index file
     if !git_reads_forced()
         && same_common_dir(git_dir, repo).is_some()
-        && let Some(tree) = crate::snapshot::take(repo, dir, git_dir, &idx, exclude, &caches)
+        && let Some(tree) = crate::snapshot::take(repo, dir, git_dir, &idx, exclude, &caches, &rules)
     {
         return Ok(tree);
     }
@@ -207,6 +211,8 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
     let mut args: Vec<String> = ["add", "-A", "--sparse", "--", ":/"].map(String::from).to_vec();
     args.extend(exclude.iter().flat_map(|p| exclude_specs(p)));
     args.extend(caches.iter().map(|n| format!(":(top,exclude,glob)**/{n}/**")));
+    let left_out = rules_leave_out(&g, &args[4..], &rules);
+    args.extend(left_out.iter().flat_map(|p| exclude_specs(p)));
     let res = g.run_owned(&args).and_then(|_| g.run(&["write-tree"]));
     match &res {
         Ok(_) if !sparse => {
@@ -291,6 +297,71 @@ fn untracked_caches(repo: &Repo, dir: &Path, git_dir: &Path) -> Vec<String> {
         let _ = write_atomic(&cache, &serde_json::to_vec(&entry).unwrap_or_default());
     }
     untracked
+}
+
+/// The path rules for a snapshot of `dir` (see `paths.rs`): `all`, with the tracked paths they would leave out
+/// exempt. The answer is kept in `<git dir>/spruce/path-rules-tracked.json`, keyed like `untracked_caches` by the
+/// index file and the rules.
+fn snapshot_rules(repo: &Repo, dir: &Path, git_dir: &Path, all: &crate::paths::PathRules) -> crate::paths::PathRules {
+    let rules = all.signature();
+    let cache = git_dir.join("spruce").join("path-rules-tracked.json");
+    let key = (!git_reads_forced()).then(|| index_key(repo, git_dir)).flatten();
+    if let Some(key) = &key {
+        let hit = std::fs::read(&cache).ok().and_then(|b| serde_json::from_slice::<TrackedRules>(&b).ok());
+        if let Some(hit) = hit.filter(|h| &h.index == key && h.rules == rules) {
+            return all.with_exempt(hit.exempt);
+        }
+    }
+    let from_index = key.as_ref().and_then(|_| crate::snapshot::index_paths(&git_dir.join("index")));
+    let tracked: Vec<Vec<u8>> = match from_index {
+        Some(paths) => paths,
+        None => match repo.git.at(dir).run_bytes(&["ls-files", "--cached", "-z"], None) {
+            Ok(out) => out.split(|&b| b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect(),
+            Err(_) => vec![],
+        },
+    };
+    let exempt = all.tracked_exceptions(&tracked);
+    if let Some(index) = key {
+        let entry = TrackedRules { index, rules, exempt: exempt.clone() };
+        let _ = write_atomic(&cache, &serde_json::to_vec(&entry).unwrap_or_default());
+    }
+    all.with_exempt(exempt)
+}
+
+/// The path rules journal snapshots of `repo`'s worktree use (for `spruce explain`).
+pub fn snapshot_rules_of(repo: &Repo) -> crate::paths::PathRules {
+    snapshot_rules(repo, &repo.root, &repo.git_dir, &crate::paths::PathRules::lenient(&repo.config))
+}
+
+/// What `snapshot_rules` found for one state of the index: the tracked paths the rules would leave out.
+#[derive(Serialize, Deserialize)]
+struct TrackedRules {
+    index: String,
+    rules: String,
+    exempt: Vec<Vec<u8>>,
+}
+
+/// For a snapshot through git (`g` runs on the private index): the untracked, not ignored paths the path rules leave
+/// out, the highest folder for what is below one. `pathspecs` are the snapshot's own (`:/` and its excludes), so that
+/// git does not list what they leave out already.
+fn rules_leave_out(g: &crate::git::Git, pathspecs: &[String], rules: &crate::paths::PathRules) -> Vec<String> {
+    let mut args: Vec<&str> = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
+    args.extend(pathspecs.iter().map(String::as_str));
+    let Ok(out) = g.run_bytes(&args, None) else { return vec![] };
+    let mut left: Vec<String> = vec![];
+    for path in out.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+        let Ok(path) = std::str::from_utf8(path) else { continue };
+        if left.last().is_some_and(|l| path.starts_with(l.as_str()) && path.as_bytes().get(l.len()) == Some(&b'/')) {
+            continue;
+        }
+        let dirs = path.match_indices('/').map(|(i, _)| (&path[..i], true));
+        if let Some((level, _)) =
+            dirs.chain(std::iter::once((path, false))).find(|(l, is_dir)| rules.leaves_out(l.as_bytes(), *is_dir))
+        {
+            left.push(level.to_string());
+        }
+    }
+    left
 }
 
 /// What `untracked_caches` found for one state of the index.

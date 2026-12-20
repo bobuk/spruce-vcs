@@ -110,18 +110,23 @@ fn bad_rules() {
 }
 
 #[test]
-fn rules_that_match_tracked_paths() {
+fn tracked_paths_are_exempt_from_snapshot_rules() {
     let r = PathRules::built_in();
-    let tracked: Vec<Vec<u8>> = ["src/main.rs", "vendor/lib/a.go", "config/.env.example", "keys/tls.key"]
-        .iter()
-        .map(|p| p.as_bytes().to_vec())
-        .collect();
-    let hit = r.matching_tracked(&tracked);
-    let texts: Vec<String> = hit.iter().map(|&i| r.rules[i].text()).collect();
-    assert_eq!(texts, ["local secret", "cache vendor/"]);
-    let left = r.without(&hit);
-    assert_eq!(left.rules.len(), r.rules.len() - 2);
-    assert!(!left.leaves_out(b"vendor", true) && left.leaves_out(b"target", true));
+    let tracked: Vec<Vec<u8>> =
+        ["src/main.rs", "vendor/lib/a.go", "vendor/lib/b.go", "config/.env.example", "keys/tls.key", "home/.ssh/config"]
+            .iter()
+            .map(|p| p.as_bytes().to_vec())
+            .collect();
+    let found = r.tracked_exceptions(&tracked);
+    let texts: Vec<&str> = found.iter().map(|p| std::str::from_utf8(p).unwrap()).collect();
+    assert_eq!(texts, ["vendor", "keys/tls.key", "home/.ssh"], "the highest folder the rules decide on");
+    let snap = r.with_exempt(found);
+    assert!(!snap.leaves_out(b"vendor", true) && !snap.leaves_out(b"keys/tls.key", false));
+    assert!(snap.leaves_out(b"keys/other.key", false) && snap.leaves_out(b".env", false), "the rest as before");
+    assert_eq!(snap.classify("vendor/new.go", false).class, Class::Source);
+    assert_eq!(snap.classify("home/.ssh/id_rsa", false).class, Class::Local, "files below an exempt folder");
+    assert_eq!(snap.classify("x/vendor/", true).class, Class::Cache, "another folder of that name");
+    assert_ne!(snap.signature(), r.signature());
 }
 
 #[test]

@@ -32,8 +32,9 @@ use std::path::{Path, PathBuf};
 /// Why the snapshot goes to git (only named in the code: the caller just runs git).
 type Bail = &'static str;
 
-/// The tree of `dir` (a worktree of `repo` whose git directory is `git_dir`) minus `exclude` and the untracked
-/// `snapshot_ignore` folders `caches`, kept in the private index `index`; `None`: git must do it.
+/// The tree of `dir` (a worktree of `repo` whose git directory is `git_dir`) minus `exclude`, the untracked
+/// `snapshot_ignore` folders `caches` and the untracked paths `rules` leave out (see `paths.rs`), kept in the private
+/// index `index`; `None`: git must do it.
 pub(crate) fn take(
     repo: &Repo,
     dir: &Path,
@@ -41,14 +42,15 @@ pub(crate) fn take(
     index: &Path,
     exclude: &[String],
     caches: &[String],
+    rules: &crate::paths::PathRules,
 ) -> Option<String> {
     #[cfg(unix)]
     {
-        unix::take(repo, dir, git_dir, index, exclude, caches).ok()
+        unix::take(repo, dir, git_dir, index, exclude, caches, rules).ok()
     }
     #[cfg(not(unix))]
     {
-        let _ = (repo, dir, git_dir, index, exclude, caches);
+        let _ = (repo, dir, git_dir, index, exclude, caches, rules);
         None
     }
 }
@@ -538,6 +540,7 @@ mod unix {
         index: &Path,
         exclude: &[String],
         caches: &[String],
+        rules: &crate::paths::PathRules,
     ) -> Result<String, Bail> {
         let odb = repo.odb.as_ref().ok_or("no object writer (SHA-256 or an object-directory override)")?;
         let config = repo.git.config_cached().ok_or("no config read")?;
@@ -676,6 +679,7 @@ mod unix {
             globals: &globals,
             user,
             caches: caches.iter().map(|c| c.as_bytes().to_vec()).collect(),
+            rules,
             // with no index file every entry is new anyway
             idx_mtime: old_mtime.unwrap_or((0, 0)),
             odb,
@@ -893,6 +897,8 @@ mod unix {
         /// The step's excludes: (the path, the bracketed form `exclude_specs` passes to git).
         user: Vec<(Vec<u8>, Vec<u8>)>,
         caches: Vec<Vec<u8>>,
+        /// The path rules for snapshots: a path not in the old index that they leave out is not looked at.
+        rules: &'a crate::paths::PathRules,
         /// The old index file's mtime: (seconds, nanoseconds).
         idx_mtime: (u32, u32),
         odb: &'a Odb,
@@ -1226,6 +1232,11 @@ mod unix {
                         self.keep(old_entries);
                         return Ok(());
                     }
+                    // a folder with entries in the old index is never one the rules leave out (they changed
+                    // the index's name, and a rule that matches a tracked path is not used)
+                    if old_entries.is_empty() && self.rules.leaves_out(path, true) {
+                        return Ok(());
+                    }
                     let child_ignored = ignored || self.ignored(path, true);
                     if child_ignored && old_entries.is_empty() {
                         return Ok(());
@@ -1248,7 +1259,8 @@ mod unix {
                     Ok(())
                 }
                 (Some(Kind::File | Kind::Link), _) => {
-                    if ignored || self.excluded(path) || self.ignored(path, false) {
+                    if ignored || self.excluded(path) || self.ignored(path, false) || self.rules.leaves_out(path, false)
+                    {
                         return Ok(());
                     }
                     let abs = self.root.join(os(path));

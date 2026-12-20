@@ -72,7 +72,8 @@ pub fn default_dir(repo: &Repo, branch: &str) -> PathBuf {
     out
 }
 
-/// Make a fresh worktree ready: fsmonitor, the language rules (`prepare.rs`), extra folders from `worktree.copy`.
+/// Make a fresh worktree ready: fsmonitor, the language rules (`prepare.rs`), then what the path rules (`paths.rs`)
+/// class `cache` or `local` among the main worktree's ignored paths.
 pub fn prepare(repo: &Repo, dir: &Path) -> crate::prepare::Prepared {
     let t = Instant::now();
     let cfg = &repo.config.worktree;
@@ -84,31 +85,74 @@ pub fn prepare(repo: &Repo, dir: &Path) -> crate::prepare::Prepared {
     let rules = crate::prepare::rules_for(repo, dir);
     let mut p = crate::prepare::prepare_worktree(repo, dir, &src_root, &rules);
     if canonical(&src_root) != canonical(dir) {
-        let extra: Vec<&String> = cfg.copy.iter().filter(|n| !p.cloned.contains(n)).collect();
-        for name in extra {
-            let (src, dst) = (src_root.join(name), dir.join(name));
-            // only ignored caches: never copy over something the branch tracks
-            let ignored = repo.git.at(&src_root).run(&["check-ignore", "-q", "--no-index", name]).is_ok();
-            if src.exists() && !dst.exists() && ignored {
-                match crate::prepare::clone_dir(&src, &dst) {
-                    Ok(m) => {
-                        p.cloned.push(name.clone());
-                        p.fell_back_to_copy |= m == crate::prepare::CloneMethod::Copy;
-                    }
-                    Err(e) => p.steps.push(crate::prepare::Step {
-                        rule: "copy".into(),
-                        action: format!("clone {name}/"),
-                        ok: false,
-                        method: None,
-                        ms: 0,
-                        note: Some(e),
-                    }),
-                }
-            }
-        }
+        copy_classes(repo, &src_root, dir, &mut p);
     }
     p.ms = t.elapsed().as_millis();
     p
+}
+
+/// The main worktree's ignored paths whose class is `cache` (cloned copy-on-write) or `local` (copied) go to the new
+/// worktree `dir`, unless it has them already. The candidates are what git lists as ignored (a folder that is
+/// ignored whole as one entry) and the `worktree.copy` names; never a tracked path, nor one whose folder the new
+/// worktree lacks (outside its sparse paths).
+fn copy_classes(repo: &Repo, src_root: &Path, dir: &Path, p: &mut crate::prepare::Prepared) {
+    use crate::paths::{Class, PathRules};
+    let src = repo.git.at(src_root);
+    let listed = src.run(&["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]);
+    let mut candidates: Vec<String> = listed.unwrap_or_default().split('\0').filter(|c| !c.is_empty()).map(String::from).collect();
+    for name in &repo.config.worktree.copy {
+        let name = name.trim().trim_start_matches("./").trim_end_matches('/');
+        // only ignored caches: never copy over something the branch tracks
+        if !name.is_empty() && src.run(&["check-ignore", "-q", "--no-index", name]).is_ok() {
+            candidates.push(name.to_string());
+        }
+    }
+    let rules = PathRules::lenient(&repo.config);
+    for c in candidates {
+        let path = c.trim_end_matches('/');
+        let (from, to) = (src_root.join(path), dir.join(path));
+        let Ok(meta) = std::fs::symlink_metadata(&from) else { continue };
+        let class = rules.classify(path, meta.is_dir()).class;
+        let done = p.cloned.iter().chain(&p.copied).any(|d| d.trim_end_matches('/') == path);
+        if !class.copied() || done || to.symlink_metadata().is_ok() || !to.parent().is_some_and(Path::is_dir) {
+            continue;
+        }
+        let res = if meta.is_symlink() {
+            copy_link(&from, &to)
+        } else if meta.is_dir() {
+            crate::prepare::clone_dir(&from, &to)
+        } else {
+            std::fs::copy(&from, &to).map(|_| crate::prepare::CloneMethod::Copy).map_err(|e| e.to_string())
+        };
+        match res {
+            Ok(m) => {
+                if class == Class::Cache {
+                    p.cloned.push(path.to_string());
+                    p.fell_back_to_copy |= meta.is_dir() && m == crate::prepare::CloneMethod::Copy;
+                } else {
+                    p.copied.push(if meta.is_dir() { format!("{path}/") } else { path.to_string() });
+                }
+            }
+            Err(e) => p.steps.push(crate::prepare::Step {
+                rule: class.name().into(),
+                action: format!("copy {c}"),
+                ok: false,
+                method: None,
+                ms: 0,
+                note: Some(e),
+            }),
+        }
+    }
+}
+
+/// A symbolic link made again at `to`, pointing where the one at `from` points.
+fn copy_link(from: &Path, to: &Path) -> std::result::Result<crate::prepare::CloneMethod, String> {
+    let target = std::fs::read_link(from).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&target, to);
+    #[cfg(not(unix))]
+    let made: std::io::Result<()> = Err(std::io::Error::other(format!("a link to {}", target.display())));
+    made.map(|_| crate::prepare::CloneMethod::Copy).map_err(|e| e.to_string())
 }
 
 /// `spruce worktree prepare [PATH] [--rule R]...`
