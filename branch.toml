@@ -1,0 +1,7 @@
+format = 1
+name = "release-0-8-0"
+author = "Grigory Bakunov"
+created = "2026-12-20T16:02:07Z"
+base = "2e54338d0dbcb055d4b4e77f80949bcb7e178280"
+status = "open"
+head = "2e54338d0dbcb055d4b4e77f80949bcb7e178280"
