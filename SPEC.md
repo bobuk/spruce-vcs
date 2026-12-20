@@ -354,8 +354,8 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
   меньше `worktree.prune_after` назад (`"24h"`; `"0"` — выключено); конец задачи — время последнего мета-коммита
   или более позднего сдвига HEAD worktree (его reflog). `git status` чистый (без опциональных блокировок, чтобы не
   задеть `index.lock` агента); в HEAD нет коммитов, которых нет ни на remote, ни в main, ни в записи задачи;
-  после конца задачи не менялся ни один файл вне путей-кэшей (`target`, `node_modules` на любой глубине и список
-  `worktree.copy`; одна функция `cache_paths`, её заменят классы путей d-0015). Ещё остаются: текущая папка,
+  после конца задачи не менялся ни один файл вне путей класса `cache` (классы путей, 6e: `[paths] rules`,
+  `worktree.copy`, встроенные `target/`, `node_modules/`, ...; функция `cache_rules`). Ещё остаются: текущая папка,
   заблокированный worktree (`git worktree lock`). Локальная ветка уходит вместе с worktree, если стоит на последней
   голове задачи (или позади); запись задачи и её журнал остаются.
 - **Когда**: `spruce status`, `start`, `commit` и `spruce serve` (раз в 10 минут) смотрят не чаще раза в час:
@@ -374,7 +374,6 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
   `head_moved`), если HEAD уже не SHA. Условия действуют и с `--force`: программа, которая посмотрела на worktree
   и потом удаляет его, не гоняется с живым агентом. Идея — `stale_purge` и `rm --if-touched` из ovnfs (MIT).
 
-<<<<<<< HEAD
 ## 6d. Команда во временном worktree (`spruce run`, решение d-0016)
 
 Проверить закоммиченное состояние, не трогая грязное дерево, или показать, что новый тест падает на базе и
@@ -407,8 +406,6 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
 
 Идея — `ovnfs run --rev --take` (MIT); код свой.
 
-||||||| a9948ba
-=======
 ## 6e. Классы путей (d-0015)
 
 Раньше три списка говорили, что такое путь: `worktree.copy` (что клонировать в новый worktree),
@@ -452,7 +449,6 @@ rules = ["source config/dev.env", "local config/*.yaml", "cache .cache/", "hidde
   пропускают).
 - Идея — из ovnfs (stencil-hq/ovnfs, MIT): `rules/rules.go`, `rules/secret.go`, `ovnfs explain`; код свой.
 
->>>>>>> 83654eb407210ab137e4f2e584b6f2a29f730d27
 ## 7. Уровни принуждения
 
 Голый git-сервер чужие правила не исполняет, поэтому два режима:
