@@ -343,6 +343,35 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
 - **Уборка**: `worktree remove`/`prune` останавливают демон удаляемого worktree. `spruce doctor` показывает демоны
   пользователя (macOS: `ps` + `lsof`) и утёкшие — чей сокет (или рабочая папка) исчез; `--fix` шлёт им SIGTERM.
 
+## 6c. Команда во временном worktree (`spruce run`, решение d-0016)
+
+Проверить закоммиченное состояние, не трогая грязное дерево, или показать, что новый тест падает на базе и
+проходит на голове, — нужен чистый checkout, который исчезает сам.
+`spruce run [--rev R] [--take R:PATH]... [--keep] [--json] -- CMD ARGS`:
+
+1. `git worktree add --detach` в коммит R (по умолчанию `HEAD` текущей задачи — только закоммиченное) рядом с
+   остальными worktree (`worktree.dir`), имя `run-<sha>-<случайное>`. Сразу `git worktree lock --reason
+   "spruce run (pid N)"`: обычный `git worktree remove` его не трогает.
+2. Каждый `--take R2:PATH` — `git restore --source=R2 --staged --worktree` для PATH от корня (файл или папка;
+   R2 — коммит, ветка, задача, `main`); чего нет в R2 под PATH, удаляется. Ревизии разрешаются до создания
+   worktree: ошибка в них (`unknown_commit`, `bad_take`, exit 2) ничего не оставляет.
+3. Подготовка, как у `spruce start --worktree` (`worktree::prepare`: кэши клонируются copy-on-write, правила языков,
+   классы путей); неудачный шаг — строка на stderr, не ошибка.
+4. CMD запускается без shell в папке worktree, соответствующей текущей (иначе в корне), stdin/stdout/stderr — те же.
+5. Сигналы: SIGTERM и SIGHUP spruce пересылает CMD; SIGINT и SIGQUIT — только если их прислал процесс (с терминала
+   они приходят CMD сами: он в той же группе процессов). spruce ждёт конца CMD, затем удаляет worktree
+   (`worktree remove -f -f`, иначе `rm -rf` + `worktree prune`). С `--keep` worktree остаётся (lock снимается) и
+   печатается его путь.
+6. Exit code — код CMD; 128 + N, если его завершил сигнал N; 127, если CMD не запустился.
+7. `--json`: одна строка после вывода CMD — `rev` (коммит), `rev_name`, `takes` (`rev`, `commit`, `path`), `dir`,
+   `exit`, `seconds`, `kept`, `command`. Журнал: одно событие `run` с тем же объектом в `data`; сессия —
+   `SPRUCE_SESSION`, иначе последняя сессия текущей задачи, иначе `spruce-run`.
+8. Если spruce убит SIGKILL, worktree остаётся запертым: `spruce worktree prune` проверяет pid из причины lock
+   (`kill -0`) — живой процесс: worktree в `kept`, мёртвый: worktree удаляется. Оставленный `--keep` — обычный
+   detached worktree.
+
+Идея — `ovnfs run --rev --take` (MIT); код свой.
+
 ## 7. Уровни принуждения
 
 Голый git-сервер чужие правила не исполняет, поэтому два режима:

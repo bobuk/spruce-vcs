@@ -506,6 +506,25 @@ Without `--json` the file's bytes go to stdout as they are. With `--json`:
 
 Errors as `spruce ls`, and `is_directory` / `is_submodule` (exit 2).
 
+## `spruce run [--rev R] [--take R:PATH]... [--keep] -- CMD`
+
+One line after CMD's own output (CMD writes to the same stdout); the exit code is CMD's, not 0.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `rev` | string | The commit the worktree was made at. |
+| `rev_name` | string | The revision as given (`HEAD` by default). |
+| `takes` | array of object | `--take` in order: `rev` (as given), `commit`, `path` (from the root). |
+| `dir` | string | The worktree (gone unless `kept`). |
+| `exit` | number | CMD's exit code; 128 + N when signal N ended it; 127 when it could not start. |
+| `seconds` | number | From the start of `spruce run` to the end of CMD. |
+| `kept` | bool | `--keep`: the worktree is still there. |
+| `command` | array of string | CMD and its arguments. |
+
+The journal event `run` carries the same object as its `data`. Errors before CMD starts (nothing is left behind):
+`unknown_commit` (exit 2: a revision that names no commit), `bad_take` (exit 2: not `REV:PATH`, or PATH is not in
+REV).
+
 ## `spruce serve`
 
 With `--json`, as soon as it listens, `spruce serve` prints one line on stdout and keeps serving:

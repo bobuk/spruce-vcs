@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`spruce run [--rev R] [--take R:PATH]... [--keep] -- CMD`** (decision d-0016): CMD in a throwaway worktree
+  detached at R (default `HEAD`, so only committed work), with PATH taken from other revisions, prepared like a new
+  task worktree; removed when CMD ends, also on Ctrl-C or SIGTERM (the signal goes to CMD first). The exit code is
+  CMD's (127 when it cannot start); `--json` prints one line `{rev, rev_name, takes, dir, exit, seconds, kept,
+  command}` after CMD's output; the journal gets one `run` event. While it runs the worktree is locked
+  (`spruce run (pid N)`): `worktree prune` keeps it, and removes it once that process is gone. New in the library:
+  `ops::throwaway` (nothing existing changed).
+
 - The release updates the Homebrew formula `bobuk-io/tap/spruce` (stage homebrew of `scripts/release_next.sh`, or `scripts/homebrew.sh --publish`) from `packaging/homebrew/spruce.rb.in`.
 
 ## 0.7.0
