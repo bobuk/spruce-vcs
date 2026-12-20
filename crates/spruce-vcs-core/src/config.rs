@@ -43,6 +43,11 @@ timeout_secs = 20           # a git command that may wait on the fsmonitor daemo
 [merge]
 structural = "builtin"      # source files both sides changed: builtin (merge by declarations, see `spruce merge-driver code`) | mergiraf (if installed) | off
 
+[paths]
+rules = []                  # "<class> <pattern>", first match wins, before the built-in rules (`spruce explain PATH`):
+                            # cache (cloned into new worktrees) | local (copied, never snapshotted) | hidden | source;
+                            # a pattern is a .gitignore glob or `secret` (.env*, *.pem, id_rsa, .npmrc, .aws/, ...)
+
 [locks]
 required = []               # paths that need `spruce lock` before a branch may change them, e.g. ["*.png", "assets/**"]
 
@@ -118,7 +123,8 @@ pub struct Worktree {
     pub rules: Vec<String>,
     /// A command run in every new worktree after the rules.
     pub prepare: String,
-    /// Extra ignored folders cloned from the main worktree (the rules clone `target` and `node_modules`).
+    /// Extra ignored folders cloned from the main worktree (the rules clone `target` and `node_modules`). Old: it is
+    /// read as `cache /<name>` path rules (see `paths.rs`).
     pub copy: Vec<String>,
     /// `auto` (on for repositories with `fsmonitor::AUTO_FILES` tracked files or more), `true`, `false`.
     pub fsmonitor: crate::fsmonitor::Mode,
@@ -151,7 +157,8 @@ pub struct Journal {
     pub push: String,
     pub fetch: String,
     pub snapshots: bool,
-    /// Folders (any depth) left out of snapshots unless the branch tracks files in them.
+    /// Folders (any depth) left out of snapshots unless the branch tracks files in them. Old: when the config sets
+    /// it, it is also read as `hidden <name>/` path rules (see `paths.rs`).
     pub snapshot_ignore: Vec<String>,
     pub record_messages: bool,
     pub record_thinking: bool,

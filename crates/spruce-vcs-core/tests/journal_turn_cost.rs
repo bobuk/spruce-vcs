@@ -226,9 +226,10 @@ fn a_sparse_worktree_gives_the_same_steps() {
     same_both_ways(&dir, &trace, 1);
     for n in 2..4 {
         let steps = same_both_ways(&dir, &trace, n);
-        // git takes the snapshot (`config core.sparseCheckout`, `add`, `write-tree`); the ref moves in process
+        // git takes the snapshot (`config core.sparseCheckout`, `ls-files --others` for the path rules, `add`,
+        // `write-tree`); the ref moves in process
         assert!(steps[0].iter().any(|a| a.starts_with("add")), "{steps:?}");
-        assert_limits(&steps, 3);
+        assert_limits(&steps, 4);
     }
     // the files outside the cone are in the snapshot, as in the index
     let repo = Repo::open(&dir, opts(&trace)).unwrap();

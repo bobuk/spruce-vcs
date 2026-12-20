@@ -94,6 +94,10 @@ pub struct Prepared {
     pub steps: Vec<Step>,
     /// Directories cloned from the main worktree.
     pub cloned: Vec<String>,
+    /// Paths of class `local` (see `paths.rs`) copied from the main worktree: `.env` and the like; a folder ends
+    /// with `/`.
+    #[serde(default)]
+    pub copied: Vec<String>,
     /// True when a clone had to fall back to a plain copy.
     pub fell_back_to_copy: bool,
     pub ms: u128,

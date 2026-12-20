@@ -91,7 +91,7 @@ fn ignored_excludes_snapshot() {
     std::fs::write(a.join("node_modules/pkg/index.js"), "js").unwrap();
     std::fs::write(a.join("a/target/x"), "x").unwrap();
     std::fs::write(a.join("a/keep.txt"), "a").unwrap();
-    std::fs::write(a.join("secret/key.pem"), "k").unwrap();
+    std::fs::write(a.join("secret/key.txt"), "k").unwrap();
     let excludes = ["target/**", "**/target/**", "target", "target/", "./target", "node_modules/**"];
     let mut sets: Vec<Vec<&str>> = excludes.iter().map(|e| vec![*e]).collect();
     sets.push(excludes.to_vec());
@@ -110,7 +110,7 @@ fn ignored_excludes_snapshot() {
         for f in files.lines() {
             assert!(!f.starts_with("target/") && !f.starts_with("node_modules/") && !f.starts_with("a/target/"), "{f}");
         }
-        assert_eq!(files.contains("secret/key.pem"), !set.contains(&"secret"), "{set:?}: {files}");
+        assert_eq!(files.contains("secret/key.txt"), !set.contains(&"secret"), "{set:?}: {files}");
         last = (v["event"]["seq"].as_u64().unwrap(), snap);
     }
     let step = last.0.to_string();

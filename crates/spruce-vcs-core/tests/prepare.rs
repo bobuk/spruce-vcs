@@ -246,3 +246,46 @@ fn snapshots_leave_out_caches_unless_committed() {
         assert!(!files.contains(gone), "{gone} in the snapshot:\n{files}");
     }
 }
+
+/// The path rules (decision d-0015): a new worktree gets the main one's ignored `cache` folders cloned and its
+/// ignored `local` files (`.env`) copied; `hidden` and unclassed ignored paths stay behind.
+#[test]
+fn path_classes_give_a_new_worktree_its_caches_and_local_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, wt, p) = fixture(
+        tmp.path(),
+        &[
+            (".gitignore", ".env*\n!.env.example\ntarget/\n.venv/\nbuild/\nmodels/\n"),
+            (".env.example", "TOKEN=\n"),
+            ("config/app.toml", "x = 1\n"),
+            (".spruce/config.toml", "[paths]\nrules = [\"cache models/\"]\n"),
+        ],
+        |d| {
+            for (f, text) in [
+                (".env", "TOKEN=main"),
+                ("config/.env.local", "DB=main"),
+                ("target/debug/app", "bin"),
+                ("models/big.bin", "weights"),
+                (".venv/bin/python", "absolute paths"),
+                ("build/out.o", "o"),
+                ("elsewhere/.env", "outside the tree git checks out"),
+            ] {
+                std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+                std::fs::write(d.join(f), text).unwrap();
+            }
+        },
+    );
+    assert_eq!(std::fs::read_to_string(wt.join(".env")).unwrap(), "TOKEN=main");
+    assert_eq!(std::fs::read_to_string(wt.join("config/.env.local")).unwrap(), "DB=main");
+    assert_eq!(std::fs::read_to_string(wt.join("target/debug/app")).unwrap(), "bin");
+    assert_eq!(std::fs::read_to_string(wt.join("models/big.bin")).unwrap(), "weights", "the project's own rule");
+    assert!(!wt.join(".venv").exists() && !wt.join("build").exists(), "hidden and unclassed paths stay");
+    assert!(!wt.join("elsewhere").exists(), "no folder is made for a local file");
+    let mut cloned = p.cloned.clone();
+    cloned.sort();
+    assert_eq!(cloned, ["models", "target"], "{p:#?}");
+    let mut copied = p.copied.clone();
+    copied.sort();
+    assert_eq!(copied, [".env", "config/.env.local"], "{p:#?}");
+    under(&p, 5);
+}

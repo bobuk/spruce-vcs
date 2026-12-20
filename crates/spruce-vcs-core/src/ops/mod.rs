@@ -2,6 +2,7 @@ pub mod autopull;
 pub mod branch;
 pub mod history;
 pub mod merge;
+pub mod paths;
 pub mod revert;
 pub mod review;
 pub mod setup;

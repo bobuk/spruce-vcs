@@ -55,15 +55,16 @@ fn excluded_paths_are_in_no_snapshot() {
     std::fs::create_dir_all(root.join("secret")).unwrap();
     std::fs::create_dir_all(root.join("build/deep")).unwrap();
     std::fs::write(root.join("keep.txt"), "keep").unwrap();
-    std::fs::write(root.join("secret/key.pem"), "k").unwrap();
+    // `key.txt`, not `key.pem`: a name the path rules leave out would be out of every snapshot anyway
+    std::fs::write(root.join("secret/key.txt"), "k").unwrap();
     std::fs::write(root.join("build/deep/out.bin"), "o").unwrap();
     // a snapshot without exclusions first, so the private index has seen these paths
     let all = repo.journal_record(step("ex", 0, Some(&root), &[])).unwrap();
-    assert!(files_in(&repo, all.snapshot.as_ref().unwrap()).contains(&"secret/key.pem".to_string()));
+    assert!(files_in(&repo, all.snapshot.as_ref().unwrap()).contains(&"secret/key.txt".to_string()));
     let mut snaps = vec![];
     for n in 1..=3 {
         std::fs::write(root.join("keep.txt"), format!("keep {n}")).unwrap();
-        std::fs::write(root.join("secret/key.pem"), format!("k{n}")).unwrap();
+        std::fs::write(root.join("secret/key.txt"), format!("k{n}")).unwrap();
         let e = repo.journal_record(step("ex", n, Some(&root), &["secret", "./build/deep"])).unwrap();
         assert!(e.changed, "keep.txt changed in step {n}");
         snaps.push(e.snapshot.unwrap());
@@ -75,7 +76,7 @@ fn excluded_paths_are_in_no_snapshot() {
     }
     // the same tree again: the snapshot is reused and the step is not "changed"
     let again = repo.journal_record(step("ex", 9, Some(&root), &["secret", "./build/deep"])).unwrap();
-    std::fs::write(root.join("secret/key.pem"), "only the excluded file changes").unwrap();
+    std::fs::write(root.join("secret/key.txt"), "only the excluded file changes").unwrap();
     let same = repo.journal_record(step("ex", 10, Some(&root), &["secret", "./build/deep"])).unwrap();
     assert_eq!(again.snapshot.as_ref(), snaps.last());
     assert_eq!(same.snapshot.as_ref(), snaps.last());
@@ -411,7 +412,7 @@ fn ignored_excludes_snapshot() {
     std::fs::write(root.join("a/target/x"), "x").unwrap();
     std::fs::write(root.join("a/keep.txt"), "a").unwrap();
     std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
-    std::fs::write(root.join("secret/key.pem"), "k").unwrap();
+    std::fs::write(root.join("secret/key.txt"), "k").unwrap();
     std::fs::write(root.join("secretary.txt"), "not under secret/").unwrap();
     let excludes = ["target/**", "**/target/**", "target", "target/", "./target", "node_modules/**"];
     let mut sets: Vec<Vec<&str>> = excludes.iter().map(|e| vec![*e]).collect();
@@ -423,7 +424,7 @@ fn ignored_excludes_snapshot() {
         std::fs::write(root.join("src/main.rs"), format!("fn main() {{ {n}; }}")).unwrap();
         let e = repo.journal_record(step("ig", n, Some(&root), set)).unwrap_or_else(|e| panic!("{set:?}: {e}"));
         let files = files_in(&repo, e.snapshot.as_ref().unwrap());
-        for want in [".gitignore", "a/keep.txt", "src/main.rs", "secret/key.pem", "secretary.txt"] {
+        for want in [".gitignore", "a/keep.txt", "src/main.rs", "secret/key.txt", "secretary.txt"] {
             assert!(files.contains(&want.to_string()), "{set:?}: {want} missing from {files:?}");
         }
         for f in &files {
@@ -435,7 +436,7 @@ fn ignored_excludes_snapshot() {
     // a literal directory that is not ignored: its contents stay out, a file that only shares the prefix stays in
     for (i, ex) in ["secret", "secret/", "./secret"].iter().enumerate() {
         n += 1;
-        std::fs::write(root.join("secret/key.pem"), format!("k{n}")).unwrap();
+        std::fs::write(root.join("secret/key.txt"), format!("k{n}")).unwrap();
         std::fs::write(root.join("src/main.rs"), format!("fn main() {{ {n}; }}")).unwrap();
         let mut set = excludes.to_vec();
         set.push(ex);
@@ -536,6 +537,9 @@ fn rewritten_excludes_keep_out_what_plain_ones_did() {
         g.run(&["add", "-A", "--", ":/", &spec]).unwrap();
         let mut out: Vec<String> = g.run(&["ls-files"]).unwrap().lines().map(String::from).collect();
         out.sort();
+        // what the built-in path rules leave out (`.env`, `*.pem`, `id_rsa`) is out of every snapshot
+        let rules = spruce_vcs_core::paths::PathRules::built_in();
+        out.retain(|f| rules.classify(f.trim_matches('"'), false).class == spruce_vcs_core::paths::Class::Source);
         out
     };
     for (n, ex) in excludes.iter().enumerate() {

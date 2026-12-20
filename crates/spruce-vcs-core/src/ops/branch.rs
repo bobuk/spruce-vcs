@@ -236,7 +236,7 @@ pub fn start_with(
             human.push_str(&format!(" ({})", crate::sparse::describe(s)));
         }
     }
-    if let Some(p) = prepared.as_ref().filter(|p| !p.steps.is_empty() || !p.cloned.is_empty()) {
+    if let Some(p) = prepared.as_ref().filter(|p| !p.steps.is_empty() || !p.cloned.is_empty() || !p.copied.is_empty()) {
         let mut did: Vec<String> =
             p.steps.iter().map(|s| if s.ok { s.action.clone() } else { format!("{} FAILED", s.action) }).collect();
         did.extend(
@@ -245,6 +245,7 @@ pub fn start_with(
                 .filter(|c| !p.steps.iter().any(|s| s.action.contains(c.as_str())))
                 .map(|c| format!("cloned {c}/")),
         );
+        did.extend(p.copied.iter().map(|c| format!("copied {c}")));
         human.push_str(&format!(
             " (prepared: {}; {} ms{})",
             did.join(", "),
