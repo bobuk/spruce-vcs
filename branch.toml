@@ -1,0 +1,7 @@
+format = 1
+name = "brew-formula-release"
+author = "Grigory Bakunov"
+created = "2026-12-20T00:25:55Z"
+base = "894857848fb200b224782734e5bdf5e38f63c2f0"
+status = "open"
+head = "7a9ca915f15978ab21e4f34dd837cf83637be11a"
