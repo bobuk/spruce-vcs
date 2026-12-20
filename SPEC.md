@@ -354,8 +354,8 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
   меньше `worktree.prune_after` назад (`"24h"`; `"0"` — выключено); конец задачи — время последнего мета-коммита
   или более позднего сдвига HEAD worktree (его reflog). `git status` чистый (без опциональных блокировок, чтобы не
   задеть `index.lock` агента); в HEAD нет коммитов, которых нет ни на remote, ни в main, ни в записи задачи;
-  после конца задачи не менялся ни один файл вне путей-кэшей (`target`, `node_modules` на любой глубине и список
-  `worktree.copy`; одна функция `cache_paths`, её заменят классы путей d-0015). Ещё остаются: текущая папка,
+  после конца задачи не менялся ни один файл вне путей класса `cache` (классы путей, 6e: `[paths] rules`,
+  `worktree.copy`, встроенные `target/`, `node_modules/`, ...; функция `cache_rules`). Ещё остаются: текущая папка,
   заблокированный worktree (`git worktree lock`). Локальная ветка уходит вместе с worktree, если стоит на последней
   голове задачи (или позади); запись задачи и её журнал остаются.
 - **Когда**: `spruce status`, `start`, `commit` и `spruce serve` (раз в 10 минут) смотрят не чаще раза в час:
@@ -373,6 +373,38 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
   (exit 4, `touched`), если какой-то файл вне путей-кэшей изменился позже TIME; `--if-head SHA` — (exit 4,
   `head_moved`), если HEAD уже не SHA. Условия действуют и с `--force`: программа, которая посмотрела на worktree
   и потом удаляет его, не гоняется с живым агентом. Идея — `stale_purge` и `rm --if-touched` из ovnfs (MIT).
+
+## 6d. Команда во временном worktree (`spruce run`, решение d-0016)
+
+Проверить закоммиченное состояние, не трогая грязное дерево, или показать, что новый тест падает на базе и
+проходит на голове, — нужен чистый checkout, который исчезает сам.
+`spruce run [--rev R] [--take R:PATH]... [--keep] [--json] -- CMD ARGS`:
+
+1. `git worktree add --detach` в коммит R (по умолчанию `HEAD` текущей задачи — только закоммиченное) рядом с
+   остальными worktree (`worktree.dir`), имя `run-<sha>-<случайное>`. Сразу `git worktree lock --reason
+   "spruce run (pid N)"`: обычный `git worktree remove` его не трогает.
+2. Каждый `--take R2:PATH` — `git restore --source=R2 --staged --worktree` для PATH от корня (файл или папка;
+   R2 — коммит, ветка, задача, `main`); чего нет в R2 под PATH, удаляется. Ревизии разрешаются до создания
+   worktree: ошибка в них (`unknown_commit`, `bad_take`, exit 2) ничего не оставляет.
+3. Подготовка, как у `spruce start --worktree` (`worktree::prepare`: кэши клонируются copy-on-write, правила языков,
+   классы путей); неудачный шаг — строка на stderr, не ошибка.
+4. CMD запускается без shell в папке worktree, соответствующей текущей (иначе в корне), stdin/stdout/stderr — те же.
+5. Сигналы: SIGTERM и SIGHUP spruce пересылает CMD; SIGINT и SIGQUIT — только если их прислал процесс (с терминала
+   они приходят CMD сами: он в той же группе процессов). spruce ждёт конца CMD, затем удаляет worktree
+   (`worktree remove -f -f`, иначе `rm -rf` + `worktree prune`). С `--keep` worktree остаётся (lock снимается) и
+   печатается его путь.
+6. Exit code — код CMD; 128 + N, если его завершил сигнал N; 127, если CMD не запустился.
+7. `--json`: одна строка после вывода CMD — `rev` (коммит), `rev_name`, `takes` (`rev`, `commit`, `path`), `dir`,
+   `exit`, `seconds`, `kept`, `command`. Журнал: одно событие `run` с тем же объектом в `data`; сессия —
+   `SPRUCE_SESSION`, иначе последняя сессия текущей задачи, иначе `spruce-run`.
+8. Если spruce убит SIGKILL, worktree остаётся запертым. `spruce worktree prune` (и фоновый `prune --auto` из
+   6c) сначала смотрит запертые worktree `spruce run`: pid из причины lock жив (`kill -0`) — worktree в `kept`
+   с `kind = "running"`; мёртв — worktree удаляется сразу, без возраста `worktree.prune_after` (`--auto` пишет
+   строку в `worktree-prune.log`). Остальные правила 6c их не трогают (они заперты). Оставленный `--keep` —
+   обычный detached worktree без `made-for`: правила 6c считают его чужим (`not_spruce`), он остаётся до
+   `spruce worktree remove`.
+
+Идея — `ovnfs run --rev --take` (MIT); код свой.
 
 ## 6e. Классы путей (d-0015)
 

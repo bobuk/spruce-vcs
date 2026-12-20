@@ -59,6 +59,8 @@ automatically into the git journal by hooks — you do not need to do anything f
 - Parallel tasks get their own worktree: `spruce start --worktree "<summary>"` (build caches are cloned in, so
   builds stay warm; dependencies are set up per language: uv sync, node_modules, bundle install, target/);
   `spruce worktree` lists them, `spruce worktree prune` removes merged ones, `spruce worktree prepare` redoes setup.
+- To check committed work without your uncommitted changes, or a new test against the base:
+  `spruce run [--rev main] [--take HEAD:path/to/test] -- <command>` runs it in a throwaway worktree that goes away.
 - A worktree may be sparse (only some directories on disk; `spruce status` shows them): files outside it are still
   part of the branch. Need another directory? `spruce sparse add <dir>`; new worktrees inherit the paths
   (`--path <dir>` sets them, `--full` checks out everything).

@@ -13,6 +13,7 @@ use super::worktree::{self, Wt};
 use crate::error::{DIRTY, Error, Result, USAGE};
 use crate::meta::{self, Status};
 use crate::output::Out;
+use crate::paths::{Class, PathRules};
 use crate::repo::{RefUpdate, Repo};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -44,26 +45,21 @@ pub fn prune_after(repo: &Repo) -> Option<i64> {
     crate::journal_prune::parse_age(&v).ok().map(|ms| ms / 1000).filter(|s| *s > 0)
 }
 
-/// Paths whose changes do not count and that are not walked: rebuildable caches. One place, so the path classes
-/// of d-0015 can replace it: `target`, `node_modules` (any depth) and the `worktree.copy` list.
-pub fn cache_paths(repo: &Repo) -> Vec<String> {
-    let mut v: Vec<String> = ["target", "node_modules"].map(String::from).to_vec();
-    for c in &repo.config.worktree.copy {
-        let c = c.trim_matches('/').to_string();
-        if !c.is_empty() && !v.contains(&c) {
-            v.push(c);
-        }
-    }
-    v
+/// What says which paths are rebuildable caches, whose changes do not count and that are not walked: the path
+/// classes of d-0015 (`[paths] rules`, `worktree.copy`, the built-in rules), class `cache`.
+pub fn cache_rules(repo: &Repo) -> PathRules {
+    PathRules::lenient(&repo.config)
 }
 
-fn is_cache(rel: &str, name: &str, caches: &[String]) -> bool {
-    caches.iter().any(|c| c == rel || (!c.contains('/') && c == name))
+/// `rel` (from the root) is of class `cache` by its own first matching rule; a cache folder is not walked, so its
+/// files are never asked about.
+fn is_cache(rules: &PathRules, rel: &str, is_dir: bool) -> bool {
+    rules.first(rel.as_bytes(), is_dir).is_some_and(|i| rules.rules[i].class == Class::Cache)
 }
 
-/// The first file under `dir` (not `.git`, not a cache path) changed after `since_ns` (ns since the epoch).
+/// The first file under `dir` (not `.git`, not of class `cache`) changed after `since_ns` (ns since the epoch).
 /// Folders count by the files in them, not by their own times.
-pub fn touched_after(dir: &Path, since_ns: i128, caches: &[String]) -> Option<PathBuf> {
+pub fn touched_after(dir: &Path, since_ns: i128, caches: &PathRules) -> Option<PathBuf> {
     let mut stack = vec![(dir.to_path_buf(), String::new())];
     while let Some((d, rel)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -73,10 +69,10 @@ pub fn touched_after(dir: &Path, since_ns: i128, caches: &[String]) -> Option<Pa
                 continue;
             }
             let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if is_cache(&r, &name, caches) {
+            let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+            if is_cache(caches, &r, m.is_dir()) {
                 continue;
             }
-            let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
             if m.is_dir() {
                 stack.push((e.path(), r));
             } else if mtime_ns(&m).is_some_and(|t| t > since_ns) {
@@ -180,11 +176,11 @@ impl Verdict {
 /// Look at every worktree but the main one. `age`: only tasks that ended at least that long before `now` go.
 fn plan(repo: &Repo, now: i64, age: Option<i64>) -> Vec<Verdict> {
     let here = repo.root.canonicalize().unwrap_or_else(|_| repo.root.clone());
-    let caches = cache_paths(repo);
+    let caches = cache_rules(repo);
     worktree::all(repo).into_iter().filter(|w| !w.main).map(|w| judge(repo, &w, &here, &caches, now, age)).collect()
 }
 
-fn judge(repo: &Repo, w: &Wt, here: &Path, caches: &[String], now: i64, age: Option<i64>) -> Verdict {
+fn judge(repo: &Repo, w: &Wt, here: &Path, caches: &PathRules, now: i64, age: Option<i64>) -> Verdict {
     let mut v = Verdict {
         path: w.path.clone(),
         head: w.head.clone(),
@@ -323,8 +319,18 @@ pub fn prune(repo: &Repo, o: PruneOpts) -> Result<Out> {
     }
     let verdicts = plan(repo, now, if o.auto { after } else { None });
     let (mut removed, mut kept) = (vec![], vec![]);
+    // worktrees of `spruce run` (locked): kept while their process lives, removed once it is gone, at any age
+    let runs = super::throwaway::prune(repo, o.dry_run, &mut removed, &mut kept);
+    if o.auto && !o.dry_run {
+        for r in &removed {
+            log_line(
+                repo,
+                &format!("{} removed {} (left by spruce run)\n", iso(now), r["path"].as_str().unwrap_or("")),
+            );
+        }
+    }
     let mut gone = vec![];
-    for v in verdicts {
+    for v in verdicts.into_iter().filter(|v| !runs.contains(&v.path)) {
         if v.keep.is_some() {
             kept.push(v.json(after));
             continue;
@@ -398,7 +404,6 @@ fn spruce_common(repo: &Repo) -> PathBuf {
 }
 
 fn log(repo: &Repo, now: i64, v: &Verdict) {
-    use std::io::Write;
     let line = format!(
         "{} removed {} (task {}, {}, ended {})\n",
         iso(now),
@@ -407,6 +412,11 @@ fn log(repo: &Repo, now: i64, v: &Verdict) {
         v.status.map(|s| s.as_str()).unwrap_or("on main"),
         v.ended.map(iso).unwrap_or_default()
     );
+    log_line(repo, &line);
+}
+
+fn log_line(repo: &Repo, line: &str) {
+    use std::io::Write;
     let f = std::fs::OpenOptions::new().create(true).append(true).open(spruce_common(repo).join(LOG));
     if let Ok(mut f) = f {
         let _ = f.write_all(line.as_bytes());
@@ -514,7 +524,7 @@ pub fn remove(repo: &Repo, target: Option<String>, force: bool, cond: RemoveIf) 
         }
         if let Some(t) = &cond.touched {
             let since = parse_time(t)?;
-            if let Some(f) = touched_after(&w.path, since, &cache_paths(repo)) {
+            if let Some(f) = touched_after(&w.path, since, &cache_rules(repo)) {
                 return Err(Error::new(
                     DIRTY,
                     "touched",
@@ -558,7 +568,8 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, "x").unwrap();
         }
-        let caches = vec!["target".to_string(), "node_modules".into(), "cache".into()];
+        let mut caches = PathRules::built_in();
+        caches.rules.insert(0, crate::paths::PathRule::parse("cache cache/", crate::paths::Origin::BuiltIn).unwrap());
         assert_eq!(touched_after(d, 0, &caches), Some(PathBuf::from("src/a.rs")));
         std::fs::remove_file(d.join("src/a.rs")).unwrap();
         assert_eq!(touched_after(d, 0, &caches), None);
@@ -567,6 +578,29 @@ mod tests {
         let future = (chrono::Utc::now().timestamp() as i128 + 100) * 1_000_000_000;
         assert_eq!(touched_after(d, future, &caches), None);
         assert_eq!(touched_after(d, 0, &caches), Some(PathBuf::from("b.txt")));
+    }
+
+    #[test]
+    fn cache_class_from_the_config() {
+        let text = "[paths]\nrules = [\"cache build/\", \"source target/\"]\n[worktree]\ncopy = [\"out\"]\n";
+        let t: toml::Table = toml::from_str(text).unwrap();
+        let mut c: crate::config::Config = toml::Value::Table(t.clone()).try_into().unwrap();
+        c.raw = t;
+        let rules = PathRules::lenient(&c);
+        let d = tempfile::tempdir().unwrap();
+        for f in ["build/x.o", "out/y", "web/node_modules/m.js", ".env"] {
+            let p = d.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+        }
+        // `[paths]` cache, `worktree.copy` and the built-in node_modules are caches; `.env` (local) is not
+        assert_eq!(touched_after(d.path(), 0, &rules), Some(PathBuf::from(".env")));
+        std::fs::remove_file(d.path().join(".env")).unwrap();
+        assert_eq!(touched_after(d.path(), 0, &rules), None);
+        // the project's own rule comes first: `target/` is source here, so a change in it counts
+        std::fs::create_dir_all(d.path().join("target")).unwrap();
+        std::fs::write(d.path().join("target/z"), "x").unwrap();
+        assert_eq!(touched_after(d.path(), 0, &rules), Some(PathBuf::from("target/z")));
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod revert;
 pub mod review;
 pub mod setup;
 pub mod split;
+pub mod throwaway;
 pub mod undo;
 pub mod work;
 pub mod worktree;
