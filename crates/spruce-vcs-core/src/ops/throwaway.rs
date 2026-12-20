@@ -214,15 +214,16 @@ fn locked_runs(repo: &Repo) -> Vec<(PathBuf, u32)> {
     list
 }
 
-/// For `spruce worktree prune`: throwaway worktrees of a `spruce run` still going are kept, those whose process is
+/// For `spruce worktree prune` (also `--auto`): throwaway worktrees of a `spruce run` still going are kept, those whose process is
 /// gone are removed. Returns the paths it dealt with (the caller skips them) and adds rows to `removed` / `kept`.
 pub fn prune(repo: &Repo, dry_run: bool, removed: &mut Vec<Value>, kept: &mut Vec<Value>) -> Vec<PathBuf> {
     let mut seen = vec![];
     for (path, pid) in locked_runs(repo) {
         if alive(pid) {
-            kept.push(json!({ "path": path, "branch": null, "reason": format!("spruce run {pid} is using it") }));
+            kept.push(json!({ "path": path, "branch": null, "task": null, "kind": "running",
+                              "reason": format!("spruce run {pid} is using it") }));
         } else if dry_run || remove(repo, &path).is_ok() {
-            removed.push(json!({ "path": path, "branch": null, "status": "left by spruce run" }));
+            removed.push(json!({ "path": path, "branch": null, "task": null, "status": "left by spruce run" }));
         }
         seen.push(path);
     }

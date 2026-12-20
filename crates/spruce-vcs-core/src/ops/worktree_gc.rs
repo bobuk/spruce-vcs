@@ -323,8 +323,18 @@ pub fn prune(repo: &Repo, o: PruneOpts) -> Result<Out> {
     }
     let verdicts = plan(repo, now, if o.auto { after } else { None });
     let (mut removed, mut kept) = (vec![], vec![]);
+    // worktrees of `spruce run` (locked): kept while their process lives, removed once it is gone, at any age
+    let runs = super::throwaway::prune(repo, o.dry_run, &mut removed, &mut kept);
+    if o.auto && !o.dry_run {
+        for r in &removed {
+            log_line(
+                repo,
+                &format!("{} removed {} (left by spruce run)\n", iso(now), r["path"].as_str().unwrap_or("")),
+            );
+        }
+    }
     let mut gone = vec![];
-    for v in verdicts {
+    for v in verdicts.into_iter().filter(|v| !runs.contains(&v.path)) {
         if v.keep.is_some() {
             kept.push(v.json(after));
             continue;
@@ -398,7 +408,6 @@ fn spruce_common(repo: &Repo) -> PathBuf {
 }
 
 fn log(repo: &Repo, now: i64, v: &Verdict) {
-    use std::io::Write;
     let line = format!(
         "{} removed {} (task {}, {}, ended {})\n",
         iso(now),
@@ -407,6 +416,11 @@ fn log(repo: &Repo, now: i64, v: &Verdict) {
         v.status.map(|s| s.as_str()).unwrap_or("on main"),
         v.ended.map(iso).unwrap_or_default()
     );
+    log_line(repo, &line);
+}
+
+fn log_line(repo: &Repo, line: &str) {
+    use std::io::Write;
     let f = std::fs::OpenOptions::new().create(true).append(true).open(spruce_common(repo).join(LOG));
     if let Ok(mut f) = f {
         let _ = f.write_all(line.as_bytes());

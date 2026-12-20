@@ -164,6 +164,8 @@ fn sigterm_goes_to_the_command_and_the_worktree_goes_away() {
     // while it runs, prune leaves it alone
     let v = env.ok(&a, &["worktree", "prune"]);
     assert_eq!(v["kept"][0]["path"], dir.to_str().unwrap(), "{v:#}");
+    assert_eq!(v["kept"][0]["kind"], "running", "{v:#}");
+    env.ok(&a, &["worktree", "prune", "--auto"]);
     assert!(dir.exists());
 
     kill(child.id(), "-TERM");
@@ -187,7 +189,8 @@ fn prune_removes_a_worktree_whose_run_was_killed() {
     assert!(dir.exists());
     let v = env.ok(&a, &["worktree", "prune", "--dry-run"]);
     assert_eq!(v["removed"][0]["path"], dir.to_str().unwrap(), "{v:#}");
-    env.ok(&a, &["worktree", "prune"]);
+    // the background prune removes it too, at any age
+    env.ok(&a, &["worktree", "prune", "--auto"]);
     assert!(!dir.exists());
     assert_eq!(worktrees(&env, &a), 1);
 }
