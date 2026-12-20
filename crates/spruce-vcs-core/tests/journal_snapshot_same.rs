@@ -331,18 +331,18 @@ fn gitignore_patterns_parsed_by_gix_ignore_match_git() {
 fn tracked_files_stay_when_ignored_later_and_info_exclude_and_excludes_file_count() {
     let tmp = tempfile::tempdir().unwrap();
     let mut p = Pair::new(tmp.path(), &[("src/a.rs", "a\n"), ("notes.txt", "n\n")]);
-    p.apply(|d| write(d, "secret.env", "one\n"));
+    p.apply(|d| write(d, "notes.cfg", "one\n"));
     let first = p.step(&[]);
-    assert!(p.files(&first).contains(" secret.env"));
+    assert!(p.files(&first).contains(" notes.cfg"));
     // now ignored, and changed: tracked in the snapshot's index, so its new content goes in
     p.apply(|d| {
-        write(d, ".gitignore", "*.env\n");
-        write(d, "secret.env", "two!\n");
-        write(d, "other.env", "x\n");
+        write(d, ".gitignore", "*.cfg\n");
+        write(d, "notes.cfg", "two!\n");
+        write(d, "other.cfg", "x\n");
     });
     let t = p.step(&[]);
     let files = p.files(&t);
-    assert!(files.contains(" secret.env") && !files.contains(" other.env"), "{files}");
+    assert!(files.contains(" notes.cfg") && !files.contains(" other.cfg"), "{files}");
     // info/exclude and the default core.excludesFile (XDG_CONFIG_HOME/git/ignore)
     std::fs::write(p.xdg.join("git/ignore"), "*.cache\n").unwrap();
     p.apply(|d| {
@@ -604,4 +604,49 @@ fn gitignore_lines_gix_ignore_reads_otherwise_go_to_git() {
         });
         p.step_as(&[], true);
     }
+}
+
+/// The path rules (decision d-0015): what is `local` (secrets) or `hidden` stays out of snapshots even when
+/// `.gitignore` does not name it, in process and through git alike; a tracked secret and a `source` rule keep a path
+/// in.
+#[test]
+fn path_rules_leave_out_local_and_hidden_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = "[paths]\nrules = [\"source dev.env\", \"hidden scratch/\", \"local *.secret\"]\n";
+    let mut p =
+        Pair::new(tmp.path(), &[(".spruce/config.toml", config), ("src/a.rs", "a\n"), ("certs/test.pem", "fixture\n")]);
+    let out = [
+        ".env",
+        "app/.env.local",
+        ".DS_Store",
+        ".venv/bin/python",
+        "py/.env/lib/site.py",
+        "scratch/notes",
+        "scratch/deep/more",
+        "x.secret",
+        "certs/other.pem",
+        ".aws/credentials",
+        "home/.ssh/id_ed25519",
+    ];
+    let kept = ["dev.env", ".env.example", "src/new.rs", "certs/test.pem", "scratchpad.txt"];
+    p.apply(|d| {
+        for f in out.iter().chain(&kept) {
+            write(d, f, f);
+        }
+    });
+    let t = p.step(&[]);
+    let files = p.files(&t);
+    let has = |f: &str| files.lines().any(|l| l.ends_with(&format!(" {f}")));
+    for f in out {
+        assert!(!has(f), "{f} snapshotted:\n{files}");
+    }
+    for f in kept {
+        assert!(has(f), "{f} missing:\n{files}");
+    }
+    // a secret that changes changes nothing; a new source file does
+    p.apply(|d| write(d, ".env", "TOKEN=changed"));
+    assert_eq!(p.step(&[]), t);
+    p.apply(|d| write(d, "src/b.rs", "b\n"));
+    let next = p.step(&[]);
+    assert!(p.files(&next).contains(" src/b.rs"));
 }

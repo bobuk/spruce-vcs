@@ -144,6 +144,12 @@ enum Cmd {
         #[arg(long)]
         rev: Option<String>,
     },
+    /// The class of a path (cache, local, hidden, source), the path rule that decided it and where the rule comes
+    /// from (`[paths] rules` in .spruce/config.toml, an old key, built-in)
+    Explain {
+        /// A path relative to the current directory; a trailing `/` names a folder that is not there
+        path: String,
+    },
     /// Worktrees: one per task, for agents working in parallel
     Worktree {
         #[command(subcommand)]
@@ -416,7 +422,7 @@ enum Cmd {
         cmd: Option<OpCmd>,
     },
     /// Check this machine for trouble spruce can see: git fsmonitor daemons leaked by repositories that are gone
-    /// (macOS); --fix stops them
+    /// (macOS); --fix stops them. In a repository, also tracked secrets (paths of class local git has)
     Doctor {
         #[arg(long)]
         fix: bool,
@@ -973,7 +979,14 @@ fn run(cmd: Cmd) -> Result<Out> {
             Ok(Out::new(human, serde_json::json!({ "configured": true, "attributes_added": added, "bare": false })))
         }
         Cmd::Completions { shell } => Ok(completions(shell)),
-        Cmd::Doctor { fix } => spruce_vcs_core::fsmonitor::doctor_cmd(fix),
+        Cmd::Doctor { fix } => {
+            let mut out = spruce_vcs_core::fsmonitor::doctor_cmd(fix)?;
+            // in a repository: its tracked secrets too
+            if let Ok(repo) = open_repo() {
+                spruce_vcs_core::ops::paths::doctor(&repo, &mut out)?;
+            }
+            Ok(out)
+        }
         Cmd::Ls { remote, recursive, rev, path } => {
             let (rev, path) = match (rev, path) {
                 (Some(spec), None) if spec.contains(':') => {
@@ -1156,6 +1169,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         }
         Cmd::Revert { target, name } => revert::revert(repo, target, name),
         Cmd::Why { target, line, rev } => why::cmd(repo, target, line, rev),
+        Cmd::Explain { path } => spruce_vcs_core::ops::paths::explain(repo, &path),
         Cmd::Worktree { cmd } => match cmd.unwrap_or(WorktreeCmd::List) {
             WorktreeCmd::List => worktree::list(repo),
             WorktreeCmd::Add { summary, name, dir, paths, full } => branch::start_with(
