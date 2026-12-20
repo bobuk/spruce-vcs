@@ -1,0 +1,7 @@
+format = 1
+name = "worktrees-of-finished-tasks-go-away-by"
+author = "Grigory Bakunov"
+created = "2026-12-20T15:30:13Z"
+base = "6b31677585204bb0c22e609b5b651fb46bc32037"
+status = "open"
+head = "6b31677585204bb0c22e609b5b651fb46bc32037"

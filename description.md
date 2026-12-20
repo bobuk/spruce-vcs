@@ -1,0 +1,1 @@
+Worktrees of finished tasks go away by themselves (d-0017)
