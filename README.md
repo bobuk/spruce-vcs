@@ -43,6 +43,12 @@ exit codes and suggests `recommended_next_commands`.
 
 Requirements: **macOS or Linux** and **git ≥ 2.38** (spruce relies on `git merge-tree --write-tree`).
 
+With [Homebrew](https://brew.sh) (macOS or Linux, arm64 or x86_64), with shell completions:
+
+```sh
+brew install bobuk-io/tap/spruce
+```
+
 Prebuilt binaries for Linux and macOS (x86_64 and arm64) are attached to every
 [release](https://github.com/bobuk/spruce-vcs/releases): unpack the archive and put `spruce` on your `PATH`.
 
