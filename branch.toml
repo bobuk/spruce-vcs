@@ -1,0 +1,7 @@
+format = 1
+name = "brew-trust"
+author = "Grigory Bakunov"
+created = "2026-12-20T00:07:54Z"
+base = "4ad71e4ec192305ec8dedb636fc275f96aa5a5d1"
+status = "open"
+head = "8f8c34578152d3f40f251b4bbc94a66a3be96e5b"

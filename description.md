@@ -1,0 +1,1 @@
+README: Homebrew may ask to trust the tap's formula first
