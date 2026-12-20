@@ -3,9 +3,11 @@ name = "path-classes-cache-local-hidden-and"
 author = "Grigory Bakunov"
 created = "2026-12-20T15:29:56Z"
 base = "6b31677585204bb0c22e609b5b651fb46bc32037"
-status = "open"
+status = "merged"
 head = "c327da8e45020d0993f09b3e4349ee3436a5c071"
 ready_head = "c327da8e45020d0993f09b3e4349ee3436a5c071"
+merged_as = "83654eb407210ab137e4f2e584b6f2a29f730d27"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
