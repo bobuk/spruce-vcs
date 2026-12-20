@@ -752,8 +752,15 @@ enum JournalCmd {
         #[arg(long)]
         remote: bool,
     },
-    /// Number of sessions and events, and the size of journal objects
-    Stats,
+    /// Number of sessions and events, the size of journal objects, and the trajectory metrics of agent Runs
+    Stats {
+        /// Length of each of the two compared periods, in days
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+        /// The end of the current period (RFC 3339; default: now)
+        #[arg(long)]
+        now: Option<String>,
+    },
     /// Record an event (for agents and programs without built-in hooks). With STEP (a JSON file, or `-` for stdin)
     /// the step is `{session, kind, summary, agent, data, worktree, exclude, branch, time, keep}`
     Record {
@@ -1336,7 +1343,17 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             JournalCmd::Prune { older_than, dry_run, remote } => {
                 journal_prune::prune_cmd(repo, older_than, dry_run, remote)
             }
-            JournalCmd::Stats => journal_prune::stats_cmd(repo),
+            JournalCmd::Stats { days, now } => match now {
+                None => journal_prune::stats_cmd_at(repo, days, chrono::Utc::now().timestamp_millis()),
+                Some(t) => match chrono::DateTime::parse_from_rfc3339(&t) {
+                    Ok(t) => journal_prune::stats_cmd_at(repo, days, t.timestamp_millis()),
+                    Err(_) => Err(spruce_vcs_core::error::Error::new(
+                        spruce_vcs_core::error::USAGE,
+                        "bad_time",
+                        format!("bad time '{t}' (example: 2026-12-20T10:00:00Z)"),
+                    )),
+                },
+            },
             JournalCmd::Record { step: Some(f), session, .. } => {
                 let mut step: spruce_vcs_core::Step = serde_json::from_str(&read_text(&f)?)?;
                 if let Some(s) = session.or_else(|| std::env::var("SPRUCE_SESSION").ok()) {
