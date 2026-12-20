@@ -28,6 +28,7 @@ pub mod oplog;
 pub mod ops;
 pub mod output;
 pub mod overlap;
+pub mod paths;
 pub mod people;
 pub mod pr;
 pub mod prepare;
