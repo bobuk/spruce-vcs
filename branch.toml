@@ -1,0 +1,7 @@
+format = 1
+name = "spruce-run-a-command-in-a-throwaway"
+author = "Grigory Bakunov"
+created = "2026-12-20T15:30:05Z"
+base = "6b31677585204bb0c22e609b5b651fb46bc32037"
+status = "open"
+head = "6b31677585204bb0c22e609b5b651fb46bc32037"
