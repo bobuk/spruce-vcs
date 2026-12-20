@@ -1,0 +1,1 @@
+Auto-prune ignores hidden paths too (d-0017)
