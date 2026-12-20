@@ -1,0 +1,1 @@
+Path classes cache/local/hidden and spruce explain (d-0015)
