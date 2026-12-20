@@ -3,9 +3,11 @@ name = "auto-prune-ignores-hidden-paths-too-d"
 author = "Grigory Bakunov"
 created = "2026-12-20T16:00:17Z"
 base = "a59cfd7f38da559479803fae80772dba4df1139a"
-status = "open"
+status = "merged"
 head = "00e0d45f319a682c16253800f95cc559ef7a896d"
 ready_head = "00e0d45f319a682c16253800f95cc559ef7a896d"
+merged_as = "2e54338d0dbcb055d4b4e77f80949bcb7e178280"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
