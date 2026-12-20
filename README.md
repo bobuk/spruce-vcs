@@ -227,7 +227,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce agent install <claude\|codex\|gemini\|cursor> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex: `.codex/` or `$CODEX_HOME` / `~/.codex`; Gemini CLI: `.gemini/` or `~/.gemini`; Cursor: `.cursor/hooks.json` or `~/.cursor`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. `--absolute` makes hooks call this binary by absolute path. |
 | `spruce agent uninstall <claude\|codex\|gemini\|cursor> [--global \| --local]` | Remove spruce hooks and the skill. |
 | `spruce completions <bash\|zsh\|fish\|elvish\|powershell>` | Print a shell completion script. |
-| `spruce doctor [--fix]` | git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). JSON: `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`. |
+| `spruce doctor [--fix]` | git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). In a repository also its tracked secrets: tracked paths whose [path class](#path-classes) is `local`. JSON: `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`, `tracked_secrets` (`path`, `rule`). |
 
 ### Working on a task
 
@@ -330,6 +330,7 @@ with its files. The cache can be deleted at any time.
 | `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main; landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Violations of landings accepted in [`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) on main are reported (`ok~`) but not counted. Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
 | `spruce why PATH:LINE [--rev REV]` | Which task, agent step and prompt produced a line (also `spruce why PATH --line N`). |
 | `spruce why PATH [--rev REV]` | Every task (and its prompts) behind a file. |
+| `spruce explain PATH` | The [path class](#path-classes) of PATH (relative to the current directory; a trailing `/` names a folder that is not there): `cache`, `local`, `hidden` or `source`, the rule that decided it (on PATH or on one of its folders) and where the rule comes from (`.spruce/config.toml` and its line, the personal config, an old key, built-in); whether git tracks or ignores it, whether a new worktree gets it and whether snapshots keep it. A rule that does not parse is an error (`bad_path_rule`). |
 | `spruce journal [-n N] [--session ID]` | Steps of the latest session of this branch (same as `spruce journal list`). |
 | `spruce journal list [-n N] [--session ID]` | Steps of a session. |
 | `spruce journal sessions` | All recorded sessions with their branch and first prompt. |
@@ -440,6 +441,9 @@ timeout_secs = 20           # deadline for git commands that may wait on the fsm
 [merge]
 structural = "builtin"      # source files: merge by declarations where a line merge conflicts | mergiraf | off
 
+[paths]
+rules = []                  # "<class> <pattern>", first match wins, before the built-in rules: cache | local | hidden | source
+
 [locks]
 required = []               # paths a branch must `spruce lock` before changing them, e.g. ["*.png", "assets/**"]
 
@@ -474,7 +478,8 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `journal.checkpoint_on_stop` | `true` | Checkpoint and push at the end of every agent turn. |
 | `journal.warn_conflicts` | `true` | Right after an agent edits a file, tell it when another open task's version of that file would conflict with its own. |
 | `worktree.dir` | `"../{repo}-{branch}"` | Worktree location template (`{repo}` = main worktree directory name, `{branch}` with `/` → `~`, which no branch name can contain: `cm/t1` → `cm~t1`). |
-| `worktree.copy` | `["target", "node_modules"]` | Ignored directories cloned copy-on-write into new worktrees. Tracked paths are never copied. |
+| `worktree.copy` | `["target", "node_modules"]` | Ignored directories cloned copy-on-write into new worktrees. Tracked paths are never copied. Old: read as the path rules `cache /<name>`, after `paths.rules`. |
+| `paths.rules` | `[]` | [Path classes](#path-classes): `"<class> <pattern>"` rules, the first match wins, before the old keys and the built-in rules. A class is `cache`, `local`, `hidden` or `source`; a pattern a `.gitignore` glob or `secret`. |
 | `worktree.fsmonitor` | `"auto"` | Enable git's built-in `core.fsmonitor` (macOS, Windows) and `core.untrackedCache` in new worktrees unless already set: `auto` only for repositories with 20 000 tracked files or more (the index entry count), `true` always, `false` never. Removing a worktree (`worktree remove`, `worktree prune`) stops its daemon. |
 | `git.timeout_secs` | `20` | A git command that may wait on the fsmonitor daemon (`status`, `diff`, `ls-files`, `add`, `commit`, `checkout`, `switch`, `merge`, `reset`, `stash`, `worktree`, ...) and runs longer while `core.fsmonitor` is on is taken for a stuck daemon: spruce kills it, stops the daemon (`git fsmonitor--daemon stop`, then SIGTERM on macOS when it still holds its socket), and runs the command again with `-c core.fsmonitor=false` when that is safe (reads always; `add`/`commit` when the index and HEAD did not change; others only when they left no trace, else the error `git_timeout`), with a warning on stderr. Network commands (`fetch`, `push`, `pull`, `clone`, `ls-remote`) always run without fsmonitor and have no deadline. `0`: no deadline. |
 | `worktree.auto_pull` | `true` | After `spruce merge`, merge the new `main` into clean worktrees of other open branches when it merges cleanly (never leaves a conflict), and push them if they were in sync with the remote. A worktree busy at that moment gets it at the end of its agent's turn, right after the turn's checkpoint (with `journal.checkpoint_on_stop`); the agent's next prompt is told what came in, or, when main would conflict, where (once per state of `main`). |
@@ -749,9 +754,53 @@ fixtures: uv, node, Go and Cargo under 60 ms, Bundler 260 ms (targets: 5 s for P
 
 Journal snapshots leave out `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.venv`, `node_modules`,
 `dist`, `.next`, `target` and `vendor` at any depth, even when `.gitignore` does not name them, unless the branch
-tracks files there (`journal.snapshot_ignore` changes the list). git's fsmonitor keeps `status` and journal snapshots
-cheap. Journal state is per worktree, so hooks of parallel agents
+tracks files there (`journal.snapshot_ignore` changes the list), and everything the path classes below leave out.
+git's fsmonitor keeps `status` and journal snapshots cheap. Journal state is per worktree, so hooks of parallel agents
 do not race; branch metadata is updated with compare-and-swap pushes and retried.
+
+### Path classes
+
+One ordered list of rules gives every path a class (decision d-0015). It decides what a new worktree gets besides
+what git checks out, and what journal snapshots leave out:
+
+| Class | A new worktree | Journal snapshots |
+|---|---|---|
+| `cache` | cloned copy-on-write from the main worktree, when git ignores it there (build and dependency folders) | left out |
+| `local` | copied from the main worktree, when git ignores it there (`.env` and other files of this machine) | left out, so never pushed with a journal |
+| `hidden` | not copied | left out |
+| `source` | what git checks out | kept |
+
+```toml
+[paths]
+rules = [
+  "source config/dev.env",     # first match wins: this one is not a secret
+  "local config/*.yaml",       # copied into new worktrees, never snapshotted
+  "cache .cache/",             # cloned copy-on-write into new worktrees
+  "hidden scratch/",           # neither
+]
+```
+
+A rule is `"<class> <pattern>"`; the pattern is a `.gitignore` glob (a trailing `/` matches folders only, a `/` at
+the start or in the middle ties it to the root) or the predicate `secret`: `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`,
+`*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `.npmrc`,
+`.pypirc`, `.netrc`, `.git-credentials`, `.htpasswd`, `credentials.json` and the folders `.aws`, `.ssh`, `.gnupg`, but
+not `*.example`, `*.sample`, `*.template`, `*.dist` or `*.pub`. The rules are, in this order: `paths.rules`; the old
+keys (`worktree.copy` names as `cache /<name>`; `journal.snapshot_ignore` names, when the config sets it, as
+`hidden <name>/`, or `cache` where a built-in rule says so); the built-in rules:
+
+```
+local secret
+hidden .venv/  .env/  __pycache__/  .pytest_cache/  .mypy_cache/  .ruff_cache/  .tox/  .DS_Store  Thumbs.db
+cache target/  node_modules/  .gradle/  .next/  dist/  vendor/
+```
+
+As in `.gitignore` a path is looked at from the top: the first folder on the way whose first matching rule is not
+`source` gives its class to everything below it; else the path's own first matching rule; else `source`. A tracked
+path is always source for copying (git has it) and stays in snapshots; `spruce doctor` warns about a tracked path
+of class `local`. A new worktree gets what `git ls-files --others --ignored --directory` lists in the main worktree
+(a folder ignored whole is one entry) whose class is `cache` or `local`, never over a path it has, and never into a
+folder it lacks (one outside its sparse paths). `spruce explain PATH` tells the class of a path and why.
+`spruce start --worktree --json` lists the local files a new worktree got in `prepared.copied`, next to `cloned`.
 
 ## Sparse worktrees
 

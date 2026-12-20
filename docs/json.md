@@ -419,6 +419,22 @@ For a line:
 | `pr` | object or null | The task's GitHub PR (the `pr` object of [`spruce pr`](#spruce-pr)). |
 | `pr_comments` | array of object | The PR's line comments on this line (by the PR's diff numbering, then or now): the `line_comment` entries of `pr.toml` (`id`, `author`, `time`, `body`, `path`, `line`, `original_line`, `side`, `commit`, `reply_to`, `url`, ...). |
 
+## `spruce explain PATH`
+
+The [path class](../README.md#path-classes) of a path and the rule behind it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | string | The path relative to the worktree root. |
+| `is_dir` | bool | A folder (on disk, or named with a trailing `/`). |
+| `class` | string | `cache`, `local`, `hidden` or `source`. |
+| `at` | string | Where the rule matched: the path itself or one of its folders. |
+| `rule` | object or null | The deciding rule: `class`, `pattern` (a glob or `secret`), `origin` (`kind`: `built_in`, `config` with `file` and `line`, `old_key` with `key`). Null when no rule matches (`source`). |
+| `tracked` | bool | git tracks it (then it is source for copying, whatever the class). |
+| `ignored` | bool | git ignores it. |
+| `copied` | bool | A new worktree gets it from the main one (`cache` or `local`, ignored, untracked). |
+| `snapshotted` | bool | Journal snapshots keep it (when git does not ignore it). |
+
 ## `spruce pr`
 
 The `pr` object (in the task's `branch.toml` too): `host` (`github.com` or an Enterprise host), `repo`
