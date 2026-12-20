@@ -343,6 +343,7 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
 - **Уборка**: `worktree remove`/`prune` останавливают демон удаляемого worktree. `spruce doctor` показывает демоны
   пользователя (macOS: `ps` + `lsof`) и утёкшие — чей сокет (или рабочая папка) исчез; `--fix` шлёт им SIGTERM.
 
+<<<<<<< HEAD
 ## 6c. Команда во временном worktree (`spruce run`, решение d-0016)
 
 Проверить закоммиченное состояние, не трогая грязное дерево, или показать, что новый тест падает на базе и
@@ -372,6 +373,40 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
 
 Идея — `ovnfs run --rev --take` (MIT); код свой.
 
+||||||| 4e07758
+=======
+## 6c. Worktree законченных задач уходят сами (d-0017)
+
+Отдельные `target/` в каждом worktree заполнили диск: `spruce worktree prune` был, но его никто не запускал.
+
+- **Какие уходят**: только worktree, которые сделал spruce (`spruce start --worktree`, `worktree add`, `agent run`
+  пишут имя задачи в `<git dir worktree>/spruce/made-for`; у старых worktree признак — путь по шаблону
+  `worktree.dir`). Чужие (CM и другие программы) и главный worktree не трогаются никогда. Задача (ветка в worktree,
+  иначе имя из `made-for`: `spruce merge` изнутри оставляет worktree отсоединённым на main) влита или закрыта не
+  меньше `worktree.prune_after` назад (`"24h"`; `"0"` — выключено); конец задачи — время последнего мета-коммита
+  или более позднего сдвига HEAD worktree (его reflog). `git status` чистый (без опциональных блокировок, чтобы не
+  задеть `index.lock` агента); в HEAD нет коммитов, которых нет ни на remote, ни в main, ни в записи задачи;
+  после конца задачи не менялся ни один файл вне путей-кэшей (`target`, `node_modules` на любой глубине и список
+  `worktree.copy`; одна функция `cache_paths`, её заменят классы путей d-0015). Ещё остаются: текущая папка,
+  заблокированный worktree (`git worktree lock`). Локальная ветка уходит вместе с worktree, если стоит на последней
+  голове задачи (или позади); запись задачи и её журнал остаются.
+- **Когда**: `spruce status`, `start`, `commit` и `spruce serve` (раз в 10 минут) смотрят не чаще раза в час:
+  метка времени `<общий git dir>/spruce/worktree-prune`. Проверка дешёвая — конфиг, список
+  `<git dir>/worktrees` (нет связанных worktree — ничего не делаем) и чтение метки, без процессов git. Если пора,
+  команда пишет метку и запускает отсоединённого потомка `spruce worktree prune --auto` (своя группа процессов,
+  stdin/stdout/stderr в /dev/null, без переменных `GIT_DIR`/`GIT_INDEX_FILE` хука) и не ждёт его: удаление
+  большого `target/` может длиться долго, а команда не должна ни замедляться, ни падать. Потомок без fetch, один
+  за раз (`worktree-prune.lock`), в журнал операций пишет только удалённые ветки (сканирование всех веток
+  захватило бы то, что сделала команда рядом), каждое удаление — строкой в `<общий git dir>/spruce/worktree-prune.log`.
+- **Руками**: `spruce worktree prune` удаляет по тем же правилам сразу, без возраста; `--dry-run` показывает, что
+  уйдёт (и когда ушло бы само), и почему остаётся каждый другой worktree (`kept[].kind`: `not_spruce`, `current`,
+  `locked`, `open`, `no_task`, `fresh`, `dirty`, `unsaved`, `touched`, `missing`).
+- **Условное удаление**: `spruce worktree remove NAME --if-touched TIME` (RFC 3339 или unix-секунды) отказывает
+  (exit 4, `touched`), если какой-то файл вне путей-кэшей изменился позже TIME; `--if-head SHA` — (exit 4,
+  `head_moved`), если HEAD уже не SHA. Условия действуют и с `--force`: программа, которая посмотрела на worktree
+  и потом удаляет его, не гоняется с живым агентом. Идея — `stale_purge` и `rm --if-touched` из ovnfs (MIT).
+
+>>>>>>> a9948ba4c10d8c53bea008c7e634c29ddca4480a
 ## 7. Уровни принуждения
 
 Голый git-сервер чужие правила не исполняет, поэтому два режима:

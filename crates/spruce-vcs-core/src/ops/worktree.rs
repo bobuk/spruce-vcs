@@ -186,7 +186,7 @@ pub fn list(repo: &Repo) -> Result<Out> {
     Ok(Out::new(human.join("\n"), json!({ "worktrees": rows })))
 }
 
-fn find(repo: &Repo, target: Option<&str>) -> Result<Wt> {
+pub(crate) fn find(repo: &Repo, target: Option<&str>) -> Result<Wt> {
     let list = all(repo);
     let here = canonical(&repo.root);
     let found = match target {
@@ -202,7 +202,7 @@ fn find(repo: &Repo, target: Option<&str>) -> Result<Wt> {
     })
 }
 
-fn remove_one(repo: &Repo, w: &Wt, force: bool) -> Result<()> {
+pub(crate) fn remove_one(repo: &Repo, w: &Wt, force: bool) -> Result<()> {
     if w.main {
         return Err(Error::new(USAGE, "main_worktree", "the main worktree cannot be removed"));
     }
@@ -252,8 +252,10 @@ pub fn remove(repo: &Repo, target: Option<String>, force: bool) -> Result<Out> {
     Ok(out)
 }
 
-/// Remove clean worktrees whose branch is merged or closed, and their local branches.
+/// Remove clean worktrees spruce made whose task is merged or closed, and their local branches; the rules and
+/// the background prune are in `worktree_gc`.
 pub fn prune(repo: &Repo, dry_run: bool) -> Result<Out> {
+<<<<<<< ours (fn prune)
     let _ = repo.fetch_soft();
     let here = canonical(&repo.root);
     let (mut removed, mut kept) = (vec![], vec![]);
@@ -313,4 +315,66 @@ pub fn prune(repo: &Repo, dry_run: bool) -> Result<Out> {
         human.push("nothing to prune".into());
     }
     Ok(Out::new(human.join("\n"), json!({ "removed": removed, "kept": kept, "dry_run": dry_run })))
+||||||| base
+    let _ = repo.fetch_soft();
+    let here = canonical(&repo.root);
+    let (mut removed, mut kept) = (vec![], vec![]);
+    for w in all(repo).into_iter().filter(|w| !w.main) {
+        let (b, status, final_head) = match w.branch.clone() {
+            Some(b) => {
+                let Some((m, _)) = meta::read(&repo.git, &b).ok().flatten() else { continue };
+                if !matches!(m.status, Status::Merged | Status::Closed) {
+                    continue;
+                }
+                (Some(b), format!("{:?}", m.status).to_lowercase(), Some(m.head))
+            }
+            // detached on main (what `spruce merge` leaves behind): nothing there that main lacks
+            None => match repo.main_head() {
+                Some(mh) if w.head == mh || repo.git.is_ancestor(&w.head, &mh) => (None, "on main".to_string(), None),
+                _ => continue,
+            },
+        };
+        let why = if dirty(repo, &w.path) > 0 {
+            Some("uncommitted changes")
+        } else if canonical(&w.path) == here {
+            Some("it is the current directory")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            kept.push(json!({ "path": w.path, "branch": b, "reason": why }));
+            continue;
+        }
+        if !dry_run {
+            remove_one(repo, &w, false)?;
+            if let (Some(b), Some(fh)) = (&b, &final_head)
+                && (w.head == *fh || repo.git.is_ancestor(&w.head, fh))
+            {
+                let _ = repo.git.run(&["branch", "-q", "-D", b]);
+            }
+        }
+        removed.push(json!({ "path": w.path, "branch": b, "status": status }));
+    }
+    if !dry_run {
+        let _ = repo.git.run(&["worktree", "prune"]);
+    }
+    let verb = if dry_run { "would remove" } else { "removed" };
+    let mut human: Vec<String> = removed
+        .iter()
+        .map(|r| {
+            let b = r["branch"].as_str().map(|b| format!("{b} ")).unwrap_or_default();
+            format!("{verb} {} ({b}{})", r["path"].as_str().unwrap_or(""), r["status"].as_str().unwrap_or(""))
+        })
+        .collect();
+    human.extend(
+        kept.iter()
+            .map(|k| format!("kept {} ({})", k["path"].as_str().unwrap_or(""), k["reason"].as_str().unwrap_or(""))),
+    );
+    if human.is_empty() {
+        human.push("nothing to prune".into());
+    }
+    Ok(Out::new(human.join("\n"), json!({ "removed": removed, "kept": kept, "dry_run": dry_run })))
+=======
+    super::worktree_gc::prune(repo, super::worktree_gc::PruneOpts { dry_run, ..Default::default() })
+>>>>>>> theirs
 }

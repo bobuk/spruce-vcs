@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+<<<<<<< HEAD
 - **`spruce run [--rev R] [--take R:PATH]... [--keep] -- CMD`** (decision d-0016): CMD in a throwaway worktree
   detached at R (default `HEAD`, so only committed work), with PATH taken from other revisions, prepared like a new
   task worktree; removed when CMD ends, also on Ctrl-C or SIGTERM (the signal goes to CMD first). The exit code is
@@ -10,6 +11,10 @@
   (`spruce run (pid N)`): `worktree prune` keeps it, and removes it once that process is gone. New in the library:
   `ops::throwaway` (nothing existing changed).
 
+||||||| 4e07758
+=======
+- **Worktrees of finished tasks go away by themselves** (decision d-0017). `worktree.prune_after` (default `"24h"`, `"0"` off): a worktree spruce made is removed that long after its task was merged or closed, when it is clean, holds no commit that is neither on a remote nor in the task, and no file outside `target`, `node_modules` and `worktree.copy` changed after the task ended; the task's record and journal stay. `spruce status`, `start`, `commit` and `serve` look at most once an hour (`.git/spruce/worktree-prune`) and leave the work to a detached `spruce worktree prune --auto`; removals are logged in `.git/spruce/worktree-prune.log`. Worktrees spruce did not make (it now notes its own in `<worktree git dir>/spruce/made-for`; older ones by the `worktree.dir` path) and the main worktree are never touched, by `worktree prune` either. `spruce worktree prune --dry-run` says why each other worktree stays (`kept[].kind`; JSON only gained fields and entries). `spruce worktree remove --if-touched TIME --if-head SHA` refuses (exit 4, `touched` / `head_moved`) when the worktree changed since a tool looked at it. Library: new module `ops::worktree_gc` (`prune`, `remove`, `due`, `claim`, `mark_made`, `cache_paths`); `config::Worktree` did not change (the key is read on its own). CM needs no change.
+>>>>>>> a9948ba4c10d8c53bea008c7e634c29ddca4480a
 - The release updates the Homebrew formula `bobuk-io/tap/spruce` (stage homebrew of `scripts/release_next.sh`, or `scripts/homebrew.sh --publish`) from `packaging/homebrew/spruce.rb.in`.
 
 ## 0.7.0

@@ -1,5 +1,6 @@
 mod agent;
 mod agents;
+mod autoprune;
 mod collide;
 mod color;
 mod explain;
@@ -12,7 +13,7 @@ mod transcripts;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
-use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree};
+use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree, worktree_gc};
 use spruce_vcs_core::{
     Options, Out, Repo, journal, journal_prune, lockmerge, mark_follow, marks, remote_read, search, sparse, usage, why,
 };
@@ -795,6 +796,13 @@ enum WorktreeCmd {
         target: Option<String>,
         #[arg(long)]
         force: bool,
+        /// Refuse when a file in it (outside target, node_modules and worktree.copy) changed after TIME (RFC 3339
+        /// or unix seconds); holds with --force too
+        #[arg(long, value_name = "TIME")]
+        if_touched: Option<String>,
+        /// Refuse when its HEAD is not SHA; holds with --force too
+        #[arg(long, value_name = "SHA")]
+        if_head: Option<String>,
     },
     /// Make a worktree ready to build and test again (its language's rule: uv sync, node_modules, bundle install,
     /// target/ ...)
@@ -805,10 +813,16 @@ enum WorktreeCmd {
         #[arg(long)]
         rule: Vec<String>,
     },
-    /// Remove clean worktrees of merged or closed branches
+    /// Remove clean worktrees spruce made for merged or closed tasks; --dry-run also says why the others stay
     Prune {
         #[arg(long)]
         dry_run: bool,
+        /// The background prune: only tasks that ended worktree.prune_after ago, no fetch
+        #[arg(long, hide = true)]
+        auto: bool,
+        /// Unix seconds to take for now (tests)
+        #[arg(long, hide = true)]
+        now: Option<i64>,
     },
 }
 
@@ -1088,7 +1102,8 @@ fn op_name(cmd: &Cmd) -> Option<&'static str> {
         Cmd::Revert { .. } => "revert",
         Cmd::Worktree { cmd: Some(WorktreeCmd::Add { .. }) } => "start",
         Cmd::Worktree { cmd: Some(WorktreeCmd::Remove { .. }) } => "worktree remove",
-        Cmd::Worktree { cmd: Some(WorktreeCmd::Prune { dry_run: false }) } => "worktree prune",
+        // the background prune records its own changes only (`worktree_gc::prune`)
+        Cmd::Worktree { cmd: Some(WorktreeCmd::Prune { dry_run: false, auto: false, .. }) } => "worktree prune",
         Cmd::Commit { .. } => "commit",
         Cmd::Desc { text, file, .. } if !text.is_empty() || file.is_some() => "desc",
         Cmd::Push { .. } => "push",
@@ -1121,13 +1136,19 @@ fn op_name(cmd: &Cmd) -> Option<&'static str> {
 }
 
 fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
-    match op_name(&cmd) {
+    // these look for finished worktrees to remove, in the background (d-0017)
+    let prune = matches!(cmd, Cmd::Status | Cmd::Start { .. } | Cmd::Commit { .. });
+    let out = match op_name(&cmd) {
         Some(name) => {
             let args: Vec<String> = std::env::args().skip(1).collect();
             repo.op(name, &args, || run_cmd(repo, cmd))
         }
         None => run_cmd(repo, cmd),
+    };
+    if prune {
+        autoprune::kick(repo);
     }
+    out
 }
 
 fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
@@ -1166,8 +1187,12 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                 branch::Origin::Main,
                 sparse::Checkout::from_args(paths, full),
             ),
-            WorktreeCmd::Remove { target, force } => worktree::remove(repo, target, force),
-            WorktreeCmd::Prune { dry_run } => worktree::prune(repo, dry_run),
+            WorktreeCmd::Remove { target, force, if_touched, if_head } => {
+                worktree_gc::remove(repo, target, force, worktree_gc::RemoveIf { touched: if_touched, head: if_head })
+            }
+            WorktreeCmd::Prune { dry_run, auto, now } => {
+                worktree_gc::prune(repo, worktree_gc::PruneOpts { dry_run, auto, now })
+            }
             WorktreeCmd::Prepare { path, rule } => worktree::prepare_cmd(repo, abs(path), rule),
         },
         Cmd::Commit { paths, push, no_verify } => work::commit(repo, paths, push, no_verify),
@@ -1354,6 +1379,9 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                     let _ = out.flush();
                 }) as spruce_vcs_web::Ready
             });
+            if !read_only {
+                autoprune::every_while_serving(repo.root.clone());
+            }
             spruce_vcs_web::serve(
                 repo,
                 spruce_vcs_web::ServeOpts {
