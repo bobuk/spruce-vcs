@@ -12,35 +12,3 @@ head = "aabd7902bf8cc2a9bd832c3f085e50d8e604a809"
 base = "4e077589c81b4c5b2300daafbc034566e8085f26"
 time = "2026-12-20T15:46:14Z"
 desc = "169b1bad2c3db8bb"
-
-[[conflicts]]
-path = "CHANGELOG.md"
-base = "aab817d265889478ea68815b5aec389812e54b5c"
-ours = "bb1bc6f63d51a48a6448e1ace419dc219b6d7e5f"
-theirs = "b39b26a8f771dded7593f07ee46b961d56db3db6"
-markers = true
-with = "main"
-
-[[conflicts]]
-path = "README.md"
-base = "e18e311e25cb5a570b4bfa3eab976af164584800"
-ours = "065fc3a66a84694e3ad086b894a495a3014d2ab5"
-theirs = "e020a4b61eae7c73279110f9244eff332fab71ae"
-markers = true
-with = "main"
-
-[[conflicts]]
-path = "SPEC.md"
-base = "870d7f775c72a2923a86f26884d6e98ea2a49f92"
-ours = "c3726f478e2cf182983be95974fc84541caaefb9"
-theirs = "d300505baca80c873b73141569fe167abe4be3a2"
-markers = true
-with = "main"
-
-[[conflicts]]
-path = "crates/spruce-vcs-core/src/ops/worktree.rs"
-base = "305ddd356f9da5723fb5b247ad5699ff816beee6"
-ours = "ad2dcfc9ea389d17e9860ebcdfeb8a32e62bb6b2"
-theirs = "ff40fa3e477027d0e08b555821f4850d40306a11"
-markers = true
-with = "main"
