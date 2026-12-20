@@ -3,9 +3,11 @@ name = "spruce-run-a-command-in-a-throwaway"
 author = "Grigory Bakunov"
 created = "2026-12-20T15:30:05Z"
 base = "6b31677585204bb0c22e609b5b651fb46bc32037"
-status = "open"
+status = "merged"
 head = "1e01cc626c524332b9d6a1b62223f799e31034bc"
 ready_head = "1e01cc626c524332b9d6a1b62223f799e31034bc"
+merged_as = "a59cfd7f38da559479803fae80772dba4df1139a"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
