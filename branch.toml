@@ -12,3 +12,11 @@ head = "aabd7902bf8cc2a9bd832c3f085e50d8e604a809"
 base = "4e077589c81b4c5b2300daafbc034566e8085f26"
 time = "2026-12-20T15:46:14Z"
 desc = "169b1bad2c3db8bb"
+
+[[conflicts]]
+path = "SPEC.md"
+base = "d300505baca80c873b73141569fe167abe4be3a2"
+ours = "6861a3d17d9beefbd4184cd9228c1c10b2b0d648"
+theirs = "399f44b253ce4d42331d6568121f25032764265f"
+markers = true
+with = "main"
