@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - **`spruce run [--rev R] [--take R:PATH]... [--keep] -- CMD`** (decision d-0016): CMD in a throwaway worktree
   detached at R (default `HEAD`, so only committed work), with PATH taken from other revisions, prepared like a new
