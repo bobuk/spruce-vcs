@@ -15,8 +15,10 @@ What `scripts/release_next.sh` does:
    `[workspace.dependencies]` entries have another version, when `CHANGELOG.md` has no `## <version>` line, or when
    `crates/spruce-vcs-py/pyproject.toml` has a `version =` line or lacks `dynamic = ["version"]`.
 2. When the version is out everywhere (tag `v<version>` in the GitHub repository, the GitHub release with the 4 archives
-   `spruce-v<version>-<target>.tar.gz`, the 4 crates on crates.io, `spruce-vcs` on PyPI), prints
-   `NOTHING_TO_RELEASE v<version>` and exits 0: pressing the button again is harmless. When only PyPI is missing, it exits 1 with the
+   `spruce-v<version>-<target>.tar.gz`, the 4 crates on crates.io, `spruce-vcs` on PyPI, the formula of this version
+   in the Homebrew tap), prints `NOTHING_TO_RELEASE v<version>` and exits 0: pressing the button again is harmless.
+   When all is out but the formula is stale, it runs only the **homebrew** stage (below) and prints
+   `RELEASED v<version> (only the Homebrew formula was stale)`. When only PyPI is missing, it exits 1 with the
    `release` run to rerun the `pypi` job in.
 3. Refuses when the checkout has uncommitted changes or the commit is not on `main` in GitHub.
 4. Runs the stages, each headed `==> [mm:ss] <stage>`:
@@ -26,20 +28,22 @@ What `scripts/release_next.sh` does:
      tagging nothing, when GitHub has it on another commit;
    - **workflow release**: waits for the `release.yml` run of HEAD (`gh run watch`); skipped when the release already
      has the 4 archives; on a failure prints the run's link;
+   - **homebrew**: `scripts/homebrew.sh --publish` writes `Formula/spruce.rb` in the tap `bobuk-io/homebrew-tap`
+     (below); nothing to do when the tap already has it;
    - **crates.io**: `cargo publish -p` for `spruce-vcs-merge`, `spruce-vcs-core`, `spruce-vcs-web`, `spruce-vcs`, in
      that order, skipping a crate already in the index and waiting for each in the index before the next;
-   - **final check**: the release archives, the 4 crates and PyPI; one line naming what is missing, exit 1 if anything
-     is.
+   - **final check**: the release archives, the 4 crates, PyPI and the formula in the tap (`scripts/homebrew.sh
+     --check`); one line naming what is missing, exit 1 if anything is.
 
 After a failure: fix the cause (for a failed `release` run, rerun its failed jobs on GitHub) and press the button
 again. Every stage that is done is skipped, so a rerun picks up where the last one stopped. The poll intervals and
 timeouts are environment variables (`RELEASE_POLL_SECONDS`, `RELEASE_RUN_APPEAR_TIMEOUT`, `RELEASE_INDEX_TIMEOUT`,
 `RELEASE_PYPI_TIMEOUT`); `ci/release_next_test.sh` tests the script with stub tools and no network.
 
-Access: the script uses only what the person's Mac already has: `gh auth login` (the GitHub tag, release and runs)
-and `cargo login` (crates.io, `~/.cargo/credentials.toml`). PyPI needs nothing on the Mac: the `release` workflow
-publishes there (trusted publishing, below). The script never reads credential files, never prints the environment
-and never turns on tracing: its log is shown on the Board.
+Access: the script uses only what the person's Mac already has: `gh auth login` (the GitHub tag, release and runs,
+and the formula in `bobuk-io/homebrew-tap`) and `cargo login` (crates.io, `~/.cargo/credentials.toml`). PyPI needs
+nothing on the Mac: the `release` workflow publishes there (trusted publishing, below). The script never reads
+credential files, never prints the environment and never turns on tracing: its log is shown on the Board.
 
 The script needs no git remote (CM's deploy checkout has none): it reaches GitHub only through `gh`, on the repository
 in `Cargo.toml`'s `repository` (`RELEASE_GH_REPO` overrides). It reads the tag with
@@ -84,5 +88,22 @@ it there; neither a Ticket nor an agent changes it.
    cargo publish -p spruce-vcs
    ```
    (or `cargo publish --workspace --exclude spruce-vcs-py`, which does the same in order.)
+5. When the `release` workflow has made the GitHub release, update the Homebrew formula: `scripts/homebrew.sh --publish`.
 
 The CLI's package is `spruce-vcs` (`spruce` is taken on crates.io); the binary it installs is `spruce`.
+
+## Homebrew
+
+`brew install bobuk-io/tap/spruce` installs the prebuilt archive of the latest release. The formula is
+`packaging/homebrew/spruce.rb.in` with `@VERSION@` and one `@SHA256_<TARGET>@` per target (the target in capitals,
+`-` as `_`, e.g. `@SHA256_AARCH64_APPLE_DARWIN@`); change the formula there, not in the tap: the next release (or
+`scripts/homebrew.sh --publish`) writes it.
+
+`scripts/homebrew.sh` renders it for the version in `Cargo.toml` with the sha256 from the release's 4
+`spruce-v<version>-<target>.tar.gz.sha256` assets. It refuses, writing nothing, when the release is a draft or a
+prerelease, or lacks an archive or its `.sha256`. With `--publish` it writes the result to `Formula/spruce.rb` in
+`bobuk-io/homebrew-tap` through `gh api -X PUT repos/bobuk-io/homebrew-tap/contents/Formula/spruce.rb` (the person's
+`gh` login, with the sha of the file it replaces, message `chore(spruce): update formula to <version>`) and prints
+`HOMEBREW_UPDATED …`; when the tap already has exactly that content it writes nothing. Run it again on its own after a
+failed homebrew stage. Without arguments it prints the formula; `--check` exits 0 when the tap has exactly it.
+`HOMEBREW_TAP_REPO` overrides the tap. The tests are in `ci/release_next_test.sh`.

@@ -1,7 +1,8 @@
 #!/bin/bash
-# Tests of scripts/release_next.sh, with no network: each case builds a temporary copy of the files the script reads
-# (Cargo.toml, CHANGELOG.md, crates/spruce-vcs-py/pyproject.toml) and puts stub `git`, `gh`, `cargo`, `curl` and
-# `sleep` first in PATH. The stubs log their calls and answer from the case's scenario files.
+# Tests of scripts/release_next.sh and scripts/homebrew.sh, with no network: each case builds a temporary copy of the
+# files the scripts read (Cargo.toml, CHANGELOG.md, crates/spruce-vcs-py/pyproject.toml,
+# packaging/homebrew/spruce.rb.in) and puts stub `git`, `gh`, `cargo`, `curl` and `sleep` first in PATH. The stubs
+# log their calls and answer from the case's scenario files; the stub `gh` also plays the Homebrew tap.
 #
 #   bash ci/release_next_test.sh      # exit 0: every case passed
 #
@@ -10,6 +11,9 @@ set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT="$HERE/../scripts/release_next.sh"
+HOMEBREW_SCRIPT="$HERE/../scripts/homebrew.sh"
+TEMPLATE="$HERE/../packaging/homebrew/spruce.rb.in"
+TAP_ENDPOINT=repos/bobuk-io/homebrew-tap/contents/Formula/spruce.rb
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/release_next_test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
@@ -72,7 +76,39 @@ case "$1 $2" in
         echo "refs/tags/v$STUB_VERSION" ;;
     "release view")
         [ -f "$S/assets" ] || { echo "release not found" >&2; exit 1; }
+        case "$*" in
+            *isDraft*)
+                if [ -f "$S/draft" ]; then echo "draft=true prerelease=false"; else echo "draft=false prerelease=false"; fi ;;
+        esac
         cat "$S/assets" ;;
+    "release download")
+        # release download v<version> --repo <repo> --pattern <asset> --output -
+        [ "$6 $8 $9" = "--pattern --output -" ] || exit 98
+        grep -Fqx "$7" "$S/assets" 2>/dev/null || { echo "no assets match the file pattern" >&2; exit 1; }
+        archive=${7%.sha256}
+        printf '%s  %s\n' "$(printf '%s' "$archive" | shasum -a 256 | cut -c1-64)" "$archive" ;;
+    "api repos/bobuk-io/homebrew-tap/contents/Formula/spruce.rb")
+        [ -f "$S/tap_formula" ] || { echo '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+        case "$3" in
+            --jq) cat "$S/tap_sha" ;;
+            -H) cat "$S/tap_formula" ;;
+            *) exit 98 ;;
+        esac ;;
+    "api -X")
+        # api -X PUT <tap endpoint> -f message=... -f content=<base64> [-f sha=...] --jq .commit.sha
+        [ "$3 $4" = "PUT repos/bobuk-io/homebrew-tap/contents/Formula/spruce.rb" ] || exit 98
+        shift 4
+        : >"$S/put"
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -f) echo "$2" >>"$S/put"; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        [ -f "$S/put_noop" ] && exit 0
+        sed -n 's/^content=//p' "$S/put" | base64 --decode >"$S/tap_formula"
+        echo 3333333333333333333333333333333333333333 >"$S/tap_sha"
+        echo 4444444444444444444444444444444444444444 ;;
     "run list")
         # with run_late, the run shows up on the second look, as a just-pushed tag's run may
         if [ -f "$S/run_late" ]; then rm -f "$S/run_late"; exit 0; fi
@@ -151,8 +187,10 @@ new_case() {
     CASE_NAME=$1
     CASE="$WORK/$1/repo"
     STATE="$WORK/$1/state"
-    mkdir -p "$CASE/scripts" "$CASE/crates/spruce-vcs-py" "$STATE" "$WORK/$1/home/.cargo"
+    mkdir -p "$CASE/scripts" "$CASE/crates/spruce-vcs-py" "$CASE/packaging/homebrew" "$STATE" "$WORK/$1/home/.cargo"
     cp "$SCRIPT" "$CASE/scripts/release_next.sh"
+    cp "$HOMEBREW_SCRIPT" "$CASE/scripts/homebrew.sh"
+    cp "$TEMPLATE" "$CASE/packaging/homebrew/spruce.rb.in"
     cat >"$CASE/Cargo.toml" <<EOF
 [workspace]
 members = ["crates/spruce-vcs-core", "crates/spruce-vcs-web", "crates/spruce-vcs-merge", "crates/spruce-vcs", "crates/spruce-vcs-py"]
@@ -192,12 +230,48 @@ EOF
     echo "4242 $RUN_URL" >"$STATE/run"
 }
 
+# the formula of $V the tap must get: the case's template with the version and the stub's sha256 of each archive
+expected_formula() {
+    local t sum
+    set -- -e "s/@VERSION@/$V/g"
+    for t in $TARGETS; do
+        sum=$(printf '%s' "spruce-v$V-$t.tar.gz" | shasum -a 256 | cut -c1-64)
+        set -- "$@" -e "s/@SHA256_$(printf '%s' "$t" | tr 'a-z-' 'A-Z_')@/$sum/g"
+    done
+    sed "$@" "$CASE/packaging/homebrew/spruce.rb.in"
+}
+
+# the tap has a formula of another version
+stale_formula() {
+    expected_formula | sed "s/v$V/v0.0.1/g" >"$STATE/tap_formula"
+    echo 5555555555555555555555555555555555555555 >"$STATE/tap_sha"
+}
+
 # scenario helpers
 released_everywhere() {
     echo "$HEAD_SHA" >"$STATE/remote_tag"
     cp "$STATE/all_assets" "$STATE/assets"
     for c in $ALL_CRATES; do echo "$c"; done >"$STATE/index"
     touch "$STATE/pypi"
+    expected_formula >"$STATE/tap_formula"
+    echo 6666666666666666666666666666666666666666 >"$STATE/tap_sha"
+}
+
+# the tap got exactly the formula of $V, in one PUT with the commit message (and the sha of the file it replaced, $1)
+expect_formula_written() {
+    [ "$(grep -c "^gh api -X PUT $TAP_ENDPOINT" "$STATE/log")" = 1 ] || fail "want one PUT of the formula"
+    grep -Fqx "message=chore(spruce): update formula to $V" "$STATE/put" 2>/dev/null || fail "PUT without the message"
+    if [ -n "${1:-}" ]; then
+        grep -Fqx "sha=$1" "$STATE/put" || fail "PUT without sha=$1"
+    else
+        ! grep -q '^sha=' "$STATE/put" || fail "PUT of a new file with a sha"
+    fi
+    expected_formula >"$STATE/expected.rb"
+    cmp -s "$STATE/expected.rb" "$STATE/tap_formula" || fail "the tap's formula is not the rendered one"
+    grep -q '@' "$STATE/tap_formula" && fail "a placeholder is left in the formula"
+    grep -Fq "sha256 \"$(printf '%s' "spruce-v$V-aarch64-apple-darwin.tar.gz" | shasum -a 256 | cut -c1-64)\"" \
+        "$STATE/tap_formula" || fail "the formula lacks the sha256 of the aarch64-apple-darwin archive"
+    return 0
 }
 
 # run the script in the case (extra VAR=value arguments go into its environment); sets OUT (stdout and stderr) and CODE
@@ -209,10 +283,11 @@ run_script() {
         STUB_STATE="$STATE" STUB_VERSION="$V" STUB_HEAD="$HEAD_SHA" \
         GH_TOKEN="$FAKE_GH_TOKEN" CARGO_REGISTRY_TOKEN="$FAKE_REGISTRY_TOKEN" \
         RELEASE_POLL_SECONDS=1 RELEASE_RUN_APPEAR_TIMEOUT=5 RELEASE_INDEX_TIMEOUT=5 RELEASE_PYPI_TIMEOUT=3 \
-        "$@" /bin/bash "$CASE/scripts/release_next.sh" 2>&1)
+        "$@" /bin/bash "$CASE/scripts/${RUN:-release_next.sh}" $RUN_ARGS 2>&1)
     CODE=$?
 }
 
+RUN_ARGS=""
 CASE_OK=1
 fail() {
     echo "  FAIL ($CASE_NAME): $*"
@@ -254,8 +329,84 @@ released_everywhere
 run_script
 expect_code 0
 expect_out "NOTHING_TO_RELEASE v$V"
+expect_out "Formula/spruce.rb is current (v$V)"
 expect_no_log "cargo publish"
 expect_no_log "git/refs"
+expect_no_log "api -X PUT"
+end_case
+
+# out everywhere but the tap has the formula of another version: only stage homebrew runs
+new_case formula_stale
+released_everywhere
+stale_formula
+run_script
+expect_code 0
+expect_out "RELEASED v$V (only the Homebrew formula was stale)"
+expect_out "HOMEBREW_UPDATED bobuk-io/homebrew-tap Formula/spruce.rb $V"
+echo "$OUT" | grep -Eq '^==> \[[0-9][0-9]:[0-9][0-9]\] homebrew$' || fail "no '==> [mm:ss] homebrew' header"
+echo "$OUT" | grep -Fq NOTHING_TO_RELEASE && fail "NOTHING_TO_RELEASE with a stale formula"
+expect_formula_written 5555555555555555555555555555555555555555
+expect_no_log "cargo test"
+expect_no_log "cargo publish"
+expect_no_log "git/refs"
+expect_no_log "/compare/"
+end_case
+
+# the tap has no formula yet: the PUT creates it (no sha)
+new_case formula_missing_in_tap
+released_everywhere
+rm -f "$STATE/tap_formula" "$STATE/tap_sha"
+run_script
+expect_code 0
+expect_formula_written ""
+end_case
+
+# a .sha256 is missing from the release: refuse, write nothing
+new_case formula_missing_sha256
+released_everywhere
+stale_formula
+grep -Fvx "spruce-v$V-x86_64-apple-darwin.tar.gz.sha256" "$STATE/all_assets" >"$STATE/assets"
+run_script
+expect_nonzero
+expect_out "lacks: spruce-v$V-x86_64-apple-darwin.tar.gz.sha256"
+expect_no_log "api -X PUT"
+expect_no_log "release download"
+end_case
+
+new_case formula_draft_release
+released_everywhere
+stale_formula
+touch "$STATE/draft"
+run_script
+expect_nonzero
+expect_out "is a draft"
+expect_no_log "api -X PUT"
+end_case
+
+# scripts/homebrew.sh on its own: prints the formula; --publish writes once, a second run finds it current
+new_case homebrew_standalone
+released_everywhere
+stale_formula
+RUN=homebrew.sh run_script
+expect_code 0
+expected_formula >"$STATE/expected.rb"
+[ "$OUT" = "$(cat "$STATE/expected.rb")" ] || fail "the printed formula is not the rendered one"
+expect_no_log "api -X PUT"
+RUN=homebrew.sh RUN_ARGS=--check run_script
+expect_code 1
+expect_out "Formula/spruce.rb is stale"
+RUN=homebrew.sh RUN_ARGS=--publish run_script
+expect_code 0
+expect_out "HOMEBREW_UPDATED bobuk-io/homebrew-tap Formula/spruce.rb $V"
+RUN=homebrew.sh RUN_ARGS=--publish run_script
+expect_code 0
+expect_out "Formula/spruce.rb is current (v$V)"
+expect_formula_written 5555555555555555555555555555555555555555
+RUN=homebrew.sh RUN_ARGS=--check run_script
+expect_code 0
+RUN=homebrew.sh RUN_ARGS=--bogus run_script
+expect_nonzero
+expect_out "usage: scripts/homebrew.sh"
 end_case
 
 # the version is on an early line of a long index file: a reader that stops at the match must not count as a failure
@@ -335,11 +486,13 @@ for check in "cargo fmt --all --check" "cargo clippy --workspace --all-targets -
     "cargo test --workspace" "cargo package --workspace --exclude spruce-vcs-py"; do
     expect_log "$check"
 done
+expect_formula_written ""
 published=$(grep '^cargo publish' "$STATE/log" | tr '\n' '|')
 [ "$published" = "cargo publish -p spruce-vcs-web|cargo publish -p spruce-vcs|" ] ||
     fail "published: '$published', want spruce-vcs-web then spruce-vcs"
-# the tag is pushed after the checks, the crates after the workflow
-order=$(grep -n -e '^cargo test' -e '^gh api repos/bobuk/spruce-vcs/git/refs' -e '^gh run watch' -e '^cargo publish -p spruce-vcs-web' "$STATE/log" |
+# the tag is pushed after the checks, the formula after the workflow, the crates after the formula
+order=$(grep -n -e '^cargo test' -e '^gh api repos/bobuk/spruce-vcs/git/refs' -e '^gh run watch' -e '^gh api -X PUT' \
+    -e '^cargo publish -p spruce-vcs-web' "$STATE/log" |
     cut -d: -f1 | tr '\n' ' ')
 sorted=$(echo "$order" | tr ' ' '\n' | grep . | sort -n | tr '\n' ' ')
 [ "$order" = "$sorted" ] || fail "calls out of order: $order"
@@ -394,7 +547,7 @@ end_case
 new_case stage_headers
 run_script
 expect_code 0
-for s in "checks" "tag v$V" "workflow release" "crates.io" "final check"; do
+for s in "checks" "tag v$V" "workflow release" "homebrew" "crates.io" "final check"; do
     echo "$OUT" | grep -Eq "^==> \[[0-9][0-9]:[0-9][0-9]\] $s\$" || fail "no '==> [mm:ss] $s' header"
 done
 end_case
@@ -438,6 +591,16 @@ expect_no_log "git/refs"
 expect_no_log "/compare/"
 end_case
 
+# the PUT went through but the tap still has the old formula: the final check names it
+new_case final_check_formula
+stale_formula
+touch "$STATE/put_noop"
+run_script
+expect_nonzero
+expect_out "Homebrew: bobuk-io/homebrew-tap Formula/spruce.rb is stale"
+echo "$OUT" | grep -Fq "RELEASED" && fail "RELEASED with a stale formula"
+end_case
+
 new_case no_release_run
 rm -f "$STATE/run"
 run_script
@@ -462,9 +625,11 @@ end_case
 V=$SAVED_V
 
 new_case no_secrets_in_script
-grep -Eq '^[^#]*set -x|^[^#]*set -o xtrace' "$SCRIPT" && fail "the script turns tracing on"
-grep -Eq '^[^#]*(credentials|printenv|declare -p|export -p)' "$SCRIPT" &&
-    fail "the script reads credentials or prints the environment"
+for f in "$SCRIPT" "$HOMEBREW_SCRIPT"; do
+    grep -Eq '^[^#]*set -x|^[^#]*set -o xtrace' "$f" && fail "$f turns tracing on"
+    grep -Eq '^[^#]*(credentials|printenv|declare -p|export -p)' "$f" &&
+        fail "$f reads credentials or prints the environment"
+done
 CODE=0
 OUT=""
 end_case
