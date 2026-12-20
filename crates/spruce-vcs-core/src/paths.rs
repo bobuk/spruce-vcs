@@ -77,7 +77,9 @@ pub enum Origin {
         line: Option<usize>,
     },
     /// An old key turned into a rule: `worktree.copy` or `journal.snapshot_ignore`.
-    OldKey { key: String },
+    OldKey {
+        key: String,
+    },
 }
 
 impl std::fmt::Display for Origin {

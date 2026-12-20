@@ -112,11 +112,17 @@ fn bad_rules() {
 #[test]
 fn tracked_paths_are_exempt_from_snapshot_rules() {
     let r = PathRules::built_in();
-    let tracked: Vec<Vec<u8>> =
-        ["src/main.rs", "vendor/lib/a.go", "vendor/lib/b.go", "config/.env.example", "keys/tls.key", "home/.ssh/config"]
-            .iter()
-            .map(|p| p.as_bytes().to_vec())
-            .collect();
+    let tracked: Vec<Vec<u8>> = [
+        "src/main.rs",
+        "vendor/lib/a.go",
+        "vendor/lib/b.go",
+        "config/.env.example",
+        "keys/tls.key",
+        "home/.ssh/config",
+    ]
+    .iter()
+    .map(|p| p.as_bytes().to_vec())
+    .collect();
     let found = r.tracked_exceptions(&tracked);
     let texts: Vec<&str> = found.iter().map(|p| std::str::from_utf8(p).unwrap()).collect();
     assert_eq!(texts, ["vendor", "keys/tls.key", "home/.ssh"], "the highest folder the rules decide on");

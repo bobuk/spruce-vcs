@@ -613,10 +613,8 @@ fn gitignore_lines_gix_ignore_reads_otherwise_go_to_git() {
 fn path_rules_leave_out_local_and_hidden_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let config = "[paths]\nrules = [\"source dev.env\", \"hidden scratch/\", \"local *.secret\"]\n";
-    let mut p = Pair::new(
-        tmp.path(),
-        &[(".spruce/config.toml", config), ("src/a.rs", "a\n"), ("certs/test.pem", "fixture\n")],
-    );
+    let mut p =
+        Pair::new(tmp.path(), &[(".spruce/config.toml", config), ("src/a.rs", "a\n"), ("certs/test.pem", "fixture\n")]);
     let out = [
         ".env",
         "app/.env.local",

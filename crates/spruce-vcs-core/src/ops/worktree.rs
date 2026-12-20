@@ -99,7 +99,8 @@ fn copy_classes(repo: &Repo, src_root: &Path, dir: &Path, p: &mut crate::prepare
     use crate::paths::{Class, PathRules};
     let src = repo.git.at(src_root);
     let listed = src.run(&["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]);
-    let mut candidates: Vec<String> = listed.unwrap_or_default().split('\0').filter(|c| !c.is_empty()).map(String::from).collect();
+    let mut candidates: Vec<String> =
+        listed.unwrap_or_default().split('\0').filter(|c| !c.is_empty()).map(String::from).collect();
     for name in &repo.config.worktree.copy {
         let name = name.trim().trim_start_matches("./").trim_end_matches('/');
         // only ignored caches: never copy over something the branch tracks
