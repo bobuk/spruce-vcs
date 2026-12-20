@@ -49,6 +49,8 @@ With [Homebrew](https://brew.sh) (macOS or Linux, arm64 or x86_64), with shell c
 brew install bobuk-io/tap/spruce
 ```
 
+If Homebrew asks you to trust the formula, run `brew trust --formula bobuk-io/tap/spruce`, then install again.
+
 Prebuilt binaries for Linux and macOS (x86_64 and arm64) are attached to every
 [release](https://github.com/bobuk/spruce-vcs/releases): unpack the archive and put `spruce` on your `PATH`.
 
