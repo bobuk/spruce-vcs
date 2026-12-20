@@ -111,7 +111,7 @@ spruce branch list --ready
 # 5. A human merges: one squash commit on main per task, the description becomes its message.
 spruce merge --dry-run add-a-health-check-endpoint
 spruce merge add-a-health-check-endpoint
-spruce worktree prune                  # remove worktrees of merged branches
+spruce worktree prune                  # remove worktrees of merged branches now (they also go by themselves after a day)
 ```
 
 Inside the task worktree the agent (or you) works like this:
@@ -391,8 +391,8 @@ tries again (pauses from 25 ms up to 1 s) for up to 30 s; a mark that keeps chan
 | `spruce sparse list` | The directories this worktree checks out, `not sparse` when it has every file (also plain `spruce sparse`). |
 | `spruce sparse set DIR...` / `spruce sparse add DIR...` | Check out only these directories (relative to the root), or these too. `set` is refused (exit 4, `dirty_outside`) when uncommitted changes, untracked files included, would be left outside the new paths. A file is refused (`not_a_directory`); a directory the tree does not have yet is allowed (`missing` in `--json`). |
 | `spruce sparse disable` | Check out every file again. |
-| `spruce worktree remove [BRANCH\|PATH] [--force]` | Remove a worktree, keeping the branch; refuses with uncommitted or unpushed work unless `--force`. |
-| `spruce worktree prune [--dry-run]` | Remove clean worktrees of merged or closed branches. |
+| `spruce worktree remove [BRANCH\|PATH] [--force] [--if-touched TIME] [--if-head SHA]` | Remove a worktree, keeping the branch; refuses with uncommitted or unpushed work unless `--force`. `--if-touched` refuses (exit 4, `touched`) when a file outside the cache paths changed after TIME (RFC 3339 or unix seconds); `--if-head` refuses (exit 4, `head_moved`) when its HEAD is not SHA. Both hold with `--force`: a tool that looked at a worktree does not remove it under a live agent. |
+| `spruce worktree prune [--dry-run]` | Remove now the worktrees spruce made for merged or closed tasks, by the rules of `worktree.prune_after` but without the age; `--dry-run` lists what would go (and when it would go by itself) and why each other worktree stays (`kept[].kind`: `not_spruce`, `current`, `locked`, `open`, `no_task`, `fresh`, `dirty`, `unsaved`, `touched`, `missing`). |
 | `spruce worktree prepare [PATH] [--rule R]...` | Make a worktree ready to build and test again by its language's rule (see below); `--rule` (uv, pip, node, bundler, go, cargo) replaces the configured or detected ones. Never fails: each step reports what it did. |
 | `spruce agent hook <claude\|codex\|gemini\|cursor>` | Hook entry point (reads the agent's hook JSON on stdin); installed by `spruce agent install`. |
 
@@ -478,6 +478,7 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `worktree.fsmonitor` | `"auto"` | Enable git's built-in `core.fsmonitor` (macOS, Windows) and `core.untrackedCache` in new worktrees unless already set: `auto` only for repositories with 20 000 tracked files or more (the index entry count), `true` always, `false` never. Removing a worktree (`worktree remove`, `worktree prune`) stops its daemon. |
 | `git.timeout_secs` | `20` | A git command that may wait on the fsmonitor daemon (`status`, `diff`, `ls-files`, `add`, `commit`, `checkout`, `switch`, `merge`, `reset`, `stash`, `worktree`, ...) and runs longer while `core.fsmonitor` is on is taken for a stuck daemon: spruce kills it, stops the daemon (`git fsmonitor--daemon stop`, then SIGTERM on macOS when it still holds its socket), and runs the command again with `-c core.fsmonitor=false` when that is safe (reads always; `add`/`commit` when the index and HEAD did not change; others only when they left no trace, else the error `git_timeout`), with a warning on stderr. Network commands (`fetch`, `push`, `pull`, `clone`, `ls-remote`) always run without fsmonitor and have no deadline. `0`: no deadline. |
 | `worktree.auto_pull` | `true` | After `spruce merge`, merge the new `main` into clean worktrees of other open branches when it merges cleanly (never leaves a conflict), and push them if they were in sync with the remote. A worktree busy at that moment gets it at the end of its agent's turn, right after the turn's checkpoint (with `journal.checkpoint_on_stop`); the agent's next prompt is told what came in, or, when main would conflict, where (once per state of `main`). |
+| `worktree.prune_after` | `"24h"` | Remove a worktree spruce made this long after its task was merged or closed (a duration: `30m`, `24h`, `7d`), when it is clean, holds no commit that is neither on a remote nor in the task, and no file outside `target`, `node_modules` and `worktree.copy` changed after the task ended. Looked for at most once an hour by `status`, `start`, `commit` and `serve`, in the background. `"0"`: never. |
 | `merge.structural` | `"builtin"` | How `spruce merge-driver code` merges source files a line merge cannot: `builtin` (by declarations), `mergiraf` (the external tool, when installed; else builtin), `off` (line merge only). |
 | `locks.required` | `[]` | Gitignore-like globs of paths a branch must hold a lock on (`spruce lock`) to checkpoint, finish or merge a change to them. |
 | `agent.command` | `["claude"]` | Command `spruce agent run` launches; extra args after `--` and then the task are appended. |
@@ -721,6 +722,13 @@ spruce worktree                              # list: branch, status, dirty files
 spruce worktree remove task-three            # branch kept
 spruce worktree prune                        # remove clean worktrees of merged/closed branches
 ```
+
+A worktree spruce made goes away by itself `worktree.prune_after` (24h) after its task was merged or closed, when
+`git status` in it is clean, its HEAD has no commit that is neither on a remote nor in the task, and no file outside
+`target`, `node_modules` and `worktree.copy` changed after the task ended. `spruce status`, `start`, `commit` and
+`spruce serve` look at most once an hour and leave the removal to a background `spruce worktree prune --auto`
+(never slower, never failing); each removal is a line in `.git/spruce/worktree-prune.log`. The task's record and
+journal stay. Worktrees another program made (CM's, say) and the main worktree are never touched.
 
 New worktrees come ready to build and test. The rule is `worktree.rules` from the config, else detected from the
 files (also `Repo::prepare_worktree(path, rules)` in the library, and `spruce worktree prepare` by hand):
