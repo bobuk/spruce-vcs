@@ -75,7 +75,7 @@ pub fn create(repo: &Repo, rev: Option<&str>, takes: &[String]) -> Result<Throwa
         let commit = resolve(repo, &r)?;
         planned.push(Take { rev: r, commit, path });
     }
-    let dir = free_dir(repo, &commit);
+    let dir = free_dir(repo, &commit)?;
     let d = dir.to_string_lossy();
     repo.git.run(&["worktree", "add", "-q", "--detach", &d, &commit])?;
     let reason = format!("{LOCK}{})", std::process::id());
@@ -100,14 +100,16 @@ pub fn create(repo: &Repo, rev: Option<&str>, takes: &[String]) -> Result<Throwa
     Ok(Throwaway { dir, rev, commit, takes: planned, workdir, prepared })
 }
 
-/// A directory for a new throwaway worktree that does not exist yet.
-fn free_dir(repo: &Repo, commit: &str) -> PathBuf {
-    loop {
+/// A directory for a new throwaway worktree that does not exist yet (`worktree.dir` without `{branch}` names one
+/// directory only).
+fn free_dir(repo: &Repo, commit: &str) -> Result<PathBuf> {
+    for _ in 0..8 {
         let dir = worktree::default_dir(repo, &format!("{PREFIX}{}-{}", short(commit), rand_hex(6)));
         if !dir.exists() {
-            return dir;
+            return Ok(dir);
         }
     }
+    Err(Error::new(USAGE, "no_free_dir", "worktree.dir gives no free directory for a run: put {branch} in it"))
 }
 
 /// The directory of `dir` that matches the caller's current directory in this worktree, when it exists there.
