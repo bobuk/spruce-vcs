@@ -9,6 +9,7 @@ pub mod split;
 pub mod undo;
 pub mod work;
 pub mod worktree;
+pub mod worktree_gc;
 
 use crate::error::{Error, Result, USAGE};
 use crate::repo::Repo;

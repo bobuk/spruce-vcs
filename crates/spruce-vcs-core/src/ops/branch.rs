@@ -176,6 +176,7 @@ pub fn start_with(
         Place::Worktree(dir) => {
             let d = dir.unwrap_or_else(|| super::worktree::default_dir(repo, &name));
             sparse = crate::sparse::add_worktree(repo, &name, &d, &head, &checkout)?;
+            super::worktree_gc::mark_made(&d, &name);
             prepared = Some(super::worktree::prepare(repo, &d));
             (repo.git.at(&d), Some(d))
         }
