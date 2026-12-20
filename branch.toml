@@ -1,0 +1,7 @@
+format = 1
+name = "trajectory"
+author = "Grigory Bakunov"
+created = "2026-12-20T22:22:19Z"
+base = "e6e24db462140fe2161a053ed5526acc766baee7"
+status = "open"
+head = "d9e51c06e2498fcd101ee7b172dbb43cd3a397c7"

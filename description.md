@@ -1,0 +1,1 @@
+Trajectory metrics of agent Runs (CM trajectory#01): call and model journal events with counts, flags and a file hash only; spruce journal stats --days --now gives the periods by family and model; release 0.8.1
