@@ -35,6 +35,7 @@ prepare = ""                # a command run in every new worktree after the rule
 copy = []                   # more ignored folders to clone copy-on-write from the main worktree into new ones
 fsmonitor = "auto"          # git's file-system monitor and untracked cache (fast status and snapshots): auto (repositories with 20000+ files) | true | false
 auto_pull = true            # after `spruce merge` and at the end of every agent turn, merge a new main into task worktrees when clean
+prune_after = "24h"         # remove a worktree spruce made this long after its task was merged or closed (clean, nothing unpushed, untouched since); "0" = never
 
 [git]
 timeout_secs = 20           # a git command that may wait on the fsmonitor daemon (status, add, commit, ...) and runs longer is taken for a stuck daemon: stopped, the daemon too, run again without fsmonitor; 0 = never
