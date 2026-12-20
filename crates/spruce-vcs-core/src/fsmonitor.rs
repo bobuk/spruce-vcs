@@ -210,8 +210,15 @@ fn git_dir(git: &Git) -> Option<PathBuf> {
     out.status.success().then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
 }
 
+/// Modified at or after `start`, by the file system's clock: that clock is coarser than `start`'s (Linux stamps
+/// files from a clock that lags by up to a tick, and some file systems keep whole seconds), so a file written just
+/// after `start` may carry an earlier time. Within 20 ms of `start` counts (fine times), or 2 s (whole seconds):
+/// taking a file written just before as changed costs a retry, missing a write would run a commit twice.
 fn changed_since(p: &Path, start: SystemTime) -> bool {
-    std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t >= start)
+    let Ok(t) = std::fs::metadata(p).and_then(|m| m.modified()) else { return false };
+    let whole_seconds = t.duration_since(SystemTime::UNIX_EPOCH).is_ok_and(|d| d.subsec_nanos() == 0);
+    let margin = Duration::from_millis(if whole_seconds { 2000 } else { 20 });
+    t + margin >= start
 }
 
 /// The killed command left a trace in the git dir: the index, HEAD's reflog, a merge or a new worktree.
