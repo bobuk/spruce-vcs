@@ -6,17 +6,19 @@
 #
 # 1. Refuses when the version files disagree (Cargo.toml, CHANGELOG.md, crates/spruce-vcs-py/pyproject.toml).
 # 2. Prints `NOTHING_TO_RELEASE v<version>` and exits 0 when the version is already out everywhere: the tag in
-#    GitHub, the GitHub release with the 4 archives, the 4 crates on crates.io, `spruce-vcs` on PyPI.
+#    GitHub, the GitHub release with the 4 archives, the 4 crates on crates.io, `spruce-vcs` on PyPI, and the formula
+#    of this version in the Homebrew tap. When only the formula is stale, runs only stage "homebrew".
 # 3. Refuses when the checkout is dirty or HEAD (or CM_DEPLOY_COMMIT) is not on main in GitHub.
 # 4. Stages: (a) checks, (b) tag `v<version>` on HEAD in GitHub, (c) wait for the `release` workflow,
-#    (d) `cargo publish` the crates that are not on crates.io yet, (e) final check of all of it.
+#    (d) homebrew: write the formula of the release to the tap bobuk-io/homebrew-tap (scripts/homebrew.sh --publish),
+#    (e) `cargo publish` the crates that are not on crates.io yet, (f) final check of all of it.
 #
 # GitHub is reached only through `gh` (the tag, main, the release, the runs): the checkout needs no git remote, and
 # the CM deploy checkout has none.
 #
-# Access: only what the person already has: `gh auth login` (GitHub), `cargo login` (crates.io). PyPI is published by
-# the `release` workflow (trusted publishing). The script never reads credential files, never prints the environment
-# and never turns on tracing.
+# Access: only what the person already has: `gh auth login` (GitHub, the Homebrew tap too), `cargo login`
+# (crates.io). PyPI is published by the `release` workflow (trusted publishing). The script never reads credential
+# files, never prints the environment and never turns on tracing.
 #
 # Environment (all optional): RELEASE_POLL_SECONDS (pause between polls, default 10), RELEASE_RUN_APPEAR_TIMEOUT
 # (seconds to wait for the `release` run to show up, default 300), RELEASE_INDEX_TIMEOUT (seconds to wait for a
@@ -181,6 +183,11 @@ release_run_link() {
     if [ -n "$run" ]; then echo "${run#* }"; else echo "$ACTIONS_URL"; fi
 }
 
+# scripts/homebrew.sh on the same repository: --check (is the tap's formula the one of $TAG) or --publish
+homebrew() {
+    RELEASE_GH_REPO="$GH_REPO_NAME" "$BASH" "$ROOT/scripts/homebrew.sh" "$@"
+}
+
 TAG_COMMIT=$(remote_tag_commit) || die "cannot read tag $TAG in GitHub $GH_REPO_NAME"
 ARCHIVES_MISSING=$(missing_archives)
 CRATES_MISSING=$(missing_crates)
@@ -190,11 +197,21 @@ echo "release_next: $TAG: tag in GitHub: ${TAG_COMMIT:-no}; archives missing: ${
     "crates missing: ${CRATES_MISSING:-none}; PyPI: $PYPI"
 
 if [ -n "$TAG_COMMIT" ] && [ -z "$ARCHIVES_MISSING" ] && [ -z "$CRATES_MISSING" ]; then
-    if [ "$PYPI" = yes ]; then
-        echo "NOTHING_TO_RELEASE $TAG"
-        exit 0
+    # out but for the formula: write only the formula (no checks, no tag, no publish)
+    BREW_WRITTEN=0
+    if ! homebrew --check; then
+        stage "homebrew"
+        homebrew --publish || die "stage homebrew failed: fix the cause and run this again"
+        BREW_WRITTEN=1
     fi
-    die "$TAG is out except on PyPI: rerun job \`pypi\` in run $(release_run_link "$TAG_COMMIT")"
+    [ "$PYPI" = yes ] ||
+        die "$TAG is out except on PyPI: rerun job \`pypi\` in run $(release_run_link "$TAG_COMMIT")"
+    if [ "$BREW_WRITTEN" = 1 ]; then
+        echo "RELEASED $TAG (only the Homebrew formula was stale)"
+    else
+        echo "NOTHING_TO_RELEASE $TAG"
+    fi
+    exit 0
 fi
 
 # --- the checkout --------------------------------------------------------------------------------------------------
@@ -271,7 +288,12 @@ else
     WATCHED=1
 fi
 
-# --- (d) crates.io -------------------------------------------------------------------------------------------------
+# --- (d) homebrew --------------------------------------------------------------------------------------------------
+
+stage "homebrew"
+homebrew --publish || die "stage homebrew failed: fix the cause and run this again (or scripts/homebrew.sh --publish)"
+
+# --- (e) crates.io -------------------------------------------------------------------------------------------------
 
 stage "crates.io"
 for c in $CRATES; do
@@ -291,7 +313,7 @@ for c in $CRATES; do
     done
 done
 
-# --- (e) final check -----------------------------------------------------------------------------------------------
+# --- (f) final check -----------------------------------------------------------------------------------------------
 
 stage "final check"
 if [ "$WATCHED" = 1 ]; then
@@ -310,6 +332,10 @@ a=$(missing_archives)
 [ -z "$a" ] || missing="$missing; GitHub release $TAG: $a"
 c=$(missing_crates)
 [ -z "$c" ] || missing="$missing; crates.io: $c"
+# the tap's formula is the one of this release (it names $TAG and the archives' sha256)
+if ! h=$(homebrew --check 2>&1); then
+    missing="$missing; Homebrew: $(printf '%s\n' "$h" | tail -n 1 | sed 's/^homebrew: //')"
+fi
 if ! pypi_published; then
     missing="$missing; PyPI: spruce-vcs $VERSION (rerun job \`pypi\` in run $(release_run_link "$(remote_tag_commit 2>/dev/null)"))"
 fi

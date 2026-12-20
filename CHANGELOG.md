@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The release updates the Homebrew formula `bobuk-io/tap/spruce` (stage homebrew of `scripts/release_next.sh`, or `scripts/homebrew.sh --publish`) from `packaging/homebrew/spruce.rb.in`.
+
 ## 0.7.0
 
 - **git starts again while its program is "text file busy".** On Linux a program file just written (a wrapper, a fake in a test) can be refused by exec for a moment while another thread's fork still holds it open; spruce retries the start a few times instead of failing with `git_missing`.
