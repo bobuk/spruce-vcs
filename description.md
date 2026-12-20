@@ -1,0 +1,1 @@
+README: install with Homebrew (bobuk-io/tap/spruce)

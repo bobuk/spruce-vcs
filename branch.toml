@@ -1,0 +1,7 @@
+format = 1
+name = "brew-readme"
+author = "Grigory Bakunov"
+created = "2026-12-20T00:03:48Z"
+base = "bd5624487f7a82be1231d6abadc7312db3180d38"
+status = "open"
+head = "b14366e36d7d17f947f9672cb2242ac0b6c7e8cd"
