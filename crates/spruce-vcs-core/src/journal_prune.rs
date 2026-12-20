@@ -245,6 +245,12 @@ fn human_size(b: u64) -> String {
 }
 
 pub fn stats_cmd(repo: &Repo) -> Result<Out> {
+    stats_cmd_at(repo, crate::journal_trajectory_stats::DEFAULT_DAYS, chrono::Utc::now().timestamp_millis())
+}
+
+/// `spruce journal stats` with the trajectory periods of `days` days before `now_ms`
+/// ([`crate::journal_trajectory_stats`]).
+pub fn stats_cmd_at(repo: &Repo, days: u32, now_ms: i64) -> Result<Out> {
     let all = journal::sessions(repo)?;
     let full = sync::list(repo, PREFIX);
     let meta_only = all.iter().filter(|(s, _)| !full.contains_key(s)).count();
@@ -254,18 +260,22 @@ pub fn stats_cmd(repo: &Repo) -> Result<Out> {
     let prunable = evaluate(repo, false, parse_age(DEFAULT_AGE)?).iter().filter(|v| v.keep.is_none()).count();
     let oldest = all.last().map(|(_, e)| e.time.clone());
     let newest = all.first().map(|(_, e)| e.time.clone());
+    let trajectory = crate::journal_trajectory_stats::of_repo(repo, days, now_ms)?;
     let human = format!(
-        "sessions   {}{}\nevents     {events}\nsize       {} in journal objects not shared with code{}\nprunable   {prunable} (every branch merged or closed, idle for {DEFAULT_AGE}+)",
+        "sessions   {}{}\nevents     {events}\nsize       {} in journal objects not shared with code{}\nprunable   {prunable} (every branch merged or closed, idle for {DEFAULT_AGE}+)\ntrajectory {} of {} sessions",
         all.len(),
         if meta_only > 0 { format!(" ({meta_only} as metadata copies only)") } else { String::new() },
         human_size(size),
         if meta_size > 0 { format!(" (metadata copies: {})", human_size(meta_size)) } else { String::new() },
+        trajectory.runs.len(),
+        trajectory.sessions,
     );
     let out = Out::new(
         human,
         json!({ "sessions": all.len(), "metadata_only": meta_only, "events": events, "size_bytes": size,
                 "metadata_size_bytes": meta_size, "prunable": prunable, "prunable_older_than": DEFAULT_AGE,
-                "oldest_last_event": oldest, "newest_last_event": newest }),
+                "oldest_last_event": oldest, "newest_last_event": newest,
+                "trajectory_format": crate::journal_trajectory::FORMAT, "trajectory": trajectory }),
     );
     Ok(if prunable > 0 { out.next("spruce journal prune --dry-run") } else { out })
 }

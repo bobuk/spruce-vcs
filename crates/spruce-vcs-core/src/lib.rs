@@ -18,6 +18,8 @@ pub mod journal;
 pub mod journal_history;
 pub mod journal_prune;
 pub mod journal_sync;
+pub mod journal_trajectory;
+pub mod journal_trajectory_stats;
 pub mod landing;
 pub mod lockmerge;
 pub mod locks;

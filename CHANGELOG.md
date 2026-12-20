@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.1
+
+- **Trajectory metrics of agent Runs** (SPEC 6f, decision "trajectory events"). A program that runs an agent writes
+  `call` events (one per tool call: id, start order, kind, a hash of the file, end, success, timeout and limit,
+  result bytes) and `model` events (fixed tokens per model request, when reported apart) with `data.trajectory`;
+  no prompt, argument, path or output goes in. `spruce journal stats [--days D] [--now TIME]` keeps every field and
+  adds `trajectory_format` and `trajectory` (per-session statistics, and two periods compared by family and model:
+  edit → read rate, timeouts, result bytes median and p90, fixed tokens median, with sample sizes). Library: new
+  modules `journal_trajectory` and `journal_trajectory_stats`, new `journal_prune::stats_cmd_at`; nothing existing
+  changed. CM needs no change; `spruce journal record` of 0.8.0 already records these events.
+
 ## 0.8.0
 
 - **`spruce run [--rev R] [--take R:PATH]... [--keep] -- CMD`** (decision d-0016): CMD in a throwaway worktree
