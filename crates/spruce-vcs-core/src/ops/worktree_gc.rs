@@ -149,6 +149,7 @@ fn iso(secs: i64) -> String {
 /// What prune thinks of one worktree.
 struct Verdict {
     path: PathBuf,
+    head: String,
     branch: Option<String>,
     task: Option<String>,
     status: Option<Status>,
@@ -186,6 +187,7 @@ fn plan(repo: &Repo, now: i64, age: Option<i64>) -> Vec<Verdict> {
 fn judge(repo: &Repo, w: &Wt, here: &Path, caches: &[String], now: i64, age: Option<i64>) -> Verdict {
     let mut v = Verdict {
         path: w.path.clone(),
+        head: w.head.clone(),
         branch: w.branch.clone(),
         task: None,
         status: None,
@@ -328,7 +330,7 @@ pub fn prune(repo: &Repo, o: PruneOpts) -> Result<Out> {
             continue;
         }
         if !o.dry_run {
-            let w = Wt { path: v.path.clone(), head: String::new(), branch: v.branch.clone(), main: false };
+            let w = Wt { path: v.path.clone(), head: v.head.clone(), branch: v.branch.clone(), main: false };
             if let Err(e) = worktree::remove_one(repo, &w, false) {
                 let mut j = v.json(after);
                 j["reason"] = json!(e.message);
