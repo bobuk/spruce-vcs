@@ -3,9 +3,11 @@ name = "worktrees-of-finished-tasks-go-away-by"
 author = "Grigory Bakunov"
 created = "2026-12-20T15:30:13Z"
 base = "6b31677585204bb0c22e609b5b651fb46bc32037"
-status = "open"
+status = "merged"
 head = "760579d1118e5af8be128eb5ee33ded1ae0f40d2"
 ready_head = "760579d1118e5af8be128eb5ee33ded1ae0f40d2"
+merged_as = "a9948ba4c10d8c53bea008c7e634c29ddca4480a"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
