@@ -104,7 +104,11 @@ pub fn parse_time(s: &str) -> Result<i128> {
     chrono::DateTime::parse_from_rfc3339(t)
         .map(|d| d.timestamp() as i128 * 1_000_000_000 + d.timestamp_subsec_nanos() as i128)
         .map_err(|_| {
-            Error::new(USAGE, "bad_time", format!("bad time '{s}' (RFC 3339 like 2026-12-20T10:00:00Z, or unix seconds)"))
+            Error::new(
+                USAGE,
+                "bad_time",
+                format!("bad time '{s}' (RFC 3339 like 2026-12-20T10:00:00Z, or unix seconds)"),
+            )
         })
 }
 
@@ -228,7 +232,11 @@ fn judge(repo: &Repo, w: &Wt, here: &Path, caches: &[String], now: i64, age: Opt
             Some(m.head.clone())
         }
         // detached on main with no task record (what an older `spruce merge` left): nothing main lacks
-        None if w.branch.is_none() && repo.main_head().is_some_and(|mh| w.head == mh || repo.git.is_ancestor(&w.head, &mh)) => None,
+        None if w.branch.is_none()
+            && repo.main_head().is_some_and(|mh| w.head == mh || repo.git.is_ancestor(&w.head, &mh)) =>
+        {
+            None
+        }
         None => {
             keep(&mut v, "no_task", "no finished task for it".into());
             return v;
@@ -302,7 +310,9 @@ pub fn prune(repo: &Repo, o: PruneOpts) -> Result<Out> {
     let _lock = match o.auto && !o.dry_run {
         true => match Lock::take(repo, now) {
             Some(l) => Some(l),
-            None => return Ok(Out::new("another prune is running", json!({ "removed": [], "kept": [], "busy": true }))),
+            None => {
+                return Ok(Out::new("another prune is running", json!({ "removed": [], "kept": [], "busy": true })));
+            }
         },
         false => None,
     };
@@ -490,7 +500,12 @@ pub fn remove(repo: &Repo, target: Option<String>, force: bool, cond: RemoveIf) 
                 return Err(Error::new(
                     DIRTY,
                     "head_moved",
-                    format!("HEAD of {} is {}, not {}", w.path.display(), crate::util::short(&w.head), crate::util::short(&want)),
+                    format!(
+                        "HEAD of {} is {}, not {}",
+                        w.path.display(),
+                        crate::util::short(&w.head),
+                        crate::util::short(&want)
+                    ),
                 )
                 .data(json!({ "head": w.head, "expected": want })));
             }
