@@ -1,0 +1,1 @@
+people.toml and verify.toml from the git dir when the repo has none
