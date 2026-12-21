@@ -3,9 +3,11 @@ name = "people-toml-and-verify-toml-from-the"
 author = "Grigory Bakunov"
 created = "2026-12-21T13:22:35Z"
 base = "bab20fb19f2c46f2de079e8f53611cb98063a7a9"
-status = "open"
+status = "merged"
 head = "d6205658c5378008baf6414ddc7e2e0f92e70022"
 ready_head = "d6205658c5378008baf6414ddc7e2e0f92e70022"
+merged_as = "4bc2ef33b7f76e2671032d4a78de068295ecc032"
+merged_by = "Grigory Bakunov <bobuk@rubedo.cloud>"
 
 [[revisions]]
 n = 1
