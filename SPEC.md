@@ -106,6 +106,8 @@ refs/marks/<mark>                     прямой указатель на ко�
 refs/spruce/journal/<session>         журнал шагов агента (см. раздел 6)
   (в мета-коммите ветки ещё review.toml, pr.toml и pr-file-* — раздел 6a)
 .spruce/ (в дереве main)              политика репо: config.toml, owners, people.toml, allowed_signers
+<git common dir>/spruce/              личное: config.toml; people.toml и verify.toml — когда в main их нет
+<git common dir>/info/attributes      строки merge-драйверов, когда их нет в .gitattributes
 ```
 
 **Мета-коммит ветки** (`refs/spruce/branches/<branch>`):
@@ -569,6 +571,11 @@ tokens** — медиана по запросам, где они известн�
   (`journal.fetch = "all"`); облегчённый режим — `journal.push = "metadata"` (раздел 6).
 - Что именно писать в журнал (ответы агента, рассуждения, вывод инструментов, полный транскрипт) — **опции в
   `.spruce/config.toml`**; личные переопределения — в `.git/spruce/config.toml` (не коммитится).
+- Репозиторий может не держать файлов spruce в дереве (2026-12-21, для CM): когда в main нет `.spruce/people.toml`
+  или `.spruce/verify.toml`, `verify` читает `<git common dir>/spruce/people.toml` и `.../verify.toml`; файл в main
+  всегда главнее, локальный тогда не читается. Команды, которая пишет `verify.toml`, нет: правят руками. Строки
+  merge-драйверов можно держать в `<git common dir>/info/attributes` вместо `.gitattributes` (git читает их при
+  любом merge в этом репо; клон их не получает). Журналы локальны при `journal.push = "none"` в личном конфиге.
 - Журнал хранится по сессиям: `refs/spruce/journal/<session-id>`, ветка записывается в каждое событие
   (одна сессия может пройти через несколько веток).
 - Чекпоинты: сообщение задаётся `checkpoint.message`, по умолчанию пустое.

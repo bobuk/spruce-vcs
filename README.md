@@ -221,7 +221,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 |---|---|
 | `spruce init [PATH] [--remote URL \| --create-remote PATH] [--local-main] [--no-lock-driver]` | Set up spruce in a directory (runs `git init` if needed) and add refspecs. If the remote has no `main`, seed it: an empty repository gets a default `.spruce/config.toml` and an initial commit. Ends detached at `main`. `--create-remote` creates a bare repository and uses it as the remote. `--local-main` keeps `main` as a local branch (`main = "local"`): no remote is needed, merges move the local branch with compare-and-swap, fetch never moves it; with a remote, task branches and their metadata still go there, main does not. Also sets up the lock-file merge driver (below) unless `--no-lock-driver`: `.gitattributes` lines (in the initial commit of a new repository, else left for you to commit) and git config. |
 | `spruce clone URL [DEST] [--path DIR]...` | Clone a spruce repository and leave it detached at `main`; configures the lock-file merge driver when `.gitattributes` asks for it. With `--path`, a partial clone (`--filter=blob:none`) with a sparse checkout of those directories (see [Sparse worktrees](#sparse-worktrees)). |
-| `spruce merge-driver install [--no-attributes]` | Set up the lock-file and structural merge drivers in this repository: git config, and `.gitattributes` lines for every known lock file and source file type (commit them). In a bare repository only the git config (see [Merging through `git merge-tree`](#merging-through-git-merge-tree-programs-such-as-the-cm-train)). |
+| `spruce merge-driver install [--no-attributes]` | Set up the lock-file and structural merge drivers in this repository: git config, and `.gitattributes` lines for every known lock file and source file type (commit them; or, with `--no-attributes`, put the lines in `<git dir>/info/attributes`: see [No spruce files in the tree](#no-spruce-files-in-the-tree)). In a bare repository only the git config (see [Merging through `git merge-tree`](#merging-through-git-merge-tree-programs-such-as-the-cm-train)). |
 | `spruce merge-driver code O A B PATH` | The structural merge driver, run by git (`%O %A %B %P`) for source files: a line merge first, and where that conflicts a merge by declarations (see "Code merges by declarations"); exit 1 on a conflict. |
 | `spruce merge-driver lock O A B PATH` | The driver itself, run by git (`%O %A %B %P`): regenerates lock file PATH from the merged manifest; exit 1 on a conflict. |
 | `spruce agent install <claude\|codex\|gemini\|cursor> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex: `.codex/` or `$CODEX_HOME` / `~/.codex`; Gemini CLI: `.gemini/` or `~/.gemini`; Cursor: `.cursor/hooks.json` or `~/.cursor`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. `--absolute` makes hooks call this binary by absolute path. |
@@ -327,7 +327,7 @@ with its files. The cache can be deleted at any time.
 | `spruce op log [-n N]` / `spruce op show N` | The operation log of this clone: every spruce operation that moved refs (start, commit, push, pull, finish, merge, close, reopen, review, adopt, …), with each ref's commit before and after. Kept in `refs/spruce/oplog`, never pushed. The viewer shows it at `/ops`. |
 | `spruce op undo [N] [--force]` | Put back every ref operation N moved (default: the newest one not undone yet). Refused (exit 5) when one of them moved since; `--force` puts local refs back anyway. A branch checked out in a worktree moves with it (`git reset --keep`; the worktree must be clean). Main on the remote is never rewound: undoing a merge lands a revert as its own task (`undo-op-N`) and reopens the branch, so `spruce verify` stays clean; with a local main, main is simply moved back. An undo is an operation too: undo it to redo. |
 | `spruce log [-n N]` | Commits on main, newest first (default 20): the task branch each lands, and who landed it (`Spruce-Merged-By`, else the committer). |
-| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main; landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Violations of landings accepted in [`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) on main are reported (`ok~`) but not counted. Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
+| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main (else `<git dir>/spruce/people.toml`); landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Violations of landings accepted in [`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) on main are reported (`ok~`) but not counted. Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
 | `spruce why PATH:LINE [--rev REV]` | Which task, agent step and prompt produced a line (also `spruce why PATH --line N`). |
 | `spruce why PATH [--rev REV]` | Every task (and its prompts) behind a file. |
 | `spruce explain PATH` | The [path class](#path-classes) of PATH (relative to the current directory; a trailing `/` names a folder that is not there): `cache`, `local`, `hidden` or `source`, the rule that decided it (on PATH or on one of its folders) and where the rule comes from (`.spruce/config.toml` and its line, the personal config, an old key, built-in); whether git tracks or ignores it, whether a new worktree gets it and whether snapshots keep it. A rule that does not parse is an error (`bad_path_rule`). |
@@ -524,6 +524,11 @@ email = "noreply@anthropic.com"
 role = "agent"                      # works on branches; a landing by it is a violation
 ```
 
+When main has no `.spruce/people.toml`, verify reads `<git common dir>/spruce/people.toml` (usually
+`.git/spruce/people.toml`, shared by all worktrees, never committed) instead: a repository that keeps spruce's
+files out of its tree has its policy there. Main's file always wins when it is there; the local one is then not read.
+`people_file` in verify's JSON names the file that was read. The same holds for `verify.toml` below.
+
 A program that lands a branch itself ends its commit message with `spruce branch trailers NAME --by "<identity>"`
 and then runs `spruce branch merged NAME --commit SHA --by "<identity>"` (or calls `trailers()` and
 `Repo::branch_merged` in the library).
@@ -546,6 +551,20 @@ JSON) but do not count: exit 0 when nothing else is wrong. An entry that accepts
 checked commit of main or has no violations, or a kind it lists is not among the commit's violations) is a
 warning, not a violation. A malformed file is an error (`bad_verify_toml`, exit 2). Violations of marks cannot be
 accepted: most of them are the mark's present state, fixed by moving it with spruce.
+
+Without `.spruce/verify.toml` on main, verify reads `<git common dir>/spruce/verify.toml` (edited by hand there;
+`verify_file` in the JSON names the file read). There is no command that writes either file: a reviewed exception
+goes to main's file through a branch, or to the local one by hand.
+
+### No spruce files in the tree
+
+A repository can keep every spruce file out of its tree: the personal config (`<git common dir>/spruce/config.toml`)
+holds the settings `.spruce/config.toml` would, `people.toml` and `verify.toml` are read from the same folder when
+main has none (above), and the merge drivers work from `<git common dir>/info/attributes`: put there the lines
+`spruce merge-driver install` would add to `.gitattributes` and run `spruce merge-driver install --no-attributes`
+for the git config. git reads `info/attributes` in every merge in that repository (`spruce merge`, `pull`, `git
+merge`); a clone does not get it, so a new clone needs the same two steps. `[journal] push = "none"` in the
+personal config keeps the journals local.
 
 ### Lock files merge without conflicts
 

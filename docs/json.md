@@ -173,7 +173,9 @@ below are next to `error`.
 | `violations` | number | Violations of landings and marks together, not counting accepted ones. |
 | `accepted` | number | Violations of landings accepted in `.spruce/verify.toml` on main: listed, not counted. |
 | `warnings` | array of object | Stale entries of `.spruce/verify.toml`: `kind` (`accept_not_checked`: the commit is not a checked commit of main; `accept_nothing`: it has no violations; `accept_unused_kind`: it has no violation of a kind the entry lists), `commit`, `message`. Not violations. |
-| `people` | bool | `.spruce/people.toml` exists on main (otherwise landers are not checked). |
+| `people` | bool | `.spruce/people.toml` exists on main, or `<git common dir>/spruce/people.toml` when main has none (otherwise landers are not checked). |
+| `people_file` | string or null | The people file read: `.spruce/people.toml` (main's), or the absolute path of the local one; null: neither. |
+| `verify_file` | string or null | The accepted-exceptions file read: `.spruce/verify.toml` (main's), or the absolute path of the local one (`<git common dir>/spruce/verify.toml`); null: neither. |
 | `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
 | `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted), `record_pending` (bool: with a local main, a landing not on the remote's main yet whose record here is missing or still open, as a fetch left it; not a violation). |
 | `marks` | array of object | Every mark, and every `refs/marks/*` without metadata, by name. |
