@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Local `people.toml` and `verify.toml`** (for CM's «no tool files in the repository» option). When main's tree
+  has no `.spruce/people.toml` (or `.spruce/verify.toml`), `spruce verify` reads `<git common dir>/spruce/people.toml`
+  (`.../verify.toml`) instead; main's file always wins, and the local one is then not read. Roles, violations,
+  accepted exceptions and warnings are the same with either file; messages and errors (`bad_people`,
+  `bad_verify_toml`) name the file read. `verify --json` gains `people_file` and `verify_file` (the file read, or
+  null); `landing::Report` gains the same two fields. There is no command that writes `verify.toml`; the local one is
+  edited by hand. Library: new `people::PATH`, `people::LOCAL`, `accept::LOCAL`; `People::load` and `Accepts::load`
+  fall back to the local file. Nothing existing renamed; `Options`, `Identity` and `Adopt` unchanged: CM needs no
+  change.
+- **Merge drivers from `info/attributes`**: checked and documented (README «No spruce files in the tree»): with the
+  driver lines in `<git common dir>/info/attributes` and the git config from `spruce merge-driver install
+  --no-attributes`, `spruce merge` merges lock files and code files through the drivers with no `.gitattributes` and
+  no `.spruce/` in the tree. No code change was needed.
+
 ## 0.8.1
 
 - **Trajectory metrics of agent Runs** (SPEC 6f, decision "trajectory events"). A program that runs an agent writes

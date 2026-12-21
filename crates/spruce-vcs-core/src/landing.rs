@@ -1,9 +1,12 @@
 //! Landings on main: `log` lists them, `verify` checks them against the branch metadata and `.spruce/people.toml`
-//! (and checks the marks, see `marks::verify`); `.spruce/verify.toml` accepts reviewed exceptions (`accept`).
+//! (and checks the marks, see `marks::verify`); `.spruce/verify.toml` accepts reviewed exceptions (`accept`). When
+//! main has no such file, its local copy in the common git dir (`<git dir>/spruce/people.toml`, `.../verify.toml`)
+//! is the policy.
 
+use crate::accept;
 use crate::error::Result;
 use crate::meta::{self, Status};
-use crate::people::{People, Role};
+use crate::people::{self, People, Role};
 use crate::repo::Repo;
 use crate::util::short;
 use serde::Serialize;
@@ -70,8 +73,12 @@ pub struct Report {
     pub checked: Vec<Checked>,
     /// Commits older than the first spruce landing: history from before spruce, not checked.
     pub before_spruce: usize,
-    /// Whether `.spruce/people.toml` exists (without it landers are not checked).
+    /// Whether `.spruce/people.toml` exists, on main or locally (without it landers are not checked).
     pub people: bool,
+    /// The people file read: `.spruce/people.toml` (main's), or the path of the local one; None: neither.
+    pub people_file: Option<String>,
+    /// The accepted-exceptions file read: `.spruce/verify.toml` (main's), or the path of the local one.
+    pub verify_file: Option<String>,
     /// Every mark (and every `refs/marks/*` without metadata), with its violations.
     pub marks: Vec<crate::marks::Checked>,
     /// Violations of landings and of marks, not counting the accepted ones.
@@ -137,7 +144,7 @@ fn violation(kind: &str, message: String) -> Violation {
 }
 
 /// Mark the violations `.spruce/verify.toml` accepts; report its entries that accept nothing.
-fn apply_accepts(accepts: &crate::accept::Accepts, checked: &mut [Checked], before: &[Landing]) -> Vec<Warning> {
+fn apply_accepts(accepts: &accept::Accepts, checked: &mut [Checked], before: &[Landing]) -> Vec<Warning> {
     let mut warnings = vec![];
     let warn =
         |kind: &str, commit: &str, message: String| Warning { kind: kind.into(), commit: commit.into(), message };
@@ -185,12 +192,16 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         None => vec![],
     };
     let files = match &main {
-        Some(m) => repo.git.read_many(&[format!("{m}:.spruce/people.toml"), format!("{m}:{}", crate::accept::PATH)])?,
+        Some(m) => repo.git.read_many(&[format!("{m}:{}", people::PATH), format!("{m}:{}", accept::PATH)])?,
         None => vec![],
     };
     let text = |i: usize| files.get(i).cloned().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
-    let people = text(0).map(|t| People::parse(&t)).transpose()?;
-    let accepts = text(1).map(|t| crate::accept::Accepts::parse(&t)).transpose()?;
+    // main's file wins; without one, the local file in the common git dir
+    let people_file = people::policy_file(repo, text(0), people::PATH, people::LOCAL)?;
+    let verify_file = people::policy_file(repo, text(1), accept::PATH, accept::LOCAL)?;
+    let people = people_file.as_ref().map(|(t, f)| People::parse_file(t, f)).transpose()?;
+    let accepts = verify_file.as_ref().map(|(t, f)| accept::Accepts::parse_file(t, f)).transpose()?;
+    let (people_file, verify_file) = (people_file.map(|(_, f)| f), verify_file.map(|(_, f)| f));
     let metas: std::collections::HashMap<String, meta::BranchMeta> =
         meta::list(&repo.git)?.into_iter().map(|(m, _)| (m.name.clone(), m)).collect();
     // newest first; everything after the oldest spruce landing is checked
@@ -232,9 +243,9 @@ pub fn verify(repo: &Repo) -> Result<Report> {
             },
         }
         let (mut role, mut sponsor) = (None, None);
-        if let Some(p) = &people {
+        if let (Some(p), Some(file)) = (&people, &people_file) {
             match p.find(&l.merged_by, None) {
-                None => v.push(violation("unknown_lander", format!("{} is not in .spruce/people.toml", l.merged_by))),
+                None => v.push(violation("unknown_lander", format!("{} is not in {file}", l.merged_by))),
                 Some(who) => {
                     role = Some(who.role.as_str().to_string());
                     match who.role {
@@ -272,5 +283,15 @@ pub fn verify(repo: &Repo) -> Result<Report> {
     let accepted = landing_violations.clone().filter(|v| v.accepted).count();
     let violations =
         landing_violations.filter(|v| !v.accepted).count() + marks.iter().map(|m| m.violations.len()).sum::<usize>();
-    Ok(Report { checked, before_spruce: before, people: people.is_some(), marks, violations, accepted, warnings })
+    Ok(Report {
+        checked,
+        before_spruce: before,
+        people: people.is_some(),
+        people_file,
+        verify_file,
+        marks,
+        violations,
+        accepted,
+        warnings,
+    })
 }
