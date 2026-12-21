@@ -1,4 +1,5 @@
-//! `.spruce/people.toml` on main: who may land on main.
+//! `.spruce/people.toml` on main: who may land on main. When main has none, `<common git dir>/spruce/people.toml` (a
+//! local file, not in the repository) is read instead; main's file always wins.
 //!
 //! ```toml
 //! [[people]]
@@ -21,6 +22,30 @@
 use crate::error::{Error, Result, USAGE};
 use crate::repo::Repo;
 use serde::{Deserialize, Serialize};
+
+/// The file in the repository, as main has it.
+pub const PATH: &str = ".spruce/people.toml";
+/// The local file, relative to the common git dir: read only when main has no `PATH`.
+pub const LOCAL: &str = "spruce/people.toml";
+
+/// A policy file: main's copy (`in_main`, as read from main's tree) when main has one, else the local file
+/// `<common git dir>/<local>` when it exists. The text and the name to show (`path`, or the local file's path).
+pub(crate) fn policy_file(
+    repo: &Repo,
+    in_main: Option<String>,
+    path: &str,
+    local: &str,
+) -> Result<Option<(String, String)>> {
+    if let Some(t) = in_main {
+        return Ok(Some((t, path.to_string())));
+    }
+    let f = repo.common_dir.join(local);
+    match std::fs::read_to_string(&f) {
+        Ok(t) => Ok(Some((t, f.display().to_string()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -74,14 +99,19 @@ pub fn split_ident(ident: &str) -> (String, String) {
 
 impl People {
     pub fn parse(text: &str) -> Result<People> {
-        toml::from_str(text).map_err(|e| Error::new(USAGE, "bad_people", format!(".spruce/people.toml: {e}")))
+        People::parse_file(text, PATH)
     }
 
-    /// The file as main has it: the policy in force (a worktree's copy is a proposal, not policy). `None` when
-    /// main has none.
+    /// `parse`, naming `file` in the error.
+    pub(crate) fn parse_file(text: &str, file: &str) -> Result<People> {
+        toml::from_str(text).map_err(|e| Error::new(USAGE, "bad_people", format!("{file}: {e}")))
+    }
+
+    /// The file as main has it: the policy in force (a worktree's copy is a proposal, not policy); when main has
+    /// none, the local file (`LOCAL` in the common git dir). `None` when there is neither.
     pub fn load(repo: &Repo) -> Result<Option<People>> {
-        let text = repo.main_head().and_then(|m| repo.git.show_file(&m, ".spruce/people.toml"));
-        text.map(|t| People::parse(&t)).transpose()
+        let text = repo.main_head().and_then(|m| repo.git.show_file(&m, PATH));
+        policy_file(repo, text, PATH, LOCAL)?.map(|(t, f)| People::parse_file(&t, &f)).transpose()
     }
 
     /// The entry for an identity (`Name <email>`), or for a signing key.

@@ -66,7 +66,8 @@ pub fn verify(repo: &Repo) -> Result<Out> {
             human.push_str(&format!("   ~ {}: {}\n", v.kind, v.message));
         }
         if let Some(reason) = &c.accepted {
-            human.push_str(&format!("   ~ accepted in {}: {reason}\n", crate::accept::PATH));
+            let file = r.verify_file.as_deref().unwrap_or(crate::accept::PATH);
+            human.push_str(&format!("   ~ accepted in {file}: {reason}\n"));
         }
     }
     for m in &r.marks {
@@ -80,14 +81,20 @@ pub fn verify(repo: &Repo) -> Result<Out> {
         human.push_str(&format!("({} older commit(s) from before spruce not checked)\n", r.before_spruce));
     }
     if !r.people {
-        human.push_str("(no .spruce/people.toml on main: landers are not checked)\n");
+        human.push_str(&format!(
+            "(no {} on main and no {}: landers are not checked)\n",
+            crate::people::PATH,
+            repo.common_dir.join(crate::people::LOCAL).display()
+        ));
     }
     for w in &r.warnings {
-        human.push_str(&format!("warning: {}: {} ({})\n", crate::accept::PATH, w.message, w.kind));
+        let file = r.verify_file.as_deref().unwrap_or(crate::accept::PATH);
+        human.push_str(&format!("warning: {file}: {} ({})\n", w.message, w.kind));
     }
     let data = json!({ "ok": r.violations == 0, "violations": r.violations, "people": r.people,
                        "before_spruce": r.before_spruce, "landings": r.checked, "marks": r.marks,
-                       "accepted": r.accepted, "warnings": r.warnings });
+                       "accepted": r.accepted, "warnings": r.warnings,
+                       "people_file": r.people_file, "verify_file": r.verify_file });
     if r.violations > 0 {
         return Err(Error::new(GENERAL, "violations", format!("{} violation(s)\n{}", r.violations, human.trim_end()))
             .data(data));

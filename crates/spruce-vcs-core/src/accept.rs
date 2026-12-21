@@ -9,13 +9,16 @@
 //! reason = "landed by CM in jj mode, before spruce mode"
 //! kinds = ["no_trailers"]                            # optional: only these kinds (default: all of them)
 //! ```
-//! Like `people.toml`, the file is read from main's tree: a branch's copy is a proposal.
+//! Like `people.toml`, the file is read from main's tree: a branch's copy is a proposal. When main has none,
+//! `<common git dir>/spruce/verify.toml` (`LOCAL`, not in the repository, edited by hand) is read instead.
 
 use crate::error::{Error, Result, USAGE};
 use crate::repo::Repo;
 use serde::{Deserialize, Serialize};
 
 pub const PATH: &str = ".spruce/verify.toml";
+/// The local file, relative to the common git dir: read only when main has no `PATH`.
+pub const LOCAL: &str = "spruce/verify.toml";
 
 /// One accepted exception.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -42,14 +45,20 @@ pub struct Accepts {
     pub accept: Vec<Accept>,
 }
 
-fn bad(msg: String) -> Error {
-    Error::new(USAGE, "bad_verify_toml", format!("{PATH}: {msg}"))
+fn bad(file: &str, msg: String) -> Error {
+    Error::new(USAGE, "bad_verify_toml", format!("{file}: {msg}"))
 }
 
 impl Accepts {
     /// Parse and check the file: full commit ids (40 or 64 hex digits), one entry per commit, a reason, and
     /// `kinds` either left out or not empty.
     pub fn parse(text: &str) -> Result<Accepts> {
+        Accepts::parse_file(text, PATH)
+    }
+
+    /// `parse`, naming `file` in the errors.
+    pub(crate) fn parse_file(text: &str, file: &str) -> Result<Accepts> {
+        let bad = |msg: String| bad(file, msg);
         let mut a: Accepts = toml::from_str(text).map_err(|e| bad(e.to_string()))?;
         let mut seen = std::collections::HashSet::new();
         for e in &mut a.accept {
@@ -70,10 +79,10 @@ impl Accepts {
         Ok(a)
     }
 
-    /// The file as main has it. `None` when main has none.
+    /// The file as main has it; when main has none, the local file (`LOCAL`). `None` when there is neither.
     pub fn load(repo: &Repo) -> Result<Option<Accepts>> {
         let text = repo.main_head().and_then(|m| repo.git.show_file(&m, PATH));
-        text.map(|t| Accepts::parse(&t)).transpose()
+        crate::people::policy_file(repo, text, PATH, LOCAL)?.map(|(t, f)| Accepts::parse_file(&t, &f)).transpose()
     }
 
     pub fn find(&self, commit: &str) -> Option<&Accept> {
