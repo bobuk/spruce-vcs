@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
 
 - **Local `people.toml` and `verify.toml`** (for CM's «no tool files in the repository» option). When main's tree
   has no `.spruce/people.toml` (or `.spruce/verify.toml`), `spruce verify` reads `<git common dir>/spruce/people.toml`
