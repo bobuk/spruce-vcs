@@ -5,4 +5,12 @@ created = "2026-12-22T07:59:10Z"
 base = "0c1f90d704ad9a29c9f95b5a8ea5ca148e1e3487"
 status = "open"
 head = "4b6bd4bdd762c130b49851f69996994374e7d445"
+ready_head = "4b6bd4bdd762c130b49851f69996994374e7d445"
 external_id = "prunerest#01"
+
+[[revisions]]
+n = 1
+head = "4b6bd4bdd762c130b49851f69996994374e7d445"
+base = "0c1f90d704ad9a29c9f95b5a8ea5ca148e1e3487"
+time = "2026-12-22T07:59:20Z"
+desc = "8a6657c96252a9cb"
