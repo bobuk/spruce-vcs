@@ -3,9 +3,11 @@ name = "cm/rel090-01"
 author = "CM"
 created = "2026-12-22T06:54:42Z"
 base = "4dd7cb08f1eae10643103f17b19dd46c80139cc4"
-status = "open"
+status = "merged"
 head = "1e902823400cb92676d42cc2d2a2a5e22a09b95d"
 ready_head = "1e902823400cb92676d42cc2d2a2a5e22a09b95d"
+merged_as = "6bdadbbbcdfe974620e15a6ac32be97d027506e6"
+merged_by = "CM <cm@localhost>"
 external_id = "rel090#01"
 
 [[revisions]]
