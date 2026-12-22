@@ -1,0 +1,17 @@
+Безопасный режим: замечания ревью до выпуска 0.9.1
+
+Findings of an independent review of `safestage#01` (5e320c89), whose own review after main was lost. Lines are of `crates/spruce-vcs-core/src/safe/stage.rs` at 5e320c89. 1 to 3 block the release of 0.9.1.
+
+1. [high, new, proved] In a repository with a `filter=` driver (git-lfs too) `spruce --safe pull` is refused (`not inspected: a filter of .gitattributes changes it`) when main changed a filtered file that my task did not touch. `git merge --no-commit` writes the file and the index in the same second; git takes the entry as racy, reads the raw file with the filter off, and it looks changed (`add`, `filtered`, lines 127, 168-185). A retry does not help. The same for a commit in the second of a checkout. Keep an index entry whose blob is the one of HEAD, MERGE_HEAD or the merge result when the file did not change after it; a file the person really changed stays refused as documented.
+2. [high, older: 0.9.0 has it, proved] `spruce --safe commit` silently leaves out an edit of the same size made in the same second as the commit before, and `git status` is clean afterwards. `Private::new` (line 73) copies the index with a new mtime, so git's protection for racy entries is lost. Keep the mtime of the original as `journal.rs` does. Fix it together with 1: more filtered files are read again then. Test: write `aaa`, commit, write `bbb` in the same second, change another file, commit: `bbb` must be in HEAD.
+3. [medium, new, proved] A file over the limit is copied whole into `.git/spruce` before it is refused (1.5 GB: 10.4 s and about 2 GB on disk; before 0.7 s and 1 MB), in commit, `safe check` and snapshots. Check sizes before `git add`; a file that grows in between is still refused.
+4. [low, proved] After a kill during `git add`: `.git/index.lock`, `safe-index-*` (never cleared) and `quarantine-*` with readable contents stay. Clear what dead processes left at the next safe operation, not after 24 hours, never that of a living one; correct the README («nothing to clean out of `.git` afterwards»).
+5. [low, new, proved] `spruce safe check` fails when `.git` is read-only. It only reads: it must work.
+6. [medium, older, proved] `write-tree` with git 2.53.0 can print a tree that is only in the quarantine, then `commit-tree` says `not a valid object` (seen for a merge that only deletes a file in a repository with no folders). Write the tree in the quarantine and import it.
+7. [medium, older, proved] Line endings: CRLF files already committed are rewritten whole to LF with `core.autocrlf=input` or `* text=auto`, and a `.gitattributes` that is only in the index is not applied, because `git add` cannot see the store. Fix it if it is simple and safe; else say so in the README and in the Report.
+
+Each fix has a test that fails before it. No guarantee gets weaker; speed of a warm commit does not get worse (`safe_bench` before and after). Test with real git-lfs if it can be installed in the test's own folder. CHANGELOG. Linux work. One Ticket.
+
+## Criteria
+
+This Request has no Draft and no Spec: it went straight to this Ticket. Before you change code, write the Done criteria you work to, from the text above, in `## Criteria` of your Report: the review reads them as this Ticket's criteria. When the text is too unclear to write them, say so in `## Gaps` and change nothing.
