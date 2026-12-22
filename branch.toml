@@ -1,0 +1,8 @@
+format = 1
+name = "cm/nextest-01"
+author = "CM"
+created = "2026-12-22T06:28:44Z"
+base = "4b86a50b4bccba513570ed4a6faf0837571c5ce5"
+status = "open"
+head = "d1f0b9c168aa07937de452f9fb7c62f94321f8bd"
+external_id = "nextest#01"
