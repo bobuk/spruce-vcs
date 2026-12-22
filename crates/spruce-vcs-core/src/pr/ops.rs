@@ -27,23 +27,22 @@ pub(crate) fn adopt(repo: &Repo, gh: &Gh, number: u64, remote: Option<&str>, nam
             .next(format!("spruce pr sync {name}")));
     }
     let v = gh.api(&repo.root, &r.host, &format!("repos/{}/pulls/{number}", r.repo))?;
-    // the PR's head, by a full refspec: no pattern, and nothing else of the remote is pruned
-    let spec = format!("+refs/pull/{number}/head:refs/heads/{name}");
-    repo.git.run(&["fetch", "--quiet", "--no-prune", "--no-tags", "--no-write-fetch-head", remote, &spec])?;
-    let head = repo.local_head(&name).ok_or_else(|| Error::not_found("commit", format!("PR #{number} has no head")))?;
     let red = Redactor::new(&repo.config.journal.redact_patterns)?;
     let title = data_s(&v, "title");
     let body = data_s(&v, "body");
     let description = if body.trim().is_empty() { title } else { format!("{title}\n\n{}", body.trim()) };
-    // as GitHub has it, before anything in it is masked
-    let adopted = repo.safe_texts("adoption", &[("description.md", &description)]).and_then(|_| {
-        repo.branch_adopt(Adopt {
-            name: name.clone(),
-            description: red.redact(&description),
-            external_id: Some(format!("{}#{number}", r.repo)),
-            push: repo.has_remote(),
-            ..Adopt::default()
-        })
+    // as GitHub has it, before anything in it is masked, and before anything is fetched
+    repo.safe_texts("adoption", &[("description.md", &description)])?;
+    // the PR's head, by a full refspec: no pattern, and nothing else of the remote is pruned
+    let spec = format!("+refs/pull/{number}/head:refs/heads/{name}");
+    repo.git.run(&["fetch", "--quiet", "--no-prune", "--no-tags", "--no-write-fetch-head", remote, &spec])?;
+    let head = repo.local_head(&name).ok_or_else(|| Error::not_found("commit", format!("PR #{number} has no head")))?;
+    let adopted = repo.branch_adopt(Adopt {
+        name: name.clone(),
+        description: red.redact(&description),
+        external_id: Some(format!("{}#{number}", r.repo)),
+        push: repo.has_remote(),
+        ..Adopt::default()
     });
     if let Err(e) = adopted {
         let _ = repo.git.run(&["branch", "-D", &name]);
@@ -194,6 +193,9 @@ pub(crate) fn open(repo: &Repo, gh: &Gh, branch: &str, o: &OpenPr) -> Result<PrR
     let (dest, owner) = if pushed {
         (up_remote.clone(), None)
     } else {
+        // safe mode: refused before a fork is made for it
+        let up = RefUpdate { src: Some(head.clone()), dst: format!("refs/heads/{branch}"), expect: None };
+        crate::safe::history::publish(repo, Some(&up_remote), &[up], "push")?;
         let (dest, owner) = fork(repo, gh, &upstream, &up_url)?;
         push_code(repo, &dest, &head, branch)?;
         (dest, Some(owner))

@@ -229,7 +229,8 @@ impl Config {
                         crate::error::GENERAL,
                         "config",
                         format!("cannot read {name}: {}", e.kind()),
-                    ));
+                    )
+                    .data(serde_json::json!({ "safe_policy": "unreadable" })));
                 }
             };
             let v: toml::Value = match toml::from_str(&text) {
@@ -305,6 +306,7 @@ fn unreadable(name: &str, text: &str, e: &toml::de::Error) -> crate::error::Erro
     let line = e.span().and_then(|s| text.get(..s.start)).map(|t| t.matches('\n').count() + 1);
     let at = line.map(|l| format!(" (line {l})")).unwrap_or_default();
     crate::error::Error::new(crate::error::GENERAL, "config", format!("{name} is not valid TOML{at}"))
+        .data(serde_json::json!({ "safe_policy": "unreadable" }))
 }
 
 fn merge(a: &mut toml::Value, b: toml::Value) {

@@ -1538,12 +1538,12 @@ fn lock_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
                 (None, None) => format!("{} merge", r.how),
             };
             if r.how != "trivial" {
-                eprintln!("spruce: {path}: {how}");
+                safe::say(&format!("{path}: {how}"));
             }
             if r.clean() { 0 } else { 1 }
         }
         Err(e) => {
-            eprintln!("spruce: {path}: {}", e.message);
+            safe::say(&format!("{path}: {}", e.message));
             2
         }
     }
@@ -1557,7 +1557,7 @@ fn code_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
     }
     let read = |p: &Path| std::fs::read(p);
     let (Ok(b), Ok(o), Ok(t)) = (read(base), read(ours), read(theirs)) else {
-        eprintln!("spruce: {path}: cannot read the merge inputs");
+        safe::say(&format!("{path}: cannot read the merge inputs"));
         return 2;
     };
     // the worktree git runs the driver in, from its files (else `git rev-parse` when the config is needed); a
@@ -1592,12 +1592,12 @@ fn code_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
         }
     };
     if std::fs::write(ours, &r.text).is_err() {
-        eprintln!("spruce: {path}: cannot write the result");
+        safe::say(&format!("{path}: cannot write the result"));
         return 2;
     }
     match r.how {
         spruce_vcs_merge::How::Structural | spruce_vcs_merge::How::Mergiraf => {
-            eprintln!("spruce: {path}: merged by declarations ({})", r.how.as_str());
+            safe::say(&format!("{path}: merged by declarations ({})", r.how.as_str()));
             if let Some(log) = std::env::var_os(lockmerge::STRUCTURAL_ENV) {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
@@ -1606,7 +1606,7 @@ fn code_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
             }
         }
         spruce_vcs_merge::How::Partial => {
-            eprintln!("spruce: {path}: merged by declarations; conflicts only in {}", r.conflicts.join(", "));
+            safe::say(&format!("{path}: merged by declarations; conflicts only in {}", r.conflicts.join(", ")));
             if let Some(log) = std::env::var_os(lockmerge::STRUCTURAL_ENV) {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
@@ -1616,7 +1616,7 @@ fn code_driver(base: &Path, ours: &Path, theirs: &Path, path: &str) -> i32 {
         }
         spruce_vcs_merge::How::Conflict => {
             if let Some(n) = &r.note {
-                eprintln!("spruce: {path}: no structural merge: {n}");
+                safe::say(&format!("{path}: no structural merge: {n}"));
             }
         }
         spruce_vcs_merge::How::Text => {}
@@ -1703,7 +1703,7 @@ fn main() {
     let result = run(cli.cmd).map(|out| if contents { out } else { safe::shown_out(out) }).map_err(safe::shown_error);
     // a stuck fsmonitor daemon spruce stopped on the way
     for w in spruce_vcs_core::fsmonitor::take_warnings() {
-        eprintln!("spruce: warning: {}", safe::shown(&w));
+        safe::say(&format!("warning: {w}"));
     }
     match result {
         Ok(out) if lines => println!("{}", spruce_vcs_core::output::ok_json(&out)),

@@ -22,6 +22,7 @@ pub fn print_ok(out: &Out, json: bool, when: color::When) {
 }
 
 pub fn print_err(e: &Error, json: bool, when: color::When) {
+    let e = &crate::safe::shown_error(e.clone());
     if json {
         println!("{}", serde_json::to_string_pretty(&err_json(e)).unwrap_or_default());
     } else {

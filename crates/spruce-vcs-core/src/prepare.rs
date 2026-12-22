@@ -150,7 +150,10 @@ pub fn prepare_worktree(repo: &Repo, dir: &Path, src: &Path, rules: &[Rule]) -> 
             Rule::Bundler => bundler(repo, dir),
             Rule::Go => done("go", "nothing to do: GOCACHE and GOMODCACHE are shared", true, None),
             Rule::Cargo => clone_cache("cargo", src, dir, "target", &mut p),
-            Rule::Command(c) => run("command", dir, "sh", &["-c", c], &[], c),
+            Rule::Command(c) => {
+                let safe: &[_] = if repo.is_safe() { &[(crate::safe::ENV, "1")] } else { &[] };
+                run("command", dir, "sh", &["-c", c], safe, c)
+            }
         };
         step.ms = s.elapsed().as_millis();
         p.steps.push(step);

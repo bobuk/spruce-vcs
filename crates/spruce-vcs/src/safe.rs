@@ -60,7 +60,7 @@ pub fn seen(repo: Result<Repo>) -> Result<Repo> {
 
 /// The config that says whether safe mode is on, or what it forbids, cannot be read.
 pub fn is_policy(e: &Error) -> bool {
-    e.slug == "bad_safe_policy" || (e.slug == "config" && (asked() || e.message.contains("safe")))
+    e.slug == "bad_safe_policy" || (e.slug == "config" && (asked() || !e.data["safe_policy"].is_null()))
 }
 
 /// A process started for `repo` is in safe mode when `repo` is, whatever the config where it runs says.
@@ -73,6 +73,11 @@ pub fn pass_on(repo: &Repo, c: &mut std::process::Command) {
 /// `text` as it may be shown.
 pub fn shown(text: &str) -> String {
     if on() { safe::scrub(text) } else { text.to_string() }
+}
+
+/// A line for the person, on stderr.
+pub fn say(text: &str) {
+    eprintln!("spruce: {}", shown(text));
 }
 
 /// An error as it may be shown.

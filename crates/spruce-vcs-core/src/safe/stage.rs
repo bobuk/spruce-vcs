@@ -685,3 +685,43 @@ pub(crate) fn merge<T>(
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Guard, Policy};
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn what_is_written_is_what_was_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let git = Git::new(&root).with_env("GIT_CONFIG_GLOBAL", "/dev/null").with_env("GIT_CONFIG_NOSYSTEM", "1");
+        git.run(&["init", "-q"]).unwrap();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "checked\n").unwrap();
+        let config = Config::load_with(&root, &root.join(".git"), true).unwrap();
+        let guard = Guard::new(Policy::from_config(&config).unwrap(), &root.join(".git"), false);
+        let mut batch = guard.batch();
+        let stage = Stage::collect(&git, &root, &git, &[], &mut batch).unwrap();
+        batch.done("test").unwrap();
+        // now another content, then no file at all
+        for (n, next) in [Some("later\n"), None].into_iter().enumerate() {
+            match next {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            let tree = stage.write_tree(&root.join(format!(".git/private{n}"))).unwrap();
+            assert_eq!(git.run(&["show", &format!("{tree}:a.txt")]).unwrap(), "checked");
+        }
+        let all = git.run(&["cat-file", "--batch-all-objects", "--batch-check=%(objecttype)"]).unwrap();
+        let mut all: Vec<&str> = all.lines().collect();
+        all.sort();
+        assert_eq!(all, ["blob", "tree"], "nothing else was stored");
+        // an index someone else changed since is not written as a tree
+        let index = root.join(".git/private0");
+        let g = git.with_env("GIT_INDEX_FILE", &index.to_string_lossy());
+        g.run(&["update-index", "--force-remove", "a.txt"]).unwrap();
+        assert!(stage.tree(&index, "test").is_err());
+    }
+}

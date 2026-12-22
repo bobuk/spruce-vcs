@@ -101,7 +101,10 @@ fn failed_before(repo: &Repo, name: &str, commit: &str) -> Result<bool> {
 /// lines become log entries of the mark. Returns the exit code (-1: killed by a signal).
 fn run_cmd(repo: &Repo, cx: &Ctx, event: &str, cmd: &str, sink: &mut dyn Sink) -> Result<i32> {
     use std::process::{Command, Stdio};
+    // spruce run by the command is in safe mode when this one is, whatever turned it on
+    let safe = repo.is_safe().then_some((crate::safe::ENV, "1"));
     let mut child = Command::new("sh")
+        .envs(safe)
         .arg("-c")
         .arg(cmd)
         .current_dir(&repo.root)

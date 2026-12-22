@@ -99,8 +99,8 @@ pub fn agent_run(repo: &Repo, summary: Vec<String>, o: RunOpts) -> Result<Out> {
         .next("spruce worktree")
         .next(format!("tail -f {}", log_path.display())));
     }
-    eprintln!("spruce: {}", started.human);
-    eprintln!("spruce: launching {} in {}", cmd[0], dir.display());
+    crate::safe::say(&started.human);
+    crate::safe::say(&format!("launching {} in {}", cmd[0], dir.display()));
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(&cmd[0]);
     crate::safe::pass_on(repo, &mut c);

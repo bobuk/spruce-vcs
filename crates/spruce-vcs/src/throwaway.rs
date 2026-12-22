@@ -67,12 +67,12 @@ pub fn main(repo: &Repo, a: Args, json: bool, when: color::When) -> i32 {
         Err(e) => return fail(&e, json, when),
     };
     for s in t.prepared.steps.iter().filter(|s| !s.ok) {
-        eprintln!(
-            "spruce: prepare: {} {} failed{}",
+        crate::safe::say(&format!(
+            "prepare: {} {} failed{}",
             s.rule,
             s.action,
             s.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default()
-        );
+        ));
     }
     let exit = if relay.got() != 0 { 128 + relay.got() } else { run_command(repo, &t, &a.command, &relay) };
     let ran = Ran { command: &a.command, exit, seconds: started.elapsed().as_secs_f64(), kept: a.keep };
@@ -96,7 +96,7 @@ fn run_command(repo: &Repo, t: &Throwaway, command: &[String], relay: &Relay) ->
     let mut child = match c.args(args).current_dir(&t.workdir).spawn() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("spruce: cannot run {program}: {e}");
+            crate::safe::say(&format!("cannot run {program}: {e}"));
             return CANNOT_START;
         }
     };
@@ -111,7 +111,7 @@ fn run_command(repo: &Repo, t: &Throwaway, command: &[String], relay: &Relay) ->
     match status {
         Ok(s) => s.code().or_else(|| s.signal().map(|n| 128 + n)).unwrap_or(1),
         Err(e) => {
-            eprintln!("spruce: waiting for {program}: {e}");
+            crate::safe::say(&format!("waiting for {program}: {e}"));
             1
         }
     }
@@ -122,16 +122,16 @@ fn run_command(repo: &Repo, t: &Throwaway, command: &[String], relay: &Relay) ->
 fn finish(repo: &Repo, t: &Throwaway, ran: &Ran, json: bool, when: color::When) -> spruce_vcs_core::Result<()> {
     let cleaned = if ran.kept { throwaway::keep(repo, &t.dir) } else { throwaway::remove(repo, &t.dir) };
     if let Err(e) = cleaned {
-        eprintln!("spruce: warning: {}: {}", t.dir.display(), e.message);
+        crate::safe::say(&format!("warning: {}: {}", t.dir.display(), e.message));
     }
     if let Err(e) = throwaway::record(repo, std::env::var("SPRUCE_SESSION").ok(), t, ran) {
         if repo.is_safe() {
             return Err(e);
         }
-        eprintln!("spruce: warning: the journal did not take the run: {}", e.message);
+        crate::safe::say(&format!("warning: the journal did not take the run: {}", e.message));
     }
     if json {
-        let out = Out::new(String::new(), throwaway::to_json(t, ran));
+        let out = crate::safe::shown_out(Out::new(String::new(), throwaway::to_json(t, ran)));
         println!("{}", spruce_vcs_core::output::ok_json(&out));
     } else if ran.kept {
         print::print_ok(&Out::new(t.dir.display().to_string(), serde_json::Value::Null), false, when);

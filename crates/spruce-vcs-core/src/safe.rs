@@ -250,6 +250,11 @@ impl Policy {
     /// The policy of a merged config ([`Config::load`] joined the lists of both files). Messages name the place, not
     /// the text there: a config may hold a secret by mistake.
     pub(crate) fn from_config(config: &Config) -> Result<Policy> {
+        Self::with_detector(config, DETECTOR_VERSION)
+    }
+
+    /// `detector`: the version of the built-in rules, a part of the policy's own.
+    fn with_detector(config: &Config, detector: u32) -> Result<Policy> {
         let mut max_file_bytes = MAX_FILE_BYTES;
         let mut blocked: BTreeSet<Format> = Format::ALL.into_iter().filter(|f| !f.is_image()).collect();
         let (mut names, mut contents) = (vec![], vec![]);
@@ -310,7 +315,7 @@ impl Policy {
         let mut local = PathRules::lenient(config);
         local.rules.retain(|r| matches!(r.origin, Origin::Config { .. }) && r.pattern != "secret");
         let mut h = Sha256::new();
-        h.update(format!("spruce-safe {DETECTOR_VERSION} {max_file_bytes}\n"));
+        h.update(format!("spruce-safe {detector} {max_file_bytes}\n"));
         for f in &blocked {
             h.update(format!("format {}\n", f.name()));
         }
@@ -1083,5 +1088,32 @@ fn walk(v: &mut serde_json::Value, at: &mut String, f: &mut dyn FnMut(&str, &mut
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_detector_knows_nothing_of_the_old_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::load_with(dir.path(), dir.path(), true).unwrap();
+        let guard = |detector| Guard::new(Policy::with_detector(&config, detector).unwrap(), dir.path(), true);
+        let inspected = |detector| {
+            let g = guard(detector);
+            let mut b = g.batch();
+            b.file(b"a.txt", b"a line\n");
+            b.done("test").unwrap();
+            g.flush();
+            g.stats().contents_inspected
+        };
+        assert_eq!((inspected(DETECTOR_VERSION), inspected(DETECTOR_VERSION)), (1, 0));
+        assert_eq!((inspected(DETECTOR_VERSION + 1), inspected(DETECTOR_VERSION + 1)), (1, 0));
+        // a file of checks put in the place of another version's is not taken for it
+        let g = [guard(DETECTOR_VERSION), guard(DETECTOR_VERSION + 1)].map(|g| g.cache.unwrap());
+        assert_ne!(g[0], g[1]);
+        std::fs::copy(&g[0], &g[1]).unwrap();
+        assert_eq!(inspected(DETECTOR_VERSION + 1), 1);
     }
 }

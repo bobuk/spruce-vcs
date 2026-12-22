@@ -198,6 +198,9 @@ pub(crate) fn needs(args: &[&str]) -> Needs {
         | "ls-tree" | "merge-base" | "merge-tree" | "name-rev" | "read-tree" | "rev-list" | "rev-parse" | "show"
         | "rm" | "shortlog" | "show-ref" | "status" | "symbolic-ref" | "update-index" => Needs::Reads,
         "worktree" if has(&["list"]) => Needs::Reads,
+        // refs go away: nothing is named
+        "branch" if has(&["-d", "-D"]) => Needs::Reads,
+        "update-ref" if has(&["-d"]) => Needs::Reads,
         "merge" if has(&["--no-commit", "--abort"]) => Needs::Reads,
         _ => Needs::Store,
     }
