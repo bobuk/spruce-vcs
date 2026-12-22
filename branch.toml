@@ -3,9 +3,11 @@ name = "cm/localrecords-02"
 author = "CM"
 created = "2026-12-22T11:18:07Z"
 base = "5375da04c7712a13ab4fbc38e7291d2847776d71"
-status = "open"
+status = "merged"
 head = "84c3902a2094432d50fe06b26d998866cdc190cb"
 ready_head = "84c3902a2094432d50fe06b26d998866cdc190cb"
+merged_as = "caa20929082a41982c5f5ad36150b47e1a13c704"
+merged_by = "CM <cm@localhost>"
 external_id = "localrecords#02"
 
 [[revisions]]
