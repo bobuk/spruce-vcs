@@ -44,6 +44,11 @@ impl Quarantine {
         &self.git
     }
 
+    /// `git` for reading: it looks into the store first, where most objects are, then here.
+    pub(super) fn reading(&self, git: &Git) -> Git {
+        git.with_env("GIT_OBJECT_DIRECTORY", &self.place.objects.to_string_lossy()).seeing(&self.place.dir)
+    }
+
     /// `f` with a git that sees only what is in quarantine, not the store: an object git would write and finds there
     /// gets a new time from it, and the store is to stay as it is.
     pub(super) fn alone<T>(&self, git: &Git, f: impl FnOnce(&Git) -> Result<T>) -> Result<T> {
@@ -84,9 +89,9 @@ impl Quarantine {
     /// Write those of `ids` that are here to the store; the caller has checked them.
     pub(crate) fn import(&self, ids: impl IntoIterator<Item = String>) -> Result<()> {
         let here = self.written()?;
-        let ids: Vec<String> =
-            ids.into_iter().filter(|i| here.contains(i)).collect::<HashSet<_>>().into_iter().collect();
-        for (id, kind, data) in history::read_objects(&self.git, &ids)? {
+        for id in ids.into_iter().filter(|i| here.contains(i)).collect::<HashSet<_>>() {
+            let odd = || cannot("write", &id, "the object cannot be read");
+            let (kind, data) = crate::git::loose(&self.place.dir, &id).ok_or_else(odd)?;
             store(&self.real, &self.place.objects, &kind, &data, &id)?;
         }
         Ok(())

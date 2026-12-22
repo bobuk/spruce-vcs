@@ -96,7 +96,7 @@ pub(crate) fn collect(
     batch: &mut Batch<'_>,
 ) -> Result<Staged> {
     let staged = add(q, git, dir, specs, batch)?;
-    check(git, staged.entries.iter().collect(), batch)?;
+    check(&q.reading(git), staged.entries.iter().collect(), batch)?;
     Ok(staged)
 }
 
@@ -316,7 +316,7 @@ fn commit_held(repo: &Repo, c: Commit<'_>, pre: impl FnOnce(&[String]) -> Result
     // from here on everything written is what was checked
     staged.import(q)?;
     let real = repo.git.vetted();
-    let hooks = Hooks { git: real.with_env("GIT_INDEX_FILE", &index.copy.to_string_lossy()) };
+    let hooks = Hooks::new(real.with_env("GIT_INDEX_FILE", &index.copy.to_string_lossy()));
     if !c.no_verify {
         hooks.run(if merge_heads.is_empty() { "pre-commit" } else { "pre-merge-commit" }, &[])?;
         let now = listed(&hooks.git)?;
@@ -401,12 +401,17 @@ fn clean_message(s: &str) -> String {
 
 struct Hooks {
     git: Git,
+    dir: PathBuf,
 }
 
 impl Hooks {
+    fn new(git: Git) -> Hooks {
+        let dir = git.run(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).unwrap_or_default();
+        Hooks { git, dir: dir.into() }
+    }
+
     fn has(&self, names: &[&str]) -> bool {
-        let dir = self.git.run(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).unwrap_or_default();
-        names.iter().any(|n| Path::new(&dir).join(n).exists())
+        names.iter().any(|n| self.dir.join(n).exists())
     }
 
     /// Run a hook of the repository as `git commit` does. What a hook writes by itself is outside safe mode.
@@ -438,7 +443,11 @@ pub(crate) fn check_changes(repo: &Repo, what: &str) -> Result<()> {
     let staged = listed(&index.git)?;
     let now = add(&q, &index.git, &repo.root, &[], &mut batch)?.entries;
     let old = in_commit(&index.git, repo.head().as_deref())?;
-    check(&index.git, staged.iter().chain(&now).filter(|(p, e)| old.get(*p) != Some(*e)).collect(), &mut batch)?;
+    check(
+        &q.reading(&index.git),
+        staged.iter().chain(&now).filter(|(p, e)| old.get(*p) != Some(*e)).collect(),
+        &mut batch,
+    )?;
     batch.done(what)
 }
 
