@@ -246,7 +246,7 @@ fn is_ssh(url: &str) -> bool {
 }
 
 /// The `hostname` ssh would connect to for `alias` (`ssh -G`, which reads the config and connects nowhere).
-fn ssh_hostname(alias: &str) -> Option<String> {
+pub(crate) fn ssh_hostname(alias: &str) -> Option<String> {
     if alias.starts_with('-') {
         return None;
     }
