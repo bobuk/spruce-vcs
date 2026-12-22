@@ -22,18 +22,21 @@ pub(crate) struct Quarantine {
     place: Place,
     git: Git,
     real: Git,
+    /// The index of the git it was made for.
+    pub(super) index: PathBuf,
 }
 
 impl Quarantine {
     pub(crate) fn new(git: &Git) -> Result<Quarantine> {
-        let args = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-path", "objects"];
-        let found = git.run(&args)?;
-        // (a line break in a path: no such object store can be named, see `Place`)
-        let (dir, objects) = found.split_once('\n').unwrap_or_default();
+        let args = ["--path-format=absolute", "--git-dir", "--git-path", "objects", "--git-path", "index"];
+        let found = git.run(&[&["rev-parse"], &args[..]].concat())?;
+        let [dir, objects, index] = found.lines().collect::<Vec<_>>()[..] else {
+            return Err(cannot("write", "objects", "the path of the repository has a line break"));
+        };
         let place = Place::new(&Path::new(dir).join("spruce"), objects.into())?;
         let real = git.vetted();
         let git = real.with_env("GIT_OBJECT_DIRECTORY", &place.dir.to_string_lossy());
-        Ok(Quarantine { place, git, real })
+        Ok(Quarantine { place, git, real, index: index.into() })
     }
 
     /// Git with this folder in front of the store: whatever it writes stays here.

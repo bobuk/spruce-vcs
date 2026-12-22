@@ -2450,6 +2450,21 @@ fn what_is_staged_aside_is_what_git_stages() {
     }
 }
 
+/// Its object store cannot be named to git as another's: refused, with nothing made beside it.
+#[cfg(unix)]
+#[test]
+fn a_path_with_a_line_break_is_refused() {
+    let w = World::new();
+    let at = w.tmp.join("odd");
+    let dir = at.join("a\nb");
+    std::fs::create_dir_all(&dir).unwrap();
+    copy(&w.dir, &dir);
+    write(&dir, "new.txt", "clean\n");
+    let e = commit(&Repo::open(&dir, opts().safe()).unwrap()).unwrap_err();
+    assert_eq!(e.slug, safe::NOT_INSPECTED);
+    assert_eq!(std::fs::read_dir(at).unwrap().count(), 1);
+}
+
 /// Files outside the cone are behind folders of the index, which git reads from the store.
 #[test]
 fn a_sparse_index_loses_nothing() {

@@ -51,14 +51,13 @@ pub(crate) struct Private<'a> {
     /// The git of `q` with this index.
     pub git: Git,
     copy: PathBuf,
-    index: PathBuf,
     _files: Scratch,
 }
 
 impl<'a> Private<'a> {
     /// `lock`: hold git's own lock on the index, for [`Private::install`]: no other git command changes it meanwhile.
     pub(crate) fn new(q: &'a Quarantine, lock: bool) -> Result<Private<'a>> {
-        let index = PathBuf::from(q.git().run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?);
+        let index = &q.index;
         let mut files = Scratch(vec![]);
         if lock {
             let lock = PathBuf::from(format!("{}.lock", index.display()));
@@ -71,9 +70,9 @@ impl<'a> Private<'a> {
         let copy = q.scratch().join(unique("safe-index"));
         files.0.push(copy.clone());
         if index.exists() {
-            std::fs::copy(&index, &copy)?;
+            std::fs::copy(index, &copy)?;
         }
-        Ok(Private { q, git: q.git().with_env("GIT_INDEX_FILE", &copy.to_string_lossy()), copy, index, _files: files })
+        Ok(Private { q, git: q.git().with_env("GIT_INDEX_FILE", &copy.to_string_lossy()), copy, _files: files })
     }
 
     /// [`collect`] into it.
@@ -83,7 +82,7 @@ impl<'a> Private<'a> {
 
     /// Put it in the place of the index; its objects are in the store.
     pub(crate) fn install(self) -> Result<()> {
-        Ok(std::fs::rename(&self.copy, &self.index)?)
+        Ok(std::fs::rename(&self.copy, &self.q.index)?)
     }
 }
 
