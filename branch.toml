@@ -3,9 +3,11 @@ name = "cm/nextest-01"
 author = "CM"
 created = "2026-12-22T06:28:44Z"
 base = "4b86a50b4bccba513570ed4a6faf0837571c5ce5"
-status = "open"
+status = "merged"
 head = "d1f0b9c168aa07937de452f9fb7c62f94321f8bd"
 ready_head = "d1f0b9c168aa07937de452f9fb7c62f94321f8bd"
+merged_as = "c1c99b7355dddb5c9348c5aed5afb2c4a0b03667"
+merged_by = "CM <cm@localhost>"
 external_id = "nextest#01"
 
 [[revisions]]
