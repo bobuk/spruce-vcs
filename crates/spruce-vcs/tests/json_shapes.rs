@@ -135,6 +135,19 @@ fn json_shapes_are_stable_and_documented() {
     take("mark show", &["mark", "show", "prod"]);
     take("verify", &["verify"]);
     take("op log", &["op", "log"]);
+    // a check that finds a file and a message in the history and a file in a journal elsewhere, and misses another there
+    let secret = format!("gh{}_{}", 'p', "Zt8Qw2".repeat(6));
+    std::fs::write(dir.join("bad.txt"), &secret).unwrap();
+    env.ok(&dir, &["commit"]);
+    env.git(&dir, &["commit", "-q", "--allow-empty", "-m", &secret]);
+    std::fs::write(dir.join(".git/spruce/config.toml"), "[journal]\nmode = \"local\"\n").unwrap();
+    std::fs::write(dir.join("lost.txt"), "lost\n").unwrap();
+    env.ok(&dir, &["journal", "record", "--type", "note", "--session", "s9"]);
+    let id = env.git(&dir, &["hash-object", "lost.txt"]);
+    std::fs::remove_file(dir.join(".git/spruce/journal-local/files").join(&id[..2]).join(&id[2..])).unwrap();
+    let (code, v) = env.spruce(&dir, &["safe", "check", "--history"]);
+    assert_eq!(code, 8, "{v:#}");
+    got.insert("safe check".into(), shape(&v));
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
     for (k, v) in got {

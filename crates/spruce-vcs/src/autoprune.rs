@@ -17,7 +17,9 @@ pub fn kick(repo: &Repo) {
     worktree_gc::claim(repo, now);
     let Ok(exe) = std::env::current_exe() else { return };
     use std::os::unix::process::CommandExt;
-    let child = Command::new(exe)
+    let mut c = Command::new(exe);
+    crate::safe::pass_on(repo, &mut c);
+    let child = c
         .args(["worktree", "prune", "--auto"])
         // the worktree the command ran in: prune keeps the current directory
         .current_dir(&repo.root)

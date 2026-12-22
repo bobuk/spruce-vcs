@@ -272,7 +272,8 @@ pub fn prune_source_cmd(
             }
             if !dels.is_empty() {
                 args.extend(dels);
-                j.git.run_owned(&args).map_err(|e| {
+                // only deletes: nothing is published
+                j.git.vetted().run_owned(&args).map_err(|e| {
                     let e = if from.is_project() { e } else { dest::scrub_error(e) };
                     if e.slug == "remote_moved" {
                         e.next(format!("spruce journal prune --remote --older-than {age}"))

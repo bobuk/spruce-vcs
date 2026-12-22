@@ -30,8 +30,10 @@ def init(
     name: Optional[str] = None,
     email: Optional[str] = None,
     signing_key: Optional[str] = None,
+    safe: bool = False,
 ) -> JSON:
-    """Set up spruce in `path`, like `spruce init`; `local_main`: no remote needed. Returns its `--json` document.
+    """Set up spruce in `path`, like `spruce init`; `local_main`: no remote needed; `safe`: in safe mode (it refuses
+    secrets, unknown binary files and oversized files before anything is written). Returns its `--json` document.
     The lock-file merge driver is not configured (it runs the CLI): `spruce merge-driver install`."""
 
 class Repo:
@@ -45,11 +47,23 @@ class Repo:
         signing_key: Optional[str] = None,
         journal_push: Optional[Literal["none", "metadata", "all"]] = None,
         agent: Optional[str] = None,
-    ) -> None: ...
+        safe: bool = False,
+    ) -> None:
+        """`safe`: safe mode, also when the config does not ask for it; `False` does not turn it off. A refusal is a
+        `SpruceError` with the slug `safe_blocked` or `safe_not_inspected` and `data["safe"]`: `status`, `findings`
+        (`path` or `record`, `line`, `rule`, `revision`, `source`, `remediation`) and `failures`. `source`: the journal
+        source that has it, when it is not in the project's git database."""
     @property
     def root(self) -> str: ...
     @property
     def main(self) -> str: ...
+    @property
+    def safe(self) -> bool:
+        """Safe mode is on: by `safe=True`, by the config or by `SPRUCE_SAFE`."""
+    def safe_check(self, history: bool = False) -> JSON:
+        """Look for what safe mode forbids, like `spruce safe check [--history]`: in the worktree, or in everything the
+        refs and the journals of this clone hold. Works with safe mode off and changes nothing. Returns `status` ("clean" | "findings" | "inspection_failed"), `findings`, `failures`, `history`,
+        `refs`, `bytes_inspected`, `contents_inspected`, `checks_reused`; it does not raise for findings."""
     def branches(self) -> list[JSON]: ...
     def branch(self, name: str) -> JSON: ...
     def branch_ready(self, name: str, head: Optional[str] = None, description: Optional[str] = None) -> JSON: ...
@@ -108,7 +122,8 @@ class Repo:
     def prepare_worktree(self, path: _Path, rules: Optional[Sequence[str]] = None) -> JSON: ...
     def journal_push(self) -> JSON:
         """`pushed`, `mode` (the policy), `source`, and `error` when it failed. With `journal.mode = "local"` nothing is
-        ever sent, with `"remote"` only to the journal repository, whatever `journal_push` says."""
+        ever sent, with `"remote"` only to the journal repository, whatever `journal_push` says. A refusal of safe mode
+        is raised."""
     def take_journal_warnings(self) -> list[str]:
         """Exchanges with the journal repository that failed since the last call."""
 

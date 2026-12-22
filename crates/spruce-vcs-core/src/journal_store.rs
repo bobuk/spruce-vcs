@@ -20,6 +20,7 @@ use crate::journal::{self, Event, Events, PREFIX};
 use crate::journal_dest::{self as dest, Dest};
 use crate::journal_sync::META_PREFIX;
 use crate::repo::Repo;
+use crate::safe::hold::Target;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -98,7 +99,7 @@ pub(crate) enum Store {
 /// The files of `journal.mode = "local"`.
 #[derive(Clone, Debug)]
 pub(crate) struct LocalStore {
-    dir: PathBuf,
+    pub dir: PathBuf,
     pub odb: Odb,
 }
 
@@ -606,20 +607,35 @@ impl Store {
         base_line(&text).and_then(|c| repo.git.rev(&c))
     }
 
-    /// Ready to be written to, and kept from being pruned while the guard lives.
+    /// Ready to be written to, and kept from being pruned while the guard lives. With safe mode on, what this thread
+    /// holds back for the store waits no longer than that: a prune may then take what it builds on.
     pub fn begin(&self, repo: &Repo) -> Result<Option<Writing>> {
-        match self {
-            Store::Project => Ok(None),
+        let (dir, odb) = match self {
+            Store::Project => return Ok(None),
             Store::Local(l) => {
                 private_dir(&l.dir)?;
                 Made::write(&l.dir, repo.sha256)?;
-                Writing::begin(&l.dir).map(Some)
+                (&l.dir, &l.odb)
             }
             Store::Remote(r) => {
                 r.create(repo)?;
-                Writing::begin(&r.dir).map(Some)
+                (&r.dir, &r.odb)
             }
-        }
+        };
+        let mut writing = Writing::begin(dir)?;
+        writing.held = repo.is_safe().then(|| odb.clone());
+        Ok(Some(writing))
+    }
+
+    /// Which store this is for what is held back (see `safe::hold`).
+    pub fn target(&self) -> Target {
+        self.odb().map_or(Target::Project, Odb::target)
+    }
+
+    /// Safe mode: what this thread holds back for a journal store goes there now. What is for the project's objects
+    /// waits for the operation it is part of.
+    pub fn release_held(&self) -> Result<()> {
+        self.odb().map_or(Ok(()), Odb::release_held)
     }
 }
 
@@ -738,7 +754,8 @@ impl Made {
 /// place: a writer that lost the race for a number finds the folder taken.
 impl LocalStore {
     fn of(repo: &Repo) -> LocalStore {
-        LocalStore::at(base(repo).join("journal-local"), repo.sha256)
+        let l = LocalStore::at(base(repo).join("journal-local"), repo.sha256);
+        LocalStore { odb: repo.guarded(l.odb), ..l }
     }
 
     pub fn at(dir: PathBuf, sha256: bool) -> LocalStore {
@@ -834,15 +851,21 @@ impl LocalStore {
 
     /// Add step `ev.seq`; `false`: another writer has that number already (or the session was pruned meanwhile).
     pub fn add(&self, ev: &Event, attached: &[(String, Vec<u8>)]) -> Result<bool> {
+        let text = serde_json::to_string_pretty(ev)?;
+        for bytes in std::iter::once(text.as_bytes()).chain(attached.iter().map(|(_, b)| b.as_slice())) {
+            self.odb.check("blob", bytes)?;
+        }
         let dir = self.dir.join("sessions").join(&ev.session);
         if ev.seq == 1 {
             std::fs::create_dir_all(&dir)?;
         }
         let tmp = TmpDir::new(&self.dir.join("tmp"), "step")?;
-        crate::git::write_new(&tmp.0.join("event.json"), serde_json::to_string_pretty(ev)?.as_bytes())?;
+        crate::git::write_new(&tmp.0.join("event.json"), text.as_bytes())?;
         for (name, bytes) in attached {
             crate::git::write_new(&tmp.0.join(name), bytes)?;
         }
+        // the step names them
+        self.odb.release_held()?;
         match std::fs::rename(&tmp.0, self.step_dir(&ev.session, ev.seq)) {
             Ok(()) => Ok(true),
             Err(_) if self.last(&ev.session) != Some(ev.seq - 1) => Ok(false),
@@ -851,7 +874,7 @@ impl LocalStore {
     }
 
     /// The tree and the parents of a snapshot.
-    fn snapshot(&self, id: &str) -> Option<(String, Vec<String>)> {
+    pub fn snapshot(&self, id: &str) -> Option<(String, Vec<String>)> {
         let text = String::from_utf8(self.odb.read_plain("commit", id)?).ok()?;
         let head = text.split("\n\n").next()?;
         let of = |k: &str| head.lines().filter_map(|l| l.strip_prefix(k)).map(String::from).collect::<Vec<_>>();
@@ -1026,16 +1049,16 @@ impl LocalStore {
     }
 }
 
-const GITLINK: &str = "160000";
+pub(crate) const GITLINK: &str = "160000";
 
-struct TreeEntry {
-    mode: String,
-    name: Vec<u8>,
-    id: String,
+pub(crate) struct TreeEntry {
+    pub mode: String,
+    pub name: Vec<u8>,
+    pub id: String,
 }
 
 /// The entries of a git tree object (`width`: bytes of an id).
-fn parse_tree(mut data: &[u8], width: usize) -> Option<Vec<TreeEntry>> {
+pub(crate) fn parse_tree(mut data: &[u8], width: usize) -> Option<Vec<TreeEntry>> {
     let mut out = vec![];
     while !data.is_empty() {
         let sp = data.iter().position(|&b| b == b' ')?;
@@ -1055,7 +1078,7 @@ fn parse_tree(mut data: &[u8], width: usize) -> Option<Vec<TreeEntry>> {
 
 impl RemoteStore {
     fn new(repo: &Repo, id: String, dir: PathBuf, key: String, dest: Option<Dest>) -> RemoteStore {
-        let odb = Odb::of_store(dir.join("objects"), false, repo.sha256);
+        let odb = repo.guarded(Odb::of_store(dir.join("objects"), false, repo.sha256));
         RemoteStore { id, repo: repo.journal_repo(&dir, &odb), dir, dest, key, odb }
     }
 
@@ -1164,7 +1187,8 @@ impl RemoteStore {
     pub fn sweep(&self, repo: &Repo) -> Result<()> {
         let _alone = Pruning::begin(&self.dir)?;
         forget_indexes(repo, &self.id);
-        self.repo.git.run(&["-c", "gc.pruneExpire=now", "gc", "--quiet", "--prune=now"]).map(|_| ())
+        // (it only drops objects)
+        self.repo.git.vetted().run(&["-c", "gc.pruneExpire=now", "gc", "--quiet", "--prune=now"]).map(|_| ())
     }
 }
 
@@ -1227,8 +1251,11 @@ pub(crate) fn tree_into_project(repo: &Repo, view: &View, tree: &str) -> Result<
     if view.objects.is_none() {
         return Ok(());
     }
-    let to = Odb::of_store(repo.common_dir.join("objects"), false, repo.sha256);
-    import_tree(&reading(&repo.git, &[view]), tree, &to, is_partial(repo))
+    let from = reading(&repo.git, &[view]);
+    // all of it, before the first object
+    repo.check_tree_in(&from, tree, "start")?;
+    let to = repo.guarded(Odb::of_project(repo.common_dir.join("objects"), repo.sha256));
+    import_tree(&from, tree, &to, is_partial(repo))
 }
 
 /// A git that also reads the snapshot `id`, when a store beside the project's has it.
@@ -1303,10 +1330,15 @@ fn left_behind(path: &Path) -> bool {
 
 /// Someone is writing to a store: any number of them at once, but not during a prune, which deletes the contents no
 /// session names (a writer's own are not named yet).
-pub(crate) struct Writing(PathBuf);
+pub(crate) struct Writing {
+    mark: PathBuf,
+    /// Safe mode: the store whose contents this thread may hold back; what is left of them goes away with the mark.
+    held: Option<Odb>,
+}
 
 impl Writing {
-    fn begin(dir: &Path) -> Result<Writing> {
+    /// `dir`: the store's folder.
+    pub fn begin(dir: &Path) -> Result<Writing> {
         let marks = dir.join("writers");
         std::fs::create_dir_all(&marks)?;
         let mark = marks.join(format!("{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
@@ -1315,7 +1347,7 @@ impl Writing {
         loop {
             // the mark first, then the look at the lock; a prune does it the other way round
             std::fs::write(&mark, std::process::id().to_string())?;
-            let w = Writing(mark.clone());
+            let w = Writing { mark: mark.clone(), held: None };
             if !lock.exists() {
                 return Ok(w);
             }
@@ -1333,7 +1365,10 @@ impl Writing {
 
 impl Drop for Writing {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(odb) = &self.held {
+            odb.drop_held();
+        }
+        let _ = std::fs::remove_file(&self.mark);
     }
 }
 
@@ -1385,5 +1420,42 @@ impl Pruning {
 impl Drop for Pruning {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repo::Options;
+
+    /// What safe mode holds back for a store ends with the mark of its writer: a prune may then take what it builds on.
+    #[test]
+    fn nothing_is_left_waiting_after_its_writer() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let env = [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")];
+        let git_env: Vec<(String, String)> = env.map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+        Git::with_envs(&root, git_env.clone()).run(&["init", "-q", "-b", "main"]).unwrap();
+        std::fs::create_dir_all(root.join(".git/spruce")).unwrap();
+        std::fs::write(root.join(".git/spruce/config.toml"), "[journal]\nmode = \"local\"\n").unwrap();
+        let repo = Repo::open(&root, Options { git_env, ..Options::default() }.safe()).unwrap();
+        let store = active(&repo).unwrap();
+        let odb = store.odb().unwrap();
+        let there = |id: &str| odb.plain_path("blob", id).exists();
+        let ids = repo.holding(|| {
+            let writing = store.begin(&repo)?;
+            let named = odb.blob(b"named by a step")?;
+            assert_eq!(odb.blob(b"named by a step")?, named, "written twice");
+            assert!(!there(&named), "held back");
+            store.release_held()?;
+            assert!(there(&named));
+            let left = odb.blob(b"left when the writer ends")?;
+            drop(writing);
+            Ok((named, left))
+        });
+        let (named, left) = ids.unwrap();
+        assert!(there(&named) && !there(&left));
+        // outside an operation nothing waits
+        assert!(there(&odb.blob(b"on its own").unwrap()));
     }
 }

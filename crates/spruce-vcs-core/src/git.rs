@@ -1,4 +1,5 @@
 use crate::error::{Error, ErrorKind, GENERAL, NETWORK, Result};
+use crate::safe::hold::Target;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -20,6 +21,10 @@ pub struct Git {
     fast: Option<Arc<Fast>>,
     /// The fsmonitor deadline and the git binary when they are not the defaults (one pointer: `Git` is everywhere).
     run: Option<Arc<RunWith>>,
+    /// Safe mode: what may be written is checked (see `safe.rs`).
+    guard: Option<Arc<crate::safe::Guard>>,
+    /// The caller checked what this command writes or publishes.
+    vetted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +97,7 @@ impl Git {
     }
 
     pub fn with_envs(dir: impl Into<PathBuf>, envs: Vec<(String, String)>) -> Self {
-        Git { dir: dir.into(), envs, fast: None, run: None }
+        Git { dir: dir.into(), envs, fast: None, run: None, guard: None, vetted: false }
     }
 
     fn run_with(&self) -> RunWith {
@@ -133,6 +138,45 @@ impl Git {
         self
     }
 
+    /// Every write of this runner (and of those made from it) is checked by `guard`.
+    pub(crate) fn with_guard(mut self, guard: Arc<crate::safe::Guard>) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    pub(crate) fn guard(&self) -> Option<&Arc<crate::safe::Guard>> {
+        self.guard.as_ref()
+    }
+
+    /// The store this runner's commands write to (see `safe::hold`).
+    pub(crate) fn target(&self) -> Target {
+        match self.run.as_ref().and_then(|r| r.only.as_ref()) {
+            Some(dir) => Target::Journal { dir: dir.join("objects"), plain: false },
+            None => Target::Project,
+        }
+    }
+
+    /// Where the objects of this runner's commands go is a folder of its own (`GIT_OBJECT_DIRECTORY`): a scratch
+    /// folder, outside every store.
+    pub(crate) fn scratch(&self) -> bool {
+        self.envs.iter().any(|(k, _)| k == "GIT_OBJECT_DIRECTORY")
+    }
+
+    /// Safe mode: a ref is about to name what this thread holds back for the store of this runner.
+    pub(crate) fn release_held(&self) -> Result<()> {
+        self.guard.as_ref().map_or(Ok(()), |g| g.release_held(&self.target()))
+    }
+
+    /// This runner for a command whose objects or refs were checked: it is not refused.
+    pub(crate) fn vetted(&self) -> Git {
+        Git { vetted: true, ..self.clone() }
+    }
+
+    /// Check one object about to be written; with safe mode off, anything goes.
+    fn check(&self, kind: &str, data: &[u8]) -> Result<()> {
+        self.guard.as_ref().map_or(Ok(()), |g| g.object(kind, data))
+    }
+
     pub(crate) fn with_fast(mut self, fast: Fast) -> Self {
         self.fast = Some(Arc::new(fast));
         self
@@ -145,7 +189,14 @@ impl Git {
     /// The same environment in another directory.
     pub fn at(&self, dir: impl Into<PathBuf>) -> Git {
         // another directory may be another repository: its files are not the ones `fast` knows
-        Git { dir: dir.into(), envs: self.envs.clone(), fast: None, run: self.run.clone() }
+        Git {
+            dir: dir.into(),
+            envs: self.envs.clone(),
+            fast: None,
+            run: self.run.clone(),
+            guard: self.guard.clone(),
+            vetted: self.vetted,
+        }
     }
 
     pub fn with_env(&self, k: &str, v: &str) -> Git {
@@ -156,6 +207,12 @@ impl Git {
             g.fast = None;
         }
         g
+    }
+
+    /// One more variable that git itself does not read: nothing `fast` knows changes.
+    pub(crate) fn with_same_env(mut self, k: &str, v: &str) -> Git {
+        self.envs.push((k.into(), v.into()));
+        self
     }
 
     /// The last value of an environment variable for git commands: this `Git`'s, else the process's.
@@ -231,13 +288,19 @@ impl Git {
     /// The direct object writer, when commits of this repository can be written without git: a [`Fast`] handle and
     /// no commit encoding (from the config read once). Signing settings (`commit.gpgsign`, `user.signingkey`) do
     /// not count: `git commit-tree` without `-S` does not sign, so its commit is the one written here.
-    fn plain_odb(&self) -> Option<&Odb> {
+    fn plain_odb(&self) -> Option<Odb> {
         let fast = self.fast.as_ref()?;
         let list = self.config_list()?;
         if list.iter().any(|(k, _)| k.eq_ignore_ascii_case("i18n.commitencoding")) {
             return None;
         }
-        Some(&fast.odb)
+        Some(self.odb_of(fast))
+    }
+
+    /// The direct object writer, checked and held back as this runner's commands are.
+    fn odb_of(&self, fast: &Fast) -> Odb {
+        let odb = fast.odb.clone();
+        self.guard.as_ref().map_or(odb.clone(), |g| odb.with_guard(g.clone()))
     }
 
     /// `Name <email>` of the author and of the committer, as git would write them, when the environment names both
@@ -264,7 +327,47 @@ impl Git {
     /// daemon stopped, and the command run again without fsmonitor when that is safe. Network commands (fetch,
     /// push, clone, ...) never use fsmonitor, so a stuck daemon cannot hold them and a slow transfer has no deadline.
     pub fn output(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
-        crate::fsmonitor::guarded(self, args, input)
+        if self.guard.is_some() && !self.vetted {
+            crate::safe::allow(args)?;
+        }
+        match self.held(args)? {
+            Some(g) => crate::fsmonitor::guarded(&g, args, input),
+            None => crate::fsmonitor::guarded(self, args, input),
+        }
+    }
+
+    /// This runner as `args` needs it while an operation holds its objects back (see `safe::hold`); `None`: as it is.
+    fn held(&self, args: &[&str]) -> Result<Option<Git>> {
+        use crate::safe::hold::Needs;
+        let Some(guard) = &self.guard else { return Ok(None) };
+        let target = self.target();
+        Ok(match crate::safe::hold::needs(args) {
+            Needs::Nothing => None,
+            // (a quarantine only has to see what is held)
+            Needs::Writes if !self.scratch() => {
+                let store = std::env::var_os("GIT_OBJECT_DIRECTORY").map(|d| self.dir.join(d));
+                let dir = guard.hold_dir(&target, store)?;
+                dir.map(|d| self.clone().with_same_env("GIT_OBJECT_DIRECTORY", &d.to_string_lossy()))
+            }
+            Needs::Reads | Needs::Writes => guard.held_dir(&target).map(|d| self.clone().seeing(&d)),
+            Needs::Store => {
+                guard.release_held(&target)?;
+                None
+            }
+        })
+    }
+
+    /// Git that also finds the objects in the folder `dir`.
+    pub(crate) fn seeing(self, dir: &Path) -> Git {
+        const ALSO: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
+        let mut list = dir.to_string_lossy().into_owned();
+        if list.contains([':', '"']) {
+            list = format!("\"{}\"", list.replace('\\', "\\\\").replace('"', "\\\""));
+        }
+        if let Some(more) = self.env_value(ALSO).filter(|v| !v.is_empty()) {
+            list = format!("{list}:{more}");
+        }
+        self.with_same_env(ALSO, &list)
     }
 
     /// The fsmonitor deadline this runner applies.
@@ -334,7 +437,7 @@ impl Git {
     pub fn run_input(&self, args: &[&str], input: Option<&[u8]>) -> Result<String> {
         let out = self.output(args, input)?;
         if !out.status.success() {
-            return Err(classify(args, &out));
+            return Err(self.failure(args, &out));
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
     }
@@ -343,9 +446,15 @@ impl Git {
     pub fn run_bytes(&self, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
         let out = self.output(args, input)?;
         if !out.status.success() {
-            return Err(classify(args, &out));
+            return Err(self.failure(args, &out));
         }
         Ok(out.stdout)
+    }
+
+    /// What git said, with nothing in it that looks like a secret while safe mode is on (names, addresses).
+    fn failure(&self, args: &[&str], out: &Output) -> Error {
+        let e = classify(args, out);
+        if self.guard.is_some() { crate::safe::scrub_error(e) } else { e }
     }
 
     pub fn run_owned(&self, args: &[String]) -> Result<String> {
@@ -479,6 +588,9 @@ impl Git {
         if !self.files_refs(fast) || ups.is_empty() {
             return None;
         }
+        if let Err(e) = self.release_held() {
+            return Some(Err(e));
+        }
         let config = crate::gitfiles::config(&fast.git_dir, &fast.common_dir, &self.envs)?;
         let get = |key: &str| config.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         if get("core.logallrefupdates").is_some_and(|v| v.eq_ignore_ascii_case("always"))
@@ -552,17 +664,28 @@ impl Git {
         Some(Ok(()))
     }
 
+    /// Any object as it is: checked, then written by git.
+    pub(crate) fn write_raw(&self, kind: &str, data: &[u8]) -> Result<String> {
+        self.check(kind, data)?;
+        self.vetted().run_input(&["hash-object", "-w", "-t", kind, "--stdin"], Some(data))
+    }
+
     pub fn hash_blob(&self, data: &[u8]) -> Result<String> {
-        self.run_input(&["hash-object", "-w", "--stdin"], Some(data))
+        self.check("blob", data)?;
+        self.vetted().run_input(&["hash-object", "-w", "--stdin"], Some(data))
     }
 
     /// Build a flat tree of regular files: (name, blob id).
     pub fn mktree(&self, entries: &[(String, String)]) -> Result<String> {
         let mut s = String::new();
+        let mut names = vec![];
         for (name, sha) in entries {
             s.push_str(&format!("100644 blob {sha}\t{name}\n"));
+            names.extend_from_slice(format!("100644 {name}\0").as_bytes());
+            names.extend_from_slice(&[0; 20]);
         }
-        self.run_input(&["mktree"], Some(s.as_bytes()))
+        self.check("tree", &names)?;
+        self.vetted().run_input(&["mktree"], Some(s.as_bytes()))
     }
 
     /// Like [`Git::hash_blob`], [`Git::mktree`] and [`Git::commit_tree`] together for a flat tree of files and
@@ -578,6 +701,17 @@ impl Git {
         parents: &[String],
         msg: &str,
     ) -> Result<String> {
+        if let Some(g) = &self.guard {
+            // everything before the first object
+            let mut batch = g.batch();
+            for (name, data) in files {
+                batch.record(name, data);
+            }
+            batch.text("commit-message", msg);
+            let carried = others.iter().filter(|(n, _)| !files.iter().any(|(f, _)| f == n));
+            crate::safe::history::carried(self, carried, &mut batch)?;
+            batch.done("record")?;
+        }
         let mut entries = Vec::with_capacity(files.len() + others.len());
         let Some(fast) = self.fast.as_ref() else {
             for (name, data) in files {
@@ -587,7 +721,7 @@ impl Git {
             let tree = self.mktree(&entries)?;
             return self.commit_tree(&tree, parents, msg);
         };
-        let odb = &fast.odb;
+        let odb = self.odb_of(fast);
         for (name, data) in files {
             entries.push((name.clone(), odb.blob(data)?));
         }
@@ -602,7 +736,15 @@ impl Git {
     }
 
     pub fn commit_tree(&self, tree: &str, parents: &[String], msg: &str) -> Result<String> {
+        self.commit_tree_signed(tree, parents, msg, false)
+    }
+
+    pub(crate) fn commit_tree_signed(&self, tree: &str, parents: &[String], msg: &str, sign: bool) -> Result<String> {
+        self.check("commit", format!("\n\n{msg}").as_bytes())?;
         let mut args = vec!["commit-tree".to_string(), tree.to_string()];
+        if sign {
+            args.push("-S".into());
+        }
         let mut seen: Vec<&String> = vec![];
         for p in parents {
             if !seen.contains(&p) {
@@ -614,7 +756,7 @@ impl Git {
         args.push("-F".into());
         args.push("-".into());
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.run_input(&a, Some(msg.as_bytes()))
+        self.vetted().run_input(&a, Some(msg.as_bytes()))
     }
 
     pub fn show_file(&self, commit: &str, path: &str) -> Option<String> {
@@ -708,13 +850,14 @@ impl Git {
         if rev.contains('\n') {
             return Ok(None);
         }
+        let held = self.held(&["cat-file", "--batch"])?;
         let mut c = Command::new(program());
         c.current_dir(&self.dir)
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        self.set_env(&mut c);
+        held.as_ref().unwrap_or(self).set_env(&mut c);
         let mut child =
             spawn(&mut c).map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
         let mut stdin = child.stdin.take().expect("stdin piped");
@@ -879,11 +1022,19 @@ pub(crate) fn classify(args: &[&str], out: &Output) -> Error {
     )
 }
 
+pub(crate) fn object_id(kind: &str, data: &[u8]) -> String {
+    let mut h = sha1_smol::Sha1::new();
+    h.update(format!("{kind} {}\0", data.len()).as_bytes());
+    h.update(data);
+    h.digest().to_string()
+}
+
 /// Writes loose objects straight into the object store (SHA-1 repositories): the journal's hot path makes several
 /// objects per step, and a git process per object costs more than the step itself.
 #[derive(Clone, Debug)]
 pub struct Odb {
     pub(crate) dir: PathBuf,
+    guard: Option<Arc<crate::safe::Guard>>,
     /// Not git objects but ordinary files with the same names: `files/`, `trees/` and `snapshots/` (commits), each
     /// holding the bare contents (the `local` journal store).
     plain: bool,
@@ -895,12 +1046,54 @@ pub struct Odb {
 
 impl Odb {
     pub fn new(objects_dir: PathBuf) -> Odb {
-        Odb { dir: objects_dir, plain: false, sha256: false, volatile: false }
+        Odb { dir: objects_dir, guard: None, plain: false, sha256: false, volatile: false }
+    }
+
+    /// Every object written is checked by `guard` first.
+    pub(crate) fn with_guard(mut self, guard: Arc<crate::safe::Guard>) -> Odb {
+        self.guard = Some(guard);
+        self
     }
 
     /// The object writer of a journal store: loose git objects, or ordinary files when `plain`.
     pub(crate) fn of_store(dir: PathBuf, plain: bool, sha256: bool) -> Odb {
-        Odb { dir, plain, sha256, volatile: true }
+        Odb { dir, guard: None, plain, sha256, volatile: true }
+    }
+
+    /// [`Odb::new`] for a project with either kind of ids.
+    pub(crate) fn of_project(objects_dir: PathBuf, sha256: bool) -> Odb {
+        Odb { sha256, ..Odb::new(objects_dir) }
+    }
+
+    /// The store this writes to (see `safe::hold`).
+    pub(crate) fn target(&self) -> Target {
+        // only journal stores are volatile
+        if self.volatile { Target::Journal { dir: self.dir.clone(), plain: self.plain } } else { Target::Project }
+    }
+
+    /// Safe mode: something is about to name what this thread holds back for this store.
+    pub(crate) fn release_held(&self) -> Result<()> {
+        self.guard.as_ref().map_or(Ok(()), |g| g.release_held(&self.target()))
+    }
+
+    /// Safe mode: what this thread holds back for this store is not wanted any more.
+    pub(crate) fn drop_held(&self) {
+        if let Some(g) = &self.guard {
+            g.drop_held(&self.target());
+        }
+    }
+
+    /// Safe mode: `data` may be written, also beside the objects (the steps of the `local` journal store).
+    pub(crate) fn check(&self, kind: &str, data: &[u8]) -> Result<()> {
+        self.guard.as_ref().map_or(Ok(()), |g| g.object(kind, data))
+    }
+
+    /// Where an object is in the folder of the store.
+    fn place_of(&self, kind: &str, id: &str) -> PathBuf {
+        if self.plain {
+            return self.plain_place(kind, id);
+        }
+        PathBuf::from(&id[..2]).join(&id[2..])
     }
 
     pub(crate) fn is_volatile(&self) -> bool {
@@ -929,13 +1122,17 @@ impl Odb {
 
     /// Where an object of a plain store is kept.
     pub(crate) fn plain_path(&self, kind: &str, id: &str) -> PathBuf {
+        self.dir.join(self.plain_place(kind, id))
+    }
+
+    fn plain_place(&self, kind: &str, id: &str) -> PathBuf {
         let folder = match kind {
             "blob" => "files",
             "tree" => "trees",
             _ => "snapshots",
         };
         let cut = id.len().min(2);
-        self.dir.join(folder).join(&id[..cut]).join(&id[cut..])
+        Path::new(folder).join(&id[..cut]).join(&id[cut..])
     }
 
     /// The object is here (`kind` matters only to a plain store).
@@ -960,6 +1157,11 @@ impl Odb {
         std::fs::read(self.plain_path(kind, id)).ok()
     }
 
+    /// [`Odb::read_plain`], as long as the file is what its name says.
+    pub(crate) fn read_checked(&self, kind: &str, id: &str) -> Option<Vec<u8>> {
+        self.read_plain(kind, id).filter(|b| self.id(kind, b) == id)
+    }
+
     fn write_plain(&self, kind: &str, data: &[u8]) -> Result<String> {
         let id = self.id(kind, data);
         let path = self.plain_path(kind, &id);
@@ -970,6 +1172,20 @@ impl Odb {
     }
 
     pub fn write(&self, kind: &str, data: &[u8]) -> Result<String> {
+        if let Some(g) = &self.guard {
+            g.object(kind, data)?;
+            let target = self.target();
+            if let Some(dir) = g.hold_dir(&target, Some(self.dir.clone()))? {
+                let id = self.id(kind, data);
+                let file = self.place_of(kind, &id);
+                if !self.dir.join(&file).exists() {
+                    // in the same shape as in the store: a loose object, or an ordinary file
+                    Odb { dir, guard: None, ..self.clone() }.write(kind, data)?;
+                    g.held_file(&target, file);
+                }
+                return Ok(id);
+            }
+        }
         if self.plain {
             return self.write_plain(kind, data);
         }

@@ -3,6 +3,7 @@
 //! merge is known (via merge-tree) to go through cleanly are touched; a worktree is never left mid-conflict.
 
 use super::worktree;
+use crate::error::{Error, Result};
 use crate::meta::{self, Status, meta_ref};
 use crate::repo::{RefUpdate, Repo};
 use crate::util::short;
@@ -22,12 +23,16 @@ impl Report {
     pub fn human(&self) -> String {
         let mut s = String::new();
         for u in &self.updated {
+            let sent = match &u["reason"] {
+                _ if u["pushed"] == true => ", pushed".to_string(),
+                Value::String(_) => format!(", {}", u["note"].as_str().unwrap_or("not pushed")),
+                _ => String::new(),
+            };
             s.push_str(&format!(
-                "\n  pulled {} into {} ({}){}",
+                "\n  pulled {} into {} ({}){sent}",
                 u["main"].as_str().unwrap_or("main"),
                 u["branch"].as_str().unwrap_or(""),
                 u["path"].as_str().unwrap_or(""),
-                if u["pushed"] == true { ", pushed" } else { "" }
             ));
         }
         for k in &self.skipped {
@@ -78,13 +83,17 @@ pub fn after_merge(repo: &Repo, merged: &str) -> Report {
         if w.current_branch().as_deref() != Some(b.as_str()) {
             continue;
         }
-        match pull_into(&w, &b, m, &main) {
+        let (pulled, refused) = pull(&w, &b, m, &main);
+        match pulled {
             Pulled::UpToDate => {}
             Pulled::Skipped { reason, message, extra } => skip(&mut r, reason, message, extra),
             Pulled::Done { head, pushed, note, .. } => {
                 let mut v = json!({ "branch": b, "path": path, "main": repo.main, "head": head, "pushed": pushed });
                 if let Some(n) = note {
                     v["note"] = json!(n);
+                }
+                if let Some(e) = refused {
+                    v["reason"] = json!(e.slug);
                 }
                 r.updated.push(v);
             }
@@ -114,24 +123,28 @@ pub enum Pulled {
 /// Merge `main` into worktree `w` on branch `b` when it is clean and the merge is known to go through cleanly; push
 /// it when everything it had was pushed.
 pub fn pull_into(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main: &str) -> Pulled {
-    let skipped = |reason, message: &str| Pulled::Skipped { reason, message: message.into(), extra: Value::Null };
+    pull(w, b, m, main).0
+}
+
+/// [`pull_into`], and what safe mode refused of it: the merge, or the push after it. That one is asked about before the
+/// merge is made; it is still refused after it when the remote is not what it was then.
+fn pull(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main: &str) -> (Pulled, Option<Error>) {
+    let skipped =
+        |reason, message: &str| (Pulled::Skipped { reason, message: message.into(), extra: Value::Null }, None);
     if w.merge_in_progress() {
         return skipped("merge_in_progress", "a pull is in progress");
     }
     if w.is_dirty().unwrap_or(true) {
         return skipped("dirty", "uncommitted changes");
     }
-    let Some(head) = w.head() else { return Pulled::UpToDate };
+    let Some(head) = w.head() else { return (Pulled::UpToDate, None) };
     if w.git.is_ancestor(main, &head) {
-        return Pulled::UpToDate;
+        return (Pulled::UpToDate, None);
     }
     let conflicts = crate::overlap::conflicts(w, &head, main);
     if !conflicts.is_empty() {
-        return Pulled::Skipped {
-            reason: "conflict",
-            message: format!("would conflict in {}; run `spruce pull` there", conflicts.join(", ")),
-            extra: json!({ "conflict_paths": conflicts }),
-        };
+        let message = format!("would conflict in {}; run `spruce pull` there", conflicts.join(", "));
+        return (Pulled::Skipped { reason: "conflict", message, extra: json!({ "conflict_paths": conflicts }) }, None);
     }
     let subjects = w
         .git
@@ -139,20 +152,39 @@ pub fn pull_into(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main:
         .map(|s| s.lines().map(String::from).collect())
         .unwrap_or_default();
     let msg = format!("merge {}", w.main);
-    if !w.git.ok(&["merge", "-q", "--no-edit", "--no-verify", "-m", &msg, main]) {
+    if w.is_safe() {
+        let made = check_push(w, b, &head, m.as_ref().map(|(m, _)| m))
+            .and_then(|()| crate::safe::stage::merge(w, main, &msg, None, false, |_, _| Ok(())));
+        if let Err(e) = made {
+            let reason = match e.slug.as_str() {
+                crate::safe::BLOCKED => crate::safe::BLOCKED,
+                crate::safe::NOT_INSPECTED => crate::safe::NOT_INSPECTED,
+                _ => return skipped("merge_failed", "git merge failed; left as it was"),
+            };
+            return (Pulled::Skipped { reason, message: e.message.clone(), extra: e.data.clone() }, Some(e));
+        }
+    } else if !w.git.ok(&["merge", "-q", "--no-edit", "--no-verify", "-m", &msg, main]) {
         if w.merge_in_progress() {
             let _ = w.git.run(&["merge", "--abort"]);
         }
         return skipped("merge_failed", "git merge failed; left as it was");
     }
     let new_head = w.head().unwrap_or_default();
-    let (pushed, note) = push_if_published(w, b, &head, &new_head, m);
-    Pulled::Done { head: new_head, pushed, note, subjects }
+    let (pushed, note, refused) = match w.holding(|| push_if_published(w, b, &head, &new_head, m)) {
+        Ok((pushed, note)) => (pushed, note, None),
+        Err(e) => (false, Some(format!("not pushed: {}", e.message)), Some(e).filter(crate::safe::is_refusal)),
+    };
+    (Pulled::Done { head: new_head, pushed, note, subjects }, refused)
 }
 
 /// At the end of an agent's turn (its work just checkpointed): fetch main and pull it into this worktree's task
 /// branch as `after_merge` would. None when auto-pull is off, on main, for a stacked branch, or offline.
 pub fn at_end_of_turn(w: &Repo) -> Option<Pulled> {
+    end_of_turn(w).map(|(pulled, _)| pulled)
+}
+
+/// [`at_end_of_turn`], and what safe mode refused of it: the merge, or (main is merged in then) the push after it.
+pub fn end_of_turn(w: &Repo) -> Option<(Pulled, Option<Error>)> {
     if !w.config.worktree.auto_pull {
         return None;
     }
@@ -168,7 +200,18 @@ pub fn at_end_of_turn(w: &Repo) -> Option<Pulled> {
         }
     }
     let main = w.main_head()?;
-    Some(pull_into(w, &b, m, &main))
+    Some(pull(w, &b, m, &main))
+}
+
+/// Safe mode: what [`push_if_published`] would be refused for when main is merged into `b`, asked before it is.
+fn check_push(w: &Repo, b: &str, head: &str, m: Option<&meta::BranchMeta>) -> Result<()> {
+    if w.remote_head(b).as_deref() != Some(head) {
+        return Ok(());
+    }
+    if m.is_some_and(|m| meta::is_ready(w, m)) {
+        crate::safe::only_refusal(meta::check_next(w, b, None))?;
+    }
+    w.check_push(&[RefUpdate { src: Some(head.to_string()), dst: format!("refs/heads/{b}"), expect: None }])
 }
 
 /// Push the updated branch when everything it had before was pushed: the agent's unpushed checkpoints stay
@@ -180,10 +223,10 @@ fn push_if_published(
     old_head: &str,
     new_head: &str,
     m: Option<(meta::BranchMeta, String)>,
-) -> (bool, Option<String>) {
-    let Some(remote) = w.remote_head(b) else { return (false, None) };
+) -> Result<(bool, Option<String>)> {
+    let Some(remote) = w.remote_head(b) else { return Ok((false, None)) };
     if remote != old_head {
-        return (false, Some("not pushed: the branch had unpushed or unpulled commits".into()));
+        return Ok((false, Some("not pushed: the branch had unpushed or unpulled commits".into())));
     }
     let mut ups = vec![RefUpdate {
         src: Some(new_head.to_string()),
@@ -194,12 +237,11 @@ fn push_if_published(
         m.ready_head = Some(new_head.to_string());
         m.head = new_head.to_string();
         let parents = [old.clone(), new_head.to_string()];
-        if let Ok(c) = meta::write(&w.git, &m, &parents, &format!("pull {} (auto) {}", w.main, short(new_head))) {
+        let event = format!("pull {} (auto) {}", w.main, short(new_head));
+        if let Some(c) = crate::safe::only_refusal(meta::write(&w.git, &m, &parents, &event))? {
             ups.push(RefUpdate { src: Some(c), dst: meta_ref(b), expect: Some(old) });
         }
     }
-    match w.push(&ups) {
-        Ok(()) => (true, None),
-        Err(e) => (false, Some(format!("not pushed: {}", e.message))),
-    }
+    w.push(&ups)?;
+    Ok((true, None))
 }

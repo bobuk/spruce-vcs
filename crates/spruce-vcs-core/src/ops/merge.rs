@@ -1,9 +1,11 @@
 use super::cleanup_local;
 use crate::error::{CONFLICT, DIRTY, Error, GENERAL, Result, USAGE};
+use crate::git::Git;
 use crate::journal;
 use crate::meta::{self, BranchMeta, Status, meta_ref};
 use crate::output::Out;
 use crate::repo::{RefUpdate, Repo};
+use crate::safe::quarantine::Quarantine;
 use crate::util::{first_line, short};
 use serde_json::{Value, json};
 
@@ -168,13 +170,22 @@ pub(crate) fn land(
     }
     check_trailers(&opts.trailers)?;
     let name = name.to_string();
+    repo.holding(|| land_now(repo, name, opts))
+}
+
+fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, String, Option<super::autopull::Report>)> {
     let no_fetch = opts.offline || opts.local_only;
     let current = repo.current_branch().as_deref() == Some(name.as_str());
     // the PR's last word goes into the record before it lands; GitHub out of reach changes nothing
     if let Some(gh) = opts.gh.as_ref().filter(|_| !opts.dry_run && !no_fetch)
         && meta::read(&repo.git, &name).ok().flatten().is_some_and(|(m, _)| m.pr.is_some() && m.status == Status::Open)
     {
-        let _ = crate::pr::sync_quietly(repo, gh, &name);
+        if repo.is_safe() {
+            // refused for something else, the landing does not leave the PR's news in the record
+            repo.fetch()?;
+            check_landings(repo, std::slice::from_ref(&name), opts)?;
+        }
+        crate::safe::only_refusal(crate::pr::sync_quietly(repo, gh, &name))?;
     }
     let mut last = None;
     for _ in 0..3 {
@@ -210,24 +221,7 @@ pub(crate) fn land(
             Some(_) => m.parent_head.clone(),
             None => None,
         };
-        let head = match &opts.head {
-            Some(h) => repo
-                .git
-                .rev(&format!("{h}^{{commit}}"))
-                .ok_or_else(|| Error::not_found("commit", format!("no commit {h}")))?,
-            None => {
-                let found = if opts.local_only {
-                    repo.local_head(&name).or_else(|| repo.remote_head(&name))
-                } else if opts.offline && current {
-                    repo.head()
-                } else {
-                    repo.remote_head(&name)
-                };
-                found.ok_or_else(|| {
-                    Error::new(USAGE, "unpublished", format!("{name} has no pushed commits")).next("spruce push")
-                })?
-            }
-        };
+        let head = head_to_land(repo, &name, opts, current)?;
         if current && !opts.dry_run && !opts.offline && opts.head.is_none() {
             if repo.is_dirty()? {
                 return Err(Error::new(DIRTY, "dirty", "uncommitted changes would be left out of the merge")
@@ -240,7 +234,9 @@ pub(crate) fn land(
         }
         crate::locks::check(repo, &name, &crate::locks::branch_files(repo, &m, &head))?;
         let main_old = repo.main_head().ok_or_else(|| Error::new(USAGE, "no_main", "no main yet"))?;
-        let (tree, structural) = merged_tree(repo, &name, &main_old, &head, replay_base.as_deref(), !opts.offline)?;
+        check_source(repo, &name, &head, &old, &main_old)?;
+        let onto = Onto { main: &main_old, base: replay_base.as_deref(), certified: !opts.offline };
+        let (tree, structural) = merged_tree(repo, &repo.git, &name, &head, onto)?;
         let main_tree = repo.git.run(&["rev-parse", &format!("{main_old}^{{tree}}")])?;
         if tree == main_tree {
             return Err(Error::new(USAGE, "empty", format!("{name} changes nothing relative to {}", repo.main))
@@ -273,31 +269,20 @@ pub(crate) fn land(
             return Err(Error::new(USAGE, "no_description", format!("{name} has no description"))
                 .next("spruce desc \"<what and why>\""));
         }
+        if !opts.local_only {
+            // the journals go to their remote and the task's locks are released right after the landing: refused, they
+            // stop it
+            crate::journal_sync::check(repo)?;
+            crate::locks::check_release(repo, std::slice::from_ref(&name))?;
+        }
         // only sessions of the project's own journal are named in the commit
         let sessions = crate::journal_store::project_sessions(repo, &name);
-        let landed =
-            BranchMeta { ready_head: Some(head.clone()), merged_by: Some(repo.identity_string()), ..m.clone() };
-        let mut msg = format!("{}\n\n{}", m.description.trim(), meta::trailers(&landed));
-        for s in &sessions {
-            msg.push_str(&format!("Spruce-Journal: {s}\n"));
-        }
-        if let Some(pr) = &m.pr {
-            let d = crate::pr::discussion_at(repo, &old);
-            let lander = crate::pr::email_of(&repo.identity_string());
-            for (k, v) in crate::pr::trailers_of(pr, d.as_ref(), &lander) {
-                if !opts.trailers.iter().any(|(ok, ov)| ok.eq_ignore_ascii_case(&k) && ov.trim() == v) {
-                    msg.push_str(&format!("{k}: {v}\n"));
-                }
-            }
-        }
-        for (k, v) in &opts.trailers {
-            msg.push_str(&format!("{k}: {}\n", v.trim()));
-        }
+        let msg = message(repo, &m, &old, &head, &sessions, opts);
         let squash = repo.git.commit_tree(&tree, std::slice::from_ref(&main_old), &msg)?;
         let mut nm = m.clone();
         nm.status = Status::Merged;
         nm.merged_as = Some(squash.clone());
-        nm.merged_by = landed.merged_by.clone();
+        nm.merged_by = Some(repo.identity_string());
         nm.head = head.clone();
         nm.parent = None;
         nm.parent_head = None;
@@ -327,8 +312,8 @@ pub(crate) fn land(
             Ok(()) => {
                 cleanup_local(repo, &name, &head);
                 if !opts.local_only {
-                    crate::locks::release(repo, &name);
-                    journal::push_journals(repo);
+                    crate::locks::try_release(repo, &name)?;
+                    journal::try_push_journals(repo)?;
                 }
                 let pulled = if opts.auto_pull {
                     super::autopull::after_merge(repo, &name)
@@ -356,16 +341,96 @@ pub(crate) fn land(
         .expect("retried"))
 }
 
-/// The tree of `head` merged into `main` (`base`: the merge base to use, for a stacked branch) and the files the
-/// structural driver merged; a conflict is an error with its paths and the main it was merged with.
-fn merged_tree(
-    repo: &Repo,
-    name: &str,
-    main: &str,
-    head: &str,
-    base: Option<&str>,
+/// Safe mode: every commit `head` has over `main`, and the records of the branch (their history too), are clean. What
+/// was pushed before is looked at as well: the landing vouches for it, and a secret taken out before the tip is still
+/// one.
+fn check_source(repo: &Repo, name: &str, head: &str, record: &str, main: &str) -> Result<()> {
+    let Some(g) = &repo.guard else { return Ok(()) };
+    let mut batch = g.batch();
+    let sources = [(format!("refs/heads/{name}"), head.to_string()), (meta_ref(name), record.to_string())];
+    crate::safe::history::walk(&repo.git, &sources, &[main.to_string()], &mut batch)?;
+    batch.done("landing")
+}
+
+/// Safe mode: the branches of `chain` could be landed now, one after the other, each onto what the one before leaves.
+/// Asked before the first of them (or the news of its PR) is written: what the last one would be refused for then
+/// refuses them all. Where a landing would stop for another reason, a conflict say, it says so itself, and what comes
+/// after it is not landed.
+fn check_landings(repo: &Repo, chain: &[String], opts: &MergeOpts) -> Result<()> {
+    let Some(before) = repo.main_head().filter(|_| repo.is_safe()) else { return Ok(()) };
+    crate::journal_sync::check(repo)?;
+    crate::locks::check_release(repo, chain)?;
+    let q = Quarantine::new(&repo.git)?;
+    let mut main = before.clone();
+    for name in chain {
+        let (m, record) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
+        let current = repo.current_branch().as_deref() == Some(name.as_str());
+        let Ok(head) = head_to_land(repo, name, opts, current) else { break };
+        check_source(repo, name, &head, &record, &before)?;
+        // (its parent has landed by then)
+        let base = crate::stack::parent(repo, &m)?.and(m.parent_head.clone());
+        let onto = Onto { main: &main, base: base.as_deref(), certified: true };
+        let (tree, _) = match merged_tree(repo, q.git(), name, &head, onto) {
+            Err(e) if !crate::safe::is_refusal(&e) => break,
+            merged => merged?,
+        };
+        let sessions = crate::journal_store::project_sessions(repo, name);
+        let msg = message(repo, &m, &record, &head, &sessions, opts);
+        main = q.git().commit_tree(&tree, &[main], &msg)?;
+    }
+    Ok(())
+}
+
+/// The commit of `name` a landing takes: the one the caller named, else what is published (see [`MergeOpts::head`]).
+fn head_to_land(repo: &Repo, name: &str, opts: &MergeOpts, current: bool) -> Result<String> {
+    if let Some(h) = &opts.head {
+        let found = repo.git.rev(&format!("{h}^{{commit}}"));
+        return found.ok_or_else(|| Error::not_found("commit", format!("no commit {h}")));
+    }
+    let found = if opts.local_only {
+        repo.local_head(name).or_else(|| repo.remote_head(name))
+    } else if opts.offline && current {
+        repo.head()
+    } else {
+        repo.remote_head(name)
+    };
+    found.ok_or_else(|| Error::new(USAGE, "unpublished", format!("{name} has no pushed commits")).next("spruce push"))
+}
+
+/// The message of the squash commit that lands `head` of the task `m`, whose record is the commit `record`.
+fn message(repo: &Repo, m: &BranchMeta, record: &str, head: &str, sessions: &[String], opts: &MergeOpts) -> String {
+    let by = repo.identity_string();
+    let landed = BranchMeta { ready_head: Some(head.to_string()), merged_by: Some(by.clone()), ..m.clone() };
+    let mut msg = format!("{}\n\n{}", m.description.trim(), meta::trailers(&landed));
+    for s in sessions {
+        msg.push_str(&format!("Spruce-Journal: {s}\n"));
+    }
+    if let Some(pr) = &m.pr {
+        let d = crate::pr::discussion_at(repo, record);
+        for (k, v) in crate::pr::trailers_of(pr, d.as_ref(), &crate::pr::email_of(&by)) {
+            if !opts.trailers.iter().any(|(ok, ov)| ok.eq_ignore_ascii_case(&k) && ov.trim() == v) {
+                msg.push_str(&format!("{k}: {v}\n"));
+            }
+        }
+    }
+    for (k, v) in &opts.trailers {
+        msg.push_str(&format!("{k}: {}\n", v.trim()));
+    }
+    msg
+}
+
+/// What a branch is merged into.
+struct Onto<'a> {
+    main: &'a str,
+    /// The merge base to use, for a stacked branch.
+    base: Option<&'a str>,
     certified: bool,
-) -> Result<(String, Vec<String>)> {
+}
+
+/// The tree of `head` merged into main, written by `git`, and the files the structural driver merged; a conflict is an
+/// error with its paths and the main it was merged with.
+fn merged_tree(repo: &Repo, git: &Git, name: &str, head: &str, onto: Onto) -> Result<(String, Vec<String>)> {
+    let Onto { main, base, certified } = onto;
     // the lock-file merge driver regenerates locks from this merge's two sides
     let mut mt = vec!["merge-tree".to_string(), "--write-tree".into(), "--name-only".into(), "--no-messages".into()];
     if let Some(b) = base {
@@ -376,12 +441,11 @@ fn merged_tree(
     let mt: Vec<&str> = mt.iter().map(String::as_str).collect();
     // the code merge driver lists the files it merged by declarations
     let log = crate::lockmerge::StructuralLog::new(repo);
-    let out = repo
-        .git
+    let git = git
         .with_env(crate::lockmerge::OURS_ENV, main)
         .with_env(crate::lockmerge::THEIRS_ENV, head)
-        .with_env(crate::lockmerge::STRUCTURAL_ENV, &log.path())
-        .output(&mt, None)?;
+        .with_env(crate::lockmerge::STRUCTURAL_ENV, &log.path());
+    let out = crate::safe::quarantine::merge_tree(&git, &mt, "merge")?;
     let structural = log.take();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let mut lines = text.lines();
@@ -404,7 +468,12 @@ fn merged_tree(
 
 /// `spruce merge --stack NAME`: land the open branches it is stacked on, bottom first, then NAME.
 pub fn merge_stack(repo: &Repo, name: String) -> Result<Out> {
+    if repo.is_safe() {
+        repo.fetch()?;
+    }
     let chain = crate::stack::chain(repo, &name)?;
+    // the whole stack before the first of it lands
+    check_landings(repo, &chain, &MergeOpts::default())?;
     let mut lines = vec![];
     let mut landed = vec![];
     for b in &chain {

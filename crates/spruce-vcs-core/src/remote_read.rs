@@ -79,7 +79,8 @@ pub struct Remote {
     /// Never fetches by itself (`GIT_NO_LAZY_FETCH`): every fetch is an explicit `git fetch`, so a network failure
     /// is reported as one.
     git: Git,
-    fetch_git: Git,
+    /// (boxed: `Git` is large, and `Source` holds a `Remote`)
+    fetch_git: Box<Git>,
     /// Set up by this call: removed again when nothing was fetched into it (a wrong URL leaves nothing behind).
     created: bool,
     _lock: Lock,
@@ -153,7 +154,7 @@ impl Remote {
         env.push(("GIT_DIR".into(), dir.display().to_string()));
         let fetch_git = Git::with_envs(&dir, env);
         let git = fetch_git.with_env("GIT_NO_LAZY_FETCH", "1");
-        Ok(Remote { url: url.to_string(), git, fetch_git, dir, created, _lock: lock })
+        Ok(Remote { url: url.to_string(), git, fetch_git: Box::new(fetch_git), dir, created, _lock: lock })
     }
 
     /// The remote's refs: (name, commit). Annotated tags as the commits they point to.

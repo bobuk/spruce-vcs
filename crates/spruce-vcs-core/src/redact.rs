@@ -22,6 +22,8 @@ enum Check {
 }
 
 struct Rule {
+    /// Stable name of the rule: safe mode reports it as `secret/<id>` and exceptions name it.
+    id: &'static str,
     re: Regex,
     check: Check,
 }
@@ -34,36 +36,38 @@ fn builtin() -> &'static [Rule] {
         let assignment = format!(
             r#"(?i)[a-z0-9_.\-]*(?:{KEYS})[a-z0-9_.\-]*\\?["']?\s*[:=]\s*\\?["']?(?P<secret>[^\s"'\\,;]{{6,}})"#
         );
-        let rules: Vec<(&str, Check)> = vec![
+        let rules: Vec<(&'static str, &str, Check)> = vec![
             // private key blocks, also cut short by output truncation (no END line)
             (
+                "private-key",
                 r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=\s\\]*)",
                 Check::None,
             ),
-            (r"\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|AROA|ANPA|ANVA|APKA)[0-9A-Z]{16}\b", Check::None),
-            (r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}", Check::None),
-            (r"\bgithub_pat_[A-Za-z0-9_]{30,}", Check::None),
-            (r"\bgl(?:pat|dt|rt|cbt|ptt|ft|imt|oas|soat|agent)-[A-Za-z0-9_\-]{20,}", Check::None),
-            (r"\bxox[abposre]-[A-Za-z0-9\-]{10,}", Check::None),
-            (r"\bxapp-\d-[A-Za-z0-9\-]{10,}", Check::None),
-            (r"https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_\-]+", Check::None),
-            (r"\bsk-[A-Za-z0-9_\-]{20,}", Check::None),
-            (r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}", Check::None),
-            (r"\bnpm_[A-Za-z0-9]{36}\b", Check::None),
-            (r"\bAIza[0-9A-Za-z_\-]{35}", Check::None),
+            ("aws-key-id", r"\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|AROA|ANPA|ANVA|APKA)[0-9A-Z]{16}\b", Check::None),
+            ("github-token", r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}", Check::None),
+            ("github-token", r"\bgithub_pat_[A-Za-z0-9_]{30,}", Check::None),
+            ("gitlab-token", r"\bgl(?:pat|dt|rt|cbt|ptt|ft|imt|oas|soat|agent)-[A-Za-z0-9_\-]{20,}", Check::None),
+            ("slack-token", r"\bxox[abposre]-[A-Za-z0-9\-]{10,}", Check::None),
+            ("slack-token", r"\bxapp-\d-[A-Za-z0-9\-]{10,}", Check::None),
+            ("slack-webhook", r"https://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_\-]+", Check::None),
+            ("sk-token", r"\bsk-[A-Za-z0-9_\-]{20,}", Check::None),
+            ("stripe-key", r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}", Check::None),
+            ("npm-token", r"\bnpm_[A-Za-z0-9]{36}\b", Check::None),
+            ("google-api-key", r"\bAIza[0-9A-Za-z_\-]{35}", Check::None),
             // JSON Web Tokens: header.payload.signature, both JSON parts start with `{"` = `eyJ`
-            (r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*", Check::None),
-            (r"(?i)\bbearer\s+(?P<secret>[A-Za-z0-9._~+/\-]{8,}=*)", Check::Token),
+            ("jwt", r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*", Check::None),
+            ("bearer-token", r"(?i)\bbearer\s+(?P<secret>[A-Za-z0-9._~+/\-]{8,}=*)", Check::Token),
             (
+                "authorization",
                 r#"(?i)\bauthorization\\?["']?\s*[:=]\s*\\?["']?\s*(?:basic|token|digest)\s+(?P<secret>[A-Za-z0-9._~+/\-]{8,}=*)"#,
                 Check::Token,
             ),
             // credentials in URLs: scheme://user:password@host
-            (r#"\b[a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s:@'"]+:(?P<secret>[^@\s/'"]+)@"#, Check::Value),
+            ("url-credentials", r#"\b[a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s:@'"]+:(?P<secret>[^@\s/'"]+)@"#, Check::Value),
             // password=…, "api_key": "…", GITHUB_TOKEN=…, aws_secret_access_key = …
-            (&assignment, Check::Value),
+            ("assignment", &assignment, Check::Value),
         ];
-        rules.into_iter().map(|(p, check)| Rule { re: Regex::new(p).expect("valid regex"), check }).collect()
+        rules.into_iter().map(|(id, p, check)| Rule { id, re: Regex::new(p).expect("valid regex"), check }).collect()
     })
 }
 
@@ -121,8 +125,33 @@ fn apply<'a>(re: &Regex, check: Check, s: &'a str) -> Cow<'a, str> {
     })
 }
 
+/// A place a built-in rule recognises, for safe mode (`safe.rs`), which refuses what `redact` masks.
+pub(crate) struct Hit {
+    pub rule: &'static str,
+    /// The secret itself (the whole match, or its `secret` group).
+    pub range: std::ops::Range<usize>,
+}
+
+/// Every place the built-in rules would mask, but for those of `assignment` and `url-credentials` (safe mode judges
+/// a password given to a name or in an address itself: here a wrong guess only masks a word, there it stops a commit).
+pub(crate) fn hits(s: &str) -> Vec<Hit> {
+    let mut found = vec![];
+    for r in builtin().iter().filter(|r| r.id != "assignment" && r.id != "url-credentials") {
+        for c in r.re.captures_iter(s) {
+            let whole = c.get(0).expect("whole match");
+            let m = c.name("secret").unwrap_or(whole);
+            if c.name("secret").is_none() || plausible(m.as_str(), r.check) {
+                found.push(Hit { rule: r.id, range: m.range() });
+            }
+        }
+    }
+    found
+}
+
 pub struct Redactor {
     extra: Vec<Regex>,
+    /// Masks nothing.
+    off: bool,
 }
 
 impl Redactor {
@@ -136,10 +165,18 @@ impl Redactor {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Redactor { extra })
+        Ok(Redactor { extra, off: false })
+    }
+
+    /// One that changes nothing: safe mode looks at texts as they came.
+    pub(crate) fn off() -> Redactor {
+        Redactor { extra: vec![], off: true }
     }
 
     pub fn redact(&self, s: &str) -> String {
+        if self.off {
+            return s.to_string();
+        }
         let mut out = s.to_string();
         for r in builtin() {
             if let Cow::Owned(o) = apply(&r.re, r.check, &out) {

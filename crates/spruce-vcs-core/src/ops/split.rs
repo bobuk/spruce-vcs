@@ -24,13 +24,17 @@ fn overlay(repo: &Repo, onto: &str, from: &str, files: &[String]) -> Result<Stri
         if !entries.is_empty() {
             g.run_input(&["update-index", "-z", "--index-info"], Some(entries.as_bytes()))?;
         }
-        g.run(&["write-tree"])
+        crate::safe::stage::index_tree(&g, "split")
     })();
     let _ = std::fs::remove_file(&idx);
     res.map(|t| t.trim().to_string())
 }
 
 pub fn split(repo: &Repo, name: String, paths: Vec<String>, new: Option<String>, summary: String) -> Result<Out> {
+    repo.holding(|| split_now(repo, name, paths, new, summary))
+}
+
+fn split_now(repo: &Repo, name: String, paths: Vec<String>, new: Option<String>, summary: String) -> Result<Out> {
     if paths.is_empty() {
         return Err(Error::new(USAGE, "no_paths", "name the paths to move with --paths"));
     }
@@ -96,8 +100,32 @@ pub fn split(repo: &Repo, name: String, paths: Vec<String>, new: Option<String>,
     let new_head = repo.git.commit_tree(&overlay(repo, &base, &head, &moved)?, std::slice::from_ref(&base), &msg)?;
     let rest = repo.git.commit_tree(&overlay(repo, &head, &base, &moved)?, std::slice::from_ref(&head), &msg)?;
 
-    // NAME: move its branch (and the worktree it is checked out in) to the checkpoint without those paths
+    let nm = BranchMeta {
+        format: meta::FORMAT,
+        name: new.clone(),
+        author: user,
+        created: now(),
+        base: base.clone(),
+        status: Status::Open,
+        head: new_head.clone(),
+        description: summary.trim().to_string(),
+        parent: m.parent.clone(),
+        parent_head: m.parent_head.clone(),
+        split_from: Some(name.clone()),
+        ..Default::default()
+    };
+    let c = meta::write(&repo.git, &nm, std::slice::from_ref(&new_head), &format!("split from {name}"))?;
     let name_ref = format!("refs/heads/{name}");
+    let ups = [
+        RefUpdate { src: Some(rest.clone()), dst: name_ref.clone(), expect: remote.clone() },
+        RefUpdate { src: Some(new_head.clone()), dst: format!("refs/heads/{new}"), expect: None },
+        RefUpdate { src: Some(c), dst: meta_ref(&new), expect: None },
+    ];
+    // refused before anything moves
+    repo.check_push(&ups)?;
+    meta::check_next(repo, &name, None)?;
+
+    // NAME: move its branch (and the worktree it is checked out in) to the checkpoint without those paths
     match crate::oplog::checked_out_in(repo, &name_ref) {
         Some(dir) => {
             repo.git.at(&dir).run(&["reset", "-q", "--keep", &rest]).map_err(|e| {
@@ -118,29 +146,10 @@ pub fn split(repo: &Repo, name: String, paths: Vec<String>, new: Option<String>,
         None => {}
     }
 
-    let nm = BranchMeta {
-        format: meta::FORMAT,
-        name: new.clone(),
-        author: user,
-        created: now(),
-        base: base.clone(),
-        status: Status::Open,
-        head: new_head.clone(),
-        description: summary.trim().to_string(),
-        parent: m.parent.clone(),
-        parent_head: m.parent_head.clone(),
-        split_from: Some(name.clone()),
-        ..Default::default()
-    };
-    let c = meta::write(&repo.git, &nm, std::slice::from_ref(&new_head), &format!("split from {name}"))?;
     repo.git.run(&["branch", &new, &new_head])?;
     repo.git.run(&["config", &super::branch::summary_key(&new), summary.trim()])?;
-    repo.push(&[
-        RefUpdate { src: Some(rest.clone()), dst: name_ref.clone(), expect: remote.clone() },
-        RefUpdate { src: Some(new_head.clone()), dst: format!("refs/heads/{new}"), expect: None },
-        RefUpdate { src: Some(c), dst: meta_ref(&new), expect: None },
-    ])
-    .map_err(|e| if e.code() == CONFLICT { e.next(format!("spruce split {name} ...   # again")) } else { e })?;
+    repo.push(&ups)
+        .map_err(|e| if e.code() == CONFLICT { e.next(format!("spruce split {name} ...   # again")) } else { e })?;
     meta::mutate(repo, &name, &format!("split {} file(s) into {new}", moved.len()), |m| {
         m.head = rest.clone();
         Ok(())

@@ -62,19 +62,30 @@ pub fn read(repo: &Repo) -> Result<(Table, Option<String>)> {
     Ok((table, Some(c)))
 }
 
+/// The table as it is stored; safe mode may refuse it.
+fn text_of(repo: &Repo, table: &Table, msg: &str) -> Result<String> {
+    let text = toml::to_string(table).map_err(|e| Error::new(GENERAL, "toml", e.to_string()))?;
+    repo.check_record(FILE, text.as_bytes(), msg)?;
+    Ok(text)
+}
+
 /// Change the table: fetch, apply `f`, CAS-push; retried when someone else changed it meanwhile.
 pub fn mutate<T>(repo: &Repo, msg: &str, mut f: impl FnMut(&mut Table) -> Result<T>) -> Result<T> {
-    for attempt in 0..5 {
+    let mut once = || {
         let _ = repo.fetch_soft();
         let (mut table, old) = read(repo)?;
         let out = f(&mut table)?;
-        let text = toml::to_string(&table).map_err(|e| Error::new(GENERAL, "toml", e.to_string()))?;
+        let text = text_of(repo, &table, msg)?;
         let blob = repo.write_blob(text.as_bytes())?;
         let tree = repo.write_tree(&[(FILE.to_string(), blob)])?;
         let parents: Vec<String> = old.iter().cloned().collect();
         let c = repo.write_commit(&tree, &parents, msg)?;
-        match repo.push(&[RefUpdate { src: Some(c), dst: REF.into(), expect: old }]) {
-            Ok(()) => return Ok(out),
+        repo.push(&[RefUpdate { src: Some(c), dst: REF.into(), expect: old }])?;
+        Ok(out)
+    };
+    for attempt in 0..5 {
+        match repo.holding(&mut once) {
+            Ok(out) => return Ok(out),
             Err(e) if e.slug == "remote_moved" && attempt < 4 => continue,
             Err(e) => return Err(e),
         }
@@ -116,12 +127,12 @@ pub fn lock_cmd(repo: &Repo, paths: Vec<String>, reason: Option<String>) -> Resu
     if paths.is_empty() {
         return Err(Error::new(USAGE, "no_paths", "name the files or directories to lock"));
     }
-    if meta::read(&repo.git, &branch)?.is_none() {
-        crate::ops::work::push_in(repo, false)?;
-    }
     let paths = rel(repo, &paths);
+    let said = paths.iter().map(|p| ("locks.toml#locks.path", p.as_str()));
+    let texts: Vec<_> = said.chain(reason.iter().map(|r| ("locks.toml#locks.reason", r.as_str()))).collect();
+    repo.safe_texts("lock", &texts)?;
     let owner = repo.user();
-    let added = mutate(repo, &format!("lock {} for {branch}", paths.join(", ")), |t| {
+    let add = |t: &mut Table| {
         let mut added = vec![];
         for p in &paths {
             // a lock held elsewhere on this path, on a directory above it or on a file below it
@@ -140,7 +151,19 @@ pub fn lock_cmd(repo: &Repo, paths: Vec<String>, reason: Option<String>) -> Resu
             }
         }
         Ok(added)
-    })?;
+    };
+    let msg = format!("lock {} for {branch}", paths.join(", "));
+    if meta::read(&repo.git, &branch)?.is_none() {
+        if repo.is_safe() {
+            // the task is not published for a table that is refused then
+            let _ = repo.fetch_soft();
+            let (mut table, _) = read(repo)?;
+            add(&mut table)?;
+            text_of(repo, &table, &msg)?;
+        }
+        crate::ops::work::push_in(repo, false)?;
+    }
+    let added = mutate(repo, &msg, add)?;
     Ok(Out::new(
         format!("{branch} holds {} (released when it is merged or closed)", paths.join(", ")),
         json!({ "branch": branch, "locked": paths, "added": added }),
@@ -278,14 +301,34 @@ pub fn branch_files(repo: &Repo, m: &meta::BranchMeta, head: &str) -> Vec<String
 
 /// Release a branch's locks (after it was merged or closed). Best effort.
 pub fn release(repo: &Repo, branch: &str) {
-    let Ok((t, _)) = read(repo) else { return };
+    let _ = try_release(repo, branch);
+}
+
+/// [`release`]; safe mode refusing the table is an error.
+pub(crate) fn try_release(repo: &Repo, branch: &str) -> Result<()> {
+    let Ok((t, _)) = read(repo) else { return Ok(()) };
     if !t.locks.iter().any(|l| l.branch == branch) {
-        return;
+        return Ok(());
     }
-    let _ = mutate(repo, &format!("release {branch}'s locks"), |t| {
+    let released = mutate(repo, &format!("release {branch}'s locks"), |t| {
         t.locks.retain(|l| l.branch != branch);
         Ok(())
     });
+    crate::safe::only_refusal(released).map(|_| ())
+}
+
+/// Safe mode: the locks of `branches` may be released, one branch after the other, asked before they are landed or
+/// closed. (Another task's lock in the table may be from before safe mode.)
+pub(crate) fn check_release(repo: &Repo, branches: &[String]) -> Result<()> {
+    let Some((mut t, _)) = repo.is_safe().then(|| read(repo).ok()).flatten() else { return Ok(()) };
+    for b in branches {
+        let held = t.locks.len();
+        t.locks.retain(|l| l.branch != *b);
+        if t.locks.len() != held {
+            text_of(repo, &t, "release")?;
+        }
+    }
+    Ok(())
 }
 
 /// Locks of open branches only (a lock of a merged or closed branch that was not released is stale).

@@ -121,16 +121,20 @@ pub fn pair(repo: &Repo, a: &Changes, b: &Changes) -> Option<Overlap> {
 
 /// Paths that conflict when merging `a` and `b` (empty when they merge cleanly).
 pub fn conflicts(repo: &Repo, a: &str, b: &str) -> Vec<String> {
-    let Ok(out) = repo.git.output(&["merge-tree", "--write-tree", "--name-only", "--no-messages", a, b], None) else {
-        return vec![];
-    };
+    try_conflicts(repo, a, b).ok().flatten().unwrap_or_default()
+}
+
+/// [`conflicts`]; `None` when they merge cleanly (or git cannot merge them at all).
+pub fn try_conflicts(repo: &Repo, a: &str, b: &str) -> Result<Option<Vec<String>>> {
+    let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", a, b];
+    let out = crate::safe::quarantine::merge_preview(&repo.git, &args)?;
     if out.status.code() != Some(1) {
-        return vec![];
+        return Ok(None);
     }
     let mut paths: Vec<String> =
         String::from_utf8_lossy(&out.stdout).lines().skip(1).filter(|l| !l.is_empty()).map(String::from).collect();
     paths.dedup();
-    paths
+    Ok(Some(paths))
 }
 
 /// Overlaps of branch `name` at `head` (e.g. the local HEAD, with unpushed checkpoints) with every other open branch.

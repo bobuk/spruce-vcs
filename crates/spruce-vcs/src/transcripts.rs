@@ -4,7 +4,7 @@ use crate::agent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use spruce_vcs_core::error::{Error, Result, USAGE};
-use spruce_vcs_core::journal::{self, is_system_text, load_state as journal_state, push_journals, sessions};
+use spruce_vcs_core::journal::{self, is_system_text, load_state as journal_state, sessions, try_push_journals};
 use spruce_vcs_core::usage::{
     MAIN_STREAM, Pricing, Row, Tokens, canon, merge_row, record_rows, stream_of, stream_rows,
 };
@@ -227,7 +227,7 @@ pub fn resync_cmd(repo: &Repo, session: Option<String>, transcript: Option<PathB
             rows.push(json!({ "session": s, "source": journal_store::source_of(repo, &s), "added": added,
                               "skipped": !known }));
         }
-        let pushed = push_journals(repo);
+        let pushed = try_push_journals(repo)?;
         return Ok(Out::new(
             human + &format!("added {total} event(s)"),
             json!({ "sessions": rows, "added": total, "journal": pushed }),
@@ -241,7 +241,7 @@ pub fn resync_cmd(repo: &Repo, session: Option<String>, transcript: Option<PathB
         return Err(Error::new(USAGE, "no_transcript", "this session's transcript path is unknown; pass --transcript"));
     }
     let added = resync_one(repo, &s, transcript.as_deref())?;
-    let pushed = push_journals(repo);
+    let pushed = try_push_journals(repo)?;
     Ok(Out::new(
         format!("added {added} event(s) to {s}"),
         json!({ "session": s, "source": source, "added": added, "journal": pushed }),

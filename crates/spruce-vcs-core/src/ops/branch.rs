@@ -116,6 +116,17 @@ pub fn start_with(
     origin: Origin,
     checkout: crate::sparse::Checkout,
 ) -> Result<Out> {
+    repo.holding(|| start_now(repo, summary, name, place, origin, checkout))
+}
+
+fn start_now(
+    repo: &Repo,
+    summary: &str,
+    name: Option<String>,
+    place: Place,
+    origin: Origin,
+    checkout: crate::sparse::Checkout,
+) -> Result<Out> {
     let worktree = matches!(place, Place::Worktree(_));
     if !matches!(place, Place::Nowhere) && repo.merge_in_progress() {
         return Err(Error::new(CONFLICT, "merge_in_progress", "finish the pull in progress first")
@@ -137,6 +148,7 @@ pub fn start_with(
         Origin::Step { session, step } => {
             let (base, tree, s, n, named) = step_origin(repo, session.clone(), *step)?;
             if tree_of(repo, &base).as_deref() != Some(tree.as_str()) {
+                repo.check_tree(&tree, "start")?;
                 first =
                     Some(repo.git.commit_tree(&tree, std::slice::from_ref(&base), &repo.config.checkpoint.message)?);
             }
@@ -177,6 +189,32 @@ pub fn start_with(
         name = format!("{name}-{}", rand_hex(4));
     }
     let head = first.clone().unwrap_or_else(|| base.clone());
+    let m = BranchMeta {
+        format: meta::FORMAT,
+        name: name.clone(),
+        author: user,
+        created: now(),
+        base: base.clone(),
+        status: Status::Open,
+        head: head.clone(),
+        ready_head: None,
+        merged_as: None,
+        closed_reason: None,
+        merged_by: None,
+        external_id: None,
+        description: summary.trim().to_string(),
+        parent: on.clone(),
+        parent_head: on.as_ref().map(|_| base.clone()),
+        forked_from: forked.clone().filter(|_| recorded),
+        ..Default::default()
+    };
+    if repo.is_safe() {
+        // before the branch, its folder and its settings are made
+        repo.safe_texts("start", &[("description.md", summary.trim()), ("ref-name", &name)])?;
+        meta::check(&repo.git, &m, &[])?;
+        let dst = format!("refs/heads/{name}");
+        repo.check_push(&[RefUpdate { src: Some(head.clone()), dst, expect: None }])?;
+    }
     let mut prepared = None;
     let mut sparse = None;
     let (work, wdir) = match place {
@@ -199,25 +237,6 @@ pub fn start_with(
     work.run(&["config", &format!("branch.{name}.remote"), &repo.remote])?;
     work.run(&["config", &format!("branch.{name}.merge"), &format!("refs/heads/{name}")])?;
     work.run(&["config", &summary_key(&name), summary.trim()])?;
-    let m = BranchMeta {
-        format: meta::FORMAT,
-        name: name.clone(),
-        author: user,
-        created: now(),
-        base: base.clone(),
-        status: Status::Open,
-        head: head.clone(),
-        ready_head: None,
-        merged_as: None,
-        closed_reason: None,
-        merged_by: None,
-        external_id: None,
-        description: summary.trim().to_string(),
-        parent: on.clone(),
-        parent_head: on.as_ref().map(|_| base.clone()),
-        forked_from: forked.clone().filter(|_| recorded),
-        ..Default::default()
-    };
     let c = meta::write(&repo.git, &m, std::slice::from_ref(&head), "start")?;
     let published = online
         && match repo.push(&[
@@ -310,23 +329,29 @@ pub fn fresh_meta(repo: &Repo, b: &str, head: &str) -> BranchMeta {
 /// `file_text`: the description read from a file (or stdin) by the caller; wins over `text`.
 pub fn desc(repo: &Repo, text: Vec<String>, file_text: Option<String>, append: bool) -> Result<Out> {
     let b = repo.require_branch()?;
+    let old = || -> Result<String> {
+        let known = meta::read(&repo.git, &b)?.map(|(m, _)| m.description);
+        Ok(known.unwrap_or_else(|| repo.git.run(&["config", &summary_key(&b)]).unwrap_or_default()))
+    };
     let new = match (file_text, text.is_empty()) {
         (Some(f), _) => f,
         (None, false) => text.join(" "),
         (None, true) => {
-            let d = meta::read(&repo.git, &b)?
-                .map(|(m, _)| m.description)
-                .unwrap_or_else(|| repo.git.run(&["config", &summary_key(&b)]).unwrap_or_default());
+            let d = old()?;
             return Ok(Out::new(d.clone(), json!({ "branch": b, "description": d })));
         }
     };
+    let after = |old: &str| match append && !old.trim().is_empty() {
+        true => format!("{}\n\n{}", old.trim_end(), new.trim()),
+        false => new.trim().to_string(),
+    };
+    if repo.is_safe() {
+        // the whole of it: what is added may only say something with what is there
+        repo.safe_texts("description", &[("description.md", &after(&old()?))])?;
+    }
     ensure_published(repo, &b)?;
     let m = meta::mutate(repo, &b, "desc", |m| {
-        m.description = if append && !m.description.trim().is_empty() {
-            format!("{}\n\n{}", m.description.trim_end(), new.trim())
-        } else {
-            new.trim().to_string()
-        };
+        m.description = after(&m.description);
         Ok(())
     })?;
     Ok(Out::new(format!("description of {b} updated"), json!({ "branch": b, "description": m.description })))
@@ -397,8 +422,13 @@ pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
     if repo.merge_in_progress() {
         return Err(Error::new(CONFLICT, "merge_in_progress", "a pull is in progress").next("spruce pull --continue"));
     }
+    if let Some(d) = &new_desc {
+        repo.safe_texts("description", &[("description.md", d)])?;
+    }
+    meta::check_next(repo, &b, new_desc.as_deref())?;
+    work::check_rest(repo, true)?;
     let committed = work::commit_in(repo, &[], false)?;
-    work::auto_resolve(repo, &b);
+    work::auto_resolved(repo, &b)?;
     work::push_in(repo, false)?;
     let head = repo.head().expect("HEAD");
     let m = mark_ready(repo, &b, &head, new_desc)?;
@@ -410,6 +440,10 @@ pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
 }
 
 fn close_one(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> {
+    repo.holding(|| close_now(repo, name, reason))
+}
+
+fn close_now(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> {
     let mut last = None;
     for _ in 0..3 {
         repo.fetch()?;
@@ -417,6 +451,7 @@ fn close_one(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> 
         if m.status != Status::Open {
             return Err(Error::new(USAGE, "already_closed", format!("{name} is already {}", m.status.as_str())));
         }
+        crate::locks::check_release(repo, &[name.to_string()])?;
         let remote = repo.remote_head(name);
         let head = remote.clone().unwrap_or_else(|| m.head.clone());
         m.head = head.clone();
@@ -443,10 +478,18 @@ pub fn close(repo: &Repo, names: Vec<String>, reason: Option<String>) -> Result<
 }
 
 pub fn close_in(repo: &Repo, names: Vec<String>, reason: Option<String>) -> Result<Out> {
+    if repo.is_safe() && names.len() > 1 {
+        // all of them, with the locks they release, before the first one is closed
+        repo.fetch()?;
+        for n in &names {
+            meta::check_next(repo, n, None)?;
+        }
+        crate::locks::check_release(repo, &names)?;
+    }
     for n in &names {
         let head = close_one(repo, n, reason.clone())?;
         cleanup_local(repo, n, &head);
-        crate::locks::release(repo, n);
+        crate::locks::try_release(repo, n)?;
     }
     Ok(Out::new(format!("closed {}", names.join(", ")), json!({ "closed": names })).next("spruce branch reopen <name>"))
 }
@@ -456,6 +499,10 @@ pub fn reopen(repo: &Repo, name: String) -> Result<Out> {
 }
 
 pub fn reopen_in(repo: &Repo, name: String) -> Result<Out> {
+    repo.holding(|| reopen_now(repo, name))
+}
+
+fn reopen_now(repo: &Repo, name: String) -> Result<Out> {
     repo.fetch()?;
     let (mut m, old) = meta::read(&repo.git, &name)?.ok_or_else(|| meta::not_found(&name))?;
     match m.status {

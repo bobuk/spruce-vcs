@@ -24,8 +24,14 @@ pub(crate) fn append(
         Some(SnapshotSource::Tree(name)) => Some(journal::resolve_tree(repo, name)?),
         _ => None,
     };
+    if let Some((tree, _)) = &ready {
+        repo.check_tree(tree, "snapshot")?;
+    }
     let (dir, git_dir) = journal::place_of(repo, &snap)?;
     let r = journal::masked(repo, r)?;
+    for (name, bytes) in &r.attach {
+        repo.check_record(name, bytes, "")?;
+    }
     let _writing = store.begin(repo)?;
     let mut tip = store.tip(repo, session)?;
     let at = repo.git.at(&dir);
@@ -91,6 +97,10 @@ pub(crate) fn append(
             changed,
             keep: r.keep || last.is_some_and(|e| e.keep),
         };
+        if repo.is_safe() {
+            let text = serde_json::to_string_pretty(&ev)?;
+            repo.check_record("event.json", text.as_bytes(), &format!("{}: {}", ev.kind, ev.summary))?;
+        }
         if store.add(repo, &ev, &r.attach, tip.as_ref())? {
             return Ok(ev);
         }
@@ -161,7 +171,9 @@ impl AsideIndex {
         }
         for (path, (mode, id)) in after.iter().filter(|(p, v)| before.get(*p) != Some(v)) {
             if repo.git.ok(&["cat-file", "-e", id]) {
-                repo.git.run(&["update-index", "--add", "--cacheinfo", &format!("{mode},{id},{path}")])?;
+                // (an object the project has: a commit that takes it checks it)
+                let entry = format!("{mode},{id},{path}");
+                repo.git.vetted().run(&["update-index", "--add", "--cacheinfo", &entry])?;
                 repo.git.run(&["update-index", "--skip-worktree", "--", path])?;
             } else {
                 // the project does not have these contents: they come back as a file on disk

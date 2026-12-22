@@ -1,9 +1,11 @@
 use super::branch::fresh_meta;
 use crate::error::{CONFLICT, DIRTY, Error, GENERAL, Result, USAGE};
+use crate::git::Git;
 use crate::journal;
 use crate::meta::{self, Conflict, Status, meta_ref};
 use crate::output::Out;
 use crate::repo::{RefUpdate, Repo};
+use crate::safe::{quarantine, stage};
 use crate::util::{first_line, short};
 use serde_json::json;
 
@@ -19,6 +21,12 @@ pub fn commit_in(repo: &Repo, paths: &[String], no_verify: bool) -> Result<Optio
     repo.require_branch()?;
     if repo.merge_in_progress() {
         return Err(merge_in_progress_err());
+    }
+    if repo.is_safe() {
+        let b = repo.current_branch();
+        let message = Some(repo.config.checkpoint.message.as_str());
+        let c = stage::Commit { specs: paths, message, no_verify, from: None, what: "commit" };
+        return stage::commit(repo, c, |files| b.map_or(Ok(()), |b| crate::locks::check(repo, &b, files)));
     }
     // `--sparse`: in a sparse worktree, also files written outside the cone (files the cone leaves out are kept
     // as they are either way)
@@ -53,11 +61,46 @@ pub fn commit_in(repo: &Repo, paths: &[String], no_verify: bool) -> Result<Optio
     Ok(repo.head())
 }
 
+/// Safe mode: what an operation does after the commit it is about to make would not be refused. Resolved conflicts
+/// leave the task's record; with `push`, all that waits here goes out: the branch, the journals, the PR's branch.
+pub(crate) fn check_rest(repo: &Repo, push: bool) -> Result<()> {
+    let task = repo.current_branch().filter(|b| repo.is_safe() && *b != repo.main);
+    let (Some(b), Some(head)) = (task, repo.head()) else { return Ok(()) };
+    let m = meta::read(&repo.git, &b).ok().flatten().map(|(m, _)| m);
+    if m.as_ref().is_some_and(|m| !cleared(repo, m).is_empty()) {
+        meta::check_next(repo, &b, None)?;
+    }
+    if !push {
+        return Ok(());
+    }
+    if m.is_none() {
+        // the push publishes the task
+        meta::check(&repo.git, &fresh_meta(repo, &b, &head), &[])?;
+    }
+    let up = RefUpdate { src: Some(head.clone()), dst: format!("refs/heads/{b}"), expect: None };
+    check_sent(repo, &[up], m.and_then(|m| m.pr).as_ref(), &b, &head)
+}
+
+/// Safe mode: everything a push of the task `b` sends may be published, asked before any of it goes.
+fn check_sent(repo: &Repo, ups: &[RefUpdate], pr: Option<&crate::pr::PrRef>, b: &str, head: &str) -> Result<()> {
+    if !repo.is_safe() {
+        return Ok(());
+    }
+    repo.check_push(ups)?;
+    crate::journal_sync::check(repo)?;
+    let pr = pr.map_or(Ok(()), |p| crate::pr::check_pr_push(repo, p, b, head));
+    crate::safe::only_refusal(pr).map(|_| ())
+}
+
 pub fn commit(repo: &Repo, paths: Vec<String>, push: bool, no_verify: bool) -> Result<Out> {
+    check_rest(repo, push)?;
     let Some(sha) = commit_in(repo, &paths, no_verify)? else {
         return Ok(Out::new("nothing to commit", json!({ "committed": false })));
     };
-    let resolved = repo.current_branch().map(|b| auto_resolve(repo, &b)).unwrap_or_default();
+    let resolved = match repo.current_branch() {
+        Some(b) => auto_resolved(repo, &b)?,
+        None => vec![],
+    };
     let files = repo.git.run(&["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", &sha])?;
     let n = files.lines().filter(|l| !l.is_empty()).count();
     let sent = if push { Some(push_in(repo, false)?) } else { None };
@@ -74,6 +117,10 @@ pub fn commit(repo: &Repo, paths: Vec<String>, push: bool, no_verify: bool) -> R
 }
 
 pub fn push_in(repo: &Repo, force: bool) -> Result<Out> {
+    repo.holding(|| push_now(repo, force))
+}
+
+fn push_now(repo: &Repo, force: bool) -> Result<Out> {
     let b = repo.require_branch()?;
     if repo.merge_in_progress() {
         return Err(merge_in_progress_err());
@@ -108,9 +155,13 @@ pub fn push_in(repo: &Repo, force: bool) -> Result<Out> {
         ups.push(RefUpdate { src: Some(head.clone()), dst: format!("refs/heads/{b}"), expect: remote.clone() });
     }
     let pushed = !ups.is_empty();
+    check_sent(repo, &ups, pr.as_ref(), &b, &head)?;
     repo.push(&ups)?;
-    let journals = journal::push_journals(repo);
-    let pr_push = pr.as_ref().and_then(|p| crate::pr::push_to_pr_remote(repo, p, &b, &head, force));
+    let journals = journal::try_push_journals(repo)?;
+    let pr_push = match &pr {
+        Some(p) => crate::pr::push_to_pr_remote(repo, p, &b, &head, force)?,
+        None => None,
+    };
     let dirty = repo.is_dirty()?;
     let mut human = if pushed { format!("pushed {b} at {}", short(&head)) } else { format!("{b} is up to date") };
     if let Some(p) = &pr_push {
@@ -150,6 +201,17 @@ pub(crate) fn merge_ref(
     structural: &mut Vec<String>,
 ) -> Result<Vec<Conflict>> {
     let log = crate::lockmerge::StructuralLog::new(repo);
+    if repo.is_safe() {
+        let path = log.path();
+        let env = Some((crate::lockmerge::STRUCTURAL_ENV, path.as_str()));
+        let done = stage::merge(repo, r, msg, env, true, |g, paths| {
+            // they go into the task's record
+            repo.current_branch().map_or(Ok(()), |b| meta::check_next(repo, &b, None))?;
+            conflicts_of(g, &repo.root, paths, with)
+        });
+        structural.extend(log.take());
+        return Ok(done?.1.unwrap_or_default());
+    }
     let out = repo
         .git
         .with_env(crate::lockmerge::STRUCTURAL_ENV, &log.path())
@@ -162,7 +224,15 @@ pub(crate) fn merge_ref(
     if paths.is_empty() {
         return Err(Error::new(GENERAL, "merge_failed", String::from_utf8_lossy(&out.stderr).trim().to_string()));
     }
-    let staged = repo.git.run(&["ls-files", "-u"])?;
+    let conflicts = conflicts_of(&repo.git, &repo.root, &paths, with)?;
+    repo.git.run(&["add", "-A", "--sparse"])?;
+    repo.git.run(&["commit", "-q", "--no-edit", "--no-verify"])?;
+    Ok(conflicts)
+}
+
+/// The conflicted `paths` with the three sides the index has of each.
+fn conflicts_of(git: &Git, root: &std::path::Path, paths: &[String], with: &str) -> Result<Vec<Conflict>> {
+    let staged = git.run(&["ls-files", "-u"])?;
     let side = |path: &str, stage: &str| {
         staged
             .lines()
@@ -171,20 +241,17 @@ pub(crate) fn merge_ref(
             .and_then(|(info, _)| info.split_whitespace().nth(1).map(String::from))
             .unwrap_or_default()
     };
-    let conflicts: Vec<Conflict> = paths
+    Ok(paths
         .iter()
         .map(|p| Conflict {
             path: p.clone(),
             base: side(p, "1"),
             ours: side(p, "2"),
             theirs: side(p, "3"),
-            markers: has_markers(&repo.root.join(p)),
+            markers: has_markers(&root.join(p)),
             with: with.to_string(),
         })
-        .collect();
-    repo.git.run(&["add", "-A", "--sparse"])?;
-    repo.git.run(&["commit", "-q", "--no-edit", "--no-verify"])?;
-    Ok(conflicts)
+        .collect())
 }
 
 /// Record conflicts in the branch's metadata (when it has any yet).
@@ -206,21 +273,27 @@ fn record_conflicts(repo: &Repo, b: &str, found: &[Conflict]) -> Result<()> {
 /// After a checkpoint: conflicts whose markers are gone from the file count as resolved. Returns their paths.
 /// Best effort: offline, the metadata catches up at the next `spruce resolve`.
 pub fn auto_resolve(repo: &Repo, b: &str) -> Vec<String> {
-    let Ok(Some((m, _))) = meta::read(&repo.git, b) else { return vec![] };
-    let done: Vec<String> = m
-        .conflicts
-        .iter()
-        .filter(|c| c.markers && !has_markers(&repo.root.join(&c.path)))
-        .map(|c| c.path.clone())
-        .collect();
+    auto_resolved(repo, b).unwrap_or_default()
+}
+
+/// [`auto_resolve`]; safe mode refusing the metadata is an error.
+pub(crate) fn auto_resolved(repo: &Repo, b: &str) -> Result<Vec<String>> {
+    let Ok(Some((m, _))) = meta::read(&repo.git, b) else { return Ok(vec![]) };
+    let done = cleared(repo, &m);
     if done.is_empty() {
-        return vec![];
+        return Ok(vec![]);
     }
     let ok = meta::mutate(repo, b, "resolve", |m| {
         m.conflicts.retain(|c| !done.contains(&c.path));
         Ok(())
     });
-    if ok.is_ok() { done } else { vec![] }
+    Ok(if crate::safe::only_refusal(ok)?.is_some() { done } else { vec![] })
+}
+
+/// The conflicted files of a task whose markers are gone.
+fn cleared(repo: &Repo, m: &meta::BranchMeta) -> Vec<String> {
+    let gone = m.conflicts.iter().filter(|c| c.markers && !has_markers(&repo.root.join(&c.path)));
+    gone.map(|c| c.path.clone()).collect()
 }
 
 /// `spruce resolve [PATH...]`: mark conflicted files resolved. Named files must have no markers left; without
@@ -236,11 +309,7 @@ pub fn resolve(repo: &Repo, paths: Vec<String>) -> Result<Out> {
         abs.strip_prefix(&repo.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string())
     };
     let targets: Vec<String> = if paths.is_empty() {
-        m.conflicts
-            .iter()
-            .filter(|c| c.markers && !has_markers(&repo.root.join(&c.path)))
-            .map(|c| c.path.clone())
-            .collect()
+        cleared(repo, &m)
     } else {
         let named: Vec<String> = paths.iter().map(|p| rel(p)).collect();
         let unknown: Vec<&String> = named.iter().filter(|p| !m.conflicts.iter().any(|c| &c.path == *p)).collect();
@@ -266,6 +335,7 @@ pub fn resolve(repo: &Repo, paths: Vec<String>) -> Result<Out> {
     if targets.is_empty() {
         return Err(meta::unresolved(&m));
     }
+    meta::check_next(repo, &b, None)?;
     let committed = commit_in(repo, &[], false)?;
     let m = meta::mutate(repo, &b, "resolve", |m| {
         m.conflicts.retain(|c| !targets.contains(&c.path));
@@ -290,6 +360,51 @@ fn has_markers(path: &std::path::Path) -> bool {
     })
 }
 
+/// Safe mode: a pull may merge twice (the branch as others pushed it, then its parent or main) and change the task's
+/// record after that. What would be refused then is refused here, before the first merge is made.
+fn check_pull(repo: &Repo, b: &str) -> Result<()> {
+    let Some(head) = repo.head().filter(|_| repo.is_safe()) else { return Ok(()) };
+    let missing = |c: &String| !repo.git.is_ancestor(c, &head);
+    let me = meta::read(&repo.git, b)?.map(|(m, _)| m);
+    let parent = me.as_ref().map_or(Ok(None), |m| crate::stack::parent(repo, m))?;
+    // the second merge, the base it has when the parent landed, and whether the record tells of it
+    let (next, since, told) = match (&me, &parent) {
+        (Some(m), Some(p)) if p.status == Status::Open => {
+            let ph = crate::stack::head_of(repo, p);
+            let told = m.parent_head.as_ref() != Some(&ph);
+            (Some(ph).filter(missing), None, told)
+        }
+        (Some(m), Some(_)) => (repo.main_head(), Some(m.parent_head.as_ref().unwrap_or(&m.base).clone()), true),
+        _ => (repo.main_head().filter(missing), None, false),
+    };
+    let first = repo.remote_head(b).filter(missing);
+    // (it may come with the first one)
+    let next = next.filter(|n| since.is_some() || first.as_ref().is_none_or(|f| !repo.git.is_ancestor(n, f)));
+    if told || first.is_some() && next.is_some() {
+        meta::check_next(repo, b, None)?;
+    }
+    // (one merge alone is checked before it is made)
+    let (Some(first), Some(next)) = (first, next) else { return Ok(()) };
+    let try_merge = ["merge-tree", "--write-tree", "--no-messages"];
+    let q = quarantine::Quarantine::new(&repo.git)?;
+    let merged = if repo.git.is_ancestor(&head, &first) {
+        first
+    } else {
+        let out = q.git().output(&[&try_merge[..], &[&head, &first]].concat(), None)?;
+        if !out.status.success() {
+            return Ok(()); // the pull ends with these conflicts
+        }
+        let tree = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        q.git().run(&["commit-tree", &tree, "-p", &head, "-p", &first, "-m", "merge"])?
+    };
+    let base = since.map(|s| format!("--merge-base={s}"));
+    let args = match &base {
+        Some(base) => [&try_merge[..], &[base, &next, &merged]].concat(),
+        None => [&try_merge[..], &[&merged, &next]].concat(),
+    };
+    quarantine::merge_check(q.git(), &args, "merge")
+}
+
 pub fn pull(repo: &Repo, cont: bool, abort: bool) -> Result<Out> {
     let b = repo.require_branch()?;
     if abort {
@@ -305,8 +420,13 @@ pub fn pull(repo: &Repo, cont: bool, abort: bool) -> Result<Out> {
         if !c.is_empty() {
             return Err(conflict_err(c));
         }
-        repo.git.run(&["add", "-A", "--sparse"])?;
-        repo.git.run(&["commit", "-q", "--no-edit", "--no-verify"])?;
+        if repo.is_safe() {
+            let c = stage::Commit { specs: &[], message: None, no_verify: true, from: None, what: "merge" };
+            stage::commit(repo, c, |_| Ok(()))?;
+        } else {
+            repo.git.run(&["add", "-A", "--sparse"])?;
+            repo.git.run(&["commit", "-q", "--no-edit", "--no-verify"])?;
+        }
         return Ok(Out::new("pull completed", json!({ "head": repo.head() })).next("spruce push"));
     }
     if repo.merge_in_progress() {
@@ -322,6 +442,7 @@ pub fn pull(repo: &Repo, cont: bool, abort: bool) -> Result<Out> {
         // merging more into files that still carry markers would nest them
         return Err(meta::unresolved(&m));
     }
+    check_pull(repo, &b)?;
     let mut structural: Vec<String> = vec![];
     let mut merged = vec![];
     let mut conflicts: Vec<Conflict> = vec![];
@@ -361,7 +482,7 @@ pub fn pull(repo: &Repo, cont: bool, abort: bool) -> Result<Out> {
             let (tree, found) = crate::stack::replay(repo, &since, &mh, &head, &repo.main)?;
             let msg = format!("restack onto {}: {} is {}", repo.main, p.name, p.status.as_str());
             let c = repo.git.commit_tree(&tree, &[head.clone(), mh.clone()], &msg)?;
-            repo.git.run(&["merge", "-q", "--ff-only", &c])?;
+            repo.git.vetted().run(&["merge", "-q", "--ff-only", &c])?;
             conflicts.extend(found);
             merged.push("main (restacked)");
             meta::mutate(repo, &b, "restack", |m| {
@@ -645,7 +766,14 @@ pub fn conflict_take(repo: &Repo, path: String, ours: bool, theirs: bool) -> Res
     let side = if ours { "--ours" } else { "--theirs" };
     let g = repo.cwd_git();
     g.run(&["checkout", side, "--", &path])?;
-    g.run(&["add", "--sparse", "--", &path])?;
+    if let Some(guard) = &repo.guard {
+        let mut batch = guard.batch();
+        let staged = stage::Stage::collect(&repo.git, &repo.root, &g, std::slice::from_ref(&path), &mut batch)?;
+        batch.done("resolution")?;
+        repo.holding(|| staged.add())?;
+    } else {
+        g.run(&["add", "--sparse", "--", &path])?;
+    }
     let left = repo.conflicts();
     let out = Out::new(format!("took {} for {path}", &side[2..]), json!({ "path": path, "remaining": left }));
     Ok(if left.is_empty() { out.next("spruce pull --continue") } else { out })

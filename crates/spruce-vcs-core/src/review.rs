@@ -115,8 +115,9 @@ pub fn add(repo: &Repo, name: &str, verdict: Verdict, text: &str) -> Result<(Bra
     if verdict == Verdict::RequestChanges && text.is_empty() {
         return Err(Error::new(USAGE, "empty_comment", "say what to change"));
     }
+    repo.safe_texts("review", &[("review.toml#comments.text", text)])?;
     let mut last = None;
-    for _ in 0..3 {
+    let attempt = || {
         repo.fetch()?;
         let (mut m, old) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
         if verdict != Verdict::Comment && m.status != Status::Open {
@@ -135,10 +136,16 @@ pub fn add(repo: &Repo, name: &str, verdict: Verdict, text: &str) -> Result<(Bra
         if verdict == Verdict::RequestChanges {
             m.ready_head = None;
         }
-        let blob = repo.git.hash_blob(toml::to_string(&r)?.as_bytes())?;
+        let record = toml::to_string(&r)?;
+        repo.check_record(FILE, record.as_bytes(), verdict.event())?;
+        let blob = repo.git.hash_blob(record.as_bytes())?;
         let new = meta::write_with(&repo.git, &m, &[old.clone(), head], verdict.event(), &[(FILE.into(), blob)])?;
-        match repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }]) {
-            Ok(()) => return Ok((m, r)),
+        repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
+        Ok((m, r))
+    };
+    for _ in 0..3 {
+        match repo.holding(attempt) {
+            Ok(done) => return Ok(done),
             Err(e) if e.slug == "remote_moved" => last = Some(e),
             Err(e) => return Err(e),
         }

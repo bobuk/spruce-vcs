@@ -67,28 +67,36 @@ pub fn main(repo: &Repo, a: Args, json: bool, when: color::When) -> i32 {
         Err(e) => return fail(&e, json, when),
     };
     for s in t.prepared.steps.iter().filter(|s| !s.ok) {
-        eprintln!(
-            "spruce: prepare: {} {} failed{}",
+        crate::safe::say(&format!(
+            "prepare: {} {} failed{}",
             s.rule,
             s.action,
             s.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default()
-        );
+        ));
     }
-    let exit = if relay.got() != 0 { 128 + relay.got() } else { run_command(&t, &a.command, &relay) };
+    let exit = if relay.got() != 0 { 128 + relay.got() } else { run_command(repo, &t, &a.command, &relay) };
     let ran = Ran { command: &a.command, exit, seconds: started.elapsed().as_secs_f64(), kept: a.keep };
-    finish(repo, &t, &ran, json, when);
-    exit
+    match finish(repo, &t, &ran, json, when) {
+        // the command did what it did; that the journal refused it must not pass for success
+        Err(e) => {
+            let code = fail(&e, json, when);
+            if exit == 0 { code } else { exit }
+        }
+        Ok(()) => exit,
+    }
 }
 
 /// Start the command in the worktree and wait for it: its exit code, 128 + the signal that ended it, or 127 when
 /// it cannot start.
-fn run_command(t: &Throwaway, command: &[String], relay: &Relay) -> i32 {
+fn run_command(repo: &Repo, t: &Throwaway, command: &[String], relay: &Relay) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     let Some((program, args)) = command.split_first() else { return CANNOT_START };
-    let mut child = match std::process::Command::new(program).args(args).current_dir(&t.workdir).spawn() {
+    let mut c = std::process::Command::new(program);
+    crate::safe::pass_on(repo, &mut c);
+    let mut child = match c.args(args).current_dir(&t.workdir).spawn() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("spruce: cannot run {program}: {e}");
+            crate::safe::say(&format!("cannot run {program}: {e}"));
             return CANNOT_START;
         }
     };
@@ -103,21 +111,25 @@ fn run_command(t: &Throwaway, command: &[String], relay: &Relay) -> i32 {
     match status {
         Ok(s) => s.code().or_else(|| s.signal().map(|n| 128 + n)).unwrap_or(1),
         Err(e) => {
-            eprintln!("spruce: waiting for {program}: {e}");
+            crate::safe::say(&format!("waiting for {program}: {e}"));
             1
         }
     }
 }
 
-/// Remove the worktree (or unlock it with `--keep`), record the run, print the result.
-fn finish(repo: &Repo, t: &Throwaway, ran: &Ran, json: bool, when: color::When) {
+/// Remove the worktree (or unlock it with `--keep`), record the run, print the result. An error: safe mode refused the
+/// record.
+fn finish(repo: &Repo, t: &Throwaway, ran: &Ran, json: bool, when: color::When) -> spruce_vcs_core::Result<()> {
     let cleaned = if ran.kept { throwaway::keep(repo, &t.dir) } else { throwaway::remove(repo, &t.dir) };
     if let Err(e) = cleaned {
-        eprintln!("spruce: warning: {}: {}", t.dir.display(), e.message);
+        crate::safe::say(&format!("warning: {}: {}", t.dir.display(), e.message));
     }
     let recorded = throwaway::record(repo, std::env::var("SPRUCE_SESSION").ok(), t, ran);
     if let Err(e) = &recorded {
-        eprintln!("spruce: warning: the journal did not take the run: {}", e.message);
+        if repo.is_safe() {
+            return Err(e.clone());
+        }
+        crate::safe::say(&format!("warning: the journal did not take the run: {}", e.message));
     }
     if json {
         let mut data = throwaway::to_json(t, ran);
@@ -126,11 +138,12 @@ fn finish(repo: &Repo, t: &Throwaway, ran: &Ran, json: bool, when: color::When) 
                                          "error": null }),
             Err(e) => serde_json::json!({ "source": null, "session": null, "step": null, "error": e.message }),
         };
-        let out = Out::new(String::new(), data);
+        let out = crate::safe::shown_out(Out::new(String::new(), data));
         println!("{}", spruce_vcs_core::output::ok_json(&out));
     } else if ran.kept {
         print::print_ok(&Out::new(t.dir.display().to_string(), serde_json::Value::Null), false, when);
     }
+    Ok(())
 }
 
 fn fail(e: &spruce_vcs_core::Error, json: bool, when: color::When) -> i32 {

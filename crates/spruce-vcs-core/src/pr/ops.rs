@@ -27,14 +27,18 @@ pub(crate) fn adopt(repo: &Repo, gh: &Gh, number: u64, remote: Option<&str>, nam
             .next(format!("spruce pr sync {name}")));
     }
     let v = gh.api(&repo.root, &r.host, &format!("repos/{}/pulls/{number}", r.repo))?;
-    // the PR's head, by a full refspec: no pattern, and nothing else of the remote is pruned
-    let spec = format!("+refs/pull/{number}/head:refs/heads/{name}");
-    repo.git.run(&["fetch", "--quiet", "--no-prune", "--no-tags", "--no-write-fetch-head", remote, &spec])?;
-    let head = repo.local_head(&name).ok_or_else(|| Error::not_found("commit", format!("PR #{number} has no head")))?;
     let red = Redactor::new(&repo.config.journal.redact_patterns)?;
     let title = data_s(&v, "title");
     let body = data_s(&v, "body");
     let description = if body.trim().is_empty() { title } else { format!("{title}\n\n{}", body.trim()) };
+    // as GitHub has it, before anything in it is masked, and before anything is fetched
+    repo.safe_texts("adoption", &[("description.md", &description)])?;
+    let pr = pr_ref(&v, &r.host, &r.repo);
+    let news = news_first(repo, gh, &pr, None)?;
+    // the PR's head, by a full refspec: no pattern, and nothing else of the remote is pruned
+    let spec = format!("+refs/pull/{number}/head:refs/heads/{name}");
+    repo.git.run(&["fetch", "--quiet", "--no-prune", "--no-tags", "--no-write-fetch-head", remote, &spec])?;
+    let head = repo.local_head(&name).ok_or_else(|| Error::not_found("commit", format!("PR #{number} has no head")))?;
     let adopted = repo.branch_adopt(Adopt {
         name: name.clone(),
         description: red.redact(&description),
@@ -46,10 +50,32 @@ pub(crate) fn adopt(repo: &Repo, gh: &Gh, number: u64, remote: Option<&str>, nam
         let _ = repo.git.run(&["branch", "-D", &name]);
         return Err(e);
     }
-    let pr = pr_ref(&v, &r.host, &r.repo);
     record(repo, &name, &pr, "pr adopt")?;
-    sync::sync(repo, gh, &name)?;
+    sync_with(repo, gh, &name, &pr, news)?;
     Ok(PrTask { branch: name, head, pr })
+}
+
+/// Safe mode: the news of a PR before the first step of what ends with its sync, so that what they would be refused for
+/// refuses it all. `None` with safe mode off: the sync asks for them.
+fn news_first(repo: &Repo, gh: &Gh, pr: &PrRef, task: Option<&str>) -> Result<Option<sync::News>> {
+    if !repo.is_safe() {
+        return Ok(None);
+    }
+    let mut known = None;
+    if let Some(task) = task {
+        meta::check_next(repo, task, None)?;
+        known = repo.pr_discussion(task)?;
+    }
+    sync::news(repo, gh, pr, known.as_ref()).map(Some)
+}
+
+/// The sync at the end, with the news when they were asked for first.
+fn sync_with(repo: &Repo, gh: &Gh, name: &str, pr: &PrRef, news: Option<sync::News>) -> Result<()> {
+    match news {
+        Some(news) => sync::keep(repo, name, pr, news),
+        None => sync::sync(repo, gh, name),
+    }
+    .map(|_| ())
 }
 
 fn data_s(v: &serde_json::Value, k: &str) -> String {
@@ -85,13 +111,18 @@ fn can_push(repo: &Repo, gh: &Gh, r: &GhRepo) -> Result<bool> {
 
 fn push_denied(e: &Error) -> bool {
     let m = e.message.to_lowercase();
-    e.code() == NETWORK || m.contains("denied") || m.contains("403") || m.contains("permission")
+    !crate::safe::is_refusal(e)
+        && (e.code() == NETWORK || m.contains("denied") || m.contains("403") || m.contains("permission"))
 }
 
 /// Only the code: `head` to `refs/heads/<branch>` of `remote`, no tags, no other refs.
 fn push_code(repo: &Repo, remote: &str, head: &str, branch: &str) -> Result<()> {
-    let spec = format!("{head}:refs/heads/{branch}");
-    repo.git.run(&["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, &spec]).map(|_| ())
+    let dst = format!("refs/heads/{branch}");
+    let up = RefUpdate { src: Some(head.to_string()), dst: dst.clone(), expect: None };
+    crate::safe::history::publish(repo, Some(remote), &[up], "push")?;
+    let spec = format!("{head}:{dst}");
+    let args = ["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, &spec];
+    repo.git.vetted().run(&args).map(|_| ())
 }
 
 /// Where to push the task for a PR to `upstream` when the user cannot push there: a remote named `fork` when the
@@ -146,6 +177,10 @@ pub(crate) fn open(repo: &Repo, gh: &Gh, branch: &str, o: &OpenPr) -> Result<PrR
         .local_head(branch)
         .or_else(|| repo.remote_head(branch))
         .ok_or_else(|| Error::new(USAGE, "unpublished", format!("{branch} has no commits")))?;
+    let (title, body) = title_body(&m.description, o);
+    repo.safe_texts("pull request", &[("pull-request#title", &title), ("pull-request#body", &body)])?;
+    // (the PR goes into the task's record once it is open)
+    meta::check_next(repo, branch, None)?;
     // the repository the PR goes to: the task remote, or the one asked for
     let up_remote = o.remote.clone().unwrap_or_else(|| repo.remote.clone());
     let up_url = repo.git.run(&["remote", "get-url", &up_remote]).map_err(|_| {
@@ -184,11 +219,13 @@ pub(crate) fn open(repo: &Repo, gh: &Gh, branch: &str, o: &OpenPr) -> Result<PrR
     let (dest, owner) = if pushed {
         (up_remote.clone(), None)
     } else {
+        // safe mode: refused before a fork is made for it
+        let up = RefUpdate { src: Some(head.clone()), dst: format!("refs/heads/{branch}"), expect: None };
+        crate::safe::history::publish(repo, Some(&up_remote), &[up], "push")?;
         let (dest, owner) = fork(repo, gh, &upstream, &up_url)?;
         push_code(repo, &dest, &head, branch)?;
         (dest, Some(owner))
     };
-    let (title, body) = title_body(&m.description, o);
     let base = o.base.clone().unwrap_or_else(|| repo.main.clone());
     let head_arg = match &owner {
         Some(owner) => format!("{owner}:{branch}"),
@@ -227,7 +264,10 @@ pub(crate) fn reply(repo: &Repo, gh: &Gh, branch: &str, to: Option<u64>, body: &
     if body.trim().is_empty() {
         return Err(Error::new(USAGE, "empty_comment", "the reply is empty"));
     }
+    repo.safe_texts("reply", &[("pr.toml#comments.body", body)])?;
     let pr = repo.pr_of(branch)?.ok_or_else(|| no_pr(branch))?;
+    // (the sync after it asks again: it brings the reply too)
+    news_first(repo, gh, &pr, Some(branch))?;
     let d = repo.pr_discussion(branch)?.unwrap_or_default();
     let (base, n) = (format!("repos/{}", pr.repo), pr.number);
     let created = match to {
@@ -278,12 +318,13 @@ pub(crate) fn attach(repo: &Repo, gh: &Gh, commit: &str, pr: &str) -> Result<PrT
     let v = gh.api(&repo.root, &r.host, &format!("repos/{}/pulls/{number}", r.repo))?;
     let pref = pr_ref(&v, &r.host, &r.repo);
     let landed = meta::list(&repo.git)?.into_iter().map(|(m, _)| m).find(|m| m.merged_as.as_deref() == Some(&sha));
+    let news = news_first(repo, gh, &pref, landed.as_ref().map(|m| m.name.as_str()))?;
     let name = match landed {
         Some(m) => m.name,
         None => new_merged_task(repo, &sha, number)?,
     };
     record(repo, &name, &pref, "pr attach")?;
-    sync::sync(repo, gh, &name)?;
+    sync_with(repo, gh, &name, &pref, news)?;
     Ok(PrTask { branch: name, head: sha, pr: pref })
 }
 

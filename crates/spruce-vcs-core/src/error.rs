@@ -70,10 +70,10 @@ impl ErrorKind {
 
 /// An error of a spruce operation. Boxed (one pointer wide); its fields are reached through `Deref`:
 /// `e.kind`, `e.slug`, `e.message`, `e.next`, `e.data`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Error(pub Box<ErrorInfo>);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ErrorInfo {
     pub kind: ErrorKind,
     /// Stable short name of the error, e.g. `remote_moved`, `dirty`, `no_branch` (the JSON `kind`).

@@ -34,7 +34,9 @@ type Bail = &'static str;
 
 /// The tree of `dir` (a worktree of `repo` whose git directory is `git_dir`) minus `exclude`, the untracked
 /// `snapshot_ignore` folders `caches` and the untracked paths `rules` leave out (see `paths.rs`), kept in the private
-/// index `index`, its objects written to `odb`; `None`: git must do it.
+/// index `index`, its objects written to `odb`; `None`: git must do it. With safe mode on (the caller holds back what
+/// is written) every file it reads or keeps is checked before the first object is let into the store, and a refusal
+/// is an error: git would not be let to do it either.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take(
     repo: &Repo,
@@ -45,15 +47,17 @@ pub(crate) fn take(
     exclude: &[String],
     caches: &[String],
     rules: &crate::paths::PathRules,
-) -> Option<String> {
+) -> crate::error::Result<Option<String>> {
     #[cfg(unix)]
     {
-        unix::take(repo, odb, dir, git_dir, index, exclude, caches, rules).ok()
+        let mut refused = None;
+        let tree = unix::take(repo, odb, dir, git_dir, index, exclude, caches, rules, &mut refused).ok();
+        refused.map_or(Ok(tree), Err)
     }
     #[cfg(not(unix))]
     {
         let _ = (repo, odb, dir, git_dir, index, exclude, caches, rules);
-        None
+        Ok(None)
     }
 }
 
@@ -509,6 +513,10 @@ fn suspicious_name(name: &[u8]) -> bool {
     rest.iter().all(|&b| b == b' ' || b == b'.') || rest.starts_with(b":")
 }
 
+fn hex(oid: &[u8; 20]) -> String {
+    oid.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -555,6 +563,7 @@ mod unix {
         exclude: &[String],
         caches: &[String],
         rules: &crate::paths::PathRules,
+        refused: &mut Option<crate::error::Error>,
     ) -> Result<String, Bail> {
         if repo.odb.is_none() {
             return Err("no object writer (SHA-256 or an object-directory override)");
@@ -704,6 +713,7 @@ mod unix {
             read_any: false,
             listed: HashMap::new(),
             stats: vec![],
+            safe: repo.guard.as_deref().map(|g| g.batch()),
         };
         // what the walk will ask of the file system for the tracked files, asked ahead on several threads
         // every folder once: the entries are sorted, so a folder's entries follow each other
@@ -743,6 +753,7 @@ mod unix {
         let mut rel = vec![];
         w.walk(&mut rel, 0, old.entries.len(), false)?;
         let read_any = w.read_any;
+        let batch = w.safe.take();
         let mut entries = w.out;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         if entries.windows(2).any(|p| p[0].path == p[1].path) {
@@ -757,6 +768,16 @@ mod unix {
                 .any(|e| e.path.iter().enumerate().any(|(i, &b)| b == b'/' && files.contains(&e.path[..i])));
             if clash {
                 return Err("a file and a folder of one name");
+            }
+        }
+        if let Some(mut batch) = batch {
+            // the files read now are checked already; the others by the objects the index names
+            let kept = entries.iter().filter(|e| e.seen != Seen::Read).map(|e| (e.path.clone(), hex(&e.oid)));
+            let done =
+                crate::safe::history::placed(&repo.git, odb, kept, &mut batch).and_then(|_| batch.done("snapshot"));
+            if let Err(e) = done {
+                *refused = Some(e);
+                return Err("refused by safe mode");
             }
         }
         // folders whose entries changed (path, mode or id): their trees are built again
@@ -804,7 +825,7 @@ mod unix {
         // racy entries read again is written too, so that the next step need not read them once more)
         if old_mtime.is_none() || changed_set || read_any || rebuilt {
             let data = serialize(&entries, &root, now, old_mtime);
-            write_index(index, &data).map_err(|_| "cannot write the index")?;
+            write_index(repo, odb, index, &data).map_err(|_| "cannot write the index")?;
         }
         Ok(tree)
     }
@@ -884,17 +905,21 @@ mod unix {
         Some(dir.join(v))
     }
 
-    /// Write the index whole: a temporary file renamed over it.
-    fn write_index(index: &Path, data: &[u8]) -> std::io::Result<()> {
+    /// Write the index whole: a temporary file renamed over it. `odb`: where what it names is.
+    fn write_index(repo: &Repo, odb: &Odb, index: &Path, data: &[u8]) -> crate::error::Result<()> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let name = index.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp =
             index.with_file_name(format!("{name}.{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         std::fs::write(&tmp, data)?;
-        std::fs::rename(&tmp, index).inspect_err(|_| {
+        // the index is kept for the next step: what it names must be in the store by then
+        if let Some(g) = &repo.guard {
+            return g.with_objects(&odb.target(), tmp, index.to_path_buf());
+        }
+        Ok(std::fs::rename(&tmp, index).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-        })
+        })?)
     }
 
     /// A child of a folder in the old index: (key: the name, `/` after a folder; the name; its entries `lo..hi`;
@@ -924,6 +949,8 @@ mod unix {
         read_any: bool,
         /// Folders of the old index listed ahead (in parallel), by path (`a/b/`).
         listed: HashMap<Vec<u8>, Listing>,
+        /// Safe mode: everything looked at so far.
+        safe: Option<crate::safe::Batch<'a>>,
         /// The old index's files stat-ed ahead (in parallel), by entry.
         stats: Vec<Option<std::io::Result<std::fs::Metadata>>>,
     }
@@ -1045,12 +1072,24 @@ mod unix {
         fn read(&mut self, path: &[u8], meta: &std::fs::Metadata) -> Result<Entry, Bail> {
             let mode = mode_of(meta).ok_or("not a file")?;
             let abs = self.root.join(os(path));
+            if let Some(b) = &mut self.safe
+                && b.too_big(path, meta.len())
+            {
+                b.file_name(path, None);
+                return Ok(Entry { path: path.to_vec(), st: stat_of(meta), mode, oid: EMPTY_BLOB, seen: Seen::Read });
+            }
             let data = if mode == 0o120000 {
                 std::fs::read_link(&abs).map_err(|_| "cannot read a link")?.into_os_string().into_vec()
             } else {
                 std::fs::read(&abs).map_err(|_| "cannot read a file")?
             };
-            let id = self.odb.blob(&data).map_err(|_| "cannot write a blob")?;
+            let clean = self.safe.as_mut().is_none_or(|b| {
+                let before = b.found_so_far();
+                b.file(path, &data);
+                b.found_so_far() == before
+            });
+            // refused in the end: the id does not matter, and the rest is looked at as well
+            let id = if clean { self.odb.blob(&data).map_err(|_| "cannot write a blob")? } else { hex(&EMPTY_BLOB) };
             self.read_any = true;
             crate::journal::count_snapshot_read(data.len() as u64);
             Ok(Entry { path: path.to_vec(), st: stat_of(meta), mode, oid: hex20(&id)?, seen: Seen::Read })

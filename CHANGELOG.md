@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **Safe mode** (README «Safe mode»): `--safe`, `SPRUCE_SAFE=1`, or `safe = true` in `.spruce/config.toml` or
+  `<git common dir>/spruce/config.toml`; any of them turns it on, none turns it off, `--no-verify` does not skip it.
+  Secrets, unknown binary files, archives, executables and files over 10 MiB are refused before the first object is
+  written, in files, messages, task records, journals and pull request discussions; before a push or a landing the whole
+  history it adds is walked. `[safe_rules]` adds rules, `[[safe_exceptions]]` lets one exact content through. New command
+  `spruce safe check [--history]` (exit 0 clean, 1 found, 8 not inspected; works with safe mode off, only reads). Python:
+  `Repo(..., safe=False)`, `init(..., safe=False)`, `Repo.safe`, `Repo.safe_check(history=False)`. Off by default: nothing
+  changes for those who do not turn it on. `cargo run --release -p spruce-vcs --example safe_bench` measures its cost.
+  - An operation of several steps is refused before the first one for what the last one would be refused for: `commit
+    --push`, `finish`, `pull`, `revert`, `merge --stack`, `close` of several tasks, `lock` in a task that is not
+    published yet, `op undo` of a landing, `pr adopt`, `attach` and `reply`, main brought into a task by itself. A
+    landing or a close whose locks could not be released is refused too.
+  - It covers journals in every `journal.mode` (below): a store outside the project's git database takes no more than the
+    project's would, a push to the journal repository is checked like one to the project's, and
+    `spruce safe check --history` reads every store of this clone, the active one and the others; a finding there has
+    the `source`.
+  - JSON of `merge`: a worktree in `auto_pull.updated` whose push safe mode refused has a `reason` (the slug) beside
+    `note`.
+- In safe mode agent hooks end with an error (exit 1) when a snapshot, a checkpoint or a journal event was refused (after
+  the rest of the step, when it was only a line of the transcript or the last reply); with it off they never fail, as
+  before. One exception: a config file spruce cannot read, or a broken one that mentions `safe`, is an error of the hook
+  too, since nobody can tell what it asked for.
+- `spruce pr adopt` looks up the pull request's texts before it fetches the head.
 - **Where journals are kept: `journal.mode = "normal" | "local" | "remote"`** (README «Where journals are kept», SPEC
   6). `normal` is what it was, byte for byte. `local` keeps events, attachments and snapshots in ordinary files under
   `.git/spruce/journal-local/`; `remote` in a git database of its own under `.git/spruce/journal-remotes/`, exchanged
@@ -16,12 +39,27 @@
     `journal_prune::prune_source_cmd`, `journal_history::Reader::source_of`. New fields: `journal::State::source`,
     `journal::StepDiff::source`, `journal::Restored::{source, undo_session}`, `search::Hit::source`,
     `config::Journal::{mode, remote, remote_ignored}`. Python: `source=` / `journal_source=` arguments.
-  - **CM needs no change**: `Options`, `Identity`, `Adopt` and every public function are as they were, and without the
-    setting so is the behaviour. On a Machine whose clone sets `journal.mode`, `journal_history::Reader` shows the
+  - **CM needs no change for it**: `Options`, `Identity`, `Adopt` and every public function are as they were, and without
+    the setting so is the behaviour. On a Machine whose clone sets `journal.mode`, `journal_history::Reader` shows the
     sessions of every source; a name may then start with `<source>:`, when two sources have the same id.
 - Fixed: `spruce commit --push --json` now reports the journal exchange, as `spruce push` does: the JSON gains `journal`
   (only when a commit was made and pushed). CM has nothing to change.
 - Fixed: `spruce restore --step N PATH` failed for a file that only the snapshot has (neither on disk nor in the index).
+
+**What CM changes for this release:**
+
+1. `config::Config` has a new public field `safe: bool`; code that builds it as a literal needs it. `Options`, `Identity`
+   and `Adopt` did not change, nor did any function CM calls: safe mode comes from the config files, or from
+   `Options { .. }.safe()`, which carries it in `git_env` (`SPRUCE_SAFE=1`).
+2. With safe mode on, every call that writes or publishes may return an error with the slug `safe_blocked` (code 1) or
+   `safe_not_inspected` (code 8), its details in `data.safe`; opening a repository may return `bad_safe_policy` (code 2).
+   Retrying does not help: show the message. `safe::is_refusal(&e)` tells the first two from other failures.
+   `slot::reuse` checks the description and the start commit before it touches the slot. The merge drivers follow the
+   config of the repository.
+3. New in the library: module `safe` (`Report`, `Finding`, `Failure`, `Status`, `Audit`, `Stats`, `scrub`), `Options::safe`,
+   `Repo::is_safe`, `Repo::safe_check`, `Repo::safe_stats`, `Config::load_with`, `journal::try_push_journals`,
+   `overlap::try_conflicts`, `ops::autopull::end_of_turn` (as `push_journals`, `conflicts` and `at_end_of_turn`, but a
+   refusal is returned); `Error` is `Clone`.
 
 ## 0.8.2
 

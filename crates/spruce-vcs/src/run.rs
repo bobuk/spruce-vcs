@@ -71,7 +71,9 @@ pub fn agent_run(repo: &Repo, summary: Vec<String>, o: RunOpts) -> Result<Out> {
         let log_path = sd.join("agent.log");
         let log = std::fs::File::create(&log_path)?;
         use std::os::unix::process::CommandExt;
-        let child = Command::new(&cmd[0])
+        let mut c = Command::new(&cmd[0]);
+        crate::safe::pass_on(repo, &mut c);
+        let child = c
             .args(&cmd[1..])
             .current_dir(&dir)
             .process_group(0)
@@ -97,9 +99,11 @@ pub fn agent_run(repo: &Repo, summary: Vec<String>, o: RunOpts) -> Result<Out> {
         .next("spruce worktree")
         .next(format!("tail -f {}", log_path.display())));
     }
-    eprintln!("spruce: {}", started.human);
-    eprintln!("spruce: launching {} in {}", cmd[0], dir.display());
+    crate::safe::say(&started.human);
+    crate::safe::say(&format!("launching {} in {}", cmd[0], dir.display()));
     use std::os::unix::process::CommandExt;
-    let err = Command::new(&cmd[0]).args(&cmd[1..]).current_dir(&dir).exec();
+    let mut c = Command::new(&cmd[0]);
+    crate::safe::pass_on(repo, &mut c);
+    let err = c.args(&cmd[1..]).current_dir(&dir).exec();
     Err(Error::new(USAGE, "launch", format!("cannot launch {}: {err}", cmd[0])).next(format!("cd {}", dir.display())))
 }

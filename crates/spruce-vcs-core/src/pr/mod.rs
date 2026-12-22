@@ -134,12 +134,23 @@ pub(crate) fn push_to_pr_remote(
     branch: &str,
     head: &str,
     force: bool,
-) -> Option<serde_json::Value> {
-    let remote = pr.remote.as_deref().filter(|r| *r != repo.remote)?;
+) -> Result<Option<serde_json::Value>> {
+    let Some(remote) = pr.remote.as_deref().filter(|r| *r != repo.remote) else { return Ok(None) };
     let dst = pr.head_branch.as_deref().unwrap_or(branch);
+    crate::safe::only_refusal(check_pr_push(repo, pr, branch, head))?;
     let spec = format!("{}{head}:refs/heads/{dst}", if force { "+" } else { "" });
-    let r = repo.git.run(&["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, &spec]);
-    Some(serde_json::json!({ "remote": remote, "pushed": r.is_ok(), "error": r.err().map(|e| e.message.clone()) }))
+    let args = ["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, &spec];
+    let r = repo.git.vetted().run(&args);
+    let error = r.as_ref().err().map(|e| e.message.clone());
+    Ok(Some(serde_json::json!({ "remote": remote, "pushed": r.is_ok(), "error": error })))
+}
+
+/// Safe mode: [`push_to_pr_remote`] may publish `head` there. Nothing when the PR is on the task's own remote.
+pub(crate) fn check_pr_push(repo: &Repo, pr: &PrRef, branch: &str, head: &str) -> Result<()> {
+    let Some(remote) = pr.remote.as_deref().filter(|r| *r != repo.remote) else { return Ok(()) };
+    let dst = format!("refs/heads/{}", pr.head_branch.as_deref().unwrap_or(branch));
+    let up = crate::repo::RefUpdate { src: Some(head.to_string()), dst, expect: None };
+    crate::safe::history::publish(repo, Some(remote), &[up], "push to the PR's branch")
 }
 
 /// The PR of every task that has one, by task name (no fetch).

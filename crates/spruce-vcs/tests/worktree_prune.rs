@@ -173,9 +173,10 @@ fn looks_at_most_once_an_hour() {
     let first: i64 = std::fs::read_to_string(&stamp).unwrap().trim().parse().unwrap();
     assert!((first - now()).abs() < 60);
     // within the hour the stamp stays as it is
-    std::fs::write(&stamp, format!("{}\n", now() - 60)).unwrap();
+    let recent = (now() - 60).to_string();
+    std::fs::write(&stamp, format!("{recent}\n")).unwrap();
     env.ok(&a, &["status"]);
-    assert_eq!(std::fs::read_to_string(&stamp).unwrap().trim(), (now() - 60).to_string().as_str());
+    assert_eq!(std::fs::read_to_string(&stamp).unwrap().trim(), recent);
     // an hour later the next command looks again
     std::fs::write(&stamp, format!("{}\n", now() - 2 * 3600)).unwrap();
     env.ok(&a, &["status"]);

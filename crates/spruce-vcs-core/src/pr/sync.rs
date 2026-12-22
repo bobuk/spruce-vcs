@@ -281,13 +281,49 @@ fn read_blob(repo: &Repo, files: &[(String, String)], name: &str) -> Option<Stri
     Some(String::from_utf8_lossy(&b).into_owned())
 }
 
+/// What a sync puts in the task's record: what GitHub says now, and the attachments the record lacks.
+pub(crate) struct News {
+    said: Fetched,
+    downloads: Vec<(Attachment, Option<Vec<u8>>)>,
+}
+
+/// Ask GitHub for the news of `pr`; `known`: what the task has of it. Nothing is written, and safe mode refuses here
+/// what may not be kept.
+pub(crate) fn news(repo: &Repo, gh: &Gh, pr: &PrRef, known: Option<&Discussion>) -> Result<News> {
+    let f = fetch(repo, gh, pr)?;
+    let red = Redactor::new(&repo.config.journal.redact_patterns)?;
+    let downloads = download(repo, gh, &f, known, &red);
+    if let Some(g) = &repo.guard {
+        // what GitHub sent, before anything in it is masked
+        let mut d = Discussion::default();
+        merge(&mut d, &f, pr, &Redactor::off(), &mut PrSynced::default());
+        let mut batch = g.batch();
+        batch.record(FILE, toml::to_string(&d)?.as_bytes());
+        for (url, _) in linked(&f) {
+            batch.text("pr.toml#files.url", key(&url));
+        }
+        for (a, bytes) in &downloads {
+            if let (Some(p), Some(b)) = (&a.path, bytes) {
+                batch.record(p, b);
+            }
+        }
+        batch.done("pull request sync")?;
+    }
+    Ok(News { said: f, downloads })
+}
+
 /// The sync itself (see [`Repo::pr_sync`]).
 pub(crate) fn sync(repo: &Repo, gh: &Gh, branch: &str) -> Result<PrSynced> {
     let (m, commit) = meta::read(&repo.git, branch)?.ok_or_else(|| meta::not_found(branch))?;
-    let pr = m.pr.clone().ok_or_else(|| no_pr(branch))?;
-    let f = fetch(repo, gh, &pr)?;
+    let pr = m.pr.ok_or_else(|| no_pr(branch))?;
+    let news = news(repo, gh, &pr, super::discussion_at(repo, &commit).as_ref())?;
+    keep(repo, branch, &pr, news)
+}
+
+/// Put the news of `pr` in the record of the task `branch`.
+pub(crate) fn keep(repo: &Repo, branch: &str, pr: &PrRef, news: News) -> Result<PrSynced> {
+    let News { said: f, downloads } = news;
     let red = Redactor::new(&repo.config.journal.redact_patterns)?;
-    let downloads = download(repo, gh, &f, super::discussion_at(repo, &commit).as_ref(), &red);
     let mut blobs = vec![];
     for (a, bytes) in &downloads {
         if let (Some(p), Some(b)) = (&a.path, bytes) {
@@ -315,7 +351,9 @@ pub(crate) fn sync(repo: &Repo, gh: &Gh, branch: &str) -> Result<PrSynced> {
                 }
                 upsert(&mut d.files, a.clone(), |x| x.url == a.url);
             }
-            let mut files = vec![(FILE.to_string(), repo.write_blob(toml::to_string(&d)?.as_bytes())?)];
+            let text = toml::to_string(&d)?;
+            repo.check_record(FILE, text.as_bytes(), "")?;
+            let mut files = vec![(FILE.to_string(), repo.write_blob(text.as_bytes())?)];
             files.extend(blobs.iter().filter(|(p, _)| !carried.iter().any(|(c, _)| c == p)).cloned());
             let new = verdicts(&new_reviews);
             if !new.is_empty() {
@@ -327,7 +365,9 @@ pub(crate) fn sync(repo: &Repo, gh: &Gh, branch: &str) -> Result<PrSynced> {
                 if r.comments.last().is_some_and(|c| c.verdict == Verdict::RequestChanges && c.head == head) {
                     m.ready_head = None;
                 }
-                files.push((review::FILE.to_string(), repo.write_blob(toml::to_string(&r)?.as_bytes())?));
+                let text = toml::to_string(&r)?;
+                repo.check_record(review::FILE, text.as_bytes(), "")?;
+                files.push((review::FILE.to_string(), repo.write_blob(text.as_bytes())?));
                 n.verdicts = new.len();
             }
             n.pr = pr.clone();

@@ -157,7 +157,18 @@ pub fn merge_at(
     path: &str,
     env: &[(String, String)],
 ) -> Result<Outcome> {
-    let git = git_dir.map(git_at);
+    let git = match git_dir {
+        Some(d) => {
+            let git = git_at(d);
+            // no `Repo` here to know of safe mode
+            let common = common_dir(&absolute(d));
+            Some(match crate::safe::Guard::of_dirs(None, &common, env)? {
+                Some(g) => git.with_guard(g),
+                None => git,
+            })
+        }
+        None => None,
+    };
     merge_with(git.as_ref(), base, ours, theirs, path, env)
 }
 
@@ -166,6 +177,14 @@ fn git_at(git_dir: &Path) -> Git {
     let dir = absolute(git_dir);
     let env = vec![("GIT_DIR".into(), dir.to_string_lossy().into_owned())];
     Git::with_envs(dir, env)
+}
+
+/// The common git directory of `git_dir`: another one when it is a linked worktree's.
+fn common_dir(git_dir: &Path) -> PathBuf {
+    match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(c) => git_dir.join(c.trim_end_matches('\n')),
+        Err(_) => git_dir.to_path_buf(),
+    }
 }
 
 /// `path` made absolute against the current directory: git runs from inside the git dir, where a relative path
@@ -317,6 +336,12 @@ fn regenerate(
     lock: &[u8],
     cmd: &[&str],
 ) -> std::result::Result<(Vec<u8>, String), String> {
+    // with safe mode on the merged tree is not checked here, so it must not reach the store: it is only read
+    let scratch = match git.guard() {
+        Some(_) => Some(crate::safe::quarantine::Quarantine::new(git).map_err(|e| e.message.clone())?),
+        None => None,
+    };
+    let git = scratch.as_ref().map_or(git, |q| q.git());
     let g = git.with_env(INNER, "1");
     let out = g
         .output(

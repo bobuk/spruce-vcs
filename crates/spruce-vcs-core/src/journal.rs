@@ -164,7 +164,11 @@ pub fn working_tree(repo: &Repo, _session: &str) -> Result<String> {
     // its contents go where the journal goes now, whatever store the session is in
     let store = store::active(repo)?;
     let _writing = store.begin(repo)?;
-    snapshot_tree(repo, &store, &repo.root, &repo.git_dir, &[])
+    repo.holding(|| {
+        let tree = snapshot_tree(repo, &store, &repo.root, &repo.git_dir, &[])?;
+        store.release_held()?;
+        Ok(tree)
+    })
 }
 
 /// The git directory of a worktree (`<dir>/.git`, or what its `.git` file points to).
@@ -227,7 +231,7 @@ pub(crate) fn snapshot_tree(
     if !git_reads_forced()
         && same_common_dir(git_dir, repo).is_some()
         && let Some(odb) = store.odb().or(repo.odb.as_ref())
-        && let Some(tree) = crate::snapshot::take(repo, odb, dir, git_dir, &idx, exclude, &caches, &rules)
+        && let Some(tree) = crate::snapshot::take(repo, odb, dir, git_dir, &idx, exclude, &caches, &rules)?
     {
         return Ok(tree);
     }
@@ -260,19 +264,32 @@ pub(crate) fn snapshot_tree(
     args.extend(caches.iter().map(|n| format!(":(top,exclude,glob)**/{n}/**")));
     let left_out = rules_leave_out(&g, &args[4..], &rules);
     args.extend(left_out.iter().flat_map(|p| exclude_specs(p)));
-    let res = g.run_owned(&args).and_then(|_| match &aside {
-        None => g.run(&["write-tree"]),
-        // the index may name contents only the store has
-        Some(_) => {
-            let tree = g.with_env("GIT_NO_LAZY_FETCH", "1").run(&["write-tree", "--missing-ok"])?;
-            store.import(repo, &g, &tree)?;
-            Ok(tree)
-        }
-    });
+    let written = match &repo.guard {
+        None => g.run_owned(&args).and_then(|_| match &aside {
+            None => g.run(&["write-tree"]),
+            // the index may name contents only the store has
+            Some(_) => g.with_env("GIT_NO_LAZY_FETCH", "1").run(&["write-tree", "--missing-ok"]),
+        }),
+        Some(guard) => (|| {
+            let mut batch = guard.batch();
+            if let Some(odb) = store.odb() {
+                batch.also_in(odb);
+            }
+            let stage = crate::safe::stage::Stage::collect(&g, dir, &g, &args[4..], &mut batch)?;
+            batch.done("snapshot")?;
+            stage.write_tree(&tmp, aside.is_some())
+        })(),
+    };
+    // (the project's objects have it already)
+    let res = written.and_then(|tree| store.import(repo, &g, &tree).map(|_| tree));
     match &res {
-        Ok(_) if !sparse => {
-            let _ = std::fs::rename(&tmp, &idx);
-        }
+        Ok(_) if !sparse => match &repo.guard {
+            // the index is kept for the next step: what it names must be in the store by then
+            Some(g) => g.with_objects(&store.target(), tmp, idx)?,
+            None => {
+                let _ = std::fs::rename(&tmp, &idx);
+            }
+        },
         _ => {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -555,6 +572,25 @@ pub(crate) fn resolve_tree(repo: &Repo, name: &str) -> Result<(String, Option<St
 
 /// [`append`] with any [`SnapshotSource`].
 pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<SnapshotSource>) -> Result<Event> {
+    repo.holding(|| append_held(repo, session, agent, r, snap))
+}
+
+/// Safe mode: what the caller gave for a step, before any of it is masked or cut, may be written.
+fn check_step(repo: &Repo, session: &str, agent: &str, r: &Rec) -> Result<()> {
+    let Some(g) = &repo.guard else { return Ok(()) };
+    let ev = json!({ "session": session, "agent": agent, "branch": r.branch, "type": r.kind, "summary": r.summary,
+                     "time": r.time, "data": r.data });
+    let mut batch = g.batch();
+    batch.record("event.json", serde_json::to_string_pretty(&ev)?.as_bytes());
+    for (name, bytes) in &r.attach {
+        batch.text("event.json#attachment", name);
+        batch.record(name, bytes);
+    }
+    batch.done("journal step")
+}
+
+fn append_held(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<SnapshotSource>) -> Result<Event> {
+    check_step(repo, session, agent, &r)?;
     // where the step goes is settled before anything of it is written
     let (store, session) = store::for_append(repo, session)?;
     if !store.is_project() {
@@ -567,6 +603,9 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
         Some(SnapshotSource::Tree(name)) => Some(resolve_tree(repo, name)?),
         _ => None,
     };
+    if let Some((tree, _)) = &ready {
+        repo.check_tree(tree, "snapshot")?;
+    }
     let (dir, git_dir) = place_of(repo, &snap)?;
     let at = repo.git.at(&dir);
     let with_head = ready.is_none();
@@ -669,6 +708,7 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
     let (data, summary) = (r.data, r.summary);
     let mut attached = vec![];
     for (name, bytes) in r.attach {
+        repo.check_record(&name, &bytes, "")?;
         attached.push((name, repo.write_blob(&bytes)?));
     }
     // a ready tree belongs to no worktree: only the step names its branch
@@ -690,8 +730,9 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
             changed,
             keep: r.keep || tip_ev.as_ref().is_some_and(|e| e.keep),
         };
-        let mut entries =
-            vec![("event.json".to_string(), repo.write_blob(serde_json::to_string_pretty(&ev)?.as_bytes())?)];
+        let text = serde_json::to_string_pretty(&ev)?;
+        repo.check_record("event.json", text.as_bytes(), &format!("{}: {}", ev.kind, ev.summary))?;
+        let mut entries = vec![("event.json".to_string(), repo.write_blob(text.as_bytes())?)];
         entries.extend(attached.iter().cloned());
         let t = repo.write_tree(&entries)?;
         let mut parents: Vec<String> = tip.iter().cloned().collect();
@@ -757,6 +798,7 @@ pub(crate) fn update_ref(
     old: Option<&str>,
 ) -> Result<()> {
     const MSG: &str = "spruce journal";
+    repo.git.release_held()?;
     if let Some(f) = files
         && !git_reads_forced()
         && let Some(done) = f.update_ref(&repo.git, refname, new, old, MSG)
@@ -1027,6 +1069,11 @@ pub fn push_journals(repo: &Repo) -> Value {
     crate::journal_sync::push(repo)
 }
 
+/// [`push_journals`]; safe mode refusing it is an error, as every caller that reports to a person or an agent needs.
+pub fn try_push_journals(repo: &Repo) -> Result<Value> {
+    crate::journal_sync::try_push(repo)
+}
+
 fn event_line(e: &Event) -> String {
     let t = e.time.get(11..19).unwrap_or(&e.time);
     format!("{:>4}  {t}  {:<14} {} {}", e.seq, e.kind, if e.changed { "●" } else { " " }, e.summary)
@@ -1284,7 +1331,13 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64, paths: &[String]) -> Result<R
     if paths.is_empty() || !add_specs.is_empty() {
         let mut add: Vec<String> = ["add", "-A", "--sparse", "--"].map(String::from).to_vec();
         add.extend(add_specs.into_iter().cloned());
-        git.run_owned(&add)?;
+        if repo.is_safe() {
+            // only the names are needed: no content goes into the store
+            add[1] = "-N".into();
+            git.vetted().run_owned(&add)?;
+        } else {
+            git.run_owned(&add)?;
+        }
     }
     // an ignored path that neither the snapshot nor the index has matches nothing (git would refuse it): there is
     // nothing to restore under it

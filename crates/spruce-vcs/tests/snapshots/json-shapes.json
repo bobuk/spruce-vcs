@@ -186,6 +186,42 @@
       "string"
     ]
   },
+  "safe check": {
+    "error": {
+      "code": "number",
+      "kind": "string",
+      "message": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [],
+    "safe": {
+      "bytes_inspected": "number",
+      "checks_reused": "number",
+      "contents_inspected": "number",
+      "failures": [
+        {
+          "reason": "string",
+          "revision": "string",
+          "source": "string",
+          "what": "string"
+        }
+      ],
+      "findings": [
+        {
+          "line": "number",
+          "path": "string",
+          "record": "string",
+          "remediation": "string",
+          "revision": "string",
+          "rule": "string",
+          "source": "string"
+        }
+      ],
+      "history": "bool",
+      "refs": "number",
+      "status": "string"
+    }
+  },
   "status": {
     "ahead": "number",
     "behind_main": "number",

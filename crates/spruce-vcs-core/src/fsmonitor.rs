@@ -121,7 +121,7 @@ pub(crate) enum Watch {
 }
 
 /// The subcommand of `args` (past `-c k=v`, `-C dir` and other leading options).
-fn subcommand<'a>(args: &[&'a str]) -> &'a str {
+pub(crate) fn subcommand<'a>(args: &[&'a str]) -> &'a str {
     let mut i = 0;
     while i < args.len() {
         match args[i] {
