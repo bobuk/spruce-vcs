@@ -155,7 +155,14 @@ pub(crate) fn check_pr_push(repo: &Repo, pr: &PrRef, branch: &str, head: &str) -
 
 /// The PR of every task that has one, by task name (no fetch).
 pub fn by_task(repo: &Repo) -> std::collections::HashMap<String, PrRef> {
-    meta::list(&repo.git).unwrap_or_default().into_iter().filter_map(|(m, _)| Some((m.name, m.pr?))).collect()
+    by_task_in(meta::list(&repo.git).unwrap_or_default().iter().map(|(m, _)| m))
+}
+
+/// [`by_task`] among branch records that are read already.
+pub(crate) fn by_task_in<'a>(
+    metas: impl Iterator<Item = &'a meta::BranchMeta>,
+) -> std::collections::HashMap<String, PrRef> {
+    metas.filter_map(|m| Some((m.name.clone(), m.pr.clone()?))).collect()
 }
 
 /// A task's PR and its discussion (no fetch).
