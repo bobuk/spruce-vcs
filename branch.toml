@@ -5,4 +5,12 @@ created = "2026-12-22T10:18:09Z"
 base = "b8956c47e85cf31138c4172be3323d752e937381"
 status = "open"
 head = "6422bb9a7fe22b480128240d0bbaf24ae2cb9182"
+ready_head = "6422bb9a7fe22b480128240d0bbaf24ae2cb9182"
 external_id = "journalcache#01"
+
+[[revisions]]
+n = 1
+head = "6422bb9a7fe22b480128240d0bbaf24ae2cb9182"
+base = "b8956c47e85cf31138c4172be3323d752e937381"
+time = "2026-12-22T10:18:19Z"
+desc = "00715d4c82bcfee2"
