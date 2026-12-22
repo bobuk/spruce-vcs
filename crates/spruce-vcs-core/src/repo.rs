@@ -189,6 +189,8 @@ impl Repo {
     /// path with the same git environment starts no git process. The config is read again
     /// when one of its files changes (size, times or inode: the repository's, the worktree's, the global and the
     /// system one), and never kept when it includes other files. `.spruce/config.toml` is read every time.
+    /// With `records = "local"` in either spruce config, refspecs of records and journals that an earlier `spruce init`
+    /// or `clone` wrote are taken out of `remote.<name>.fetch` here.
     ///
     /// Safe mode is on when the options ([`Options::safe`]) or either config file turn it on; a policy that cannot be
     /// read is an error.
@@ -307,7 +309,7 @@ impl Repo {
             odb = odb.map(|o| o.with_guard(g.clone()));
             guard = Some(g);
         }
-        Ok(Repo {
+        let repo = Repo {
             git,
             root,
             git_dir,
@@ -327,7 +329,12 @@ impl Repo {
             journal_warnings: std::sync::Mutex::new(vec![]),
             completing: false,
             records,
-        })
+        };
+        // before anything says that records are local: a plain `git fetch --prune` must not delete them any more
+        if repo.records.kept_here() {
+            crate::records::stop_mirroring(&repo);
+        }
+        Ok(repo)
     }
 
     /// The git database `dir` of a journal store (`journal.mode = "remote"`), opened as a repository whose journals
@@ -637,9 +644,6 @@ impl Repo {
     fn fetch_everything(&self) -> Result<()> {
         let heads = format!("+refs/heads/*:refs/remotes/{}/*", self.remote);
         if self.local_records() {
-            if self.records.kept_here() {
-                crate::records::stop_mirroring(self);
-            }
             if !self.opts.local_records {
                 // (only those of a journal repository of its own)
                 crate::journal_sync::fetch_active(self);

@@ -109,7 +109,7 @@ pub fn apply_ref_cmds(repo: &Repo, cmds: &[String]) -> bool {
 
 // ---- fetch ----
 
-fn tracking_refspecs(repo: &Repo) -> Vec<String> {
+pub(crate) fn tracking_refspecs(repo: &Repo) -> Vec<String> {
     BOTH.iter().map(|ns| format!("+{}*:{}*", ns.local(), ns.tracking(repo))).collect()
 }
 
@@ -124,20 +124,26 @@ pub fn fetch_refspecs(repo: &Repo) -> Vec<String> {
     if fetched(repo) { tracking_refspecs(repo) } else { vec![] }
 }
 
-/// With journals kept outside the project, or `records = "local"`: take the journal refspecs an earlier `spruce init` or `clone` wrote out of
-/// `remote.<name>.fetch`, so that a plain `git fetch` brings none either. Every other value stays as it is.
+/// With journals kept outside the project, or `records = "local"`: take the journal refspecs an earlier `spruce init`
+/// or `clone` wrote out of `remote.<name>.fetch`, so that a plain `git fetch` brings none either. Every other value
+/// stays as it is.
 pub(crate) fn drop_refspecs(repo: &Repo) {
-    if !repo.records.kept_here() && !matches!(store::mode(repo), Ok(Mode::Local | Mode::Remote)) {
-        return;
+    if repo.records.kept_here() || matches!(store::mode(repo), Ok(Mode::Local | Mode::Remote)) {
+        unset_refspecs(repo, &tracking_refspecs(repo));
     }
+}
+
+/// Remove the values `ours` from `remote.<name>.fetch`. No git process when the config read once has none of them.
+pub(crate) fn unset_refspecs(repo: &Repo, ours: &[String]) {
     let key = format!("remote.{}.fetch", repo.remote);
-    let ours = tracking_refspecs(repo);
-    let stale = |v: &str| ours.iter().any(|o| o == v);
-    let known = match repo.git.config_cached() {
-        Some(list) => list.iter().any(|(k, v)| *k == key && stale(v)),
-        None => repo.git.run(&["config", "--get-all", &key]).is_ok_and(|out| out.lines().any(stale)),
+    let there: Vec<String> = match repo.git.config_cached() {
+        Some(list) => list.iter().filter(|(k, _)| *k == key).map(|(_, v)| v.clone()).collect(),
+        None => {
+            let out = repo.git.run(&["config", "--get-all", &key]).unwrap_or_default();
+            out.lines().map(String::from).collect()
+        }
     };
-    for spec in ours.iter().filter(|_| known) {
+    for spec in ours.iter().filter(|o| there.contains(o)) {
         // fails when there is no such value (any more): then there is nothing to remove
         let _ = repo.git.run(&["config", "--local", "--fixed-value", "--unset-all", &key, spec]);
     }

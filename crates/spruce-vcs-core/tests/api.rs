@@ -392,3 +392,103 @@ fn a_fetch_of_one_branch_keeps_records_of_an_emptied_remote() {
         assert_eq!(there.lines().count(), if emptied { 0 } else { 2 });
     }
 }
+
+/// A clone with the refspecs `spruce init` writes, and the git processes started for its opens.
+struct Mirrored {
+    tmp: tempfile::TempDir,
+    work: std::path::PathBuf,
+}
+
+const HEADS: &str = "+refs/heads/*:refs/remotes/origin/*";
+
+impl Mirrored {
+    fn new() -> Mirrored {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        plain_git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "r.git"]);
+        plain_git(tmp.path(), &["init", "-q", "-b", "main", "work"]);
+        plain_git(&work, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        plain_git(&work, &["remote", "add", "origin", tmp.path().join("r.git").to_str().unwrap()]);
+        for p in ["refs/spruce/branches/*", "refs/spruce/marks/*", "refs/marks/*"] {
+            plain_git(&work, &["config", "--add", "remote.origin.fetch", &format!("+{p}:{p}")]);
+        }
+        std::fs::create_dir_all(work.join(".git/spruce")).unwrap();
+        Mirrored { tmp, work }
+    }
+
+    fn records(&self, value: &str) {
+        std::fs::write(self.work.join(".git/spruce/config.toml"), format!("records = \"{value}\"\n")).unwrap();
+    }
+
+    /// Open it; how many git processes that started.
+    fn open(&self, local_records: bool) -> usize {
+        let trace = tempfile::tempdir_in(self.tmp.path()).unwrap(); // a directory: one file per git process
+        let git_env = [
+            ("GIT_TRACE2_EVENT", trace.path().to_str().unwrap()),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ];
+        let git_env = git_env.map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+        let opts = spruce_vcs_core::Options { git_env, local_records, ..Default::default() };
+        spruce_vcs_core::Repo::open(&self.work, opts).unwrap();
+        std::fs::read_dir(trace.path()).unwrap().count()
+    }
+
+    fn config(&self) -> String {
+        std::fs::read_to_string(self.work.join(".git/config")).unwrap()
+    }
+
+    fn specs(&self) -> String {
+        plain_git(&self.work, &["config", "--get-all", "remote.origin.fetch"])
+    }
+}
+
+/// `Repo::open` alone takes the record refspecs out of git's config; a later open starts no git process for it.
+#[test]
+fn opening_with_local_records_stops_mirroring() {
+    let m = Mirrored::new();
+    let shared = m.open(false);
+    m.records("local");
+    assert_eq!(m.open(false), shared + 3, "one process for each refspec");
+    assert_eq!(m.specs(), HEADS);
+    let clean = m.config();
+    assert_eq!(m.open(false), shared, "nothing left to remove");
+    assert_eq!(m.config(), clean);
+}
+
+/// With shared records, or records only the program keeps local, git's config is the clone's own business.
+#[test]
+fn opening_without_the_setting_leaves_the_git_config() {
+    let m = Mirrored::new();
+    let before = m.config();
+    m.open(true);
+    assert_eq!(m.config(), before, "Options.local_records alone");
+    m.records("remote");
+    m.open(false);
+    assert_eq!(m.config(), before, "records = \"remote\"");
+    m.open(true);
+    assert_eq!(m.config(), before, "both");
+}
+
+/// A git config that cannot be written now: the open succeeds and the next one tries again.
+#[test]
+fn opening_works_when_the_git_config_cannot_be_written() {
+    let m = Mirrored::new();
+    m.records("local");
+    let (before, lock) = (m.config(), m.work.join(".git/config.lock"));
+    std::fs::write(&lock, "").unwrap(); // a parallel `git config`
+    m.open(false);
+    assert_eq!(m.config(), before);
+    assert!(lock.exists(), "the lock is the other command's");
+    std::fs::remove_file(&lock).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m: u32| std::fs::Permissions::from_mode(m);
+        std::fs::set_permissions(m.work.join(".git"), mode(0o555)).unwrap();
+        m.open(false); // (root writes all the same)
+        std::fs::set_permissions(m.work.join(".git"), mode(0o755)).unwrap();
+    }
+    m.open(false);
+    assert_eq!(m.specs(), HEADS);
+}

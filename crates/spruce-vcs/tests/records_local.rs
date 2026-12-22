@@ -176,6 +176,58 @@ fn a_fetch_leaves_local_records_alone() {
     assert_eq!(w.there(), "", "nothing was put back");
 }
 
+/// The README's order: the setting, one look at it (`command`: the only one after the switch), the refs deleted on the
+/// remote; then git's own fetch.
+fn the_first_command_stops_a_plain_fetch(command: &str) {
+    let w = world();
+    w.land("one");
+    w.task("two");
+    let before = w.here();
+    assert!(w.fetch_refspecs().contains("refs/spruce") && w.fetch_refspecs().contains("refs/marks"));
+    w.local();
+    w.ok(&[command]);
+    assert_eq!(w.fetch_refspecs(), "+refs/heads/*:refs/remotes/origin/*");
+    w.empty_remote();
+    w.env.git(&w.app, &["fetch", "--prune"]);
+    assert_eq!(w.here(), before);
+}
+
+#[test]
+fn records_as_the_first_command_stops_a_plain_fetch() {
+    the_first_command_stops_a_plain_fetch("records");
+}
+
+#[test]
+fn doctor_as_the_first_command_stops_a_plain_fetch() {
+    the_first_command_stops_a_plain_fetch("doctor");
+}
+
+/// Refspecs that come back (an init by an older spruce) go with the next command, those of journals too; others stay.
+#[test]
+fn every_command_takes_the_refspecs_out_and_no_others() {
+    let w = world();
+    w.ok(&["start", "--name", "one", "First"]);
+    let add = |spec: &str| w.env.git(&w.app, &["config", "--add", "remote.origin.fetch", spec]);
+    add("+refs/notes/*:refs/notes/*");
+    let own = "+refs/heads/*:refs/remotes/origin/*\n+refs/notes/*:refs/notes/*";
+    w.local();
+    for args in [&["status"][..], &["commit"]] {
+        // as an init of a project whose journals are fetched leaves it
+        for kind in ["branches", "marks"] {
+            let spec = format!("+refs/spruce/{kind}/*:refs/spruce/{kind}/*");
+            if !w.fetch_refspecs().contains(&spec) {
+                add(&spec);
+            }
+        }
+        for kind in ["journal", "journal-meta"] {
+            add(&format!("+refs/spruce/{kind}/*:refs/spruce/remotes/origin/{kind}/*"));
+        }
+        std::fs::write(w.app.join("more.txt"), "more").unwrap();
+        w.ok(args);
+        assert_eq!(w.fetch_refspecs(), own, "{args:?}");
+    }
+}
+
 #[test]
 fn status_and_doctor_say_it_in_one_line() {
     let w = world();

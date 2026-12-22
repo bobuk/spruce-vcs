@@ -10,6 +10,8 @@
   - The switch to `local` deletes nothing, here or on the remote. The switch back publishes nothing by itself: the clone
     stays local until `spruce records publish` has shown what would go and is repeated with `--yes`, or
     `spruce records discard --yes` takes the remote's records.
+  - The first spruce command (or `Repo::open` of a program) after the switch to `local` takes the record and journal
+    refspecs out of `remote.<name>.fetch`, whether it fetches or not: a plain `git fetch --prune` deletes no record then.
 - **Fixed: a fetch from a remote whose `refs/spruce/*` had been removed deleted all records of the clone without a
   word.** A fetch that finds all records gone, or many at once, now keeps them, says what can be done and leaves records
   local until a person decides. One record deleted elsewhere is still deleted here.
@@ -19,6 +21,9 @@
   **What CM changes:** nothing has to change in its code; the pinned version and the binary on Machines go up together.
   - `Repo::open` with any options follows `records = "local"` of the repository. `Options.local_records: true` still
     wins and works as before. Ask `repo.local_records()`, not the option, when it matters where records are.
+  - `Repo::open` can now write the git config of a repository with local records (it removes refspecs from
+    `remote.<name>.fetch`, once). When it cannot, the open succeeds and the next one tries again. CM has nothing to
+    change in its code.
   - Records do not travel between Machines then: a task adopted on one is `not_found` on another. CM must read and
     write the records of such a repository in one clone.
   - After a fetch that found the remote emptied, `branch_ready` and `branch_merged` succeed with the record kept in the

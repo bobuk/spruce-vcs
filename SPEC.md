@@ -650,7 +650,8 @@ tokens** — медиана по запросам, где они известн�
   любом merge в этом репо; клон их не получает). Журналы локальны при `journal.push = "none"` в личном конфиге.
 - **`records = "remote" | "local"`** (2026-12-22; `.spruce/config.toml` или личный конфиг, личный главнее). `local` —
   то же, что `Options.local_records`: на remote идёт только код, fetch не трогает `refs/spruce/{branches,marks,locks}`
-  и `refs/marks`, их refspec убираются из `remote.<name>.fetch`. `Options.local_records: true` действует при любом
+  и `refs/marks`, их refspec (и журналов) убираются из `remote.<name>.fetch` уже в `Repo::open`, то есть первой же
+  командой после переключения, без fetch. `Options.local_records: true` действует при любом
   конфиге. Отличие одно: `journal.mode = "remote"` независим, свой журнальный репозиторий обменивается и при
   `records = "local"` (при `Options.local_records` — нет, как раньше).
   - `<common>/spruce/records-local` — пометка «записи этого клона могут отличаться от remote»; ставится при открытии с
