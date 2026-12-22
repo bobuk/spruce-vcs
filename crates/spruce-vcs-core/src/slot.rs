@@ -25,6 +25,9 @@
 //! blobs and tree are still written straight into the object store. Signing settings (`commit.gpgsign`,
 //! `user.signingkey`, a key in [`Reuse::identity`]) change nothing: `git commit-tree` does not sign without `-S`, so
 //! the record, unsigned, is written in process as without them.
+//!
+//! With safe mode on (`git_env`, the slot's or the personal config; see `safe.rs`) the record and the commits the
+//! branch would bring are checked before anything changes: a few git processes more.
 
 use crate::error::{Error, GENERAL, Result, USAGE};
 use crate::git::{Fast, Files, Git, Odb};
@@ -400,10 +403,31 @@ fn checked_out_elsewhere(branch: &str, path: &Path) -> Error {
     )
 }
 
+/// Safe mode, asked before anything changes: the record may be written, and the commits the branch would bring over
+/// where it stands and over main are clean. `git` comes back checked by the policy; as it was with safe mode off (then
+/// two config files are looked for and no git process runs).
+fn guarded(req: &Reuse, git: Git, common: &Path) -> Result<Git> {
+    let Some(guard) = crate::safe::Guard::of_dirs(Some(&req.slot), common, git.envs())? else { return Ok(git) };
+    let git = git.with_guard(guard.clone());
+    let author = req.identity.as_ref().map(|i| i.name.as_str()).unwrap_or_default();
+    let mut batch = guard.batch();
+    let m = record_meta(req, author, "");
+    batch.record("branch.toml", toml::to_string(&m)?.as_bytes());
+    batch.record("description.md", m.description.as_bytes());
+    batch.text("ref-name", &req.branch);
+    let full = format!("refs/heads/{}", req.branch);
+    if let Some(start) = git.rev(&format!("{}^{{commit}}", req.start)) {
+        let bases: Vec<String> = [full.as_str(), "refs/heads/main"].iter().filter_map(|r| git.rev(r)).collect();
+        crate::safe::history::walk(&git, &[(full, start)], &bases, &mut batch)?;
+    }
+    batch.done("slot reuse")?;
+    Ok(git)
+}
+
 fn by_files(req: &Reuse, plan: &Plan, env: Vec<(String, String)>) -> Result<Reused> {
     let Some(trees) = worktrees(plan) else { return by_git(req, env) };
     let full = format!("refs/heads/{}", req.branch);
-    let git = Git::with_envs(&req.slot, env.clone());
+    let git = guarded(req, Git::with_envs(&req.slot, env.clone()), &plan.common)?;
     if let Some(w) = trees.iter().find(|w| !w.own && !plan.frees(w) && holds(&w.git_dir, &full)) {
         return Err(checked_out_elsewhere(&req.branch, &w.path));
     }
@@ -779,6 +803,8 @@ fn by_git(req: &Reuse, env: Vec<(String, String)>) -> Result<Reused> {
 
 fn by_git_after(req: &Reuse, env: Vec<(String, String)>, mut settled: Vec<Settled>) -> Result<Reused> {
     let git = Git::with_envs(&req.slot, env.clone());
+    let common = git.run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let git = guarded(req, git, Path::new(&common))?;
     let slots = slot_folders(req);
     let own = normal(&req.slot);
     let full = format!("refs/heads/{}", req.branch);

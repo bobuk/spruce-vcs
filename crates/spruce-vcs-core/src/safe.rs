@@ -629,6 +629,29 @@ impl Guard {
         }
     }
 
+    /// The guard of a repository worked on without [`Repo::open`](crate::Repo::open), or `None` when safe mode is off
+    /// there. `root`: its worktree (none: a bare one). `env`: what git commands get, which may ask for safe mode.
+    ///
+    /// A config of the worktree that cannot be read counts as asking for it: the file may be about to be replaced, so
+    /// it must not stop the work for good, and then the personal config says what is forbidden.
+    pub(crate) fn of_dirs(
+        root: Option<&Path>,
+        common_dir: &Path,
+        env: &[(String, String)],
+    ) -> Result<Option<std::sync::Arc<Guard>>> {
+        // no `.spruce/config.toml` is ever there
+        let nowhere = common_dir.join("spruce/no-worktree");
+        let bad = |e: &Error| matches!(e.slug.as_str(), "config" | "bad_safe_policy");
+        let config = match Config::load_with(root.unwrap_or(&nowhere), common_dir, asked(env)) {
+            Err(e) if bad(&e) && root.is_some() => Config::load_with(&nowhere, common_dir, true)?,
+            c => c?,
+        };
+        if !config.safe {
+            return Ok(None);
+        }
+        Ok(Some(std::sync::Arc::new(Guard::new(Policy::from_config(&config)?, common_dir, true))))
+    }
+
     fn tag(policy: &Policy, key: &[u8]) -> [u8; 8] {
         let h = Sha256::new().chain_update(b"spruce-safe-cache").chain_update(policy.version).chain_update(key);
         h.finalize()[..8].try_into().expect("8 bytes")
