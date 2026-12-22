@@ -3,9 +3,11 @@ name = "cm/jmode-02"
 author = "CM"
 created = "2026-12-22T02:14:51Z"
 base = "2fc2f934e1145ce8f71e0d1393688779e0307af7"
-status = "open"
+status = "merged"
 head = "caad30be77d54295edcacac2541a8d64e0de48ef"
 ready_head = "caad30be77d54295edcacac2541a8d64e0de48ef"
+merged_as = "e17affcd2e2e3495a0485e039a239011c6abbbac"
+merged_by = "CM <cm@localhost>"
 external_id = "jmode#02"
 
 [[revisions]]
