@@ -1039,11 +1039,13 @@ pub(crate) fn git_sessions(repo: &Repo) -> Result<Vec<(String, Event)>> {
 }
 
 pub fn sessions_for_branch(repo: &Repo, branch: &str) -> Result<Vec<String>> {
-    Ok(all_events(repo)?
-        .into_iter()
-        .filter(|(_, evs)| evs.iter().any(|(_, e)| e.branch.as_deref() == Some(branch)))
-        .map(|(s, _)| s)
-        .collect())
+    Ok(sessions_on(&all_events(repo)?, branch))
+}
+
+/// [`sessions_for_branch`] among journals that are read already.
+pub(crate) fn sessions_on(all: &[(String, Events)], branch: &str) -> Vec<String> {
+    let on = |evs: &Events| evs.iter().any(|(_, e)| e.branch.as_deref() == Some(branch));
+    all.iter().filter(|(_, evs)| on(evs)).map(|(s, _)| s.clone()).collect()
 }
 
 /// The session `given` names (an id or a beginning of one, with `<source>:` in front only in that source), as
@@ -1443,7 +1445,12 @@ pub fn is_system_text(t: &str) -> bool {
 /// Prompts of a session that led to work on `branch`. A prompt typed on main belongs to the branch
 /// its turn went on to start (branches start lazily, at the first change).
 pub fn prompts_of_branch(repo: &Repo, session: &str, branch: &str) -> Vec<Event> {
-    let mut evs: Vec<Event> = read_events(repo, session).unwrap_or_default().into_iter().map(|(_, e)| e).collect();
+    events(repo, session).map(|evs| prompts_in(repo, &evs, branch)).unwrap_or_default()
+}
+
+/// [`prompts_of_branch`] of a session whose events are read already.
+pub(crate) fn prompts_in(repo: &Repo, events: &[(String, Event)], branch: &str) -> Vec<Event> {
+    let mut evs: Vec<Event> = events.iter().map(|(_, e)| e.clone()).collect();
     evs.sort_by_key(|e| (crate::util::ts_ms(&e.time), e.seq));
     let work = |e: &Event| e.branch.clone().filter(|b| *b != repo.main);
     let (mut out, mut pending) = (vec![], vec![]);

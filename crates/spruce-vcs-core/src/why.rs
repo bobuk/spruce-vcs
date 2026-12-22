@@ -7,10 +7,13 @@
 use crate::error::{Error, Result, USAGE};
 use crate::journal::{self, Event};
 use crate::journal_store as store;
+use crate::meta::BranchMeta;
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::{one_line, short, ts_ms};
 use serde_json::{Value, json};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Step {
@@ -63,10 +66,12 @@ struct TaskOf {
     merge: Option<String>,
 }
 
-/// `Spruce-Branch`, `Spruce-Journal` and the subject of `commit`.
-fn trailers(repo: &Repo, commit: &str) -> (Option<String>, Vec<String>, String) {
-    let fmt = "%(trailers:key=Spruce-Branch,valueonly,separator=)%x1f%(trailers:key=Spruce-Journal,valueonly,separator=%x2C)%x1f%s";
-    let out = repo.git.run(&["log", "-1", &format!("--format={fmt}"), commit]).unwrap_or_default();
+/// `Spruce-Branch`, `Spruce-Journal` and the subject of a commit, for [`parse_trailers`].
+const TRAILERS: &str = "%(trailers:key=Spruce-Branch,valueonly,separator=)%x1f%(trailers:key=Spruce-Journal,valueonly,separator=%x2C)%x1f%s";
+
+type Trailers = (Option<String>, Vec<String>, String);
+
+fn parse_trailers(out: &str) -> Trailers {
     let mut f = out.split('\x1f');
     let branch = f.next().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     let sessions: Vec<String> =
@@ -75,8 +80,12 @@ fn trailers(repo: &Repo, commit: &str) -> (Option<String>, Vec<String>, String) 
     (branch, sessions, title)
 }
 
+fn trailers(repo: &Repo, commit: &str) -> Trailers {
+    parse_trailers(&repo.git.run(&["log", "-1", &format!("--format={TRAILERS}"), commit]).unwrap_or_default())
+}
+
 /// The merge commit on main's first-parent chain that brought `commit` in, or None when `commit` sits on that chain
-/// itself (a squash landing or a direct commit).
+/// itself (a squash landing or a direct commit). Asks git; [`Graph::landing_merge`] is the same from memory.
 ///
 /// That is the oldest commit of main's first-parent chain that descends from `commit`. Git's own
 /// `--first-parent --ancestry-path` follows first-parent edges only, so it misses a commit that came in through a
@@ -84,74 +93,245 @@ fn trailers(repo: &Repo, commit: &str) -> (Option<String>, Vec<String>, String) 
 fn landing_merge(repo: &Repo, commit: &str, main: &str) -> Option<String> {
     let range = format!("{commit}..{main}");
     let descendants = repo.git.run(&["rev-list", "--ancestry-path", &range]).ok()?;
-    let descendants: std::collections::HashSet<&str> = descendants.lines().map(str::trim).collect();
+    let descendants: HashSet<&str> = descendants.lines().map(str::trim).collect();
     let chain = repo.git.run(&["rev-list", "--first-parent", &range]).ok()?;
     let m = chain.lines().map(str::trim).rfind(|l| descendants.contains(l))?.to_string();
     let first_parent = repo.git.rev(&format!("{m}^1"))?;
     (!(first_parent == commit || repo.git.is_ancestor(commit, &first_parent))).then_some(m)
 }
 
-/// Branch and journal sessions a commit belongs to.
-fn task_of(repo: &Repo, commit: &str) -> TaskOf {
-    let (branch, sessions, title) = trailers(repo, commit);
-    if branch.is_some() {
-        return TaskOf { branch, sessions, title, from: Some("commit"), merge: None };
+/// The commits between some old commit and the heads that matter, in memory.
+struct Graph {
+    ids: Vec<String>,
+    index: HashMap<String, usize>,
+    first_parent: Vec<Option<usize>>,
+    children: Vec<Vec<usize>>,
+}
+
+impl Graph {
+    /// Everything `tips` reach but the ancestors of `oldest`: enough to tell what descends from `oldest`, or from a
+    /// commit that descends from it (no path between two such commits leaves this part). One git process, which
+    /// minds shallow boundaries as `merge-base` does. None: git failed (a commit on the way is missing).
+    fn read(repo: &Repo, oldest: &str, tips: &[&str]) -> Option<Graph> {
+        let mut input = format!("^{oldest}^@\n");
+        for t in tips {
+            input.push_str(t);
+            input.push('\n');
+        }
+        let out = repo.git.run_input(&["rev-list", "--parents", "--stdin"], Some(input.as_bytes())).ok()?;
+        Some(Graph::parse(&out))
     }
-    let holds = |head: &str, base: &str| {
-        (head == commit || repo.git.is_ancestor(commit, head))
-            && !(base == commit || repo.git.is_ancestor(commit, base))
-    };
-    let main = repo.main_head().filter(|m| m == commit || repo.git.is_ancestor(commit, m));
-    if let Some(main) = main {
-        // landed by a merge: the trailers sit on the merge commit
-        let merge = landing_merge(repo, commit, &main);
-        if let Some(m) = &merge {
-            let (b, s, _) = trailers(repo, m);
-            if b.is_some() {
-                return TaskOf { branch: b, sessions: s, title, from: Some("merge"), merge };
+
+    /// Lines `commit parent...`; a parent with no line of its own is outside the graph.
+    fn parse(out: &str) -> Graph {
+        let ids: Vec<String> = out.lines().filter_map(|l| l.split(' ').next()).map(String::from).collect();
+        let index: HashMap<String, usize> = ids.iter().enumerate().map(|(i, id)| (id.clone(), i)).collect();
+        let mut first_parent = vec![None; ids.len()];
+        let mut children = vec![vec![]; ids.len()];
+        for (i, l) in out.lines().enumerate() {
+            for (n, p) in l.split(' ').skip(1).enumerate() {
+                let Some(&p) = index.get(p) else { continue };
+                children[p].push(i);
+                if n == 0 {
+                    first_parent[i] = Some(p);
+                }
             }
         }
-        // no trailers: the branch recorded as landed by that commit, else a landed branch whose base..head holds it
-        let landing = merge.as_deref().unwrap_or(commit);
-        let metas: Vec<_> = crate::meta::list(&repo.git).unwrap_or_default().into_iter().map(|(m, _)| m).collect();
-        let is_landing = |ma: &str| !ma.is_empty() && (ma == landing || landing.starts_with(ma));
-        let found = metas
-            .iter()
-            .find(|m| m.merged_as.as_deref().is_some_and(is_landing))
-            .or_else(|| metas.iter().find(|m| m.merged_as.is_some() && holds(&m.head, &m.base)));
-        return match found {
-            Some(m) => TaskOf { branch: Some(m.name.clone()), sessions, title, from: Some("metadata"), merge },
-            None => TaskOf { branch: None, sessions, title, from: None, merge },
-        };
+        Graph { ids, index, first_parent, children }
     }
-    // a checkpoint: the task branch whose base..head holds it (the current branch first)
-    let current = repo.current_branch().filter(|b| *b != repo.main);
-    let mut metas = crate::meta::list(&repo.git).unwrap_or_default();
-    metas.sort_by_key(|(m, _)| Some(&m.name) != current.as_ref());
-    match metas.into_iter().map(|(m, _)| m).find(|m| holds(&m.head, &m.base)) {
-        Some(m) => TaskOf { branch: Some(m.name), sessions, title, from: Some("metadata"), merge: None },
-        None => {
-            let from = current.is_some().then_some("current_branch");
-            TaskOf { branch: current, sessions, title, from, merge: None }
+
+    /// For each commit of the graph, whether it is `commit` or descends from it.
+    fn descendants(&self, commit: &str) -> Vec<bool> {
+        let mut found = vec![false; self.ids.len()];
+        let mut todo: Vec<usize> = self.index.get(commit).copied().into_iter().collect();
+        while let Some(i) = todo.pop() {
+            if !std::mem::replace(&mut found[i], true) {
+                todo.extend(&self.children[i]);
+            }
         }
+        found
+    }
+
+    /// See the function [`landing_merge`]; `descendants`: those of `commit`.
+    fn landing_merge(&self, descendants: &[bool], commit: &str, main: &str) -> Option<String> {
+        let commit = *self.index.get(commit)?;
+        let mut at = *self.index.get(main)?;
+        if at == commit || !descendants[at] {
+            return None;
+        }
+        // what descends from `commit` is the newest part of the chain, without gaps
+        while let Some(p) = self.first_parent[at].filter(|&p| descendants[p]) {
+            if p == commit {
+                return None;
+            }
+            at = p;
+        }
+        Some(self.ids[at].clone())
     }
 }
 
-fn sessions_of(repo: &Repo, branch: &str, known: Vec<String>) -> Vec<String> {
-    if known.is_empty() {
-        return journal::sessions_for_branch(repo, branch).unwrap_or_default();
+/// The head and the base of a branch record as commits (None: no such commit here).
+type Ends = (Option<String>, Option<String>);
+
+/// What finding the tasks of several commits needs, each part read once, when it is first needed.
+struct Finder<'a> {
+    repo: &'a Repo,
+    /// The commits asked about are this one and descendants of it.
+    oldest: String,
+    main: OnceCell<Option<String>>,
+    current: OnceCell<Option<String>>,
+    records: OnceCell<Vec<BranchMeta>>,
+    ends: OnceCell<Vec<Ends>>,
+    graph: OnceCell<Option<Graph>>,
+    merges: RefCell<HashMap<String, Trailers>>,
+    journals: OnceCell<Vec<(String, journal::Events)>>,
+}
+
+impl<'a> Finder<'a> {
+    fn new(repo: &'a Repo, oldest: &str) -> Finder<'a> {
+        Finder {
+            repo,
+            oldest: oldest.to_string(),
+            main: OnceCell::new(),
+            current: OnceCell::new(),
+            records: OnceCell::new(),
+            ends: OnceCell::new(),
+            graph: OnceCell::new(),
+            merges: RefCell::default(),
+            journals: OnceCell::new(),
+        }
     }
-    if store::only_project(repo) {
-        return known;
+
+    fn main(&self) -> Option<&str> {
+        self.main.get_or_init(|| self.repo.main_head()).as_deref()
     }
-    // trailers name sessions of the project's own journal, and only those: the others that worked on the branch too
-    let mut all: Vec<String> = known
-        .into_iter()
-        .map(|s| if store::locate(repo, &s).is_err() { format!("{}:{s}", store::NORMAL) } else { s })
-        .collect();
-    let more = journal::sessions_for_branch(repo, branch).unwrap_or_default();
-    all.extend(more.into_iter().filter(|s| store::source_of(repo, s) != store::NORMAL));
-    all
+
+    /// The current branch, when it is not main.
+    fn current(&self) -> Option<&String> {
+        self.current.get_or_init(|| self.repo.current_branch().filter(|b| *b != self.repo.main)).as_ref()
+    }
+
+    fn records(&self) -> &[BranchMeta] {
+        self.records.get_or_init(|| {
+            let metas = crate::meta::list(&self.repo.git).unwrap_or_default();
+            metas.into_iter().map(|(m, _)| m).collect()
+        })
+    }
+
+    /// The ends of each of [`Finder::records`].
+    fn ends(&self) -> &[Ends] {
+        self.ends.get_or_init(|| {
+            let git = &self.repo.git;
+            let names: Vec<&str> = self.records().iter().flat_map(|m| [m.head.as_str(), m.base.as_str()]).collect();
+            let ids = git.revs(&names).unwrap_or_else(|_| names.iter().map(|n| git.rev(n)).collect());
+            ids.chunks(2).map(|e| (e[0].clone(), e[1].clone())).collect()
+        })
+    }
+
+    fn graph(&self) -> Option<&Graph> {
+        self.graph
+            .get_or_init(|| {
+                let of_branches = self.ends().iter().flat_map(|(head, base)| [head.as_deref(), base.as_deref()]);
+                let mut tips: Vec<&str> = of_branches.chain([self.main()]).flatten().collect();
+                tips.sort_unstable();
+                tips.dedup();
+                Graph::read(self.repo, &self.oldest, &tips)
+            })
+            .as_ref()
+    }
+
+    fn merge_trailers(&self, merge: &str) -> Trailers {
+        self.merges.borrow_mut().entry(merge.to_string()).or_insert_with(|| trailers(self.repo, merge)).clone()
+    }
+
+    /// The sessions that worked on `branch`, `known` ones (of the trailers) first.
+    fn sessions_of(&self, branch: &str, known: Vec<String>) -> Vec<String> {
+        let repo = self.repo;
+        let on_branch = || {
+            let all = self.journals.get_or_init(|| journal::all_events(repo).unwrap_or_default());
+            journal::sessions_on(all, branch)
+        };
+        if known.is_empty() {
+            return on_branch();
+        }
+        if store::only_project(repo) {
+            return known;
+        }
+        // trailers name sessions of the project's own journal, and only those: the others that worked on the branch too
+        let mut all: Vec<String> = known
+            .into_iter()
+            .map(|s| if store::locate(repo, &s).is_err() { format!("{}:{s}", store::NORMAL) } else { s })
+            .collect();
+        all.extend(on_branch().into_iter().filter(|s| store::source_of(repo, s) != store::NORMAL));
+        all
+    }
+
+    /// The prompts of `session` behind `branch`, from the journals read for [`Finder::sessions_of`] when it is there.
+    fn prompts(&self, session: &str, branch: &str) -> Vec<Event> {
+        match self.journals.get().and_then(|all| all.iter().find(|(s, _)| s == session)) {
+            Some((_, events)) => journal::prompts_in(self.repo, events, branch),
+            None => journal::prompts_of_branch(self.repo, session, branch),
+        }
+    }
+
+    /// Branch and journal sessions a commit belongs to, given its own trailers.
+    fn task_of(&self, commit: &str, (branch, sessions, title): Trailers) -> TaskOf {
+        if branch.is_some() {
+            return TaskOf { branch, sessions, title, from: Some("commit"), merge: None };
+        }
+        let graph = self.graph().map(|g| (g, g.descendants(commit)));
+        // whether `commit` is `id` or an ancestor of it
+        let within = |id: &str| {
+            id == commit
+                || match &graph {
+                    Some((g, descendants)) => g.index.get(id).is_some_and(|&i| descendants[i]),
+                    None => self.repo.git.is_ancestor(commit, id),
+                }
+        };
+        // the branch `n` has `commit` in its base..head
+        let holds = |n: usize| {
+            let (head, base) = &self.ends()[n];
+            head.as_deref().is_some_and(within) && !base.as_deref().is_some_and(within)
+        };
+        let records = self.records();
+        if let Some(main) = self.main().filter(|m| within(m)) {
+            // landed by a merge: the trailers sit on the merge commit
+            let merge = match &graph {
+                Some((g, descendants)) => g.landing_merge(descendants, commit, main),
+                None => landing_merge(self.repo, commit, main),
+            };
+            if let Some(m) = &merge {
+                let (b, s, _) = self.merge_trailers(m);
+                if b.is_some() {
+                    return TaskOf { branch: b, sessions: s, title, from: Some("merge"), merge };
+                }
+            }
+            // no trailers: the branch recorded as landed by that commit, else a landed branch whose base..head holds it
+            let landing = merge.as_deref().unwrap_or(commit);
+            let is_landing = |ma: &str| !ma.is_empty() && (ma == landing || landing.starts_with(ma));
+            let found = records.iter().find(|m| m.merged_as.as_deref().is_some_and(is_landing)).or_else(|| {
+                (0..records.len()).find(|&n| records[n].merged_as.is_some() && holds(n)).map(|n| &records[n])
+            });
+            return match found {
+                Some(m) => TaskOf { branch: Some(m.name.clone()), sessions, title, from: Some("metadata"), merge },
+                None => TaskOf { branch: None, sessions, title, from: None, merge },
+            };
+        }
+        // a checkpoint: the task branch whose base..head holds it (the current branch first)
+        let current = self.current();
+        let mut order: Vec<usize> = (0..records.len()).collect();
+        order.sort_by_key(|&n| Some(&records[n].name) != current);
+        match order.into_iter().find(|&n| holds(n)) {
+            Some(n) => {
+                let branch = Some(records[n].name.clone());
+                TaskOf { branch, sessions, title, from: Some("metadata"), merge: None }
+            }
+            None => {
+                let from = current.is_some().then_some("current_branch");
+                TaskOf { branch: current.cloned(), sessions, title, from, merge: None }
+            }
+        }
+    }
 }
 
 /// `path` in the snapshot of each step (empty: not there).
@@ -233,12 +413,13 @@ pub fn line(repo: &Repo, rev: Option<&str>, path: &str, line: usize) -> Result<L
     let text = out.lines().find_map(|l| l.strip_prefix('\t')).unwrap_or("").to_string();
     let uncommitted = sha.chars().all(|c| c == '0');
 
+    let finder = Finder::new(repo, &sha);
     let TaskOf { branch, sessions, title, from, merge } = if uncommitted {
         let branch = repo.current_branch().filter(|b| *b != repo.main);
         let from = branch.is_some().then_some("current_branch");
         TaskOf { branch, sessions: vec![], title: String::new(), from, merge: None }
     } else {
-        task_of(repo, &sha)
+        finder.task_of(&sha, trailers(repo, &sha))
     };
     let content = match rev {
         Some(r) => repo.git.show_file(r, path).unwrap_or_default(),
@@ -247,7 +428,7 @@ pub fn line(repo: &Repo, rev: Option<&str>, path: &str, line: usize) -> Result<L
     let lines: Vec<&str> = content.lines().collect();
     let mut step = None;
     let steps = match &branch {
-        Some(b) => snapshot_steps(repo, &sessions_of(repo, b, sessions), Some(b)),
+        Some(b) => snapshot_steps(repo, &finder.sessions_of(b, sessions), Some(b)),
         // uncommitted edits outside a task branch: any session's steps outside branches
         None if uncommitted => {
             let all: Vec<String> = journal::sessions(repo).unwrap_or_default().into_iter().map(|(s, _)| s).collect();
@@ -290,17 +471,33 @@ pub fn line(repo: &Repo, rev: Option<&str>, path: &str, line: usize) -> Result<L
 
 /// Tasks that changed `path`, newest first, with the prompts behind each.
 pub fn file(repo: &Repo, rev: Option<&str>, path: &str, limit: usize) -> Result<Vec<Task>> {
+    Ok(tasks_of_file(repo, rev, path, limit)?.0)
+}
+
+/// [`file`], with what was read on the way.
+fn tasks_of_file<'a>(repo: &'a Repo, rev: Option<&str>, path: &str, limit: usize) -> Result<(Vec<Task>, Finder<'a>)> {
     let n = limit.to_string();
     let start = rev.map(String::from).or_else(|| repo.head()).unwrap_or_else(|| "HEAD".into());
-    let out = repo.git.run(&["log", "--first-parent", "-n", &n, "--format=%H%x1f%aI", &start, "--", path])?;
+    let format = format!("--format=%H%x1f%aI%x1f{TRAILERS}");
+    let out = repo.git.run(&["log", "-z", "--first-parent", "-n", &n, &format, &start, "--", path])?;
+    let commits: Vec<(&str, &str, Trailers)> = out
+        .split('\0')
+        .filter_map(|l| {
+            let (sha, rest) = l.split_once('\x1f')?;
+            let (time, rest) = rest.split_once('\x1f')?;
+            Some((sha, time, parse_trailers(rest)))
+        })
+        .collect();
+    // one first-parent chain, newest first: the last commit that names no branch is an ancestor of the others
+    let oldest = commits.iter().rfind(|(_, _, (branch, ..))| branch.is_none()).map_or("", |(sha, ..)| sha);
+    let finder = Finder::new(repo, oldest);
     let mut tasks = vec![];
-    for l in out.lines() {
-        let Some((sha, time)) = l.split_once('\x1f') else { continue };
-        let TaskOf { branch, sessions, title, from, merge } = task_of(repo, sha);
+    for (sha, time, own) in commits {
+        let TaskOf { branch, sessions, title, from, merge } = finder.task_of(sha, own);
         let mut prompts = vec![];
         if let Some(b) = &branch {
-            for s in sessions_of(repo, b, sessions) {
-                for e in journal::prompts_of_branch(repo, &s, b) {
+            for s in finder.sessions_of(b, sessions) {
+                for e in finder.prompts(&s, b) {
                     prompts.push((s.clone(), e));
                 }
             }
@@ -323,7 +520,7 @@ pub fn file(repo: &Repo, rev: Option<&str>, path: &str, limit: usize) -> Result<
             prompts,
         });
     }
-    Ok(tasks)
+    Ok((tasks, finder))
 }
 
 /// What a step did, in words: the tool's own description when it has one (Bash), else the summary.
@@ -426,8 +623,8 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
             Ok(out)
         }
         None => {
-            let tasks = file(repo, rev.as_deref(), &rel, 30)?;
-            let prs = crate::pr::by_task(repo);
+            let (tasks, finder) = tasks_of_file(repo, rev.as_deref(), &rel, 30)?;
+            let prs = crate::pr::by_task_in(finder.records().iter());
             let pr_of = |t: &Task| t.branch.as_ref().and_then(|b| prs.get(b));
             let mut h = vec![];
             for t in &tasks {
@@ -465,3 +662,7 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
         }
     }
 }
+
+#[cfg(test)]
+#[path = "why_tests.rs"]
+mod tests;
