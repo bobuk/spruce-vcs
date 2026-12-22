@@ -14,6 +14,23 @@
   cache still has.
   - Library: the same functions, faster; a program that reads journals (`Repo::journal`, `journal::events`,
     `journal::all_events`) now writes this cache. CM has nothing to change.
+- **Fewer round trips to the remote.** With 0.5 s added to each connection, `finish` of one file takes 1.1 s instead of
+  2.6 s, and the Stop hook of an agent's turn 1.1 s instead of 2.1 s.
+  - `spruce finish`, `spruce commit --push` and the Stop hook fetch once and push once: the branch, its record and the
+    project's journals go in one atomic push (before: up to 2 fetches and 3 pushes). `desc` and `ready` fetch once. The
+    Stop hook pushes nothing when there is nothing to send; a new main is merged in before the push, not pushed after it.
+  - A remote that refuses the whole because of a journal gets the branch and its record without it, as before; journals
+    then go by themselves until the remote takes them. Journals of `journal.mode = "remote"` go to their own repository
+    only.
+  - `finish` that is refused (no description, unresolved conflicts, a lock of another branch) no longer pushes the branch
+    first: nothing is sent.
+- **Commands that only show things do not fetch again within 5 seconds of the last good fetch**: `status`, `log`, `locks`,
+  `branch list | show | revisions | interdiff`, `review` without a verdict, `mark list | show`, `pr show | list`. Their
+  JSON has `fetched_secs_ago`. New `git.fetch_fresh_secs` (default 5; 0: always fetch). `pull`, `merge`, `finish`,
+  `verify` and all that change something always fetch.
+  - Library: `Repo::fetch` and `Repo::fetch_soft` always fetch, `branch_ready` and `branch_merged` stay at one fetch and
+    one push. New `ops::autopull::publish_turn`; `config::GitSection` has the new field `fetch_fresh_secs`. CM has nothing
+    to change.
 - **`spruce why FILE` is several times faster in a repository with many landed branches.** For each commit that names no
   task it read the branch records again and asked git about every landed branch, one process each. Now the records are
   read once and the ancestry comes from one `git rev-list`, whatever the number of branches; the journals of a command

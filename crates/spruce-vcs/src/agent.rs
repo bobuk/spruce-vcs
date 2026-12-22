@@ -4,6 +4,7 @@ use spruce_vcs_core::error::{Error, Result, USAGE};
 use spruce_vcs_core::journal::is_system_text;
 use spruce_vcs_core::journal::{self, Rec, record, sanitize_session};
 use spruce_vcs_core::journal_store::{self, Presence};
+use spruce_vcs_core::ops::autopull::{Pulled, publish_turn};
 use spruce_vcs_core::ops::{branch, work};
 use spruce_vcs_core::output::Out;
 use spruce_vcs_core::repo::Repo;
@@ -418,8 +419,7 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
             not_recorded(repo, &h.session, &e);
             // the code of the task is saved and published as ever
             if matches!(h.step, Step::Stop { .. }) && repo.config.journal.checkpoint_on_stop {
-                checkpoint_and_push(repo)?;
-                pull_main(repo, &h.session)?;
+                end_turn(repo, &h.session)?;
             }
             return Err(e);
         }
@@ -497,8 +497,7 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
                 start_if_changed(repo, session, true)?;
                 rec(Rec::new("stop", "", data.clone()).snap())?;
                 if cfg.checkpoint_on_stop {
-                    checkpoint_and_push(repo)?;
-                    pull_main(repo, session)?;
+                    end_turn(repo, session)?;
                 }
                 Ok(())
             };
@@ -563,13 +562,9 @@ fn push_journals(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-/// After the turn's checkpoint: bring main in when that is clean, and leave a note for the agent's next prompt
-/// either way (its files changed under it; or main would conflict). An error: safe mode refused the merge, or the push
-/// after it.
-fn pull_main(repo: &Repo, session: &str) -> Result<()> {
-    use spruce_vcs_core::ops::autopull::{Pulled, end_of_turn};
-    let Some((pulled, refused)) = end_of_turn(repo) else { return Ok(()) };
-    let refused = refused.map_or(Ok(()), Err);
+/// The note for the agent's next prompt about main at the end of its turn: it was merged in (its files changed under
+/// it), or would conflict.
+fn note_main(repo: &Repo, session: &str, pulled: Pulled) {
     let note = match pulled {
         Pulled::Done { subjects, .. } => {
             let mut brought = subjects.iter().take(5).cloned().collect::<Vec<_>>().join("; ");
@@ -587,7 +582,7 @@ fn pull_main(repo: &Repo, session: &str) -> Result<()> {
             let key = format!("main\t{}", repo.main_head().unwrap_or_default());
             let mut st = journal::load_state(repo, session);
             if st.warned.contains(&key) {
-                return refused;
+                return;
             }
             st.warned.push(key);
             let _ = journal::save_state(repo, session, &st);
@@ -600,12 +595,11 @@ fn pull_main(repo: &Repo, session: &str) -> Result<()> {
                 paths.join(", ")
             )
         }
-        _ => return refused,
+        _ => return,
     };
     let mut st = journal::load_state(repo, session);
     st.note = Some(note);
     let _ = journal::save_state(repo, session, &st);
-    refused
 }
 
 /// The note left for the agent's next prompt, taken.
@@ -725,10 +719,11 @@ pub fn flush_cmd(session: String, transcript: Option<PathBuf>, delay: u64) -> Re
     done
 }
 
-/// Failures are logged; with safe mode on, one of the checkpoint and a refused push are returned (the network being away
-/// is only logged).
-fn checkpoint_and_push(repo: &Repo) -> Result<()> {
-    if repo.current_branch().is_none_or(|b| b == repo.main) || repo.merge_in_progress() {
+/// The end of a turn: its checkpoint, main when that merges cleanly, and one push of it all with the journals. Failures
+/// are logged; with safe mode on, one of the checkpoint, a refused merge and a refused push are returned (the network
+/// being away is only logged).
+fn end_turn(repo: &Repo, session: &str) -> Result<()> {
+    if !on_work_branch(repo) || repo.merge_in_progress() {
         return push_journals(repo);
     }
     if let Err(e) = work::commit_in(repo, &[], false) {
@@ -737,13 +732,17 @@ fn checkpoint_and_push(repo: &Repo) -> Result<()> {
         }
         log(repo, &format!("checkpoint: {}", e.message));
     }
-    if let Err(e) = work::push_in(repo, false) {
+    let turn = publish_turn(repo)?;
+    if let Some(p) = turn.pulled {
+        note_main(repo, session, p);
+    }
+    if let Err(e) = turn.pushed {
         if spruce_vcs_core::safe::is_refusal(&e) {
             return Err(e);
         }
         log(repo, &format!("push: {}", e.message));
     }
-    Ok(())
+    turn.refused.map_or(Ok(()), Err)
 }
 
 pub(crate) fn user_text(j: &Value) -> Option<String> {

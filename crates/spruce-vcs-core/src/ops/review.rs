@@ -80,7 +80,7 @@ pub fn review(
 }
 
 fn list(repo: &Repo, name: &str) -> Result<Out> {
-    repo.fetch_soft()?;
+    repo.fetch_to_read()?;
     let (m, _) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
     let r = review::read(&repo.git, name);
     let head = review::head_of(repo, &m);
@@ -102,7 +102,8 @@ fn list(repo: &Repo, name: &str) -> Result<Out> {
     let out = Out::new(
         human,
         json!({ "branch": name, "status": m.status.as_str(), "changes_requested": !open.is_empty(),
-                "open": status_json(open), "comments": r.comments.iter().map(comment_json).collect::<Vec<_>>() }),
+                "open": status_json(open), "comments": r.comments.iter().map(comment_json).collect::<Vec<_>>(),
+                "fetched_secs_ago": crate::fetched::secs_ago(repo, None) }),
     );
     Ok(if !open.is_empty() && repo.current_branch().as_deref() == Some(name) {
         out.next("spruce commit").next("spruce finish")

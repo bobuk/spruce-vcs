@@ -69,6 +69,8 @@ fn prune_dry_run_local_and_remote() {
     // a clone fetches journals by default
     let b = env.root.join("b");
     env.ok(&env.root, &["clone", remote.to_str().unwrap(), b.to_str().unwrap()]);
+    env.always_fetch(&a);
+    env.always_fetch(&b);
     assert_eq!(sessions(&env, &b), all);
     let specs = env.git(&b, &["config", "--get-all", "remote.origin.fetch"]);
     assert!(specs.contains("+refs/spruce/journal/*:refs/spruce/remotes/origin/journal/*"), "{specs}");
@@ -241,6 +243,8 @@ fn metadata_push() {
     // a teammate reads the copy: what happened, without output, thinking or snapshots
     let b = env.root.join("b");
     env.ok(&env.root, &["clone", remote.to_str().unwrap(), b.to_str().unwrap()]);
+    env.always_fetch(&a);
+    env.always_fetch(&b);
     assert_eq!(sessions(&env, &b), ["sess-m"]);
     let v = env.ok(&b, &["journal", "--session", "sess-m"]);
     let evs = v["events"].as_array().unwrap();

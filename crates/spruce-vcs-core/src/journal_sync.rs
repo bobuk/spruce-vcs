@@ -372,24 +372,81 @@ fn push_to(repo: &Repo, address: &str, reachable: bool) -> Result<Value> {
     repo.holding(|| push_held(repo, address, reachable))
 }
 
+/// What a push of journals sends, or its answer when there is nothing to send.
+enum Outgoing {
+    Nothing(Value),
+    Journals(Ns, Vec<(String, String)>),
+}
+
 fn push_held(repo: &Repo, address: &str, reachable: bool) -> Result<Value> {
+    match prepare(repo, address, reachable)? {
+        Outgoing::Nothing(answer) => Ok(answer),
+        Outgoing::Journals(ns, todo) => send(repo, address, ns, &todo),
+    }
+}
+
+/// The project's journals that go out in the same atomic push as the branch they belong to.
+pub(crate) struct Along {
+    ns: Ns,
+    pub refs: Vec<(String, String)>,
+}
+
+/// Set while the remote refused a push for the journals in it: they go by themselves until it takes them.
+fn apart(repo: &Repo) -> std::path::PathBuf {
+    repo.common_dir.join("spruce").join("journals-apart")
+}
+
+impl Along {
+    /// The journals to send, checked. None: there are none, they are not the project's, or they go by themselves
+    /// ([`try_push`]). An error: safe mode refused them.
+    pub(crate) fn prepare(repo: &Repo) -> Result<Along> {
+        let none = Along { ns: Ns::Full, refs: vec![] };
+        if !matches!(store::active(repo), Ok(Store::Project)) || apart(repo).exists() {
+            return Ok(none);
+        }
+        Ok(match prepare(repo, &repo.remote, repo.has_remote())? {
+            Outgoing::Journals(ns, refs) => Along { ns, refs },
+            Outgoing::Nothing(_) => none,
+        })
+    }
+
+    /// They went with the branch: the answer of [`try_push`] for it.
+    pub(crate) fn sent(&self, repo: &Repo) -> Value {
+        track(repo, self.ns, self.refs.iter());
+        json!({ "pushed": true, "mode": repo.config.journal.push, "sessions": self.refs.len(),
+                "source": store::NORMAL })
+    }
+
+    /// The remote took the branch only without them.
+    pub(crate) fn refused(&self, repo: &Repo) {
+        let _ = journal::write_atomic(&apart(repo), b"");
+    }
+}
+
+/// The remote has these journals now.
+fn track<'a>(repo: &Repo, ns: Ns, sent: impl Iterator<Item = &'a (String, String)>) {
+    let tracking = ns.tracking(repo);
+    let cmds: Vec<String> =
+        sent.filter_map(|(r, c)| Some(format!("update {tracking}{} {c}", r.strip_prefix(ns.local())?))).collect();
+    apply_ref_cmds(repo, &cmds);
+}
+
+fn prepare(repo: &Repo, address: &str, reachable: bool) -> Result<Outgoing> {
+    let nothing = |v: Value| Ok(Outgoing::Nothing(v));
     let mode = repo.config.journal.push.clone();
     let ns = match mode.as_str() {
         "all" => Ns::Full,
         "metadata" => Ns::Meta,
-        "none" => return Ok(json!({ "pushed": false, "mode": mode })),
+        "none" => return nothing(json!({ "pushed": false, "mode": mode })),
         _ => {
-            return Ok(json!({ "pushed": false, "mode": mode,
-                              "error": format!("unknown journal.push '{mode}' (all | metadata | none)") }));
+            return nothing(json!({ "pushed": false, "mode": mode,
+                                   "error": format!("unknown journal.push '{mode}' (all | metadata | none)") }));
         }
     };
     if !reachable || repo.opts.local_records {
-        return Ok(json!({ "pushed": false, "mode": mode }));
+        return nothing(json!({ "pushed": false, "mode": mode }));
     }
-    let failed = |e: Error| match crate::safe::is_refusal(&e) {
-        true => Err(e),
-        false => Ok(json!({ "pushed": false, "mode": mode, "error": e.message })),
-    };
+    let failed = |e: Error| not_pushed(&mode, e).map(Outgoing::Nothing);
     let mut copies = Copies::default();
     if ns == Ns::Meta {
         copies = match build_copies(repo) {
@@ -409,11 +466,24 @@ fn push_held(repo: &Repo, address: &str, reachable: bool) -> Result<Value> {
         if let Err(e) = copies.store(repo) {
             return failed(e);
         }
-        return Ok(json!({ "pushed": false, "mode": mode, "sessions": 0 }));
+        return nothing(json!({ "pushed": false, "mode": mode, "sessions": 0 }));
     }
     if let Err(e) = publishable(repo, address, &todo).and_then(|()| copies.store(repo)) {
         return failed(e);
     }
+    Ok(Outgoing::Journals(ns, todo))
+}
+
+/// A failure is told in the answer, safe mode's refusal is an error.
+fn not_pushed(mode: &str, e: Error) -> Result<Value> {
+    match crate::safe::is_refusal(&e) {
+        true => Err(e),
+        false => Ok(json!({ "pushed": false, "mode": mode, "error": e.message })),
+    }
+}
+
+fn send(repo: &Repo, address: &str, ns: Ns, todo: &[(String, String)]) -> Result<Value> {
+    let mode = &repo.config.journal.push;
     let mut args: Vec<String> = vec!["push".into(), "--porcelain".into()];
     if address != repo.remote {
         // settings of the person's git that would send more than the journals named here
@@ -425,7 +495,7 @@ fn push_held(repo: &Repo, address: &str, reachable: bool) -> Result<Value> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = match repo.git.vetted().output(&a, None) {
         Ok(o) => o,
-        Err(e) => return failed(e),
+        Err(e) => return not_pushed(mode, e),
     };
     // porcelain lines: "<flag>\t<src>:<dst>\t<summary>"; ' ' '+' '*' '=' mean the remote has our ref now
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -435,18 +505,19 @@ fn push_held(repo: &Repo, address: &str, reachable: bool) -> Result<Value> {
         let (Some(flag), Some(spec)) = (parts.next(), parts.next()) else { continue };
         let dst = spec.split(':').nth(1).unwrap_or("");
         if matches!(flag, " " | "+" | "*" | "=")
-            && let Some(s) = dst.strip_prefix(ns.local())
-            && let Some((_, c)) = todo.iter().find(|(r, _)| r == dst)
+            && let Some(sent) = todo.iter().find(|(r, _)| r == dst)
         {
-            done.push(format!("update {}{s} {c}", ns.tracking(repo)));
+            done.push(sent);
         }
     }
-    apply_ref_cmds(repo, &done);
+    track(repo, ns, done.iter().copied());
     let mut res = json!({ "pushed": !done.is_empty(), "mode": mode, "sessions": done.len() });
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let err = repo.guard.as_ref().map_or(err.clone(), |g| g.scrub(&err));
         res["error"] = json!(if err.is_empty() { "journal push rejected".to_string() } else { err });
+    } else if address == repo.remote {
+        let _ = std::fs::remove_file(apart(repo));
     }
     Ok(res)
 }
