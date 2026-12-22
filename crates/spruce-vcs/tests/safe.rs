@@ -92,17 +92,22 @@ impl World {
 
     /// Every object (unreachable ones too) and ref of the repository and its remote, the index and HEAD.
     fn state(&self) -> Vec<BTreeSet<String>> {
-        let lines = |d: &Path, args: &[&str]| self.env.git(d, args).lines().map(String::from).collect();
+        let lines =
+            |d: &Path, args: &[&str]| -> BTreeSet<String> { self.env.git(d, args).lines().map(String::from).collect() };
         let objects = ["cat-file", "--batch-all-objects", "--unordered", "--batch-check"];
         let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
-        vec![
-            lines(&self.a, &objects),
-            lines(&self.a, &refs),
-            lines(&self.a, &["ls-files", "-s"]),
-            lines(&self.remote, &objects),
-            lines(&self.remote, &refs),
-            BTreeSet::from([std::fs::read_to_string(self.a.join(".git/HEAD")).unwrap()]),
-        ]
+        let asked: [(&Path, &[&str]); 5] = [
+            (&self.a, &objects),
+            (&self.a, &refs),
+            (&self.a, &["ls-files", "-s"]),
+            (&self.remote, &objects),
+            (&self.remote, &refs),
+        ];
+        let head = std::fs::read_to_string(self.a.join(".git/HEAD")).unwrap();
+        std::thread::scope(|t| {
+            let parts = asked.map(|(d, args)| t.spawn(move || lines(d, args)));
+            parts.into_iter().map(|p| p.join().unwrap()).chain([BTreeSet::from([head])]).collect()
+        })
     }
 
     /// Refused as text and as JSON: nothing is stored or published, nothing printed gives the token away.
@@ -185,7 +190,7 @@ fn the_flag_the_variable_and_both_configs() {
 }
 
 #[test]
-fn commands_that_take_a_text_or_publish() {
+fn commands_that_take_a_text() {
     let w = World::new();
     let say = format!("about {}", token());
     w.write("c.txt", "clean\n");
@@ -212,6 +217,11 @@ fn commands_that_take_a_text_or_publish() {
         w.refused(args);
     }
     w.nowhere();
+}
+
+#[test]
+fn commands_that_publish() {
+    let w = World::new();
     // committed by someone without safe mode, removed again: the clean tip does not make it publishable
     w.write("old.txt", token());
     w.ok(&["commit"]);
