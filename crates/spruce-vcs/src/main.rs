@@ -16,8 +16,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree, worktree_gc};
 use spruce_vcs_core::{
-    Options, Out, Repo, journal, journal_prune, journal_store, lockmerge, mark_follow, marks, remote_read, search,
-    sparse, usage, why,
+    Options, Out, Repo, journal, journal_prune, journal_store, journal_stream, lockmerge, mark_follow, marks,
+    remote_read, search, sparse, usage, why,
 };
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -805,6 +805,41 @@ enum JournalCmd {
         #[arg(long, value_name = "ID")]
         journal_source: Option<String>,
     },
+    /// Write sessions as one stream to stdout, for `spruce journal import` in another clone. What was sent goes to
+    /// stderr (as JSON with --json)
+    Export {
+        /// A session (ID, a beginning of it, or SOURCE:ID); may be given again
+        #[arg(long, value_name = "ID", num_args = 1.., required_unless_present = "prefix")]
+        session: Vec<String>,
+        /// Every session whose id begins so
+        #[arg(long, value_name = "TEXT")]
+        prefix: Option<String>,
+        /// What the receiver has (the output of its `spruce journal have`): a file, or `-` for stdin. Only what it
+        /// lacks is sent
+        #[arg(long, value_name = "FILE")]
+        have: Option<PathBuf>,
+        /// Where the sessions are: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
+    },
+    /// Write what this clone has of these sessions to stdout, for `spruce journal export --have` in another clone
+    Have {
+        /// A session as the other clone names it; may be given again
+        #[arg(long, value_name = "ID", num_args = 1.., required_unless_present = "prefix")]
+        session: Vec<String>,
+        /// Every session whose id begins so
+        #[arg(long, value_name = "TEXT")]
+        prefix: Option<String>,
+        /// The source `import` will store in, when it gets --journal-source
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
+    },
+    /// Store the sessions of a stream of `spruce journal export` from stdin. Nothing is pushed
+    Import {
+        /// Store them all in this source: normal, local or remote-<hash> (default: the one each comes from)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
+    },
     /// Number of sessions and events, the size of journal objects, and the trajectory metrics of agent Runs
     Stats {
         /// Length of each of the two compared periods, in days
@@ -1240,6 +1275,45 @@ fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
     out
 }
 
+/// `journal export` and `journal have`: the stream on stdout, what was sent on stderr.
+fn journal_stream_out(cmd: JournalCmd, json: bool) -> Result<()> {
+    use std::io::IsTerminal;
+    let repo = open_repo()?;
+    let mut to = std::io::stdout().lock();
+    match cmd {
+        JournalCmd::Export { session, prefix, have, journal_source } => {
+            if to.is_terminal() {
+                let why = "the stream is not for a terminal: send it to a file or to `spruce journal import`";
+                return Err(spruce_vcs_core::Error::new(spruce_vcs_core::error::USAGE, "terminal", why));
+            }
+            let have = match have {
+                Some(f) if f == Path::new("-") => Some(journal_stream::Have::read(&mut std::io::stdin().lock())?),
+                Some(f) => {
+                    let file = std::fs::File::open(&f).map_err(|e| {
+                        let why = format!("cannot read {}: {e}", f.display());
+                        spruce_vcs_core::Error::new(spruce_vcs_core::error::USAGE, "journal_have", why)
+                    })?;
+                    Some(journal_stream::Have::read(&mut { file })?)
+                }
+                None => None,
+            };
+            let what = journal_stream::Select { sessions: session, prefix, source: journal_source };
+            let sent = repo.journal_export(&what, have.as_ref(), &mut to)?;
+            if json {
+                eprintln!("{}", spruce_vcs_core::output::ok_json(&Out::new("", serde_json::to_value(&sent)?)));
+            } else {
+                safe::say(&sent.human());
+            }
+            Ok(())
+        }
+        JournalCmd::Have { session, prefix, journal_source } => {
+            let what = journal_stream::Select { sessions: session, prefix, source: None };
+            repo.journal_have(&what, journal_source.as_deref(), &mut to)
+        }
+        _ => unreachable!("only these two"),
+    }
+}
+
 /// `--journal-source ID` with `--session S`: the session as `ID:S` (`ID:` without one: the newest there).
 fn of_source(source: Option<String>, session: Option<String>) -> Option<String> {
     journal_store::qualify(source.as_deref(), session.as_deref())
@@ -1428,6 +1502,13 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                 }
                 JournalCmd::Prune { older_than, dry_run, remote, journal_source } => {
                     journal_prune::prune_source_cmd(repo, journal_source.as_deref(), older_than, dry_run, remote)
+                }
+                JournalCmd::Export { .. } | JournalCmd::Have { .. } => {
+                    unreachable!("handled in main")
+                }
+                JournalCmd::Import { journal_source } => {
+                    let opts = journal_stream::ImportOpts { source: journal_source, ..Default::default() };
+                    journal_stream::import_cmd(repo, &mut std::io::stdin().lock(), &opts)
                 }
                 JournalCmd::Stats { days, now } => match now {
                     None => journal_prune::stats_cmd_at(repo, days, chrono::Utc::now().timestamp_millis()),
@@ -1750,6 +1831,22 @@ fn main() {
             std::process::exit(e.code());
         }
         std::process::exit(0);
+    }
+    // their output is not text for a person
+    if let Cmd::Journal { cmd: Some(cmd @ (JournalCmd::Export { .. } | JournalCmd::Have { .. })), .. } = cli.cmd {
+        let code = journal_stream_out(cmd, cli.json).map_or_else(
+            |e| {
+                let e = safe::shown_error(e);
+                if cli.json {
+                    eprintln!("{}", spruce_vcs_core::output::err_json(&e));
+                } else {
+                    print::print_err(&e, false, cli.color);
+                }
+                e.code()
+            },
+            |()| 0,
+        );
+        std::process::exit(code);
     }
     if let Cmd::Run { rev, takes, keep, command } = cli.cmd {
         let code = match open_repo() {

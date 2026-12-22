@@ -817,7 +817,7 @@ impl Guard {
 
     /// Start checking what one operation is about to write.
     pub(crate) fn batch(&self) -> Batch<'_> {
-        Batch { guard: self, report: Report::default(), revision: None, source: None, files: None }
+        Batch { guard: self, report: Report::default(), revision: None, source: None, files: vec![] }
     }
 
     /// A name for a finding: control characters escaped, the parts that hold a secret hidden.
@@ -900,8 +900,8 @@ pub(crate) struct Batch<'a> {
     revision: Option<String>,
     /// The journal source being looked at, when it is not the project's git database.
     source: Option<String>,
-    /// A journal store of ordinary files, which has contents that git does not see.
-    files: Option<crate::git::Odb>,
+    /// Folders of ordinary files (a journal store), which have contents that git does not see.
+    files: Vec<crate::git::Odb>,
 }
 
 impl Batch<'_> {
@@ -911,12 +911,14 @@ impl Batch<'_> {
 
     /// Contents git does not have may be in the journal store `odb` (one of ordinary files; for others, git is told).
     pub(crate) fn also_in(&mut self, odb: &crate::git::Odb) {
-        self.files = odb.is_plain().then(|| odb.clone());
+        if odb.is_plain() && !self.files.iter().any(|f| f.dir == odb.dir) {
+            self.files.push(odb.clone());
+        }
     }
 
-    /// A content of the store [`Batch::also_in`] named, as long as it is what its name says.
+    /// A content of the stores [`Batch::also_in`] named, as long as it is what its name says.
     fn in_files(&self, id: &str) -> Option<Vec<u8>> {
-        self.files.as_ref()?.read_checked("blob", id)
+        self.files.iter().find_map(|f| f.read_checked("blob", id))
     }
 
     /// How many findings and failures there are.
