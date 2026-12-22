@@ -20,6 +20,7 @@ pub mod journal_history;
 mod journal_private;
 pub mod journal_prune;
 pub mod journal_store;
+pub mod journal_stream;
 pub mod journal_sync;
 pub mod journal_trajectory;
 pub mod journal_trajectory_stats;

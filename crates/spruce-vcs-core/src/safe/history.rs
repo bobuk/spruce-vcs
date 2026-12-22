@@ -63,7 +63,7 @@ fn sizes(git: &Git, ids: &[String]) -> Result<Vec<Option<(String, u64)>>> {
 }
 
 /// A blob at a path of a commit (`rev`), of the index or of a tree (`None`).
-pub(super) struct Placed {
+pub(crate) struct Placed {
     pub path: Vec<u8>,
     pub id: String,
     pub rev: Option<String>,
@@ -304,12 +304,17 @@ pub(crate) fn placed(
     list: impl Iterator<Item = (Vec<u8>, String)>,
     batch: &mut Batch<'_>,
 ) -> Result<()> {
+    placed_files(git, odb, list.map(|(path, id)| Placed { path, id, rev: None }).collect(), batch)
+}
+
+/// [`files`] of a snapshot whose objects are in the store of `odb` (or in the project's, or where the batch looks).
+pub(crate) fn placed_files(git: &Git, odb: &Odb, list: Vec<Placed>, batch: &mut Batch<'_>) -> Result<()> {
     batch.also_in(odb);
     let git = match odb.target() {
         Target::Journal { dir, plain: false } => reading(git, &[&View::of(dir)]),
         _ => git.clone(),
     };
-    files(&plain(&git), list.map(|(path, id)| Placed { path, id, rev: None }).collect(), batch)
+    files(&plain(&git), list, batch)
 }
 
 /// Files of an earlier record that go into the next one by their ids (name, id): checked as the new ones are.

@@ -915,6 +915,78 @@ impl Git {
     }
 }
 
+/// One `git cat-file` that answers one question after another, for reading many objects without holding them all.
+pub(crate) struct Cat {
+    child: std::process::Child,
+    ask: Option<std::process::ChildStdin>,
+    answers: std::io::BufReader<std::process::ChildStdout>,
+    contents: bool,
+}
+
+impl Git {
+    /// `contents`: for [`Cat::read`], else for [`Cat::info`]. Objects are read as they are, without replacements.
+    pub(crate) fn cat(&self, contents: bool) -> Result<Cat> {
+        let mut c = match self.run.as_ref().and_then(|r| r.program.as_deref()) {
+            Some(p) => Command::new(p),
+            None => Command::new(program()),
+        };
+        c.current_dir(&self.dir).args(["cat-file", if contents { "--batch" } else { "--batch-check" }]);
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        self.set_env(&mut c);
+        c.env("GIT_NO_REPLACE_OBJECTS", "1");
+        let mut child =
+            spawn(&mut c).map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
+        let ask = child.stdin.take();
+        let answers = std::io::BufReader::new(child.stdout.take().expect("stdout piped"));
+        Ok(Cat { child, ask, answers, contents })
+    }
+}
+
+impl Cat {
+    /// (type, size) of the object `name`; `None`: it is not here.
+    fn head(&mut self, name: &str) -> Result<Option<(String, u64)>> {
+        use std::io::BufRead;
+        let gone = || Error::new(GENERAL, "git", "git cat-file ended before its time");
+        let ask = self.ask.as_mut().ok_or_else(gone)?;
+        ask.write_all(format!("{name}\n").as_bytes()).and_then(|()| ask.flush()).map_err(|_| gone())?;
+        let mut line = String::new();
+        if self.answers.read_line(&mut line)? == 0 {
+            return Err(gone());
+        }
+        // `<id> <type> <size>`, or `<name> missing`
+        let f: Vec<&str> = line.trim_end().split(' ').collect();
+        Ok(match f[..] {
+            [_, kind, size] => size.parse().ok().map(|n| (kind.to_string(), n)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn info(&mut self, name: &str) -> Result<Option<(String, u64)>> {
+        debug_assert!(!self.contents);
+        self.head(name)
+    }
+
+    /// The object `name` when it is of type `kind`.
+    pub(crate) fn read(&mut self, name: &str, kind: &str) -> Result<Option<Vec<u8>>> {
+        use std::io::Read;
+        debug_assert!(self.contents);
+        let Some((found, size)) = self.head(name)? else { return Ok(None) };
+        let mut data = vec![0; size as usize + 1];
+        self.answers.read_exact(&mut data)?;
+        data.pop();
+        Ok((found == kind).then_some(data))
+    }
+}
+
+impl Drop for Cat {
+    fn drop(&mut self) {
+        // the end of its input ends it, once what it still says is not waited for
+        drop(self.ask.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// The output of `cat-file --batch`: each object's id and contents, `None` for a missing (or ambiguous) one.
 fn parse_batch(bytes: &[u8]) -> Vec<Option<IdBytes>> {
     let mut res = vec![];

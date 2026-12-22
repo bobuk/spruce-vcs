@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Bringing journals to another computer** (README «Bringing journals to another computer»): `spruce journal export
+  --session ID... | --prefix TEXT [--have FILE|-]` writes sessions of any source (`normal`, `local`, `remote`) as one
+  stream with events, attachments and snapshots, `spruce journal import` stores them, and `spruce journal have` says what a
+  clone has, so that a repeated transfer carries only what is missing. A session keeps its id and its source unless
+  `--journal-source` names another; nothing is pushed. A cut stream leaves whole steps, a repeat adds nothing twice, a
+  diverged session stays as it is and is reported. Ids, names and sizes are checked, and safe mode at the receiver looks
+  at every step before it is stored.
+  - Library: new module `journal_stream` (`export`, `import`, `have`, `Have::read`; `Select`, `ImportOpts`, `Limits`,
+    `State`), and `Repo::journal_export`, `journal_import`, `journal_have`. They work on a `Write` and a `Read`, one
+    content at a time.
+  - **CM has nothing to change**: no public item changed. To bring a Run's journal home, pipe `have` (home) → `export --have
+    -` (Machine) → `import` (home), or call the three functions.
+
 ## 0.9.0
 
 Released 2026-12-22.
