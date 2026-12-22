@@ -198,7 +198,7 @@ fn fetch_from(repo: &Repo, address: &str) -> Result<()> {
 
 /// The checked address of an active journal store. Its checks look through ssh host aliases: nothing is sent to, or
 /// taken from, the project's repository under another name.
-fn address(repo: &Repo, r: &RemoteStore) -> Result<String> {
+pub(crate) fn address(repo: &Repo, r: &RemoteStore) -> Result<String> {
     let Some(d) = &r.dest else {
         return Err(crate::error::Error::new(
             crate::error::USAGE,

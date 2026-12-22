@@ -128,16 +128,25 @@ pub fn load_state(repo: &Repo, session: &str) -> State {
     }
 }
 
+/// [`sanitize_session`] of the session in `[<source>:]<session>`.
+pub fn sanitize_id(id: &str) -> String {
+    match store::split(id) {
+        (Some(src), bare) => format!("{src}:{}", sanitize_session(bare)),
+        (None, bare) => sanitize_session(bare),
+    }
+}
+
 /// Before the first step of an agent's turn: the session may be recorded by the configuration as it is now, and it
-/// belongs to that journal source from here on. An error says why nothing is recorded.
-pub fn bind_session(repo: &Repo, session: &str) -> Result<()> {
+/// belongs to that journal source from here on. Returns how to name it so that no other source is read by mistake.
+/// An error says why nothing is recorded.
+pub fn bind_session(repo: &Repo, session: &str) -> Result<String> {
     let (store, bare) = store::for_append(repo, session)?;
     let mut st = load_state(repo, &bare);
     if st.source.is_none() {
         st.source = Some(store.id().to_string());
         save_state(repo, &bare, &st)?;
     }
-    Ok(())
+    Ok(if store.is_project() && store::only_project(repo) { bare } else { format!("{}:{bare}", store.id()) })
 }
 
 pub fn save_state(repo: &Repo, session: &str, st: &State) -> Result<()> {
@@ -1110,23 +1119,26 @@ pub struct StepDiff {
     pub from: Option<String>,
     pub to: Option<String>,
     pub diff: String,
+    /// The journal source of the session ([`crate::journal_store`]).
+    pub source: String,
 }
 
 pub fn step_diff(repo: &Repo, session: &str, step: u64, stat: bool) -> Result<StepDiff> {
     let (store, bare) = store::locate(repo, session)?;
+    let source = store.id().to_string();
     let evs = store.events(repo, &bare)?;
     let i = find_step(&evs, step)?;
     let Some(snap) = evs[i].1.snapshot.clone() else {
-        return Ok(StepDiff { from: None, to: None, diff: String::new() });
+        return Ok(StepDiff { from: None, to: None, diff: String::new(), source });
     };
     let before = evs[..i].iter().rev().find_map(|(_, e)| e.snapshot.clone());
     let needed: Vec<&str> = before.iter().map(String::as_str).chain([snap.as_str()]).collect();
     let view = store.view(repo, &needed)?;
     let prev = before.clone().or_else(|| store.base_commit(repo, &snap));
     let Some(prev) = prev else {
-        return Ok(StepDiff { from: None, to: Some(snap), diff: String::new() });
+        return Ok(StepDiff { from: None, to: Some(snap), diff: String::new(), source });
     };
-    let mut args = vec!["diff"];
+    let mut args = vec!["diff", "-M", "--no-color", "--no-ext-diff"];
     if stat {
         args.push("--stat");
     }
@@ -1134,13 +1146,13 @@ pub fn step_diff(repo: &Repo, session: &str, step: u64, stat: bool) -> Result<St
     args.push(&snap);
     let git = store::reading(&repo.git, &[&view]);
     let diff = git.run(&args)?;
-    Ok(StepDiff { from: Some(prev), to: Some(snap), diff })
+    Ok(StepDiff { from: Some(prev), to: Some(snap), diff, source })
 }
 
 pub fn diff_cmd(repo: &Repo, step: u64, session: Option<String>, stat: bool) -> Result<Out> {
     let s = resolve_session(repo, session)?;
     let d = step_diff(repo, &s, step, stat)?;
-    let source = store::source_of(repo, &s);
+    let source = &d.source;
     let (Some(from), Some(to)) = (&d.from, &d.to) else {
         let why = if d.to.is_none() { "this step has no snapshot" } else { "first snapshot of the repository" };
         return Ok(Out::new(why, json!({ "source": source, "diff": "" })));
@@ -1152,10 +1164,7 @@ pub fn diff_cmd(repo: &Repo, step: u64, session: Option<String>, stat: bool) -> 
 /// `spruce journal record` without a step file: `r` is the event to record (kind, summary, data, snapshot, keep).
 pub fn record_cmd(repo: &Repo, session: Option<String>, agent: String, r: Rec) -> Result<Out> {
     let session = session
-        .map(|s| match store::split(&s) {
-            (Some(src), bare) => format!("{src}:{}", sanitize_session(bare)),
-            (None, bare) => sanitize_session(bare),
-        })
+        .map(|s| sanitize_id(&s))
         .ok_or_else(|| Error::new(USAGE, "no_session", "pass --session or set SPRUCE_SESSION"))?;
     let e = record(repo, &session, &agent, r)?;
     let source = store::active_id(repo);

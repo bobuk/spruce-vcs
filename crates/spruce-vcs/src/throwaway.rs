@@ -7,7 +7,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::SignalsInfo;
 use signal_hook::iterator::exfiltrator::WithOrigin;
 use spruce_vcs_core::ops::throwaway::{self, Ran, Throwaway};
-use spruce_vcs_core::{Out, Repo};
+use spruce_vcs_core::{Out, Repo, journal_store};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 use std::time::Instant;
@@ -115,11 +115,18 @@ fn finish(repo: &Repo, t: &Throwaway, ran: &Ran, json: bool, when: color::When) 
     if let Err(e) = cleaned {
         eprintln!("spruce: warning: {}: {}", t.dir.display(), e.message);
     }
-    if let Err(e) = throwaway::record(repo, std::env::var("SPRUCE_SESSION").ok(), t, ran) {
+    let recorded = throwaway::record(repo, std::env::var("SPRUCE_SESSION").ok(), t, ran);
+    if let Err(e) = &recorded {
         eprintln!("spruce: warning: the journal did not take the run: {}", e.message);
     }
     if json {
-        let out = Out::new(String::new(), throwaway::to_json(t, ran));
+        let mut data = throwaway::to_json(t, ran);
+        data["journal"] = match &recorded {
+            Ok(e) => serde_json::json!({ "source": journal_store::active_id(repo), "session": e.session, "step": e.seq,
+                                         "error": null }),
+            Err(e) => serde_json::json!({ "source": null, "session": null, "step": null, "error": e.message }),
+        };
+        let out = Out::new(String::new(), data);
         println!("{}", spruce_vcs_core::output::ok_json(&out));
     } else if ran.kept {
         print::print_ok(&Out::new(t.dir.display().to_string(), serde_json::Value::Null), false, when);

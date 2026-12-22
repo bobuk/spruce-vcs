@@ -2,10 +2,12 @@
 //!
 //! The searchable text of every session is cached in `<git common dir>/spruce/search-cache/<session>.json`,
 //! keyed by the session's journal ref tip. A grown session is extended with its new events only; a rewritten
-//! one is rebuilt. Tool outputs are not cached: `--deep` reads them straight from the journal.
+//! one is rebuilt. Tool outputs are not cached: `--deep` reads them straight from the journal. The store of a journal
+//! repository keeps such a cache of its own; journals in ordinary files are read as they are.
 
 use crate::error::{Error, Result, USAGE};
 use crate::journal::{self, Event};
+use crate::journal_store::{self as store, Store};
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::ts_ms;
@@ -186,8 +188,58 @@ fn cached_docs(repo: &Repo, dir: Option<&PathBuf>, session: &str, tip: &str) -> 
     Ok(docs)
 }
 
-/// (session, docs) of every journal session (or the one `session` names by prefix).
-fn load(repo: &Repo, session: Option<&str>, deep: bool) -> Result<Vec<(String, Vec<Doc>)>> {
+/// Drop the cached text of a pruned session.
+pub(crate) fn forget(repo: &Repo, session: &str) {
+    if let Some(d) = cache_dir(repo) {
+        let _ = std::fs::remove_file(d.join(format!("{session}.json")));
+    }
+}
+
+/// (session, its source, docs) of every journal session of every source (or those `session` names by prefix, with
+/// `<source>:` in front only there).
+fn load(repo: &Repo, session: Option<&str>, deep: bool) -> Result<Vec<(String, String, Vec<Doc>)>> {
+    let (source, want) = store::split(session.unwrap_or_default());
+    let stores = match source {
+        Some(s) => vec![store::by_id(repo, s)?],
+        None => store::all(repo),
+    };
+    let want = (!want.is_empty()).then_some(want);
+    let mut found: Vec<(&Store, String, Vec<Doc>)> = vec![];
+    for s in &stores {
+        let docs = match s {
+            Store::Project => load_refs(repo, want, deep)?,
+            Store::Remote(r) if r.exists() => load_refs(&r.repo, want, deep)?,
+            Store::Remote(_) => vec![],
+            Store::Local(l) => {
+                let mut all = vec![];
+                for (name, _) in l.sessions()?.into_iter().filter(|(n, _)| want.is_none_or(|w| n.starts_with(w))) {
+                    let docs = l.events(&name)?.iter().map(|(_, e)| doc_of(e, deep)).collect();
+                    all.push((name, docs));
+                }
+                all
+            }
+        };
+        found.extend(docs.into_iter().map(|(name, d)| (s, name, d)));
+    }
+    if let Some(w) = want.filter(|_| found.is_empty()) {
+        return Err(
+            Error::new(USAGE, "unknown_session", format!("no journal session '{w}'")).next("spruce journal sessions")
+        );
+    }
+    let mut count = std::collections::BTreeMap::<String, usize>::new();
+    for (_, name, _) in &found {
+        *count.entry(name.clone()).or_default() += 1;
+    }
+    // one source was asked for: its names still have to say so where another source has the session
+    let twice = |name: &str| count[name] > 1 || (source.is_some() && store::locate(repo, name).is_err());
+    Ok(found
+        .into_iter()
+        .map(|(s, name, d)| (if twice(&name) { format!("{}:{name}", s.id()) } else { name }, s.id().to_string(), d))
+        .collect())
+}
+
+/// [`load`] of the journals in the refs of `repo`.
+fn load_refs(repo: &Repo, session: Option<&str>, deep: bool) -> Result<Vec<(String, Vec<Doc>)>> {
     let out = repo.git.run(&["for-each-ref", "--format=%(refname)\t%(objectname)", journal::PREFIX])?;
     let mut tips: Vec<(String, String)> = out
         .lines()
@@ -198,10 +250,6 @@ fn load(repo: &Repo, session: Option<&str>, deep: bool) -> Result<Vec<(String, V
     match session {
         Some(s) => {
             tips.retain(|(name, _)| name.starts_with(s));
-            if tips.is_empty() {
-                return Err(Error::new(USAGE, "unknown_session", format!("no journal session '{s}'"))
-                    .next("spruce journal sessions"));
-            }
         }
         None => {
             // forget sessions whose refs are gone
@@ -292,6 +340,8 @@ fn find_terms(text: &str, terms: &[String]) -> Vec<Vec<(usize, usize)>> {
 #[derive(Serialize, Debug)]
 pub struct Hit {
     pub session: String,
+    /// The journal source of the session ([`crate::journal_store`]); none for a PR.
+    pub source: Option<String>,
     pub step: u64,
     #[serde(rename = "type")]
     pub kind: String,
@@ -393,7 +443,7 @@ pub fn search(repo: &Repo, query: &str, o: &Opts) -> Result<Found> {
         return Err(Error::new(USAGE, "empty_query", "nothing to search for").next("spruce search <words>"));
     }
     let mut hits = vec![];
-    for (s, mut docs) in load(repo, o.session.as_deref(), o.deep)? {
+    for (s, from, mut docs) in load(repo, o.session.as_deref(), o.deep)? {
         docs.sort_by_key(|d| (ts_ms(&d.time), d.seq));
         let branches = effective_branches(&docs, &repo.main);
         for (d, b) in docs.iter().zip(branches) {
@@ -404,6 +454,7 @@ pub fn search(repo: &Repo, query: &str, o: &Opts) -> Result<Found> {
             if let Some((field, snippet, matches)) = match_doc(d, &terms) {
                 hits.push(Hit {
                     session: s.clone(),
+                    source: Some(from.clone()),
                     step: d.seq,
                     kind: d.kind.clone(),
                     branch: b,
@@ -472,6 +523,7 @@ fn pr_hits(repo: &Repo, terms: &[String], branch: Option<&str>) -> Result<Vec<Hi
             if let Some((field, snippet, matches)) = match_doc(&doc, terms) {
                 hits.push(Hit {
                     session: String::new(),
+                    source: None,
                     step: id,
                     kind: "pr".into(),
                     branch: Some(name.clone()),
@@ -531,7 +583,7 @@ pub fn cmd(repo: &Repo, query: Vec<String>, o: Opts, color: bool) -> Result<Out>
         }
         human.push_str(&format!(
             "\n\n{}  #{:<4} {:<8} {}  {when}\n    {}",
-            &h.session[..h.session.len().min(8)],
+            store::short_id(&h.session),
             h.step,
             h.kind,
             h.branch.as_deref().unwrap_or("-"),

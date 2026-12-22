@@ -10,6 +10,7 @@
 use super::worktree;
 use crate::error::{Error, Result, USAGE};
 use crate::journal::{self, Rec};
+use crate::journal_store as store;
 use crate::repo::Repo;
 use crate::util::{rand_hex, short};
 use serde::Serialize;
@@ -161,14 +162,16 @@ pub fn to_json(t: &Throwaway, r: &Ran) -> Value {
             "seconds": (r.seconds * 1000.0).round() / 1000.0, "kept": r.kept, "command": r.command })
 }
 
-/// Record the run in the journal: one event `run`. The session: `session` (from `SPRUCE_SESSION`), else the
-/// newest one of the current task, else [`SESSION`].
+/// Record the run in the journal: one event `run`, in the active journal source. The session: `session` (from
+/// `SPRUCE_SESSION`; one that belongs to another source is refused), else the newest one of the current task there,
+/// else [`SESSION`].
 pub fn record(repo: &Repo, session: Option<String>, t: &Throwaway, r: &Ran) -> Result<journal::Event> {
+    let active = store::active(repo)?;
     let session = match session.filter(|s| !s.is_empty()) {
         Some(s) => s,
         None => {
             let cur = repo.current_branch();
-            let all = journal::sessions(repo).unwrap_or_default();
+            let all = active.sessions(repo)?;
             all.into_iter().find(|(_, e)| cur.is_some() && e.branch == cur).map(|(s, _)| s).unwrap_or(SESSION.into())
         }
     };

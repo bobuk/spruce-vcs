@@ -3,6 +3,7 @@
 use super::html::{enc, esc, page, qparam};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::journal::Event;
+use spruce_vcs_core::journal_store::short_id;
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::usage::{self, Entry, Group, fmt_cost, fmt_tokens};
 
@@ -17,7 +18,7 @@ fn group_table(head: &str, groups: &[Group], limit: usize, link: impl Fn(&str) -
         .iter()
         .take(limit)
         .map(|g| {
-            let label = if head == "session" { &g.key[..g.key.len().min(8)] } else { &g.key };
+            let label = if head == "session" { short_id(&g.key) } else { &g.key };
             let key = match link(&g.key) {
                 Some(href) => format!("<a href=\"{href}\"><code>{}</code></a>", esc(label)),
                 None => format!("<code>{}</code>", esc(label)),

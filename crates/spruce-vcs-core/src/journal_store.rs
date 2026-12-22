@@ -134,6 +134,12 @@ pub fn qualify(source: Option<&str>, session: Option<&str>) -> Option<String> {
     }
 }
 
+/// The beginning of a session id for people, after its source when it is named.
+pub fn short_id(id: &str) -> &str {
+    let from = split(id).0.map_or(0, |s| s.len() + 1);
+    id.get(..from + 8).unwrap_or(id)
+}
+
 fn source_id(key: &str) -> String {
     use sha2::Digest;
     let h = sha2::Sha256::digest(key.as_bytes());
@@ -160,14 +166,10 @@ pub fn active_id(repo: &Repo) -> Option<String> {
     active(repo).ok().map(|s| s.id().to_string())
 }
 
-/// The stores beside the project's that exist on disk.
-fn others(repo: &Repo) -> Vec<Store> {
+/// The git databases of journals under a common git directory: (folder, source id, destination).
+pub(crate) fn remote_dirs(common_dir: &Path) -> Vec<(PathBuf, String, String)> {
     let mut found = vec![];
-    let local = LocalStore::of(repo);
-    if local.dir.is_dir() {
-        found.push(Store::Local(local));
-    }
-    let Ok(rd) = std::fs::read_dir(base(repo).join("journal-remotes")) else { return found };
+    let Ok(rd) = std::fs::read_dir(common_dir.join("spruce/journal-remotes")) else { return found };
     let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.join("HEAD").is_file()).collect();
     dirs.sort();
     for dir in dirs {
@@ -175,9 +177,21 @@ fn others(repo: &Repo) -> Vec<Store> {
         let Ok(key) = std::fs::read_to_string(dir.join("destination")) else { continue };
         let key = key.trim_end().to_string();
         if source_id(&key) == id {
-            found.push(Store::Remote(Arc::new(RemoteStore::new(repo, id, dir, key, None))));
+            found.push((dir, id, key));
         }
     }
+    found
+}
+
+/// The stores beside the project's that exist on disk.
+fn others(repo: &Repo) -> Vec<Store> {
+    let mut found = vec![];
+    let local = LocalStore::of(repo);
+    if local.dir.is_dir() {
+        found.push(Store::Local(local));
+    }
+    let remotes = remote_dirs(&repo.common_dir).into_iter();
+    found.extend(remotes.map(|(dir, id, key)| Store::Remote(Arc::new(RemoteStore::new(repo, id, dir, key, None)))));
     found
 }
 
@@ -322,6 +336,11 @@ pub(crate) fn for_append(repo: &Repo, session: &str) -> Result<(Store, String)> 
         return Err(not_continued(bare, other.id(), store.id()));
     }
     Ok((store, bare.to_string()))
+}
+
+/// The session may get more steps with the configuration as it is now; an error says why not.
+pub fn appendable(repo: &Repo, session: &str) -> Result<()> {
+    for_append(repo, session).map(|_| ())
 }
 
 pub(crate) fn not_continued(session: &str, from: &str, now: &str) -> Error {
@@ -623,6 +642,13 @@ pub(crate) struct View {
     _tmp: Option<TmpDir>,
 }
 
+impl View {
+    /// The objects folder of a journal's git database.
+    pub fn of(objects: PathBuf) -> View {
+        View { objects: Some(objects), _tmp: None }
+    }
+}
+
 /// `git` of the project, able to read the objects of `views` too. It must not be used to write objects.
 pub(crate) fn reading(git: &Git, views: &[&View]) -> Git {
     let mut dirs: Vec<String> = vec![];
@@ -726,10 +752,6 @@ impl LocalStore {
         Some(LocalStore::at(dir, made.sha256))
     }
 
-    pub fn is_sha256(&self) -> bool {
-        Made::read(&self.dir).is_some_and(|m| m.sha256)
-    }
-
     /// The project commit a snapshot was taken on.
     pub fn base_of(&self, snapshot: &str) -> Option<String> {
         base_line(&self.odb.read_plain("commit", snapshot)?)
@@ -747,7 +769,7 @@ impl LocalStore {
         v
     }
 
-    fn last(&self, session: &str) -> Option<u64> {
+    pub fn last(&self, session: &str) -> Option<u64> {
         self.steps(session).last().copied()
     }
 
@@ -765,21 +787,15 @@ impl LocalStore {
         self.read(session, self.last(session)?).map(|(_, e)| e)
     }
 
-    /// The last step of `session` is step `seq`.
-    pub fn is_at(&self, session: &str, seq: u64) -> bool {
-        self.last(session) == Some(seq)
+    /// Names of the sessions with a step.
+    pub fn names(&self) -> Vec<String> {
+        let Ok(rd) = std::fs::read_dir(self.dir.join("sessions")) else { return vec![] };
+        rd.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|s| self.last(s).is_some()).collect()
     }
 
     pub fn sessions(&self) -> Result<Vec<(String, Event)>> {
-        let Ok(rd) = std::fs::read_dir(self.dir.join("sessions")) else { return Ok(vec![]) };
-        let mut all: Vec<(String, Event)> = rd
-            .flatten()
-            .filter_map(|e| {
-                let s = e.file_name().to_str()?.to_string();
-                let tip = self.tip(&s)?;
-                Some((s, tip))
-            })
-            .collect();
+        let names = self.names().into_iter();
+        let mut all: Vec<(String, Event)> = names.filter_map(|s| self.tip(&s).map(|t| (s, t))).collect();
         all.sort_by(|a, b| b.1.time.cmp(&a.1.time).then_with(|| a.0.cmp(&b.0)));
         Ok(all)
     }
@@ -858,6 +874,27 @@ impl LocalStore {
             }
         }
         None
+    }
+
+    /// An objects folder of a moment with the folders of these snapshots and no file contents: enough to say which
+    /// paths differ.
+    pub fn materialize_trees(&self, snapshots: &[&str]) -> Result<View> {
+        let tmp = TmpDir::new(&self.dir.join("tmp"), "view")?;
+        let to = Odb::of_store(tmp.0.clone(), false, Made::read(&self.dir).is_some_and(|m| m.sha256));
+        let mut done: HashSet<String> = HashSet::new();
+        for s in snapshots {
+            let Some((tree, _)) = self.snapshot(s) else { continue };
+            to.write("commit", &self.odb.read_plain("commit", s).unwrap_or_default())?;
+            let mut todo = vec![tree];
+            while let Some(t) = todo.pop() {
+                if let Some(data) = self.odb.read_plain("tree", &t).filter(|_| done.insert(t.clone())) {
+                    to.write("tree", &data)?;
+                    let of = parse_tree(&data, t.len() / 2).unwrap_or_default();
+                    todo.extend(of.into_iter().filter(|e| e.mode == "40000").map(|e| e.id));
+                }
+            }
+        }
+        Ok(View { objects: Some(tmp.0.clone()), _tmp: Some(tmp) })
     }
 
     /// An objects folder of a moment outside the project's, with these snapshots; and the ones that are not complete.
