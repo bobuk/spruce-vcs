@@ -58,6 +58,8 @@ pub struct Repo {
     pub(crate) guard: Option<std::sync::Arc<crate::safe::Guard>>,
     /// Failed exchanges with the journal repository, for [`Repo::take_journal_warnings`].
     journal_warnings: std::sync::Mutex<Vec<String>>,
+    /// See [`Repo::completing`].
+    completing: bool,
 }
 
 /// Who acts: written as author and committer of every commit spruce makes.
@@ -319,6 +321,7 @@ impl Repo {
             remote_seen: std::sync::Mutex::new(None),
             guard,
             journal_warnings: std::sync::Mutex::new(vec![]),
+            completing: false,
         })
     }
 
@@ -359,6 +362,7 @@ impl Repo {
             remote_seen: std::sync::Mutex::new(None),
             guard: self.guard.clone(),
             journal_warnings: std::sync::Mutex::new(vec![]),
+            completing: self.completing,
         }
     }
 
@@ -368,6 +372,22 @@ impl Repo {
             Some(g) => odb.with_guard(g.clone()),
             None => odb,
         }
+    }
+
+    /// This handle only completes journals: a step for a session that has none is refused (`unknown_session`). For
+    /// what comes later than the agent's own steps, when the session may have been pruned meanwhile: it does not come
+    /// back.
+    pub fn completing(mut self) -> Repo {
+        self.completing = true;
+        self
+    }
+
+    /// Whether a step may be added to a session (`there`: it has steps); see [`Repo::completing`].
+    pub(crate) fn check_completing(&self, session: &str, there: bool) -> Result<()> {
+        if self.completing && !there {
+            return Err(Error::not_found("session", format!("session {session} has no journal any more")));
+        }
+        Ok(())
     }
 
     /// Note a journal exchange that failed: the operation it was part of goes on.

@@ -21,6 +21,18 @@
   `filter=...` (`.gitattributes`: git-lfs and others) are not run in safe mode any more, since they may keep a copy of
   what they are given: a new or changed file with such a filter is refused (`safe_not_inspected`), also when the program
   would change nothing in it, but for a git-lfs pointer standing in the place of its file. **CM has nothing to change.**
+- **`spruce journal prune` succeeds only when nothing of the pruned sessions is left** (`journal.mode` `local` and
+  `remote`). An error while deleting was dropped, and the files stayed for a day or for good. Now the prune tries again
+  for about two seconds and then fails with `prune_incomplete` (exit 1), which names what is left (JSON: `left[]` with
+  `path` and `reason`); everything else is deleted. That covers sessions, contents of snapshots, state files and snapshot
+  indexes, and for `remote` the objects `git gc` could not delete, about which git only warns. The next prune finishes
+  the work, also when it has no session to prune and when the one before was killed. It never touches a temporary folder
+  of a process that lives; the clean-up of folders older than a day does not either now.
+- **A pruned session does not come back by itself**, in every `journal.mode`: the `spruce agent flush` that the end of a
+  turn leaves behind for some seconds made the session anew from the whole transcript when a prune was faster. It now
+  leaves a session alone that has neither steps nor a state file here (called by hand for such a session, too).
+  - Library: new `Repo::completing` (a handle that adds steps to existing sessions only, else `unknown_session`) and
+    `journal_store::presence`. **CM has nothing to change**: no public item changed.
 
 ## 0.9.0
 
