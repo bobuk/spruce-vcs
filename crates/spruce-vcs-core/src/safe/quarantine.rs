@@ -3,19 +3,18 @@
 //! store, no ref can name what is in it, and the folder is gone when the work ends. What is needed is checked there and
 //! the checked bytes are then written to the store.
 
-use super::hold::Place;
+use super::hold::{IndexLock, Place};
 use super::{cannot, history};
 use crate::error::{Error, GENERAL, Result};
 use crate::git::Git;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 /// The scratch folder of safe mode in the git directory (never in the object store).
 pub(super) fn scratch_dir(git: &Git) -> Result<PathBuf> {
-    let dir = PathBuf::from(git.run(&["rev-parse", "--absolute-git-dir"])?).join("spruce");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+    Ok(PathBuf::from(git.run(&["rev-parse", "--absolute-git-dir"])?).join("spruce"))
 }
 
 pub(crate) struct Quarantine {
@@ -24,24 +23,43 @@ pub(crate) struct Quarantine {
     real: Git,
     /// The index of the git it was made for.
     pub(super) index: PathBuf,
+    /// Its git directory (that of the worktree).
+    pub(super) git_dir: PathBuf,
+    /// The ids are SHA-256.
+    pub(super) sha256: bool,
+    /// Objects of the store that are here too ([`Quarantine::lend`]).
+    lent: RefCell<HashSet<String>>,
 }
 
 impl Quarantine {
     pub(crate) fn new(git: &Git) -> Result<Quarantine> {
+        let q = Quarantine::to_look(git)?;
+        IndexLock::clear_dead(&q.index);
+        Ok(q)
+    }
+
+    /// One for work that only reads: nothing of the repository is changed, and it need not be writable.
+    pub(super) fn to_look(git: &Git) -> Result<Quarantine> {
         let args = ["--path-format=absolute", "--git-dir", "--git-path", "objects", "--git-path", "index"];
-        let found = git.run(&[&["rev-parse"], &args[..]].concat())?;
-        let [dir, objects, index] = found.lines().collect::<Vec<_>>()[..] else {
+        let found = git.run(&[&["rev-parse", "--show-object-format"], &args[..]].concat())?;
+        let [format, dir, objects, index] = found.lines().collect::<Vec<_>>()[..] else {
             return Err(cannot("write", "objects", "the path of the repository has a line break"));
         };
-        let place = Place::new(&Path::new(dir).join("spruce"), objects.into())?;
+        let place = Place::anywhere(&Path::new(dir).join("spruce"), objects.into())?;
         let real = git.vetted();
         let git = real.with_env("GIT_OBJECT_DIRECTORY", &place.dir.to_string_lossy());
-        Ok(Quarantine { place, git, real, index: index.into() })
+        let (index, git_dir, sha256) = (index.into(), dir.into(), format == "sha256");
+        Ok(Quarantine { place, git, real, index, git_dir, sha256, lent: RefCell::default() })
     }
 
     /// Git with this folder in front of the store: whatever it writes stays here.
     pub(crate) fn git(&self) -> &Git {
         &self.git
+    }
+
+    /// `git` with this folder in front of the store, as [`Quarantine::git`] is.
+    pub(super) fn within(&self, git: &Git) -> Git {
+        git.with_env("GIT_OBJECT_DIRECTORY", &self.place.dir.to_string_lossy())
     }
 
     /// `git` for reading: it looks into the store first, where most objects are, then here.
@@ -60,9 +78,18 @@ impl Quarantine {
         done
     }
 
-    /// The folder this one is in: for other files of the operation.
-    pub(super) fn scratch(&self) -> &Path {
-        self.place.dir.parent().unwrap_or(&self.place.dir)
+    /// The folder itself: for other files of the operation, which go away with it.
+    pub(super) fn folder(&self) -> &Path {
+        &self.place.dir
+    }
+
+    /// Put the content `data` of the blob `id` here, for [`Quarantine::alone`]. The store has it: it is not imported.
+    pub(super) fn lend(&self, id: &str, data: &[u8]) -> Result<()> {
+        if !self.place.dir.join(&id[..2]).join(&id[2..]).exists() {
+            crate::git::Odb::of_project(self.place.dir.clone(), self.sha256).write("blob", data)?;
+            self.lent.borrow_mut().insert(id.to_string());
+        }
+        Ok(())
     }
 
     /// The objects written here.
@@ -86,26 +113,54 @@ impl Quarantine {
         Ok(found)
     }
 
-    /// Write those of `ids` that are here to the store; the caller has checked them.
+    /// Write those of `ids` that are here to the store, in this order; the caller has checked them.
     pub(crate) fn import(&self, ids: impl IntoIterator<Item = String>) -> Result<()> {
-        let here = self.written()?;
-        for id in ids.into_iter().filter(|i| here.contains(i)).collect::<HashSet<_>>() {
-            let odd = || cannot("write", &id, "the object cannot be read");
-            let (kind, data) = crate::git::loose(&self.place.dir, &id).ok_or_else(odd)?;
+        let (here, lent, mut done) = (self.written()?, self.lent.borrow(), HashSet::new());
+        for id in ids {
+            if !here.contains(&id) || lent.contains(&id) || !done.insert(id.clone()) {
+                continue;
+            }
+            let (kind, data) = self.object(&id)?;
             store(&self.real, &self.place.objects, &kind, &data, &id)?;
         }
         Ok(())
     }
 
-    /// The tree `tree` and everything new below it.
-    pub(crate) fn import_tree(&self, tree: &str) -> Result<()> {
-        let below = self.git.run_bytes(&["ls-tree", "-r", "-t", "-z", tree], None)?;
-        let ids = below.split(|&b| b == 0).filter_map(|l| {
-            let head = l.split(|&b| b == b'\t').next()?;
-            Some(String::from_utf8_lossy(head).split(' ').nth(2)?.to_string())
-        });
-        self.import(ids.chain([tree.to_string()]))
+    fn object(&self, id: &str) -> Result<(String, Vec<u8>)> {
+        crate::git::loose(&self.place.dir, id).ok_or_else(|| cannot("write", id, "the object cannot be read"))
     }
+
+    /// The tree `tree` and everything new below it, each after what it holds.
+    pub(crate) fn import_tree(&self, tree: &str) -> Result<()> {
+        let here = self.written()?;
+        let (mut todo, mut seen, mut order) = (vec![(tree.to_string(), false)], HashSet::new(), vec![]);
+        while let Some((id, below)) = todo.pop() {
+            // (a tree the store has is there with everything in it)
+            if below || !here.contains(&id) || !seen.insert(id.clone()) {
+                order.extend(below.then_some(id));
+                continue;
+            }
+            let (_, data) = self.object(&id)?;
+            let entries = entries(&data, id.len() / 2).ok_or_else(|| cannot("write", &id, "not a tree object"))?;
+            todo.push((id, true));
+            for (is_tree, id) in entries {
+                if is_tree { todo.push((id, false)) } else { order.push(id) }
+            }
+        }
+        self.import(order)
+    }
+}
+
+/// (is a tree, id) of the entries of a raw tree object with ids of `len` bytes.
+fn entries(mut data: &[u8], len: usize) -> Option<Vec<(bool, String)>> {
+    let mut found = vec![];
+    while !data.is_empty() {
+        let nul = data.iter().position(|&b| b == 0)?;
+        let id = data.get(nul + 1..nul + 1 + len)?;
+        found.push((data.starts_with(b"40000 "), super::hex(id)));
+        data = &data[nul + 1 + len..];
+    }
+    Some(found)
 }
 
 /// Write checked bytes as an object to `objects`, where the objects of `git` go; it must get the id they were checked

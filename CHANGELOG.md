@@ -21,6 +21,18 @@
   `filter=...` (`.gitattributes`: git-lfs and others) are not run in safe mode any more, since they may keep a copy of
   what they are given: a new or changed file with such a filter is refused (`safe_not_inspected`), also when the program
   would change nothing in it, but for a git-lfs pointer standing in the place of its file. **CM has nothing to change.**
+  - A file with a filter that nobody changed since git wrote it does not stop the work: `pull` brings one that changed on
+    main, `revert` one back, and a commit in the second of a checkout goes through.
+  - An edit of the same size made in the second of the commit before is committed. It was left out without a word, and
+    `git status` was clean afterwards (also in 0.9.0).
+  - A file over the limit is refused by its size, in a commit, `safe check` and a snapshot, and not copied into
+    `.git/spruce` first; one that grows in between is still refused.
+  - What a killed process left (`index.lock`, its folder in `.git/spruce`) is cleared by the next operation in safe mode,
+    not after a day or never; that of a living one is known by a lock of the kernel and stays.
+  - `spruce safe check` works when `.git` cannot be written.
+  - A pull that only deletes a file in a repository with no folders no longer ends with `not a valid object`.
+  - Line ends are stored as git stores them: a file committed with CRLF keeps them under `core.autocrlf=input` or
+    `* text=auto`, and a `.gitattributes` or `.gitignore` that only the index has counts.
 - **`spruce journal prune` succeeds only when nothing of the pruned sessions is left** (`journal.mode` `local` and
   `remote`). An error while deleting was dropped, and the files stayed for a day or for good. Now the prune tries again
   for about two seconds and then fails with `prune_incomplete` (exit 1), which names what is left (JSON: `left[]` with

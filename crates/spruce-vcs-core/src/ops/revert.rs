@@ -67,7 +67,7 @@ pub fn revert(repo: &Repo, target: String, name: Option<String>) -> Result<Out> 
         .next("spruce commit")
         .next("spruce finish"));
     }
-    let commit = work::commit_in(repo, &[], false)?;
+    let commit = work::commit_after(repo, &[], false, true)?;
     Ok(Out::new(
         format!("{name}: reverts {} \"{title}\"; review it, then finish", short(&sha)),
         json!({ "branch": name, "reverts": sha, "commit": commit, "description": desc }),

@@ -81,9 +81,10 @@ pub(super) fn files(git: &Git, files: Vec<Placed>, batch: &mut Batch<'_>) -> Res
     let mut named = vec![];
     // the commits it matters for whether they are spruce's own
     let mut asked = BTreeSet::new();
-    for f in files {
-        let clean = *known.entry(f.id.clone()).or_insert_with(|| batch.guard().object_is_clean("file", &f.id));
-        let refused = batch.name_is_refused(&f.path);
+    let guard = batch.guard;
+    let refused = crate::util::par_map(&files, 256, |f| guard.name_is_refused(&f.path));
+    for (f, refused) in files.into_iter().zip(refused) {
+        let clean = *known.entry(f.id.clone()).or_insert_with(|| guard.object_is_clean("file", &f.id));
         if refused {
             asked.extend(f.rev.clone());
         }
@@ -199,7 +200,7 @@ fn borrow(git: &Git, ids: &[&str]) -> Result<Option<Place>> {
         crate::fsmonitor::truthy(on).then(|| key.strip_prefix("remote.")?.strip_suffix(".promisor"))?
     });
     let Some(remote) = remote else { return Ok(None) };
-    let place = Place::new(&super::quarantine::scratch_dir(git)?, super::quarantine::objects_dir(git)?)?;
+    let place = Place::anywhere(&super::quarantine::scratch_dir(git)?, super::quarantine::objects_dir(git)?)?;
     // as git itself fetches them when they are asked for, but all at once
     let args = [
         "-c",

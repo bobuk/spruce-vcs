@@ -79,16 +79,19 @@ fn candidates(repo: &Repo, git: &Git, batch: &mut Batch<'_>) -> Result<()> {
     super::stage::check_index(git, batch)?;
     // git add passes over entries marked assume-unchanged or skip-worktree, a snapshot does not: looked at through
     // a copy of the index without the marks
-    let q = Quarantine::new(git)?;
+    let q = Quarantine::to_look(git)?;
     let index = Private::new(&q, false)?;
     let flagged = flagged(repo, git)?;
     if !flagged.is_empty() {
         let list = flagged.join(&0);
+        // (git compares files as new as the index when it writes it: with no program of a filter)
+        let off = super::stage::no_filters(git)?;
         for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
-            index.git.run_bytes(&["update-index", mark, "-z", "--stdin"], Some(&list))?;
+            let args = off.iter().map(String::as_str).chain(["update-index", mark, "-z", "--stdin"]);
+            index.git.run_bytes(&args.collect::<Vec<_>>(), Some(&list))?;
         }
     }
-    index.collect(&repo.root, &[], batch).map(|_| ())
+    index.collect(&repo.root, &[], false, batch).map(|_| ())
 }
 
 /// Entries with a mark that makes git pass over them, whose files are there.

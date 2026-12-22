@@ -33,6 +33,7 @@
 //!
 //! [`Git::vetted`]: crate::git::Git::vetted
 
+mod ahead;
 pub(crate) mod audit;
 pub(crate) mod detect;
 pub(crate) mod history;
@@ -776,6 +777,10 @@ impl Guard {
         found
     }
 
+    fn name_is_refused(&self, path: &[u8]) -> bool {
+        !self.policy.name_rules(path).is_empty()
+    }
+
     /// Nothing is forbidden in this text, by itself.
     pub(crate) fn passes(&self, text: &str) -> bool {
         self.content(text.as_bytes()).is_empty()
@@ -869,7 +874,9 @@ impl Guard {
 }
 
 pub(crate) fn hex(b: &[u8]) -> String {
-    b.iter().map(|b| format!("{b:02x}")).collect()
+    // (thousands of ids for each commit: no formatting for every byte)
+    let digit = |n: u8| char::from(b"0123456789abcdef"[n as usize]);
+    b.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]).collect()
 }
 
 /// (mode, name) of the entries of a raw SHA-1 or SHA-256 tree object.
@@ -978,7 +985,7 @@ impl Batch<'_> {
 
     /// The name breaks a rule for files.
     pub(crate) fn name_is_refused(&self, path: &[u8]) -> bool {
-        !self.guard.policy.name_rules(path).is_empty()
+        self.guard.name_is_refused(path)
     }
 
     /// What is said of a file `path` is not what is said of a record with this name: a rule for names forbids it, or an

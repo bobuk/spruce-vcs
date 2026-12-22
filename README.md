@@ -841,10 +841,13 @@ Programs that merge without a work tree (the CM train, servers holding bare copi
 ## Safe mode
 
 Safe mode refuses to store or publish what looks like a secret, unknown binary files and oversized files. A refused
-operation fails before its first object is written: there is nothing to clean out of `.git` afterwards, and nothing
-reaches a remote. That holds for one of several steps too: `spruce commit --push` makes no commit when the push would be
-refused, and `spruce merge --stack` lands no task when the last one would be. (Each step looks again. If someone pushed
-in between what stops a later step, that step is refused, and the steps before it stay.) It is off by default.
+operation fails before its first object is written: nothing of it stays in `.git`, and nothing reaches a remote. (While
+it runs, git stages into a folder of its own, `<git dir>/spruce/quarantine-*`, readable only by you. A process that is
+killed, or ended with Ctrl-C, cannot remove it: the next operation in safe mode does, with the `index.lock` the dead one
+left, and never touches those of a process that is still running.) That holds for one of several steps too:
+`spruce commit --push` makes no commit when the push would be refused, and `spruce merge --stack` lands no task when the
+last one would be. (Each step looks again. If someone pushed in between what stops a later step, that step is refused,
+and the steps before it stay.) It is off by default.
 
 Any one of these turns it on, and none of them turns off what another turned on (`safe = false` only means "not turned
 on here"):
@@ -927,7 +930,10 @@ What could not be inspected (an unreadable file, a missing object, a shallow clo
 covers it; nor does one cover `format/unreadable-image-text`, a picture whose compressed text cannot be read. A new or
 changed file with a `filter` in `.gitattributes` that has a program, such as git-lfs, is refused the same way: the
 program may keep a copy of what it is given, so safe mode does not run it. A git-lfs pointer in the place of its file is
-stored as it is.
+stored as it is. A file with a filter that nobody changed since git wrote it (a checkout, a pull, a revert) is no
+obstacle: its times tell, or the hash in the pointer of git-lfs. Where a file system gives all writes of some
+milliseconds the same time (Linux before 6.13), a file as new as the index may be refused although nobody changed it; the
+refusal says so, and `git status`, which runs the filter, settles it.
 
 ### `spruce safe check`
 
@@ -936,7 +942,8 @@ stored as it is.
 | `spruce safe check` | Look at what a commit or a snapshot would take now. |
 | `spruce safe check --history` | Look at everything `HEAD`, the branches, tags, remote-tracking refs and spruce's own refs reach, and at the journals this clone keeps elsewhere (`journal.mode`), of every source. |
 
-Both work with safe mode off and only read: run them before turning it on. The exit code is 0 when clean, 1 when
+Both work with safe mode off and only read, also when `.git` cannot be written (what git stages for them is then kept in
+the temporary folder of the system while they run): run them before turning it on. The exit code is 0 when clean, 1 when
 something was found, 8 when something could not be inspected (another one but 0 when the check could not start at all).
 With `--json`: `safe.status` (`clean`, `findings`, `inspection_failed`), `safe.findings` (`path` or `record`, `line`,
 `rule`, `revision`, `source`, `remediation`), `safe.failures`, and what the check cost

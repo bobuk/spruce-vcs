@@ -284,7 +284,7 @@ pub(crate) fn snapshot_tree(
             let staged = crate::safe::stage::collect(&q, q.git(), dir, &args[4..], &mut batch)?;
             batch.done("snapshot")?;
             staged.import(&q)?;
-            staged.write_tree(&g.vetted(), aside.is_some(), "snapshot")
+            staged.write_tree(&q, &g.vetted(), aside.is_some(), "snapshot")
         })(),
     };
     // (the project's objects have it already)
