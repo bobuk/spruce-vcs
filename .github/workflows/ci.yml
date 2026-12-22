@@ -25,9 +25,11 @@ jobs:
       - run: bash ci/release_next_test.sh # scripts/release_next.sh, with stubs and no network
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --no-fail-fast
+      - uses: taiki-e/install-action@nextest
+      - run: cargo nextest run --workspace --no-fail-fast
         env:
           GIT_CONFIG_GLOBAL: /dev/null # what the code does must not depend on a user's git config
+      - run: cargo test --workspace --doc # nextest does not run doc tests; there are none yet
 
   msrv:
     runs-on: ubuntu-latest
