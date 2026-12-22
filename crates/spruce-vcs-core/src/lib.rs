@@ -10,6 +10,7 @@ pub mod api;
 pub mod branch_wait;
 pub mod config;
 pub mod error;
+mod fetched;
 pub mod fsmonitor;
 pub mod git;
 pub mod gitfiles;

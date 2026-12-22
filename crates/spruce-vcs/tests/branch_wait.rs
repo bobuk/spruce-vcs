@@ -17,6 +17,8 @@ fn setup(env: &Env) -> (PathBuf, PathBuf) {
     std::fs::write(a.join("feature.txt"), "v1\n").unwrap();
     env.ok(&a, &["finish", "--desc", "Add feature"]);
     env.ok(&env.root, &["clone", remote.to_str().unwrap(), b.to_str().unwrap()]);
+    env.always_fetch(&a);
+    env.always_fetch(&b);
     (a, b)
 }
 

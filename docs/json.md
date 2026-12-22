@@ -19,6 +19,13 @@ Conventions:
 | `ok` | bool | `true` on success. |
 | `recommended_next_commands` | array of string | Commands that usually come next (shell syntax, `<…>` placeholders). |
 
+Commands that only show what is on the remote (`status`, `branch list`, `branch show`, `branch revisions`, `branch
+interdiff`, `log`, `locks`, `mark list`, `mark show`, `pr show`, `pr list`, and `review` without a verdict) also have:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `fetched_secs_ago` | number or null | Seconds since the last good fetch, whose state this is (`status`: of the task's record). 0: just now. They do not fetch again within `git.fetch_fresh_secs` (5) of the last one; a larger number: the remote could not be reached. `null`: never fetched by this version, or there is no remote. |
+
 On failure `ok` is `false`, the exit code is 1–8 (see the README) and the object has `error`:
 
 | Field | Type | Meaning |
@@ -81,7 +88,7 @@ On a task branch:
 | `branches[].structural` | array of string | Files its landing merged by declarations (structural merge driver). |
 | `branches[].split_from` | string or null | The task it was split off (`spruce split`). |
 | `branches[].parent` | string or null | The branch it is stacked on (`spruce start --on`), until restacked onto main. |
-| `online` | bool | Whether the remote was reachable (otherwise the list is from the last fetch). |
+| `online` | bool | Whether the remote was reachable, now or within `git.fetch_fresh_secs` (otherwise the list is from the last fetch). |
 
 ## `spruce journal`
 

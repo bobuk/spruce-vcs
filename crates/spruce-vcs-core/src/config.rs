@@ -49,6 +49,7 @@ prune_after = "24h"         # remove a worktree spruce made this long after its 
 
 [git]
 timeout_secs = 20           # a git command that may wait on the fsmonitor daemon (status, add, commit, ...) and runs longer is taken for a stuck daemon: stopped, the daemon too, run again without fsmonitor; 0 = never
+fetch_fresh_secs = 5        # commands that only show things (status, log, branch list, ...) do not fetch again this soon after a fetch; 0 = always fetch
 
 [merge]
 structural = "builtin"      # source files both sides changed: builtin (merge by declarations, see `spruce merge-driver code`) | mergiraf (if installed) | off
@@ -106,11 +107,13 @@ pub struct GitSection {
     /// Seconds a git command that may wait on the fsmonitor daemon may run before the daemon is taken for stuck
     /// (see `Git::output`); 0: no deadline.
     pub timeout_secs: u64,
+    /// Seconds after a good fetch in which commands that only read do not fetch again; 0: they always fetch.
+    pub fetch_fresh_secs: u64,
 }
 
 impl Default for GitSection {
     fn default() -> Self {
-        GitSection { timeout_secs: crate::git::DEFAULT_TIMEOUT.as_secs() }
+        GitSection { timeout_secs: crate::git::DEFAULT_TIMEOUT.as_secs(), fetch_fresh_secs: 5 }
     }
 }
 

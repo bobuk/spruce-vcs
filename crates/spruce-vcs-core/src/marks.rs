@@ -664,7 +664,7 @@ pub fn log_cmd(repo: &Repo, name: &str, text: &str) -> Result<Out> {
 
 /// `spruce mark show NAME`: the state and every event, newest first.
 pub fn show_cmd(repo: &Repo, name: &str) -> Result<Out> {
-    repo.fetch_soft()?;
+    repo.fetch_to_read()?;
     let (m, _) = read(repo, name)?.ok_or_else(|| not_found(name))?;
     let evs = events(repo, name)?;
     let mut human = line(repo, &m);
@@ -705,19 +705,24 @@ pub fn show_cmd(repo: &Repo, name: &str) -> Result<Out> {
             one_line(&what, 80)
         ));
     }
-    Ok(Out::new(human, json!({ "mark": view(repo, &m), "events": evs })).next(format!("spruce mark move {name}")))
+    let data =
+        json!({ "mark": view(repo, &m), "events": evs, "fetched_secs_ago": crate::fetched::secs_ago(repo, None) });
+    Ok(Out::new(human, data).next(format!("spruce mark move {name}")))
 }
 
 /// `spruce mark list`: every mark.
 pub fn list_cmd(repo: &Repo) -> Result<Out> {
-    repo.fetch_soft()?;
+    repo.fetch_to_read()?;
     let ms = list(repo)?;
+    let ago = crate::fetched::secs_ago(repo, None);
     if ms.is_empty() {
-        return Ok(Out::new("no marks", json!({ "marks": [] })).next("spruce mark create <name>"));
+        return Ok(
+            Out::new("no marks", json!({ "marks": [], "fetched_secs_ago": ago })).next("spruce mark create <name>")
+        );
     }
     let human = ms.iter().map(|(m, _)| line(repo, m)).collect::<Vec<_>>().join("\n");
     let views: Vec<Value> = ms.iter().map(|(m, _)| view(repo, m)).collect();
-    Ok(Out::new(human, json!({ "marks": views })).next("spruce mark show <name>"))
+    Ok(Out::new(human, json!({ "marks": views, "fetched_secs_ago": ago })).next("spruce mark show <name>"))
 }
 
 /// `spruce mark delete NAME`.

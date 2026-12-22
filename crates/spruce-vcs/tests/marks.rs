@@ -48,6 +48,8 @@ fn marks_move_forward_roll_back_pause_log_and_delete() {
     env.ok(&env.root, &["init", "a", "--create-remote", "remote.git"]);
     let (a, b, remote) = (env.root.join("a"), env.root.join("b"), env.root.join("remote.git"));
     env.ok(&env.root, &["clone", "remote.git", "b"]);
+    env.always_fetch(&a);
+    env.always_fetch(&b);
     let first = env.git(&a, &["rev-parse", "origin/main"]);
     let second = land(&env, &a, "one");
 
@@ -190,6 +192,8 @@ fn concurrent_writers_from_two_clones_lose_nothing() {
     env.ok(&env.root, &["init", "a", "--create-remote", "remote.git"]);
     let (a, b) = (env.root.join("a"), env.root.join("b"));
     env.ok(&env.root, &["clone", "remote.git", "b"]);
+    env.always_fetch(&a);
+    env.always_fetch(&b);
     env.ok(&a, &["mark", "create", "prod"]);
     // creating the same name from both clones at once: exactly one wins
     let outs: Vec<(i32, String)> =
@@ -220,6 +224,9 @@ fn ten_writers_from_three_clones_lose_nothing() {
     let (a, b, c) = (env.root.join("a"), env.root.join("b"), env.root.join("c"));
     env.ok(&env.root, &["clone", "remote.git", "b"]);
     env.ok(&env.root, &["clone", "remote.git", "c"]);
+    for d in [&a, &b, &c] {
+        env.always_fetch(d);
+    }
     env.ok(&a, &["mark", "create", "prod"]);
     let mut kids = vec![];
     let mut want = vec![];

@@ -22,6 +22,7 @@
         "structural": []
       }
     ],
+    "fetched_secs_ago": "null",
     "ok": "bool",
     "online": "bool",
     "recommended_next_commands": []
@@ -101,11 +102,13 @@
         "title": "string"
       }
     ],
+    "fetched_secs_ago": "null",
     "main": "string",
     "ok": "bool",
     "recommended_next_commands": []
   },
   "mark list": {
+    "fetched_secs_ago": "null",
     "marks": [
       {
         "author": "string",
@@ -139,6 +142,7 @@
         "time": "string"
       }
     ],
+    "fetched_secs_ago": "null",
     "mark": {
       "author": "string",
       "behind": "number",
@@ -233,6 +237,7 @@
     "changes_requested": [],
     "conflicts": [],
     "description": "string",
+    "fetched_secs_ago": "null",
     "head": "string",
     "locks": {
       "blocking": [],

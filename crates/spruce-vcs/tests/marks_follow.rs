@@ -57,6 +57,8 @@ fn setup() -> (Env, PathBuf, PathBuf) {
     env.ok(&env.root, &["init", "a", "--create-remote", "remote.git"]);
     env.ok(&env.root, &["clone", "remote.git", "b"]);
     let (a, b) = (env.root.join("a"), env.root.join("b"));
+    env.always_fetch(&a);
+    env.always_fetch(&b);
     (env, a, b)
 }
 

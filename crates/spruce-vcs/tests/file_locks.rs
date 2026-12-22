@@ -11,6 +11,8 @@ fn locks_keep_other_branches_off_a_file_until_released() {
     let a = env.root.join("a");
     let b = env.root.join("b");
     env.ok(&env.root, &["clone", "remote.git", "b"]);
+    env.always_fetch(&a);
+    env.always_fetch(&b);
     env.ok(&a, &["start", "--name", "art", "New logo"]);
     std::fs::write(a.join("logo.png"), "v1").unwrap();
     env.ok(&a, &["commit", "--push"]);
@@ -36,7 +38,8 @@ fn locks_keep_other_branches_off_a_file_until_released() {
 
     // [locks] required
     std::fs::create_dir_all(b.join(".git/spruce")).unwrap();
-    std::fs::write(b.join(".git/spruce/config.toml"), "[locks]\nrequired = [\"*.psd\"]\n").unwrap();
+    std::fs::write(b.join(".git/spruce/config.toml"), "[git]\nfetch_fresh_secs = 0\n[locks]\nrequired = [\"*.psd\"]\n")
+        .unwrap();
     std::fs::write(b.join("design.psd"), "psd").unwrap();
     let (code, v) = env.spruce(&b, &["commit"]);
     assert_eq!((code, v["error"]["kind"].as_str()), (5, Some("lock_required")), "{v:#}");

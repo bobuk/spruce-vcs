@@ -2,7 +2,8 @@ use super::branch::fresh_meta;
 use crate::error::{CONFLICT, DIRTY, Error, GENERAL, Result, USAGE};
 use crate::git::Git;
 use crate::journal;
-use crate::meta::{self, Conflict, Status, meta_ref};
+use crate::journal_sync::Along;
+use crate::meta::{self, BranchMeta, Conflict, Status, meta_ref};
 use crate::output::Out;
 use crate::repo::{RefUpdate, Repo};
 use crate::safe::{quarantine, stage};
@@ -103,12 +104,14 @@ pub fn commit(repo: &Repo, paths: Vec<String>, push: bool, no_verify: bool) -> R
         return Ok(Out::new("nothing to commit", json!({ "committed": false })));
     };
     let resolved = match repo.current_branch() {
+        // (they go out with the push)
+        Some(b) if push => cleared_now(repo, &b),
         Some(b) => auto_resolved(repo, &b)?,
         None => vec![],
     };
     let files = repo.git.run(&["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", &sha])?;
     let n = files.lines().filter(|l| !l.is_empty()).count();
-    let sent = if push { Some(push_in(repo, false)?) } else { None };
+    let sent = if push { Some(publish(repo, false, false, &resolving(&resolved))?.0) } else { None };
     let mut human = format!("checkpoint {} ({n} file(s)){}", short(&sha), if push { ", pushed" } else { "" });
     if !resolved.is_empty() {
         human.push_str(&format!("; resolved {}", resolved.join(", ")));
@@ -122,32 +125,67 @@ pub fn commit(repo: &Repo, paths: Vec<String>, push: bool, no_verify: bool) -> R
 }
 
 pub fn push_in(repo: &Repo, force: bool) -> Result<Out> {
-    repo.holding(|| push_now(repo, force))
+    publish(repo, force, false, &[]).map(|(out, _)| out)
 }
 
-fn push_now(repo: &Repo, force: bool) -> Result<Out> {
+type Edit<'a> = dyn Fn(&mut BranchMeta, &str) -> Result<()> + 'a;
+
+/// A change of the task's record that goes out in the same push as the branch: the event it is, and what it does to
+/// the record of a branch pushed at a head.
+pub(crate) struct Change<'a> {
+    pub event: String,
+    pub f: Box<Edit<'a>>,
+}
+
+/// The files in `done` are no longer conflicted.
+pub(crate) fn resolving(done: &[String]) -> Vec<Change<'_>> {
+    let f = |m: &mut BranchMeta, _: &str| {
+        m.conflicts.retain(|c| !done.contains(&c.path));
+        Ok(())
+    };
+    if done.is_empty() { vec![] } else { vec![Change { event: "resolve".into(), f: Box::new(f) }] }
+}
+
+/// Push the branch, `changes` of its record (one event each) and the project's journals: one fetch, and one atomic push
+/// with compare-and-swap of the branch and the record. With changes, three tries when someone else moved one of them
+/// meanwhile. `fetched`: the caller has just fetched, so the first try does not. Returns the record too.
+pub(crate) fn publish(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> Result<(Out, BranchMeta)> {
+    let tries = if changes.is_empty() { 1 } else { 3 };
+    let mut n = 0;
+    loop {
+        n += 1;
+        match repo.holding(|| publish_now(repo, force, fetched && n == 1, changes)) {
+            Err(e) if e.slug == "remote_moved" && n < tries => {}
+            done => return done,
+        }
+    }
+}
+
+fn publish_now(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> Result<(Out, BranchMeta)> {
     let b = repo.require_branch()?;
     if repo.merge_in_progress() {
         return Err(merge_in_progress_err());
     }
-    repo.fetch()?;
+    if !fetched {
+        repo.fetch()?;
+    }
     let head = repo.head().ok_or_else(|| Error::new(USAGE, "no_commits", "nothing to push"))?;
     let remote = repo.remote_head(&b);
     let mut ups = vec![];
-    let mut pr = None;
-    match meta::read(&repo.git, &b)? {
-        Some((m, _)) if m.status != Status::Open => {
-            return Err(Error::new(USAGE, "branch_closed", format!("{b} is {}", m.status.as_str()))
+    // the record, its commit on the remote and the one it will have
+    let (mut m, old, mut commit, carried) = match meta::read_with(&repo.git, &b, &[])? {
+        Some(r) if r.meta.status != Status::Open => {
+            return Err(Error::new(USAGE, "branch_closed", format!("{b} is {}", r.meta.status.as_str()))
                 .next(format!("spruce branch reopen {b}"))
                 .next("spruce start \"<summary>\""));
         }
-        Some((m, _)) => pr = m.pr,
+        Some(r) => (r.meta, Some(r.commit.clone()), r.commit, r.carried),
         None => {
             let m = fresh_meta(repo, &b, &head);
             let c = meta::write(&repo.git, &m, std::slice::from_ref(&head), "start")?;
-            ups.push(RefUpdate { src: Some(c), dst: meta_ref(&b), expect: None });
+            (m, None, c, vec![])
         }
-    }
+    };
     if remote.as_deref() != Some(head.as_str()) {
         if let Some(r) = &remote
             && !force
@@ -159,11 +197,28 @@ fn push_now(repo: &Repo, force: bool) -> Result<Out> {
         }
         ups.push(RefUpdate { src: Some(head.clone()), dst: format!("refs/heads/{b}"), expect: remote.clone() });
     }
+    for c in changes {
+        (c.f)(&mut m, &head)?;
+        m.head = head.clone();
+        commit = meta::write_carried(&repo.git, &m, &[commit, head.clone()], &c.event, &carried)?;
+    }
+    if old.as_ref() != Some(&commit) {
+        ups.push(RefUpdate { src: Some(commit), dst: meta_ref(&b), expect: old });
+    }
     let pushed = !ups.is_empty();
-    check_sent(repo, &ups, pr.as_ref(), &b, &head)?;
-    repo.push(&ups)?;
-    let journals = journal::try_push_journals(repo)?;
-    let pr_push = match &pr {
+    check_sent(repo, &ups, m.pr.as_ref(), &b, &head)?;
+    let along = if pushed { Some(Along::prepare(repo)?).filter(|a| !a.refs.is_empty()) } else { None };
+    let went = repo.push_along(&ups, along.as_ref().map_or(&[], |a| &a.refs))?;
+    let journals = match along {
+        Some(a) if went => a.sent(repo),
+        a => {
+            if let Some(a) = a {
+                a.refused(repo);
+            }
+            journal::try_push_journals(repo)?
+        }
+    };
+    let pr_push = match &m.pr {
         Some(p) => crate::pr::push_to_pr_remote(repo, p, &b, &head, force)?,
         None => None,
     };
@@ -180,7 +235,7 @@ fn push_now(repo: &Repo, force: bool) -> Result<Out> {
         json!({ "branch": b, "head": head, "pushed": pushed, "uncommitted_changes": dirty, "journal": journals,
                 "pr_push": pr_push }),
     );
-    Ok(if dirty { out.next("spruce commit --push") } else { out.next("spruce finish") })
+    Ok((if dirty { out.next("spruce commit --push") } else { out.next("spruce finish") }, m))
 }
 
 pub fn push(repo: &Repo, force: bool) -> Result<Out> {
@@ -283,8 +338,7 @@ pub fn auto_resolve(repo: &Repo, b: &str) -> Vec<String> {
 
 /// [`auto_resolve`]; safe mode refusing the metadata is an error.
 pub(crate) fn auto_resolved(repo: &Repo, b: &str) -> Result<Vec<String>> {
-    let Ok(Some((m, _))) = meta::read(&repo.git, b) else { return Ok(vec![]) };
-    let done = cleared(repo, &m);
+    let done = cleared_now(repo, b);
     if done.is_empty() {
         return Ok(vec![]);
     }
@@ -293,6 +347,11 @@ pub(crate) fn auto_resolved(repo: &Repo, b: &str) -> Result<Vec<String>> {
         Ok(())
     });
     Ok(if crate::safe::only_refusal(ok)?.is_some() { done } else { vec![] })
+}
+
+/// [`cleared`] of the branch's record as it is here.
+pub(crate) fn cleared_now(repo: &Repo, b: &str) -> Vec<String> {
+    meta::read(&repo.git, b).ok().flatten().map(|(m, _)| cleared(repo, &m)).unwrap_or_default()
 }
 
 /// The conflicted files of a task whose markers are gone.
@@ -553,7 +612,8 @@ pub fn status(repo: &Repo) -> Result<Out> {
         return Ok(Out::new(
             human,
             json!({ "branch": null, "head": head, "at_main": at_main, "changes": files,
-                    "sparse": crate::sparse::to_json(&sparse) }),
+                    "sparse": crate::sparse::to_json(&sparse),
+                    "fetched_secs_ago": crate::fetched::secs_ago(repo, None) }),
         )
         .next("spruce start \"<summary>\""));
     };
@@ -735,6 +795,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
             "changes": files,
             "changes_requested": super::review::status_json(&requested),
             "overlaps": crate::overlap::to_json(&overlaps),
+            "fetched_secs_ago": crate::fetched::secs_ago(repo, Some(&b)),
             "sparse": crate::sparse::to_json(&sparse),
         }),
         next,

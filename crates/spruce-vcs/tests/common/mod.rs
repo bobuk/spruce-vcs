@@ -67,6 +67,14 @@ impl Env {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
+    /// In this clone, commands that only read fetch every time: for a test of what another clone does meanwhile.
+    pub fn always_fetch(&self, dir: &Path) {
+        let config = dir.join(".git/spruce/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(config).unwrap();
+        f.write_all(b"[git]\nfetch_fresh_secs = 0\n").unwrap();
+    }
+
     pub fn hook(&self, dir: &Path, payload: Value) {
         let (code, _) = self.spruce_in(dir, &["agent", "hook", "claude"], Some(&payload.to_string()));
         assert_eq!(code, 0);

@@ -2,7 +2,7 @@
 //! worktrees, so parallel agents keep working on top of what was just merged. Only clean worktrees whose
 //! merge is known (via merge-tree) to go through cleanly are touched; a worktree is never left mid-conflict.
 
-use super::worktree;
+use super::{work, worktree};
 use crate::error::{Error, Result};
 use crate::meta::{self, Status, meta_ref};
 use crate::repo::{RefUpdate, Repo};
@@ -129,22 +129,50 @@ pub fn pull_into(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main:
 /// [`pull_into`], and what safe mode refused of it: the merge, or the push after it. That one is asked about before the
 /// merge is made; it is still refused after it when the remote is not what it was then.
 fn pull(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main: &str) -> (Pulled, Option<Error>) {
-    let skipped =
-        |reason, message: &str| (Pulled::Skipped { reason, message: message.into(), extra: Value::Null }, None);
+    let In { old, new, subjects } = match bring_in(w, b, m.as_ref().map(|(m, _)| m), main) {
+        Ok(merged) => merged,
+        Err(not) => return *not,
+    };
+    let (pushed, note, refused) = match w.holding(|| push_if_published(w, b, &old, &new, m)) {
+        Ok((pushed, note)) => (pushed, note, None),
+        Err(e) => (false, Some(format!("not pushed: {}", e.message)), Some(e).filter(crate::safe::is_refusal)),
+    };
+    (Pulled::Done { head: new, pushed, note, subjects }, refused)
+}
+
+/// Main merged into a worktree, not pushed: its head before and after, the subjects of main's new commits.
+struct In {
+    old: String,
+    new: String,
+    subjects: Vec<String>,
+}
+
+/// The merge of [`pull`]; an error: why there was none.
+fn bring_in(
+    w: &Repo,
+    b: &str,
+    m: Option<&meta::BranchMeta>,
+    main: &str,
+) -> std::result::Result<In, Box<(Pulled, Option<Error>)>> {
+    let skipped = |reason, message: &str| {
+        Err(Box::new((Pulled::Skipped { reason, message: message.into(), extra: Value::Null }, None)))
+    };
     if w.merge_in_progress() {
         return skipped("merge_in_progress", "a pull is in progress");
     }
     if w.is_dirty().unwrap_or(true) {
         return skipped("dirty", "uncommitted changes");
     }
-    let Some(head) = w.head() else { return (Pulled::UpToDate, None) };
+    let up_to_date = || Err(Box::new((Pulled::UpToDate, None)));
+    let Some(head) = w.head() else { return up_to_date() };
     if w.git.is_ancestor(main, &head) {
-        return (Pulled::UpToDate, None);
+        return up_to_date();
     }
     let conflicts = crate::overlap::conflicts(w, &head, main);
     if !conflicts.is_empty() {
         let message = format!("would conflict in {}; run `spruce pull` there", conflicts.join(", "));
-        return (Pulled::Skipped { reason: "conflict", message, extra: json!({ "conflict_paths": conflicts }) }, None);
+        let extra = json!({ "conflict_paths": conflicts });
+        return Err(Box::new((Pulled::Skipped { reason: "conflict", message, extra }, None)));
     }
     let subjects = w
         .git
@@ -153,7 +181,7 @@ fn pull(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main: &str) ->
         .unwrap_or_default();
     let msg = format!("merge {}", w.main);
     if w.is_safe() {
-        let made = check_push(w, b, &head, m.as_ref().map(|(m, _)| m))
+        let made = check_push(w, b, &head, m)
             .and_then(|()| crate::safe::stage::merge(w, main, &msg, None, false, |_, _| Ok(())));
         if let Err(e) = made {
             let reason = match e.slug.as_str() {
@@ -161,7 +189,10 @@ fn pull(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main: &str) ->
                 crate::safe::NOT_INSPECTED => crate::safe::NOT_INSPECTED,
                 _ => return skipped("merge_failed", "git merge failed; left as it was"),
             };
-            return (Pulled::Skipped { reason, message: e.message.clone(), extra: e.data.clone() }, Some(e));
+            return Err(Box::new((
+                Pulled::Skipped { reason, message: e.message.clone(), extra: e.data.clone() },
+                Some(e),
+            )));
         }
     } else if !w.git.ok(&["merge", "-q", "--no-edit", "--no-verify", "-m", &msg, main]) {
         if w.merge_in_progress() {
@@ -169,12 +200,79 @@ fn pull(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main: &str) ->
         }
         return skipped("merge_failed", "git merge failed; left as it was");
     }
-    let new_head = w.head().unwrap_or_default();
-    let (pushed, note, refused) = match w.holding(|| push_if_published(w, b, &head, &new_head, m)) {
-        Ok((pushed, note)) => (pushed, note, None),
-        Err(e) => (false, Some(format!("not pushed: {}", e.message)), Some(e).filter(crate::safe::is_refusal)),
-    };
-    (Pulled::Done { head: new_head, pushed, note, subjects }, refused)
+    Ok(In { new: w.head().unwrap_or_default(), old: head, subjects })
+}
+
+/// What [`publish_turn`] did.
+pub struct Turn {
+    /// As [`end_of_turn`] has it.
+    pub pulled: Option<Pulled>,
+    /// What safe mode refused of the merge of main.
+    pub refused: Option<Error>,
+    /// The push of all of it.
+    pub pushed: Result<()>,
+}
+
+/// The end of an agent's turn on a task branch, its work checkpointed: one fetch, main merged in as [`end_of_turn`]
+/// does, and one push of the branch, its record and the journals. Offline there is neither merge nor push. An error:
+/// safe mode refuses the push of what the turn left, and nothing was merged.
+pub fn publish_turn(w: &Repo) -> Result<Turn> {
+    if let Err(e) = w.fetch() {
+        return Ok(Turn { pulled: None, refused: None, pushed: Err(e) });
+    }
+    let (mut pulled, mut refused, mut ready) = (None, None, None);
+    if let Some((b, m)) = follows_main(w)
+        && let Some(main) = w.main_head()
+    {
+        if w.is_safe() && w.head().is_some_and(|h| !w.git.is_ancestor(&main, &h)) {
+            work::check_rest(w, true)?;
+        }
+        let m = m.map(|(m, _)| m);
+        let published = w.remote_head(&b);
+        match bring_in(w, &b, m.as_ref(), &main) {
+            Ok(In { old, new, subjects }) => {
+                // ready before, all of it pushed: ready with main in it too, as `spruce merge` would combine them
+                let was = m.is_some_and(|m| m.ready_head.as_ref() == Some(&old)) && published.as_ref() == Some(&old);
+                ready = was.then_some((old, format!("pull {} (auto) {}", w.main, short(&new))));
+                pulled = Some(Pulled::Done { head: new, pushed: false, note: None, subjects });
+            }
+            Err(not) => {
+                let (p, r) = *not;
+                (pulled, refused) = (Some(p), r);
+            }
+        }
+    }
+    let changes: Vec<work::Change> = ready
+        .into_iter()
+        .map(|(old, event)| work::Change {
+            event,
+            f: Box::new(move |m, head| {
+                // (someone may have taken it back meanwhile)
+                if m.ready_head.as_ref() == Some(&old) {
+                    m.ready_head = Some(head.to_string());
+                }
+                Ok(())
+            }),
+        })
+        .collect();
+    let sent = work::publish(w, false, true, &changes).map(|_| ());
+    if let Some(Pulled::Done { pushed, note, .. }) = &mut pulled {
+        *pushed = sent.is_ok();
+        *note = sent.as_ref().err().map(|e| format!("not pushed: {}", e.message));
+    }
+    Ok(Turn { pulled, refused, pushed: sent })
+}
+
+/// The task branch checked out here and its record, when main is to follow it: auto-pull is on, the task is open and
+/// not stacked.
+fn follows_main(w: &Repo) -> Option<(String, Option<(meta::BranchMeta, String)>)> {
+    if !w.config.worktree.auto_pull {
+        return None;
+    }
+    let b = w.current_branch().filter(|b| *b != w.main)?;
+    let m = meta::read(&w.git, &b).ok().flatten();
+    let not = m.as_ref().is_some_and(|(m, _)| m.status != Status::Open || m.parent.is_some());
+    (!not).then_some((b, m))
 }
 
 /// At the end of an agent's turn (its work just checkpointed): fetch main and pull it into this worktree's task
@@ -185,14 +283,7 @@ pub fn at_end_of_turn(w: &Repo) -> Option<Pulled> {
 
 /// [`at_end_of_turn`], and what safe mode refused of it: the merge, or (main is merged in then) the push after it.
 pub fn end_of_turn(w: &Repo) -> Option<(Pulled, Option<Error>)> {
-    if !w.config.worktree.auto_pull {
-        return None;
-    }
-    let b = w.current_branch().filter(|b| *b != w.main)?;
-    let m = meta::read(&w.git, &b).ok().flatten();
-    if m.as_ref().is_some_and(|(m, _)| m.status != Status::Open || m.parent.is_some()) {
-        return None;
-    }
+    let (b, m) = follows_main(w)?;
     if w.has_remote() {
         let spec = format!("+refs/heads/{0}:refs/remotes/{1}/{0}", w.main, w.remote);
         if !w.git.ok(&["fetch", "--quiet", &w.remote, &spec]) {

@@ -31,6 +31,8 @@ fn full_cycle_conflicts_and_journal() {
 
     // a second clone sees it as ready and merges it
     let v = env.ok(&env.root, &["clone", remote.to_str().unwrap(), b.to_str().unwrap()]);
+    env.always_fetch(&a);
+    env.always_fetch(&b);
     assert!(v["dir"].is_string());
     let v = env.ok(&b, &["branch", "list", "--ready"]);
     assert_eq!(v["branches"][0]["name"], "add-hello");
