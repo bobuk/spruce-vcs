@@ -6,6 +6,7 @@
 
 use crate::error::{Error, GENERAL, LOCKED, Result, USAGE};
 use crate::journal::{self, PREFIX};
+use crate::journal_cache::{self as cache, Want};
 use crate::journal_dest as dest;
 use crate::journal_store::{self as store, Left, LocalStore, Removed, Store};
 use crate::journal_sync::{self as sync, BOTH, META_PREFIX};
@@ -59,15 +60,6 @@ impl Verdict {
     }
 }
 
-/// The repository with the refs of a store's journals (`None`: it has no refs, or is not made yet).
-fn refs_of<'a>(repo: &'a Repo, from: &'a Store) -> Option<&'a Repo> {
-    match from {
-        Store::Project => Some(repo),
-        Store::Remote(r) => r.exists().then_some(&r.repo),
-        Store::Local(_) => None,
-    }
-}
-
 /// Look at every session of `from` that has a local journal (and, with `remote`, every session the remote has).
 /// A session is prunable when each task branch it worked on is merged or closed and nothing happened in it
 /// for `limit_ms`. Events on main or outside a branch don't hold a session back; an unknown branch does.
@@ -75,30 +67,38 @@ fn evaluate(repo: &Repo, from: &Store, remote: bool, limit_ms: i64) -> Vec<Verdi
     if let Store::Local(l) = from {
         let all = l.sessions().unwrap_or_default();
         let found = all.into_iter().map(|(s, _)| {
-            let evs = l.events(&s).map(|e| e.as_ref().clone()).unwrap_or_default();
+            let evs = l.events(&s).unwrap_or_default();
             (s, vec![], vec![], vec![evs])
         });
         return judge(repo, found, limit_ms);
     }
-    let Some(j) = refs_of(repo, from) else { return vec![] };
+    let Some(j) = from.refs_repo(repo) else { return vec![] };
     let mut refs: BTreeMap<String, (Refs, Refs)> = BTreeMap::new();
-    for ns in BOTH {
-        for (s, c) in sync::list(j, ns.local()) {
+    let mut lists = sync::list_all(j, &BOTH.map(|ns| ns.local().to_string()));
+    lists.extend(sync::list_all(j, &BOTH.map(|ns| ns.tracking(j))));
+    let mut lists = lists.into_iter();
+    for (ns, list) in BOTH.iter().zip(lists.by_ref()) {
+        for (s, c) in list {
             refs.entry(s.clone()).or_default().0.push((format!("{}{s}", ns.local()), c));
         }
     }
-    for ns in BOTH {
+    for (ns, list) in BOTH.iter().zip(lists) {
         let prefix = ns.tracking(j);
-        for (s, c) in sync::list(j, &prefix) {
+        for (s, c) in list {
             // without --remote, tracking refs only add evidence for sessions we have locally
             if remote || refs.contains_key(&s) {
                 refs.entry(s.clone()).or_default().1.push((format!("{prefix}{s}"), c));
             }
         }
     }
+    let wants: Vec<Want> = refs
+        .values()
+        .flat_map(|(local, tracking)| local.iter().chain(tracking))
+        .map(|(r, c)| Want { refname: r.clone(), commit: c.clone(), seq: None })
+        .collect();
+    let mut events = cache::read(j, &wants).into_iter();
     let found = refs.into_iter().map(|(s, (local, tracking))| {
-        let read = |r: &String| journal::read_events_at(j, r).unwrap_or_default();
-        let evs = local.iter().chain(&tracking).map(|(r, _)| read(r)).collect();
+        let evs = events.by_ref().take(local.len() + tracking.len()).map(|e| e.unwrap_or_default()).collect();
         (s, local, tracking, evs)
     });
     judge(repo, found, limit_ms)
@@ -107,32 +107,39 @@ fn evaluate(repo: &Repo, from: &Store, remote: bool, limit_ms: i64) -> Vec<Verdi
 /// The verdicts on sessions: (session, local refs, tracking refs, the events of each of its journals).
 fn judge(
     repo: &Repo,
-    found: impl Iterator<Item = (String, Refs, Refs, Vec<Vec<(String, journal::Event)>>)>,
+    found: impl Iterator<Item = (String, Refs, Refs, Vec<journal::Events>)>,
     limit_ms: i64,
 ) -> Vec<Verdict> {
     let now = chrono::Utc::now().timestamp_millis();
+    // every record at once; when one of them cannot be read, each by itself
+    let all: std::cell::OnceCell<Option<BTreeMap<String, Status>>> = Default::default();
+    let all = || {
+        let list = || Some(meta::list(&repo.git).ok()?.into_iter().map(|(m, _)| (m.name, m.status)).collect());
+        all.get_or_init(list).as_ref()
+    };
     let mut status: BTreeMap<String, Option<Status>> = BTreeMap::new();
     found
         .map(|(session, local, tracking, journals)| {
             let (mut branches, mut last, mut events, mut kept) = (BTreeSet::new(), (i64::MIN, String::new()), 0, false);
             for evs in journals {
                 events = events.max(evs.len());
-                for (_, e) in evs {
+                for (_, e) in evs.iter() {
                     kept |= e.keep;
-                    if let Some(b) = e.branch.filter(|b| *b != repo.main) {
-                        branches.insert(b);
+                    if let Some(b) = e.branch.as_ref().filter(|b| **b != repo.main) {
+                        branches.insert(b.clone());
                     }
                     let t = ts_ms(&e.time);
                     if t > last.0 {
-                        last = (t, e.time);
+                        last = (t, e.time.clone());
                     }
                 }
             }
             let mut keep = kept.then(|| "marked keep".to_string());
             for b in branches.iter().filter(|_| keep.is_none()) {
-                let st = *status
-                    .entry(b.clone())
-                    .or_insert_with(|| meta::read(&repo.git, b).ok().flatten().map(|(m, _)| m.status));
+                let st = *status.entry(b.clone()).or_insert_with(|| match all() {
+                    Some(all) => all.get(b).copied(),
+                    None => meta::read(&repo.git, b).ok().flatten().map(|(m, _)| m.status),
+                });
                 keep = match st {
                     Some(Status::Merged | Status::Closed) => continue,
                     Some(Status::Open) => Some(format!("branch {b} is open")),
@@ -274,7 +281,7 @@ pub fn prune_source_cmd(
         begin()?;
         cleared = l.remove(repo, &prune.iter().map(|v| (v.session.clone(), v.events as u64)).collect::<Vec<_>>());
     }
-    if let Some(j) = refs_of(repo, &from).filter(|_| work) {
+    if let Some(j) = from.refs_repo(repo).filter(|_| work) {
         if remote {
             // one atomic push deletes them all, each only if the remote still has what we judged
             let mut args: Vec<String> = ["push", "--atomic", "--quiet"].map(String::from).to_vec();
@@ -327,10 +334,9 @@ pub fn prune_source_cmd(
         let dirs = git_dirs(repo);
         let mut files: Vec<PathBuf> = taken.iter().flat_map(|s| state_files(&dirs, from.id(), s)).collect();
         state_removed = files.len();
-        if let Store::Remote(r) = &from
-            && r.exists()
-        {
-            files.extend(taken.iter().filter_map(|s| crate::search::cache_file(&r.repo, s)));
+        if let Some(j) = from.refs_repo(repo) {
+            files.extend(taken.iter().map(|s| crate::search::cache_file(j, s)));
+            files.extend(cache::files_of(j, taken.iter()));
         }
         let rest = store::erase(files);
         let mut cleared = cleared?;
@@ -387,7 +393,7 @@ fn sizes(repo: &Repo, from: &Store) -> (u64, u64) {
     if let Store::Local(l) = from {
         return (LocalStore::size(l), 0);
     }
-    let Some(j) = refs_of(repo, from) else { return (0, 0) };
+    let Some(j) = from.refs_repo(repo) else { return (0, 0) };
     let (full, meta) = (PREFIX.trim_end_matches('/'), META_PREFIX.trim_end_matches('/'));
     (disk_usage(j, &[full, meta]), disk_usage(j, &[meta]))
 }
@@ -427,7 +433,7 @@ pub fn stats_cmd_at(repo: &Repo, days: u32, now_ms: i64) -> Result<Out> {
     let mut sources = vec![];
     for from in store::all(repo) {
         let of: Vec<&store::Listed> = all.iter().filter(|l| l.store.id() == from.id()).collect();
-        if let Some(j) = refs_of(repo, &from) {
+        if let Some(j) = from.refs_repo(repo) {
             let full = sync::list(j, PREFIX);
             meta_only += of.iter().filter(|l| !full.contains_key(&l.session)).count();
         }

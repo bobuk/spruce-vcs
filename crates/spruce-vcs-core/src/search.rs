@@ -154,9 +154,8 @@ fn read_docs(repo: &Repo, range: &str, deep: bool) -> Result<Vec<Doc>> {
 }
 
 fn cache_dir(repo: &Repo) -> Option<PathBuf> {
-    let common = repo.git.run(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
-    let d = PathBuf::from(common).join("spruce").join("search-cache");
-    std::fs::create_dir_all(&d).ok()?;
+    let d = repo.common_dir.join("spruce/search-cache");
+    store::private_dir(&d).ok()?;
     Some(d)
 }
 
@@ -179,9 +178,8 @@ fn cached_docs(repo: &Repo, dir: Option<&PathBuf>, session: &str, tip: &str) -> 
     };
     if let Some(p) = path {
         let file = CacheFile { version: CACHE_VERSION, tip: tip.to_string(), docs };
-        let tmp = p.with_extension(format!("tmp{}", std::process::id()));
-        if serde_json::to_vec(&file).ok().is_some_and(|b| std::fs::write(&tmp, b).is_ok()) {
-            let _ = std::fs::rename(&tmp, &p);
+        if let Ok(b) = serde_json::to_vec(&file) {
+            let _ = crate::git::write_new(&p, &b);
         }
         return Ok(file.docs);
     }
@@ -189,8 +187,8 @@ fn cached_docs(repo: &Repo, dir: Option<&PathBuf>, session: &str, tip: &str) -> 
 }
 
 /// The cached text of a session, which has to go with it.
-pub(crate) fn cache_file(repo: &Repo, session: &str) -> Option<PathBuf> {
-    cache_dir(repo).map(|d| d.join(format!("{session}.json")))
+pub(crate) fn cache_file(repo: &Repo, session: &str) -> PathBuf {
+    repo.common_dir.join("spruce/search-cache").join(format!("{session}.json"))
 }
 
 /// (session, its source, docs) of every journal session of every source (or those `session` names by prefix, with

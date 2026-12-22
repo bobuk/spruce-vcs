@@ -1228,7 +1228,7 @@ The typed methods on `Repo` are the API for programs:
 `spruce_vcs_core::ops::*` are the CLI's commands (they return data plus a human summary); `spruce_vcs_core::trailers(&BranchMeta)`
 gives the trailers a landing commit made by another program should carry. Long-lived readers can use
 `spruce_vcs_core::journal::events(&repo, session)` and `journal::all_events(&repo)`: shared, cached in the process and
-re-read only where a journal grew (this is what the viewer uses).
+in `.git/spruce/journal-cache/`, and re-read only where a journal grew (this is what the viewer uses).
 
 ```toml
 [dependencies]

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Commands that read the journal no longer start three git processes for each session.** `journal stats`,
+  `journal prune`, `usage`, `why FILE:LINE`, `merge` and the viewer read all the sessions they need at once, with a number
+  of git processes that does not depend on the number of sessions, and keep what they read in
+  `.git/spruce/journal-cache/` (a journal repository's store: in a folder of its own). On a repository with 89 sessions
+  and 8,589 events `usage` went from 0.7 s to under 0.05 s. The answers are the same. The cache is not in git, only its
+  owner can read it, and it can be deleted at any time: a missing, damaged or outdated file is made again, and a
+  rewritten journal is never answered from it. `journal prune` deletes the events of the sessions it prunes from it, and
+  now also their text in `.git/spruce/search-cache/`, which only the owner can read from now on too. With safe mode on, a
+  journal with something forbidden in it gets no copy there, and `spruce safe check --history` looks at what only the
+  cache still has.
+  - Library: the same functions, faster; a program that reads journals (`Repo::journal`, `journal::events`,
+    `journal::all_events`) now writes this cache. CM has nothing to change.
 - **`spruce why FILE` is several times faster in a repository with many landed branches.** For each commit that names no
   task it read the branch records again and asked git about every landed branch, one process each. Now the records are
   read once and the ancestry comes from one `git rev-list`, whatever the number of branches; the journals of a command

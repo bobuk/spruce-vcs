@@ -6,12 +6,14 @@
 //! written `<source>:<session>`, and has to be when several sources have the session.
 
 use crate::error::{Error, LOCKED, Result, USAGE};
+use crate::journal_cache::{self as cache, Want};
 use crate::journal_store::{self as store, Store};
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::{now, one_line, short, truncate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -840,22 +842,31 @@ pub fn events(repo: &Repo, session: &str) -> Result<Events> {
 
 /// [`events`] of a journal in the refs of `repo` itself.
 pub(crate) fn git_events(repo: &Repo, session: &str) -> Result<Events> {
-    let meta = crate::journal_sync::META_PREFIX;
-    let refs = [format!("{PREFIX}{session}"), format!("{meta}{session}")];
-    let tips: Vec<Option<(String, Event)>> = repo
-        .git
-        .read_many_ids(&refs.iter().map(|r| format!("{r}:event.json")).collect::<Vec<_>>())?
-        .into_iter()
-        .map(|t| t.and_then(|(id, b)| serde_json::from_slice::<Event>(&b).ok().map(|e| (id, e))))
-        .collect();
-    let pick = match (&tips[0], &tips[1]) {
-        (Some((_, f)), Some((_, m))) if m.seq > f.seq => 1,
-        (None, Some(_)) => 1,
-        (Some(_), _) => 0,
+    let refs = [jref(session), format!("{}{session}", crate::journal_sync::META_PREFIX)];
+    let mut tips = repo.git.revs(&[&refs[0], &refs[1]])?;
+    let (full, copy) = (tips.remove(0), tips.remove(0));
+    let (pick, commit, seq) = match (full, copy) {
         (None, None) => return Ok(Arc::new(vec![])),
+        (Some(f), None) => (0, f, None),
+        (None, Some(m)) => (1, m, None),
+        (Some(f), Some(m)) => {
+            let tips = repo.git.read_many(&[format!("{f}:event.json"), format!("{m}:event.json")])?;
+            let seq = |i: usize| -> Option<u64> {
+                serde_json::from_slice::<Event>(tips.get(i)?.as_deref()?).ok().map(|e| e.seq)
+            };
+            match (seq(0), seq(1)) {
+                (Some(f), Some(n)) if n > f => (1, m, Some(n)),
+                (None, Some(n)) => (1, m, Some(n)),
+                (n, _) => (0, f, n),
+            }
+        }
     };
-    let (blob, tip) = tips[pick].as_ref().expect("picked");
-    cached_events(repo, &refs[pick], blob, tip)
+    let [refname, copy] = refs;
+    read_one(repo, if pick == 0 { refname } else { copy }, commit, seq)
+}
+
+fn read_one(repo: &Repo, refname: String, commit: String, seq: Option<u64>) -> Result<Events> {
+    cache::read(repo, &[Want { refname, commit, seq }]).remove(0)
 }
 
 /// All events behind a journal ref (full or metadata), oldest first.
@@ -863,18 +874,15 @@ pub fn read_events_at(repo: &Repo, refname: &str) -> Result<Vec<(String, Event)>
     if refname.contains("..") {
         return read_events_uncached(repo, refname);
     }
-    let tip = repo.git.read_many_ids(&[format!("{refname}:event.json")])?.into_iter().next().flatten();
-    let Some((blob, tip)) = tip.and_then(|(id, b)| serde_json::from_slice::<Event>(&b).ok().map(|e| (id, e))) else {
-        return Ok(vec![]);
-    };
-    Ok(cached_events(repo, refname, &blob, &tip)?.as_ref().clone())
+    let Some(commit) = repo.git.revs(&[refname])?.remove(0) else { return Ok(vec![]) };
+    Ok(read_one(repo, refname.to_string(), commit, None)?.as_ref().clone())
 }
 
 /// Shared events of one journal.
 pub type Events = Arc<Vec<(String, Event)>>;
 
-/// Every session's events, newest session first, from one `for-each-ref` and one read of all tips; journals this
-/// process has read before and that did not change come from memory, grown ones are read from where they were.
+/// Every session's events, newest session first, with a number of git processes that does not depend on theirs; journals
+/// read before come from memory or `.git/spruce/journal-cache`, grown ones are read from where they were.
 pub fn all_events(repo: &Repo) -> Result<Vec<(String, Events)>> {
     all_events_where(repo, |_, _| true)
 }
@@ -884,28 +892,43 @@ pub fn all_events_where(repo: &Repo, keep: impl Fn(&str, &Event) -> bool) -> Res
     if store::only_project(repo) {
         return git_events_where(repo, &keep);
     }
-    let mut out = vec![];
-    for l in store::listed(repo)?.into_iter().filter(|l| keep(&l.name, &l.tip)) {
-        out.push((l.name, l.store.events(repo, &l.session)?));
+    let mut all = store::listed(repo)?;
+    all.retain(|l| keep(&l.name, &l.tip));
+    // the sessions of each git database at once: (source, session) → events
+    let mut read: HashMap<(String, String), Events> = HashMap::new();
+    for from in store::all(repo) {
+        let id = from.id().to_string();
+        let ours: HashSet<&str> = all.iter().filter(|l| l.store.id() == id).map(|l| l.session.as_str()).collect();
+        if let Some(j) = from.refs_repo(repo) {
+            let evs = git_events_where(j, &|s, _| ours.contains(s))?;
+            read.extend(evs.into_iter().map(|(s, evs)| ((id.clone(), s), evs)));
+        }
     }
-    Ok(out)
+    all.into_iter()
+        .map(|l| {
+            let evs = match read.remove(&(l.store.id().to_string(), l.session.clone())) {
+                Some(evs) => evs,
+                None => l.store.events(repo, &l.session)?,
+            };
+            Ok((l.name, evs))
+        })
+        .collect()
 }
 
 /// [`all_events_where`] of the journals in the refs of `repo` itself.
 pub(crate) fn git_events_where(repo: &Repo, keep: &dyn Fn(&str, &Event) -> bool) -> Result<Vec<(String, Events)>> {
     let meta = crate::journal_sync::META_PREFIX;
-    let out = repo.git.run(&["for-each-ref", "--format=%(refname)", PREFIX, meta])?;
-    let refs: Vec<&str> = out.lines().filter(|l| !l.is_empty()).collect();
-    let specs: Vec<String> = refs.iter().map(|r| format!("{r}:event.json")).collect();
-    let tips = repo.git.read_many_ids(&specs)?;
+    let out = repo.git.run(&["for-each-ref", "--format=%(refname) %(objectname)", PREFIX, meta])?;
+    let refs: Vec<(&str, &str)> = out.lines().filter_map(|l| l.split_once(' ')).collect();
+    cache::forget_gone(repo, &refs.iter().map(|(r, _)| *r).collect());
+    let specs: Vec<String> = refs.iter().map(|(_, c)| format!("{c}:event.json")).collect();
+    let tips = repo.git.read_many(&specs)?;
     // as in session_ref: the metadata copy wins only when it is ahead of the full journal
-    // session → (ref, tip blob id, tip event, is the metadata copy)
-    type Tip<'a> = (&'a str, String, Event, bool);
+    // session → (ref, tip commit, tip event, is the metadata copy)
+    type Tip<'a> = (&'a str, &'a str, Event, bool);
     let mut best: std::collections::BTreeMap<String, Tip> = Default::default();
-    for (r, t) in refs.iter().zip(tips) {
-        let Some((blob, e)) = t.and_then(|(id, b)| serde_json::from_slice::<Event>(&b).ok().map(|e| (id, e))) else {
-            continue;
-        };
+    for ((r, commit), t) in refs.iter().zip(tips) {
+        let Some(e) = t.and_then(|b| serde_json::from_slice::<Event>(&b).ok()) else { continue };
         let is_meta = r.starts_with(meta);
         let s = r.strip_prefix(PREFIX).or_else(|| r.strip_prefix(meta)).unwrap_or(r).to_string();
         let better = match best.get(&s) {
@@ -919,57 +942,20 @@ pub(crate) fn git_events_where(repo: &Repo, keep: &dyn Fn(&str, &Event) -> bool)
             }
         };
         if better {
-            best.insert(s, (r, blob, e, is_meta));
+            best.insert(s, (r, commit, e, is_meta));
         }
     }
     let mut rows: Vec<(String, Tip)> = best.into_iter().filter(|(s, (_, _, e, _))| keep(s, e)).collect();
     rows.sort_by(|a, b| b.1.2.time.cmp(&a.1.2.time));
-    rows.into_iter().map(|(s, (r, blob, e, _))| Ok((s, cached_events(repo, r, &blob, &e)?))).collect()
+    let wants: Vec<Want> = rows
+        .iter()
+        .map(|(_, (r, c, e, _))| Want { refname: r.to_string(), commit: c.to_string(), seq: Some(e.seq) })
+        .collect();
+    rows.into_iter().zip(cache::read(repo, &wants)).map(|((s, _), evs)| Ok((s, evs?))).collect()
 }
 
-/// A journal's events by its tip: a journal only grows, and its tip event's blob id names its whole content (the
-/// event carries its seq, time and session). Long-lived readers (the viewer) re-read the same journals on every page.
-fn cached_events(repo: &Repo, refname: &str, tip_blob: &str, tip: &Event) -> Result<Events> {
-    let key = (repo.common_dir.clone(), refname.to_string());
-    let known = events_cache().lock().ok().and_then(|c| c.get(&key).cloned());
-    let evs = match known {
-        Some((blob, evs)) if blob == tip_blob => return Ok(evs),
-        Some((_, old)) if old.last().is_some_and(|(_, e)| e.seq < tip.seq) => {
-            let (last_commit, last) = old.last().expect("checked");
-            let new = read_events_uncached(repo, &format!("{last_commit}..{refname}"))?;
-            // a rewritten journal (seq gap or overlap) is read again from scratch
-            let continues = new.first().is_some_and(|(_, e)| e.seq == last.seq + 1)
-                && new.last().is_some_and(|(_, e)| e.seq == tip.seq);
-            if continues {
-                let mut all = old.as_ref().clone();
-                all.extend(new);
-                all
-            } else {
-                read_events_uncached(repo, refname)?
-            }
-        }
-        _ => read_events_uncached(repo, refname)?,
-    };
-    let evs = Arc::new(evs);
-    if let Ok(mut c) = events_cache().lock() {
-        // bounded: forget everything when it grows past what a viewer needs
-        if c.len() >= 512 {
-            c.clear();
-        }
-        c.insert(key, (tip_blob.to_string(), evs.clone()));
-    }
-    Ok(evs)
-}
-
-type EventsCache = std::collections::HashMap<(PathBuf, String), (String, Events)>;
-
-/// Journals already read in this process: (common git dir, ref) → (tip event blob id, events).
-fn events_cache() -> &'static std::sync::Mutex<EventsCache> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<EventsCache>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(Default::default)
-}
-
-fn read_events_uncached(repo: &Repo, refname: &str) -> Result<Vec<(String, Event)>> {
+/// Read a journal by itself, with git processes of its own.
+pub(crate) fn read_events_uncached(repo: &Repo, refname: &str) -> Result<Vec<(String, Event)>> {
     // the chain of events is exactly `seq` long: stop there instead of walking on from the first event's snapshot
     // parent into the code history
     // `refname` may be a range `from..to` (only the events after `from`)
