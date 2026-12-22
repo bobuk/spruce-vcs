@@ -390,6 +390,15 @@ impl Repo {
         Ok(())
     }
 
+    /// [`Repo::check_completing`] of a session as it is now in the active journal source.
+    pub(crate) fn check_steps(&self, session: &str) -> Result<()> {
+        if !self.completing {
+            return Ok(());
+        }
+        let bare = crate::journal_store::split(session).1;
+        self.check_completing(bare, crate::journal_store::active(self)?.has(self, bare))
+    }
+
     /// Note a journal exchange that failed: the operation it was part of goes on.
     pub(crate) fn journal_warning(&self, text: String) {
         if let Ok(mut w) = self.journal_warnings.lock()

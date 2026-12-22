@@ -1763,8 +1763,11 @@ mod tests {
             assert_eq!(add(&late, "pruned").unwrap_err().slug, "unknown_session", "{journal}");
             let is = |s: &str| presence(&late, s).unwrap();
             assert_eq!((is("known"), is("pruned")), (Presence::Recorded, Presence::Gone), "{journal}");
+            // nor does it leave a state file of one, which would pass for the next case
+            assert_eq!(journal::bind_session(&late, "pruned").unwrap_err().slug, "unknown_session", "{journal}");
+            assert!(!journal::has_state(&late, "pruned"), "{journal}");
             // a hook met it, and nothing was recorded
-            journal::bind_session(&late, "refused").unwrap();
+            journal::bind_session(&repo_at(&dir, journal), "refused").unwrap();
             assert_eq!(is("refused"), Presence::Expected, "{journal}");
             // a prune is at it: its steps are gone, its state is not yet
             active(&late).unwrap().prune_begins(&late, &["refused"]).unwrap();
