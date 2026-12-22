@@ -1114,3 +1114,153 @@ fn a_prune_touches_the_chosen_source_only() {
     assert_eq!(left(app), ["s0"]);
     assert!(w.refs(&w.origin).contains(&"refs/spruce/journal/s0".to_string()));
 }
+
+// ---- the project's own publication, and the viewer ----
+
+/// GitHub's answers for the pull request 7 of o/n, and a log of what was asked.
+fn fake_gh(root: &Path, sha: &str) -> PathBuf {
+    let dir = root.join("fake-gh");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pr = json!({ "number": 7, "title": "Add greeting", "state": "open", "html_url": "https://github.com/o/n/pull/7",
+        "user": { "login": "contrib", "id": 11 }, "created_at": "2026-12-01T10:00:00Z", "body": "Says hello.",
+        "head": { "ref": "greet", "sha": sha, "repo": { "full_name": "contrib/n" } }, "base": { "ref": "main" } });
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}/calls.log'\ncase \"$*\" in\n\
+         'repo view '*) echo '{{\"nameWithOwner\":\"o/n\",\"url\":\"https://github.com/o/n\"}}';;\n\
+         'api repos/o/n/pulls/7') echo '{pr}';;\n\
+         *check-runs*) echo '{{\"check_runs\":[]}}';;\n\
+         */status) echo '{{\"statuses\":[]}}';;\n\
+         *) echo '[]';;\nesac\n",
+        dir.display()
+    );
+    let gh = dir.join("gh");
+    std::fs::write(&gh, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    gh
+}
+
+/// What one adopted pull request and one task publish to the project: every `git push` to it in order (ids masked), the
+/// calls to GitHub, and the refs of the origin afterwards.
+fn publication(journal: &str, marker: &str) -> (Vec<String>, String, Vec<String>) {
+    let w = World::new();
+    let app = &w.app;
+    w.env.git(app, &["switch", "-q", "-c", "contrib", "origin/main"]);
+    std::fs::write(app.join("greet.txt"), "hello\n").unwrap();
+    w.env.git(app, &["add", "-A"]);
+    w.env.git(app, &["commit", "-q", "-m", "greet"]);
+    let sha = w.env.git(app, &["rev-parse", "HEAD"]).trim().to_string();
+    w.env.git(app, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+    w.env.git(app, &["switch", "-q", "--detach", "origin/main"]);
+    w.env.git(app, &["branch", "-q", "-D", "contrib"]);
+    w.personal(app, &journal.replace("JA", w.ja.to_str().unwrap()));
+    let gh = fake_gh(&w.env.root, &sha);
+    let trace = w.env.root.join("publication.json");
+    let envs = [("SPRUCE_GH", gh.to_str().unwrap()), ("GIT_TRACE2_EVENT", trace.to_str().unwrap())];
+    let ok = |args: &[&str]| {
+        let (code, v, err) = w.run(app, &envs, args);
+        assert_eq!(code, 0, "spruce {args:?}: {v:#}\n{err}");
+    };
+    ok(&["pr", "adopt", "7"]);
+    ok(&["merge", "pr-7"]);
+    ok(&["start", "--name", "t1", "T1"]);
+    std::fs::write(app.join("code.txt"), "code\n").unwrap();
+    w.record(app, "s1", marker);
+    ok(&["commit", "--push"]);
+    ok(&["finish", "--desc", "T1"]);
+    ok(&["merge", "t1"]);
+    assert!(!contains(&w.objects(&w.origin), marker), "{journal}");
+    let mut pushes = vec![];
+    for l in std::fs::read_to_string(&trace).unwrap().lines() {
+        let v: Value = serde_json::from_str(l).unwrap();
+        let argv: Vec<&str> = v["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
+        if v["event"] != "start" || !argv.contains(&"push") {
+            continue;
+        }
+        if argv.iter().any(|a| a.contains("journal-a.git")) {
+            assert!(!argv.iter().any(|a| a.contains("refs/heads") || a.contains("spruce/meta")), "{argv:?}");
+            continue;
+        }
+        let words = argv.join(" ").replace(w.env.root.to_str().unwrap(), "ROOT");
+        // object ids differ from one repository to the next
+        let mut masked = String::new();
+        for word in words.split_inclusive([' ', ':', '=', '+']) {
+            let hex = word.trim_end_matches([' ', ':', '=', '+']);
+            let id = hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+            masked.push_str(&if id { word.replace(hex, "ID") } else { word.to_string() });
+        }
+        pushes.push(masked);
+    }
+    let calls = std::fs::read_to_string(gh.with_file_name("calls.log")).unwrap().replace(&sha, "ID");
+    (pushes, calls, w.refs(&w.origin))
+}
+
+#[test]
+fn code_tasks_and_prs_are_published_as_without_journals() {
+    let configs = [
+        ("push = \"none\"", "PUB-NORMAL"),
+        ("mode = \"local\"\npush = \"all\"", "PUB-LOCAL"),
+        ("mode = \"remote\"\nremote = \"JA\"\npush = \"all\"", "PUB-REMOTE"),
+    ];
+    let mut all: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = configs.iter().map(|(c, m)| s.spawn(|| publication(c, m))).collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let normal = all.remove(0);
+    assert!(normal.0.len() >= 3 && normal.1.contains("api repos/o/n/pulls/7"), "{normal:#?}");
+    for (other, (config, _)) in all.iter().zip(&configs[1..]) {
+        assert_eq!(other, &normal, "{config}");
+    }
+}
+
+struct Server(std::process::Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn the_viewer_shows_private_sessions() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let w = World::new();
+    let app = &w.app;
+    for (m, s) in [(M::Local, "s-local"), (M::A, "s-remote")] {
+        w.set(app, m);
+        std::fs::write(app.join("scratch.txt"), format!("SNAP-{s}\n")).unwrap();
+        w.record(app, s, &format!("TEXT-{s}"));
+        std::fs::remove_file(app.join("scratch.txt")).unwrap();
+    }
+    let mut child = w
+        .env
+        .cmd(
+            env!("CARGO_BIN_EXE_spruce"),
+            app,
+            &["--json", "serve", "--port", "0", "--read-only", "--fetch-interval", "0"],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let out = child.stdout.take().unwrap();
+    let _server = Server(child);
+    let mut line = String::new();
+    BufReader::new(out).read_line(&mut line).unwrap();
+    let port = serde_json::from_str::<Value>(&line).unwrap()["port"].as_u64().unwrap() as u16;
+    let get = |path: &str| {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 200"), "{path}: {out}");
+        out
+    };
+    for s in ["s-local", "s-remote"] {
+        assert!(get(&format!("/journal/{s}")).contains(&format!("TEXT-{s}")), "{s}");
+        assert!(get(&format!("/journal/{s}/1")).contains(&format!("SNAP-{s}")), "{s}");
+    }
+    let project = w.objects(&app.join(".git"));
+    assert!(!contains(&project, "SNAP-s-") && !contains(&project, "TEXT-s-"));
+}
