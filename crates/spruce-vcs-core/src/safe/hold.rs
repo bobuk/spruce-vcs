@@ -189,14 +189,15 @@ pub(crate) enum Needs {
 pub(crate) fn needs(args: &[&str]) -> Needs {
     let has = |list: &[&str]| args.iter().any(|a| list.contains(a));
     match crate::fsmonitor::subcommand(args) {
-        "" | "clone" | "config" | "count-objects" | "fetch" | "fsmonitor--daemon" | "init" | "ls-remote" | "remote"
-        | "var" | "version" => Needs::Nothing,
+        "" | "check-ref-format" | "clone" | "config" | "count-objects" | "fetch" | "fsmonitor--daemon" | "init"
+        | "ls-remote" | "merge-file" | "remote" | "stripspace" | "var" | "version" => Needs::Nothing,
         "commit-tree" | "mktree" | "write-tree" => Needs::Writes,
         "hash-object" if has(&["-w"]) => Needs::Writes,
         "archive" | "blame" | "cat-file" | "check-attr" | "check-ignore" | "describe" | "diff" | "diff-files"
         | "diff-index" | "diff-tree" | "for-each-ref" | "grep" | "hash-object" | "hook" | "log" | "ls-files"
         | "ls-tree" | "merge-base" | "merge-tree" | "name-rev" | "read-tree" | "rev-list" | "rev-parse" | "show"
-        | "show-ref" | "status" | "symbolic-ref" | "update-index" => Needs::Reads,
+        | "rm" | "shortlog" | "show-ref" | "status" | "symbolic-ref" | "update-index" => Needs::Reads,
+        "worktree" if has(&["list"]) => Needs::Reads,
         "merge" if has(&["--no-commit", "--abort"]) => Needs::Reads,
         _ => Needs::Store,
     }

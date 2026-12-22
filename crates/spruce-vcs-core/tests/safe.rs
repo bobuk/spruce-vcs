@@ -1,0 +1,1592 @@
+//! Safe mode through the library: what is refused leaves the object store, the refs, the index and the remote as they
+//! were, and says nothing of what it found. Every repository is temporary, every credential is made up here (and put
+//! together at run time: this file itself passes a check).
+
+use serde_json::json;
+use spruce_vcs_core::config::DEFAULT_CONFIG;
+use spruce_vcs_core::journal::{self, Rec};
+use spruce_vcs_core::ops::{branch, merge, setup, work};
+use spruce_vcs_core::repo::RefUpdate;
+use spruce_vcs_core::review::{self, Verdict};
+use spruce_vcs_core::safe::{self, Status};
+use spruce_vcs_core::{
+    Adopt, Error, Identity, JournalPush, Main, MergeError, MergeOpts, Merged, Options, Repo, Step, slot,
+};
+use spruce_vcs_core::{lockmerge, locks, marks, stack};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+/// `~` left out: a credential that is not written in this file as one.
+fn s(text: &str) -> String {
+    text.replace('~', "")
+}
+
+fn token() -> String {
+    s("gh~p_Zt8Qw2Lk9Xv4Zt8Qw2Lk9Xv4Zt8Qw2Lk9Xv4")
+}
+
+fn isolated() -> Vec<(String, String)> {
+    [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        // no fsmonitor daemon for test repositories
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
+        ("GIT_CONFIG_VALUE_0", "false"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .to_vec()
+}
+
+fn opts() -> Options {
+    // a literal a caller of an older version has: it must go on compiling
+    Options {
+        identity: Some(Identity { name: "Tester".into(), email: "tester@example.com".into(), signing_key: None }),
+        git_env: isolated(),
+        ..Options::default()
+    }
+}
+
+fn try_git(dir: &Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .envs(isolated())
+        .env("GIT_AUTHOR_NAME", "Else")
+        .env("GIT_AUTHOR_EMAIL", "else@example.com")
+        .env("GIT_COMMITTER_NAME", "Else")
+        .env("GIT_COMMITTER_EMAIL", "else@example.com")
+        .output()
+        .unwrap();
+    let text = if out.status.success() { out.stdout } else { out.stderr };
+    (out.status.success(), String::from_utf8_lossy(&text).trim_end().to_string())
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let (ok, text) = try_git(dir, args);
+    assert!(ok, "git {args:?}: {text}");
+    text
+}
+
+fn write(dir: &Path, path: &str, bytes: impl AsRef<[u8]>) {
+    let p = dir.join(path);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, bytes).unwrap();
+}
+
+/// Files with their times: the index goes on agreeing with them.
+fn copy(from: &Path, to: &Path) {
+    let ok = Command::new("cp").arg("-Rp").arg(from.join(".")).arg(to).status().unwrap().success();
+    assert!(ok, "cp");
+}
+
+struct World {
+    _tmp: Option<tempfile::TempDir>,
+    tmp: PathBuf,
+    dir: PathBuf,
+    remote: PathBuf,
+}
+
+/// Everything a refused write must leave alone: every object (unreachable, loose and packed ones too), every ref, the
+/// index, and the same of the remote.
+#[derive(PartialEq, Debug)]
+struct State(Vec<BTreeSet<String>>);
+
+fn objects(dir: &Path) -> BTreeSet<String> {
+    let all = git(dir, &["cat-file", "--batch-all-objects", "--unordered", "--batch-check"]);
+    all.lines().map(String::from).collect()
+}
+
+impl World {
+    /// A repository with a remote, on task `t1`.
+    fn new() -> World {
+        static MADE: OnceLock<World> = OnceLock::new();
+        let made = MADE.get_or_init(|| {
+            // (a static is never dropped: a folder of the build, made anew by each run)
+            let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("safe-world");
+            let _ = std::fs::remove_dir_all(&tmp);
+            let (dir, remote) = (tmp.join("work"), tmp.join("remote.git"));
+            write(&dir, "a.txt", "a\n");
+            setup::init(dir.clone(), None, Some(remote.clone()), DEFAULT_CONFIG, opts()).unwrap();
+            let w = World { _tmp: None, tmp, dir, remote };
+            branch::start(&w.off(), vec!["Do things".into()], Some("t1".into()), false, None).unwrap();
+            w
+        });
+        // a copy of one made once: each git process costs more than the files
+        let t = tempfile::tempdir().unwrap();
+        let tmp = t.path().canonicalize().unwrap();
+        copy(&made.tmp, &tmp);
+        let (dir, remote) = (tmp.join("work"), tmp.join("remote.git"));
+        let config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+        let config = config.replace(made.remote.to_str().unwrap(), remote.to_str().unwrap());
+        std::fs::write(dir.join(".git/config"), config).unwrap();
+        World { _tmp: Some(t), tmp, dir, remote }
+    }
+
+    /// Without safe mode, as someone who does not use it.
+    fn off(&self) -> Repo {
+        let r = Repo::open(&self.dir, opts()).unwrap();
+        assert!(!r.is_safe());
+        r
+    }
+
+    fn on(&self) -> Repo {
+        let r = Repo::open(&self.dir, opts().safe()).unwrap();
+        assert!(r.is_safe());
+        r
+    }
+
+    fn with_journal(&self, push: JournalPush) -> Repo {
+        Repo::open(&self.dir, Options { journal_push: Some(push), ..opts() }.safe()).unwrap()
+    }
+
+    fn write(&self, path: &str, bytes: impl AsRef<[u8]>) {
+        write(&self.dir, path, bytes);
+    }
+
+    fn personal(&self, text: &str) {
+        self.write(".git/spruce/config.toml", text);
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git(&self.dir, args)
+    }
+
+    fn state(&self) -> State {
+        let refs = |d: &Path| -> BTreeSet<String> {
+            let all = git(d, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+            // (tracking refs move with a fetch; what matters is what was made)
+            let mine = |r: &&str| !r.starts_with("refs/remotes/") && !r.starts_with("refs/spruce/remote");
+            all.lines().filter(mine).map(String::from).collect()
+        };
+        let head = std::fs::read_to_string(self.dir.join(".git/HEAD")).unwrap();
+        let (dir, remote) = (&self.dir, &self.remote);
+        std::thread::scope(|t| {
+            let parts = [
+                t.spawn(|| objects(dir)),
+                t.spawn(|| refs(dir)),
+                t.spawn(|| git(dir, &["ls-files", "-s"]).lines().map(String::from).collect()),
+                t.spawn(|| objects(remote)),
+                t.spawn(|| refs(remote)),
+            ];
+            State(parts.into_iter().map(|p| p.join().unwrap()).chain([BTreeSet::from([head])]).collect())
+        })
+    }
+
+    /// `f` is refused as `slug`: nothing changed, here or on the remote, and nothing said gives `hidden` away.
+    fn refused_as<T>(&self, slug: &str, hidden: &str, f: impl FnOnce() -> Result<T, Error>) -> Error {
+        let before = self.state();
+        let Err(e) = f() else { panic!("not refused") };
+        assert_eq!(e.slug, slug, "{}", e.message);
+        silent(&e, hidden);
+        assert_eq!(self.state(), before, "{}", e.message);
+        e
+    }
+
+    fn refused<T>(&self, f: impl FnOnce() -> Result<T, Error>) -> Error {
+        self.refused_as(safe::BLOCKED, &token(), f)
+    }
+
+    /// No file of the git directory holds `text`: no log, no cache, no state file.
+    fn nowhere(&self, text: &str) {
+        fn walk(d: &Path, text: &[u8]) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    walk(&e.path(), text);
+                } else if let Ok(b) = std::fs::read(e.path()) {
+                    assert!(!b.windows(text.len()).any(|w| w == text), "{}", e.path().display());
+                }
+            }
+        }
+        walk(&self.dir.join(".git"), text.as_bytes());
+    }
+}
+
+fn silent(e: &Error, hidden: &str) {
+    let said = format!("{} {} {:?} {:?}", e.message, e.data, e.next, e.kind);
+    // of a long one, no part either
+    let part = if hidden.len() > 20 { &hidden[4..hidden.len() - 4] } else { hidden };
+    assert!(!said.contains(part), "{said}");
+}
+
+/// (path or record, rule) of every finding.
+fn found(e: &Error) -> Vec<(String, String)> {
+    let list = e.data["safe"]["findings"].as_array().cloned().unwrap_or_default();
+    let name = |f: &serde_json::Value| f["path"].as_str().or(f["record"].as_str()).unwrap_or("?").to_string();
+    list.iter().map(|f| (name(f), f["rule"].as_str().unwrap().to_string())).collect()
+}
+
+fn land(r: &Repo, name: &str, o: &MergeOpts) -> Result<Merged, Error> {
+    r.branch_merge(name, o).map_err(|e| match e {
+        MergeError::Other(e) => e,
+        e => panic!("not landed: {e}"),
+    })
+}
+
+fn commit(r: &Repo) -> Result<Option<String>, Error> {
+    work::commit_in(r, &[], false)
+}
+
+fn sha256(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---- the policy -------------------------------------------------------------------------------------------------
+
+#[test]
+fn any_of_the_three_turns_it_on() {
+    let w = World::new();
+    let project = std::fs::read_to_string(w.dir.join(".spruce/config.toml")).unwrap();
+    let set = |v: Option<bool>| v.map(|b| format!("safe = {b}\n")).unwrap_or_default();
+    for flag in [false, true] {
+        for repo in [None, Some(false), Some(true)] {
+            for personal in [None, Some(false), Some(true)] {
+                w.write(".spruce/config.toml", format!("{}{project}", set(repo)));
+                w.personal(&set(personal));
+                let r = Repo::open(&w.dir, if flag { opts().safe() } else { opts() }).unwrap();
+                let want = flag || repo == Some(true) || personal == Some(true);
+                assert_eq!((r.is_safe(), r.config.safe), (want, want), "{flag} {repo:?} {personal:?}");
+                // repositories opened from it, and the processes it starts, follow
+                let env = r.git.envs().iter().any(|(k, v)| k == safe::ENV && v == "1");
+                assert_eq!((r.open_like(&w.dir).unwrap().is_safe(), env), (want, want));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_malformed_policy_stops_everything_and_quotes_nothing() {
+    let w = World::new();
+    let t = token();
+    let exception = |fields: &str| format!("safe = true\n[[safe_exceptions]]\n{fields}\n");
+    let sha = "a".repeat(64);
+    let cases = [
+        format!("safe = \"{t}\""),
+        format!("safe = true\nx = {t}"),
+        format!("safe_rules = \"{t}\""),
+        format!("[safe_rules]\nmax_file_bytes = \"{t}\""),
+        "[safe_rules]\nmax_file_bytes = 0".into(),
+        "[safe_rules]\nmax_file_bytes = -5".into(),
+        format!("[safe_rules]\nblocked_formats = [\"{t}\"]"),
+        format!("[safe_rules]\nblocked_formats = \"{t}\""),
+        format!("[safe_rules]\n\"{t}\" = 1"),
+        format!("[safe_rules]\npaths = \"{t}\""),
+        format!("[[safe_rules.paths]]\nid = \"{t}\"\npattern = \"x\""),
+        "[[safe_rules.paths]]\nid = \"x\"".into(),
+        format!("[[safe_rules.paths]]\nid = \"x\"\npattern = \"!{t}\""),
+        format!("[[safe_rules.contents]]\nid = \"x\"\npattern = \"({t}\""),
+        "[[safe_rules.contents]]\nid = \"x\"\npattern = \"y*\"".into(),
+        format!("[[safe_rules.contents]]\nid = \"x\"\npattern = \"y\"\nextra = \"{t}\""),
+        "[[safe_rules.contents]]\nid = \"x\"\npattern = \"y\"\n[[safe_rules.paths]]\nid = \"x\"\npattern = \"y\""
+            .into(),
+        format!("safe_exceptions = \"{t}\""),
+        exception(&format!("path = \"{t}\"")),
+        exception(&format!("path = \"a\"\nrecord = \"{t}\"\nrule = \"r\"\nsha256 = \"{sha}\"\nreason = \"x\"")),
+        exception(&format!("path = \"a\"\nrule = \"r\"\nsha256 = \"{t}\"\nreason = \"x\"")),
+        exception(&format!("path = \"a\"\nrule = \"r\"\nsha256 = \"{sha}\"\nreason = \" \"")),
+        exception(&format!("path = \"a\"\nrule = \"r\"\nsha256 = \"{sha}\"\nreason = \"x\"\nmore = \"{t}\"")),
+        exception(&format!("rule = \"{t}\"\nsha256 = \"{sha}\"\nreason = \"x\"")),
+    ];
+    let project = std::fs::read_to_string(w.dir.join(".spruce/config.toml")).unwrap();
+    for text in &cases {
+        for place in [".spruce/config.toml", ".git/spruce/config.toml"] {
+            w.write(place, text);
+            let e = Repo::open(&w.dir, opts()).err().unwrap_or_else(|| panic!("opened with {text}"));
+            assert!(["bad_safe_policy", "config"].contains(&e.slug.as_str()), "{}: {}", e.slug, e.message);
+            silent(&e, &t);
+            w.write(".spruce/config.toml", &project);
+            w.personal("");
+        }
+    }
+    // any other broken config, when the caller asks for safe mode
+    w.personal(&format!("[journal]\nenabled = \"{t}\"\n"));
+    silent(&Repo::open(&w.dir, opts().safe()).err().unwrap(), &t);
+    // not a file that can be read
+    std::fs::remove_file(w.dir.join(".git/spruce/config.toml")).unwrap();
+    std::fs::create_dir(w.dir.join(".git/spruce/config.toml")).unwrap();
+    assert_eq!(Repo::open(&w.dir, opts()).err().unwrap().slug, "config");
+}
+
+#[test]
+fn the_files_join_their_rules_and_exceptions() {
+    let w = World::new();
+    let project = std::fs::read_to_string(w.dir.join(".spruce/config.toml")).unwrap();
+    let rule = |kind: &str, id: &str, p: &str| format!("[[safe_rules.{kind}]]\nid = \"{id}\"\npattern = \"{p}\"\n");
+    w.write(
+        ".spruce/config.toml",
+        format!("{project}\n[safe_rules]\nmax_file_bytes = 20000\n{}", rule("paths", "exports", "export-*.csv")),
+    );
+    w.personal(&format!(
+        "safe = true\n[safe_rules]\nblocked_formats = [\"gif\"]\n{}",
+        rule("contents", "codename", "(?i)project[ -]zebra")
+    ));
+    let r = w.off_or_on();
+    commit(&r).unwrap(); // the config itself
+    w.write("sub/export-1.csv", "1\n");
+    w.write("notes.md", "a\nabout Project Zebra\n");
+    w.write("big.txt", "x ".repeat(10_001));
+    w.write("fits.txt", "x ".repeat(10_000));
+    w.write("p.gif", b"GIF89a....");
+    let e = w.refused(|| commit(&r));
+    let want = [
+        ("big.txt", "limit/file-size"),
+        ("notes.md", "custom/codename"),
+        ("p.gif", "format/gif"),
+        ("sub/export-1.csv", "custom/exports"),
+    ];
+    assert_eq!(found(&e), want.map(|(p, r)| (p.to_string(), r.to_string())));
+    assert_eq!(e.data["safe"]["findings"][1]["line"], 2);
+}
+
+impl World {
+    /// As the config says.
+    fn off_or_on(&self) -> Repo {
+        Repo::open(&self.dir, opts()).unwrap()
+    }
+}
+
+// ---- detectors ---------------------------------------------------------------------------------------------------
+
+fn png(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in chunks.iter().chain([&(b"IEND", vec![])]) {
+        b.extend((data.len() as u32).to_be_bytes());
+        b.extend_from_slice(*kind);
+        b.extend(data);
+        b.extend([0; 4]);
+    }
+    b
+}
+
+/// `data` as a zlib stream of one stored block.
+fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut b = vec![0x78, 1, 1];
+    b.extend((data.len() as u16).to_le_bytes());
+    b.extend((!(data.len() as u16)).to_le_bytes());
+    b.extend(data);
+    let (mut x, mut y) = (1u32, 0u32);
+    for d in data {
+        x = (x + u32::from(*d)) % 65521;
+        y = (y + x) % 65521;
+    }
+    b.extend((y << 16 | x).to_be_bytes());
+    b
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    [0xff, 0xfe].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect()
+}
+
+/// (path, content, rule it breaks): each its own file.
+fn forbidden() -> Vec<(&'static str, Vec<u8>, &'static str)> {
+    let t = token();
+    let text = |x: &str| s(x).into_bytes();
+    let bin = |head: &[u8]| [head, &[0, 1, 2, 3, 0, 9]].concat();
+    let mut tar = vec![0; 512];
+    tar[..4].copy_from_slice(b"file");
+    tar[257..262].copy_from_slice(b"ustar");
+    let jpeg = |more: &str| [b"\xff\xd8\xff\xe0\0\x10JFIF\0", more.as_bytes()].concat();
+    vec![
+        // names
+        ("conf/.env", b"X=1\n".to_vec(), "path/secret-file"),
+        ("ID_RSA", b"x\n".to_vec(), "path/secret-file"),
+        (".ssh/config", b"x\n".to_vec(), "path/secret-file"),
+        // keys and tokens
+        (
+            "key.txt",
+            text("-----BEGIN ~RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAxyz\n-----END RSA PRIVATE KEY-----\n"),
+            "secret/private-key",
+        ),
+        ("photo.jpg.txt", text("-----BEGIN ~OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE\n"), "secret/private-key"),
+        ("gh.md", format!("see {t}\n").into_bytes(), "secret/github-token"),
+        ("gl.md", text("gl~pat-Zt8Qw2Lk9Xv4Zt8Qw2Lk"), "secret/gitlab-token"),
+        ("slack.md", text("xo~xb-123456789012-Zt8Qw2Lk9Xv4"), "secret/slack-token"),
+        ("npm.md", text(&format!("np~m_{}", "Zt8Qw2".repeat(6))), "secret/npm-token"),
+        ("stripe.md", text("sk_~live_Zt8Qw2Lk9Xv4Zt8Qw2"), "secret/stripe-key"),
+        ("jwt.md", text("ey~JhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl"), "secret/jwt"),
+        // assignments
+        ("one.yml", text("db:\n  pass~word: hunter22x\n"), "secret/assignment"),
+        ("block.yml", text("pass~word: |\n  hunter22x\n"), "secret/assignment"),
+        ("next.sh", text("export PASS~WORD=\\\n  hunter22x\n"), "secret/assignment"),
+        ("app.json", text("{\"api_~key\": \"a1b2c3d4e5f6\"}\n"), "secret/assignment"),
+        ("escaped.json", text("{\"note\": \"pass~word\\u003dhunter22x\"}\n"), "secret/assignment"),
+        ("triple.py", text("PASS~WORD = \"\"\"\nhunter22x!\n\"\"\"\n"), "secret/assignment"),
+        ("crlf.ini", text("pass~word=hunter22x\r\n"), "secret/assignment"),
+        ("wide.txt", utf16(&s("pass~word=hunter22x\n")), "secret/assignment"),
+        ("latin.txt", [b"caf\xe9 au lait\n".to_vec(), text("pass~word=hunter22x\n")].concat(), "secret/assignment"),
+        // connection strings
+        ("url.txt", text("postgres://app:hun~ter22@db.internal/x\n"), "secret/url-credentials"),
+        ("redis.txt", text("redis://:hun~ter22@cache:6379/0\n"), "secret/url-credentials"),
+        // clouds
+        ("aws.txt", text("AKI~AIOSFODNN7EXAMPLE\n"), "secret/aws-key-id"),
+        (
+            "aws2.txt",
+            text("aws_secret_~access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"),
+            "secret/aws-secret-key",
+        ),
+        ("gcp.txt", text(&format!("AI~za{}\n", "Zt8Qw2x".repeat(5))), "secret/google-api-key"),
+        ("azure.txt", text(&format!("Account~Key={}==;\n", "Zm9v".repeat(11))), "secret/azure-key"),
+        // formats, under names that say something else
+        ("elf.txt", bin(b"\x7fELF"), "format/elf"),
+        ("macho.md", bin(b"\xcf\xfa\xed\xfe"), "format/macho"),
+        ("fat.md", bin(b"\xca\xfe\xba\xbe"), "format/macho"),
+        ("pe.png", bin(b"MZ"), "format/pe"),
+        ("zip.docs", bin(b"PK\x03\x04"), "format/zip"),
+        ("tar.data", tar, "format/tar"),
+        ("gz.json", bin(b"\x1f\x8b"), "format/gzip"),
+        ("seven.txt", bin(b"7z\xbc\xaf\x27\x1c"), "format/7z"),
+        ("rar.txt", bin(b"Rar!\x1a\x07"), "format/rar"),
+        // the same formats by name alone
+        ("tool.exe", b"x\n".to_vec(), "format/pe"),
+        ("lib.so.1", b"x\n".to_vec(), "format/elf"),
+        ("lib.dylib", b"x\n".to_vec(), "format/macho"),
+        ("a.zip", b"x\n".to_vec(), "format/zip"),
+        ("a.tar", b"x\n".to_vec(), "format/tar"),
+        ("a.gz", b"x\n".to_vec(), "format/gzip"),
+        ("a.7z", b"x\n".to_vec(), "format/7z"),
+        ("a.rar", b"x\n".to_vec(), "format/rar"),
+        ("blob", bin(b"??"), "format/unknown-binary"),
+        ("doc.pdf", b"%PDF-1.7\nx\n".to_vec(), "format/unknown-binary"),
+        // pictures that carry something
+        ("text.png", png(&[(b"tEXt", format!("Comment\0{t}").into_bytes())]), "secret/github-token"),
+        (
+            "packed.png",
+            png(&[(b"zTXt", [b"Comment\0\0".to_vec(), zlib(t.as_bytes())].concat())]),
+            "secret/github-token",
+        ),
+        ("broken.png", png(&[(b"zTXt", b"Comment\0\0not zlib".to_vec())]), "format/unreadable-image-text"),
+        ("tail.png", [png(&[]), bin(b"PK\x03\x04"), b"PK\x05\x06".to_vec()].concat(), "format/zip"),
+        ("comment.jpg", jpeg(&t), "secret/github-token"),
+        ("comment.gif", [b"GIF89a\x01\0\x01\0\0\0\0!\xfe", t.as_bytes()].concat(), "secret/github-token"),
+        ("comment.webp", [b"RIFF\x20\0\0\0WEBPEXIF\x28\0\0\0", t.as_bytes()].concat(), "secret/github-token"),
+    ]
+}
+
+fn permitted() -> Vec<(&'static str, Vec<u8>)> {
+    let text = |x: &str| x.as_bytes().to_vec();
+    vec![
+        ("ok/.env.example", text("DB_PASSWORD=\n")),
+        ("ok/id_rsa.pub", text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 me\n")),
+        ("ok/env.sh", text("password=$DB_PASSWORD\ntoken=\"${API_TOKEN}\"\nurl=postgres://app:$PASS@db/x\n")),
+        ("ok/ci.yml", text("password: ${{ secrets.DB_PASSWORD }}\napi_key: your-api-key\n")),
+        ("ok/app.py", text("password = os.environ['DB_PASSWORD']\n")),
+        ("ok/empty", vec![]),
+        ("ok/wide.txt", utf16("only text\n")),
+        (
+            "ok/p.png",
+            png(&[(b"tEXt", b"Comment\0a cat".to_vec()), (b"zTXt", [b"C\0\0".to_vec(), zlib(b"a cat")].concat())]),
+        ),
+        ("ok/p.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01\x02".to_vec()),
+        ("ok/p.gif", b"GIF87a\x01\0\x01\0".to_vec()),
+        ("ok/p.webp", b"RIFF\x20\0\0\0WEBPVP8 ".to_vec()),
+    ]
+}
+
+#[test]
+fn every_detector_and_format() {
+    let w = World::new();
+    let r = w.on();
+    for (p, b) in permitted() {
+        w.write(p, b);
+    }
+    commit(&r).unwrap().expect("the permitted files are committed");
+    for (p, b, _) in forbidden() {
+        w.write(p, b);
+    }
+    let e = w.refused(|| commit(&r));
+    let mut got: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (p, rule) in found(&e) {
+        got.entry(p).or_default().insert(rule);
+    }
+    for (p, _, rule) in forbidden() {
+        let rules = got.remove(p).unwrap_or_default();
+        assert!(rules.contains(rule), "{p}: {rules:?}, not {rule}");
+    }
+    assert!(got.is_empty(), "nothing else: {got:?}");
+    // the same content anywhere else is found again, whatever was found clean before
+    let list = e.data["safe"]["findings"].as_array().unwrap();
+    assert!(list.iter().all(|f| !f["remediation"].as_str().unwrap().is_empty()));
+    // a snapshot takes the same files, by both implementations
+    for through_git in [false, true] {
+        journal::force_git_reads(through_git);
+        let e = w.refused(|| r.journal_record(snapshot(&w)));
+        journal::force_git_reads(false);
+        let paths: BTreeSet<String> = found(&e).into_iter().map(|(p, _)| p).collect();
+        // (a snapshot leaves out untracked files with these names: they are not taken, so there is nothing to refuse)
+        let taken = |p: &&str| ![".ssh/config", "conf/.env"].contains(p);
+        let want: BTreeSet<String> = forbidden().iter().map(|(p, ..)| *p).filter(taken).map(String::from).collect();
+        assert_eq!(paths, want, "through git: {through_git}");
+    }
+    w.nowhere(&token());
+}
+
+#[test]
+fn the_size_limit_is_exact() {
+    assert_eq!(safe::MAX_FILE_BYTES, 10 * 1024 * 1024);
+    let w = World::new();
+    // the default: one byte over it (not read, so this costs nothing)
+    let f = std::fs::File::create(w.dir.join("big")).unwrap();
+    f.set_len(safe::MAX_FILE_BYTES + 1).unwrap();
+    assert_eq!(found(&w.refused(|| commit(&w.on()))), [("big".to_string(), "limit/file-size".to_string())]);
+    std::fs::remove_file(w.dir.join("big")).unwrap();
+    // pictures too
+    w.personal("safe = true\n[safe_rules]\nmax_file_bytes = 20000\n");
+    let picture = |n: usize| {
+        let mut b = b"GIF89a".to_vec();
+        b.resize(n, 1);
+        b
+    };
+    w.write("fits.txt", vec![b'\n'; 20_000]);
+    w.write("fits.gif", picture(20_000));
+    let r = w.off_or_on();
+    commit(&r).unwrap().unwrap();
+    w.write("over.txt", vec![b'\n'; 20_001]);
+    w.write("over.gif", picture(20_001));
+    let e = w.refused(|| commit(&r));
+    assert_eq!(found(&e), ["over.gif", "over.txt"].map(|p| (p.to_string(), "limit/file-size".to_string())));
+}
+
+#[test]
+fn an_exception_is_for_one_path_rule_and_content() {
+    let w = World::new();
+    let text = format!("fixture {}\n", token());
+    let allow = |key: &str, name: &str, rule: &str, content: &str| {
+        format!(
+            "[[safe_exceptions]]\n{key} = \"{name}\"\nrule = \"{rule}\"\nsha256 = \"{}\"\nreason = \"a test\"\n",
+            sha256(content.as_bytes())
+        )
+    };
+    w.personal(&format!(
+        "safe = true\n{}{}{}",
+        allow("path", "tests/key.txt", "secret/github-token", &text),
+        allow("path", "tests/.env", "path/secret-file", "X=1\n"),
+        allow("record", "description.md", "secret/github-token", &format!("about {}", token())),
+    ));
+    let open = || w.off_or_on();
+    w.write("tests/key.txt", &text);
+    w.write("tests/.env", "X=1\n");
+    commit(&open()).unwrap().expect("excepted");
+    // it holds for a snapshot, a push and the landing of the same content too
+    let r = open();
+    r.journal_record(snapshot(&w)).unwrap();
+    work::push(&r, false).unwrap();
+    // another path, the same content
+    w.write("other.txt", &text);
+    let e = w.refused(|| commit(&open()));
+    assert_eq!(found(&e), [("other.txt".to_string(), "secret/github-token".to_string())]);
+    std::fs::remove_file(w.dir.join("other.txt")).unwrap();
+    // another content
+    w.write("tests/key.txt", format!("{text}\n"));
+    w.write("tests/.env", "X=2\n");
+    let e = w.refused(|| commit(&open()));
+    assert_eq!(found(&e).len(), 2, "{e:?}");
+    // another rule: the content breaks one more
+    let more = s(&format!("{text}AKI~AIOSFODNN7EXAMPLE\n"));
+    w.write("tests/.env", "X=1\n");
+    w.write("tests/key.txt", &more);
+    w.personal(&format!(
+        "safe = true\n{}{}",
+        allow("path", "tests/key.txt", "secret/github-token", &more),
+        allow("path", "tests/.env", "path/secret-file", "X=1\n")
+    ));
+    let e = w.refused(|| commit(&open()));
+    assert_eq!(found(&e), [("tests/key.txt".to_string(), "secret/aws-key-id".to_string())]);
+    // a rule that is gone from the exception list again: the cache does not remember the permission
+    w.write("tests/key.txt", &text);
+    w.personal("safe = true\n");
+    let e = w.refused(|| commit(&open()));
+    let paths: BTreeSet<String> = found(&e).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(paths, BTreeSet::from(["tests/.env".to_string(), "tests/key.txt".to_string()]));
+}
+
+#[test]
+fn an_exception_for_a_record() {
+    let w = World::new();
+    let text = format!("about {}", token());
+    let allow = |name: &str| {
+        format!(
+            "[[safe_exceptions]]\nrecord = \"{name}\"\nrule = \"secret/github-token\"\nsha256 = \"{}\"\nreason = \"x\"\n",
+            sha256(text.as_bytes())
+        )
+    };
+    w.personal(&format!("safe = true\n{}", allow("event.json#data.note")));
+    let r = w.off_or_on();
+    let step =
+        |key: &str| Step { session: "s1".into(), kind: "note".into(), data: json!({ key: text }), ..Step::default() };
+    r.journal_record(step("note")).expect("this field with this text");
+    let e = w.refused(|| r.journal_record(step("other")));
+    assert_eq!(found(&e), [("event.json#data.other".to_string(), "secret/github-token".to_string())]);
+    // redaction goes on as before: what is stored is masked all the same
+    let all = git(&w.dir, &["show", "refs/spruce/journal/s1:event.json"]);
+    assert!(!all.contains(&token()), "{all}");
+}
+
+// ---- commits -----------------------------------------------------------------------------------------------------
+
+#[test]
+fn files_of_every_kind_of_selection() {
+    let w = World::new();
+    let secret = format!("t = {}\n", token());
+    w.write(".gitignore", "ignored*\n");
+    w.write("tracked.txt", "1\n");
+    w.write("ignored.txt", "1\n");
+    w.git(&["add", "-f", "ignored.txt"]);
+    let r = w.on();
+    commit(&r).unwrap().unwrap();
+    // a clean file that comes first must not be stored either
+    let clean = "nobody has this line 7Hq\n";
+    w.write("0-clean.txt", clean);
+    let blob = w.git(&["hash-object", "0-clean.txt"]);
+    let reset = || w.git(&["reset", "-q", "--hard"]);
+    let both = |f: &dyn Fn() -> Result<Option<String>, Error>| {
+        w.write("0-clean.txt", clean);
+        let e = w.refused(f);
+        assert!(!try_git(&w.dir, &["cat-file", "-e", &blob]).0, "the clean blob was written");
+        e
+    };
+
+    // new, tracked, tracked and ignored
+    for p in ["new.txt", "tracked.txt", "ignored.txt"] {
+        w.write(p, &secret);
+        assert_eq!(found(&both(&|| commit(&r))), [(p.to_string(), "secret/github-token".to_string())]);
+        assert_eq!(both(&|| work::commit_in(&r, &[], true)).slug, safe::BLOCKED, "--no-verify");
+        reset();
+        let _ = std::fs::remove_file(w.dir.join("new.txt"));
+    }
+    // an untracked ignored file is nobody's business
+    w.write("ignored-too.txt", &secret);
+
+    // staged by hand, then changed back in the worktree and named by nobody: the commit would take it
+    w.write("staged.txt", &secret);
+    w.git(&["add", "staged.txt"]);
+    w.write("staged.txt", "clean now\n");
+    let only = |p: &str| [p.to_string()];
+    assert_eq!(found(&both(&|| work::commit_in(&r, &only("0-clean.txt"), false)))[0].0, "staged.txt");
+    // named, its clean content replaces what was staged
+    work::commit_in(&r, &only("staged.txt"), false).unwrap().unwrap();
+    assert_eq!(w.git(&["show", "HEAD:staged.txt"]), "clean now");
+
+    // a partial selection leaves the rest alone, also when that is forbidden
+    w.write("dirty.txt", &secret);
+    w.write("sub/one.txt", "1\n");
+    work::commit_in(&r, &only("sub"), false).unwrap().unwrap();
+    assert_eq!(w.git(&["show", "--format=", "--name-only", "HEAD"]), "sub/one.txt");
+    assert_eq!(found(&both(&|| work::commit_in(&r, &only("dirty.txt"), false)))[0].0, "dirty.txt");
+    // a renamed file is a new path
+    w.git(&["mv", "tracked.txt", "id_rsa"]);
+    std::fs::remove_file(w.dir.join("dirty.txt")).unwrap();
+    assert_eq!(found(&both(&|| commit(&r))), [("id_rsa".to_string(), "path/secret-file".to_string())]);
+    // a link: what it points to is stored
+    w.git(&["mv", "id_rsa", "tracked.txt"]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(format!("/x/{}", token()), w.dir.join("link")).unwrap();
+        assert_eq!(found(&both(&|| commit(&r)))[0].0, "link");
+        std::fs::remove_file(w.dir.join("link")).unwrap();
+    }
+    // a class of `paths.rules` waives nothing
+    w.write("kept.txt", &secret);
+    w.personal("safe = true\n[paths]\nrules = [\"source kept.txt\"]\n");
+    assert_eq!(found(&both(&|| commit(&w.off_or_on())))[0].0, "kept.txt");
+}
+
+#[test]
+fn a_file_that_is_a_secret_by_a_local_rule() {
+    let w = World::new();
+    w.personal("safe = true\n[paths]\nrules = [\"local machine/\"]\n");
+    w.write("machine/x.txt", "x\n");
+    w.git(&["add", "-f", "machine/x.txt"]);
+    let e = w.refused(|| commit(&w.off_or_on()));
+    assert_eq!(found(&e), [("machine/x.txt".to_string(), "path/local-rule".to_string())]);
+}
+
+#[test]
+fn the_commit_is_what_git_would_have_made() {
+    let (a, b) = (World::new(), World::new());
+    for w in [&a, &b] {
+        w.write(".gitattributes", "*.txt text eol=crlf\n*.id ident\n*.w working-tree-encoding=UTF-16LE-BOM\n");
+        w.write("crlf.txt", "one\r\ntwo\r\n");
+        w.write("v.id", "$Id: 0123 $\n");
+        w.write("wide.w", utf16("text\n"));
+        w.write("dir/run.sh", "#!/bin/sh\n");
+        w.write("odd \"name\"\n.md", "x\n");
+        #[cfg(unix)]
+        std::fs::set_permissions(w.dir.join("dir/run.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        std::fs::remove_file(w.dir.join("a.txt")).unwrap();
+        w.write("a.txt/now-a-folder", "x\n");
+    }
+    commit(&a.on()).unwrap().unwrap();
+    commit(&b.off()).unwrap().unwrap();
+    assert_eq!(a.git(&["rev-parse", "HEAD^{tree}"]), b.git(&["rev-parse", "HEAD^{tree}"]));
+    assert_eq!(a.git(&["log", "-1", "--format=%an %ae %cn %s"]), b.git(&["log", "-1", "--format=%an %ae %cn %s"]));
+    assert_eq!(a.git(&["status", "--porcelain"]), "", "the index and the files agree");
+}
+
+#[test]
+fn conversions_are_looked_at_as_git_stores_them() {
+    let w = World::new();
+    w.write(".gitattributes", "*.w working-tree-encoding=UTF-16LE-BOM\n*.f filter=up\n*.id ident\n");
+    let r = w.on();
+    commit(&r).unwrap().unwrap();
+    // the file has the token only once converted
+    w.write("a.w", utf16(&token()));
+    assert_eq!(found(&w.refused(|| commit(&r)))[0].0, "a.w");
+    std::fs::remove_file(w.dir.join("a.w")).unwrap();
+    // what a filter makes is not known before it is written: refused, clean or not, with nothing run into the store
+    w.git(&["config", "filter.up.clean", "tr a-z A-Z"]);
+    w.write("x.f", "clean\n");
+    let e = w.refused_as(safe::NOT_INSPECTED, &token(), || commit(&r));
+    assert_eq!(e.data["safe"]["status"], "inspection_failed");
+    assert_eq!(e.data["safe"]["failures"][0]["what"], "x.f");
+    let e = w.refused_as(safe::NOT_INSPECTED, &token(), || r.journal_record(snapshot(&w)));
+    assert_eq!(e.data["safe"]["failures"][0]["what"], "x.f");
+    // no exception helps against that
+    w.personal(&format!(
+        "[[safe_exceptions]]\npath = \"x.f\"\nrule = \"secret/github-token\"\nsha256 = \"{}\"\nreason = \"x\"\n",
+        sha256(b"CLEAN\n")
+    ));
+    w.refused_as(safe::NOT_INSPECTED, &token(), || commit(&w.on()));
+}
+
+#[cfg(unix)]
+fn hook(dir: &Path, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join(".git/hooks").join(name);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_after_the_check_changes_nothing() {
+    let w = World::new();
+    let r = w.on();
+    // the hook runs between the check and the commit
+    hook(&w.dir, "pre-commit", &format!("printf '%s' {} > late.txt", token()));
+    w.write("late.txt", "clean\n");
+    commit(&r).unwrap().unwrap();
+    assert_eq!(w.git(&["show", "HEAD:late.txt"]), "clean");
+    assert_eq!(std::fs::read_to_string(w.dir.join("late.txt")).unwrap(), token());
+    // stored nowhere
+    let id = w.git(&["hash-object", "late.txt"]);
+    assert!(!try_git(&w.dir, &["cat-file", "-e", &id]).0);
+    // what a hook stages itself, or writes into the message, is looked at before the commit is made
+    let head = w.git(&["rev-parse", "HEAD"]);
+    hook(&w.dir, "pre-commit", "git add late.txt");
+    w.write("more.txt", "x\n");
+    assert_eq!(work::commit_in(&r, &["more.txt".into()], false).unwrap_err().slug, safe::BLOCKED);
+    std::fs::remove_file(w.dir.join(".git/hooks/pre-commit")).unwrap();
+    std::fs::remove_file(w.dir.join("late.txt")).unwrap();
+    hook(&w.dir, "commit-msg", &format!("echo {} >> \"$1\"", token()));
+    assert_eq!(commit(&r).unwrap_err().slug, safe::BLOCKED);
+    assert_eq!(w.git(&["rev-parse", "HEAD"]), head);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_read_is_not_clean() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let r = w.on();
+    w.write("closed.txt", "x\n");
+    std::fs::set_permissions(w.dir.join("closed.txt"), std::fs::Permissions::from_mode(0)).unwrap();
+    if std::fs::read(w.dir.join("closed.txt")).is_ok() {
+        return; // root reads everything
+    }
+    let e = w.refused_as(safe::NOT_INSPECTED, &token(), || commit(&r));
+    assert_eq!(e.data["safe"]["failures"][0]["what"], "closed.txt");
+    let a = r.safe_check(false).unwrap();
+    assert_eq!(a.report.status(), Status::InspectionFailed);
+    w.refused_as(safe::NOT_INSPECTED, &token(), || r.journal_record(snapshot(&w)));
+}
+
+#[test]
+fn the_first_import_and_the_messages() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("new");
+    write(&dir, "clean.txt", "clean\n");
+    write(&dir, "deep/server.txt", token());
+    let init = |o: Options| setup::init(dir.clone(), None, None, DEFAULT_CONFIG, o);
+    let local = || Options { main: Some(Main::Local("main".into())), ..opts() }.safe();
+    let e = init(local()).err().unwrap();
+    assert_eq!((e.slug.as_str(), found(&e)[0].0.as_str()), (safe::BLOCKED, "deep/server.txt"));
+    assert_eq!(objects(&dir), BTreeSet::new());
+    std::fs::remove_file(dir.join("deep/server.txt")).unwrap();
+    init(local()).unwrap();
+    assert!(git(&dir, &["ls-tree", "-r", "--name-only", "main"]).contains("clean.txt"));
+    // the message of a checkpoint comes from the config
+    let r = Repo::open(&dir, local()).unwrap();
+    branch::start(&r, vec!["x".into()], Some("t".into()), false, None).unwrap();
+    write(&dir, ".git/spruce/config.toml", format!("[checkpoint]\nmessage = \"{}\"\n", token()));
+    write(&dir, "b.txt", "b\n");
+    let r = Repo::open(&dir, local()).unwrap();
+    let before = objects(&dir);
+    let e = commit(&r).unwrap_err();
+    assert_eq!(found(&e)[0].0, "commit-message");
+    silent(&e, &token());
+    assert_eq!(objects(&dir), before);
+}
+
+// ---- snapshots ---------------------------------------------------------------------------------------------------
+
+fn snapshot(w: &World) -> Step {
+    Step { session: "s1".into(), kind: "tool".into(), worktree: Some(w.dir.clone()), ..Step::default() }
+}
+
+#[test]
+fn both_snapshots_check_every_step_and_the_index_they_keep() {
+    for through_git in [false, true] {
+        journal::force_git_reads(through_git);
+        let w = World::new();
+        let r = w.on();
+        w.write("b.txt", "clean\n");
+        r.journal_record(snapshot(&w)).unwrap();
+        // the second step reuses the index of the first: only what changed is read
+        w.write("0-first.txt", "clean too\n");
+        w.write("c.txt", token());
+        assert_eq!(found(&w.refused(|| r.journal_record(snapshot(&w))))[0].0, "c.txt");
+        std::fs::remove_file(w.dir.join("c.txt")).unwrap();
+        r.journal_record(snapshot(&w)).unwrap();
+        // same size, same times, other bytes: racy files are read again, and what is stored is what was checked
+        let time = std::fs::metadata(w.dir.join("b.txt")).unwrap().modified().unwrap();
+        let long = format!("{}\n", token());
+        w.write("same.txt", "x".repeat(long.len() - 1) + "\n");
+        r.journal_record(snapshot(&w)).unwrap();
+        w.write("same.txt", &long);
+        let f = std::fs::File::options().write(true).open(w.dir.join("same.txt")).unwrap();
+        f.set_modified(time).unwrap();
+        w.refused(|| r.journal_record(snapshot(&w)));
+        std::fs::remove_file(w.dir.join("same.txt")).unwrap();
+        r.journal_record(snapshot(&w)).unwrap();
+        // an index an earlier spruce (or one without safe mode) kept names a forbidden blob
+        w.write("d.txt", token());
+        let off = w.off();
+        off.journal_record(snapshot(&w)).unwrap();
+        assert_eq!(found(&w.refused(|| r.journal_record(snapshot(&w))))[0].0, "d.txt");
+        journal::force_git_reads(false);
+    }
+}
+
+#[test]
+fn a_supplied_tree() {
+    let w = World::new();
+    w.write("c.txt", token());
+    let off = w.off();
+    off.journal_record(snapshot(&w)).unwrap();
+    let tree = w.git(&["rev-parse", "refs/spruce/journal/s1^{tree}"]);
+    let made = w.git(&["log", "--format=%T", "refs/spruce/journal/s1"]);
+    assert!(made.contains(&tree));
+    commit(&off).unwrap().unwrap();
+    let r = w.on();
+    let by_tree = |t: &str| Step { session: "s2".into(), kind: "x".into(), tree: Some(t.into()), ..Step::default() };
+    assert_eq!(found(&w.refused(|| r.journal_record(by_tree("HEAD"))))[0].0, "c.txt");
+    r.journal_record(by_tree("origin/main")).unwrap();
+    // a task forked from a step with it
+    let from = branch::Origin::Step { session: Some("s1".into()), step: 1 };
+    w.refused(|| branch::start_from(&r, "Fork", Some("fork".into()), branch::Place::Nowhere, from));
+    // a new branch at a commit that has it: no new ref to an old forbidden object
+    let head = w.git(&["rev-parse", "HEAD"]);
+    let up = |id: &str| RefUpdate { src: Some(id.into()), dst: "refs/heads/copy".into(), expect: None };
+    w.refused(|| {
+        r.update_local(&[
+            up(&w.git(&["rev-parse", "origin/main"])),
+            RefUpdate { dst: "refs/heads/x".into(), ..up(&head) },
+        ])
+    });
+}
+
+// ---- records -----------------------------------------------------------------------------------------------------
+
+#[test]
+fn every_record_is_checked_before_it_is_written() {
+    let w = World::new();
+    let r = w.on();
+    let t = token();
+    let say = format!("about {t} and more");
+    let step = |data| Step { session: "s1".into(), kind: "tool".into(), data, ..Step::default() };
+    let names = |e: Error| found(&e).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+
+    // task metadata: the summary, the description, the reason, what an API caller gives
+    assert_eq!(names(w.refused(|| branch::desc(&r, vec![say.clone()], None, false))), ["description.md"]);
+    w.refused(|| branch::start(&r, vec![say.clone()], Some("t2".into()), false, None));
+    w.refused(|| branch::start(&r, vec!["x".into()], Some(t.clone()), false, None));
+    w.refused(|| branch::finish(&r, Some(say.clone())));
+    w.refused(|| branch::close(&r, vec!["t1".into()], Some(say.clone())));
+    w.git(&["branch", "other"]);
+    let adopt = |description: &str, external_id: Option<String>| Adopt {
+        name: "other".into(),
+        description: description.into(),
+        external_id,
+        ..Adopt::default()
+    };
+    w.refused(|| r.branch_adopt(adopt(&say, None)));
+    w.refused(|| r.branch_adopt(adopt("fine", Some(t.clone()))));
+    w.refused(|| r.branch_ready("t1", None, Some(say.clone())));
+    // marks, locks, reviews
+    w.refused(|| marks::create(&r, "prod", None, std::slice::from_ref(&t)));
+    let first = w.git(&["rev-parse", "origin/main"]);
+    let next = w.move_main(&[("later.txt", "1\n")]);
+    r.fetch().unwrap();
+    marks::create(&r, "prod", Some(&next), &[]).unwrap();
+    w.refused(|| marks::pause(&r, "prod", Some(&say)));
+    w.refused(|| marks::log(&r, "prod", &say));
+    w.refused(|| marks::rollback(&r, "prod", &first, Some(&say)));
+    w.refused(|| locks::lock_cmd(&r, vec!["a.txt".into()], Some(say.clone())));
+    w.refused(|| review::add(&r, "t1", Verdict::Comment, &say));
+    // the operation log: the arguments of a command, as one text too
+    let run = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        r.op("x", &args, || r.git.run(&["update-ref", "refs/heads/made", "HEAD"]))
+    };
+    w.refused(|| run(&["commit", &t]));
+    assert_eq!(
+        names(w.refused_as(safe::BLOCKED, "hunter22x", || run(&["x", &s("--pass~word"), "hunter22x"]))),
+        ["op.json#args"]
+    );
+
+    // the journal: what redaction hides, in keys and values, however deep or escaped, and the rest of a step
+    for data in
+        [json!({ "input": { "command": format!("login {t}") } }), json!({ "a": [{ "b": [t] }] }), json!({ &t: 1 })]
+    {
+        w.refused(|| r.journal_record(step(data)));
+    }
+    let e = w.refused_as(safe::BLOCKED, "hunter22x", || {
+        r.journal_record(step(json!({ "out": s("a\npass~word=hunter22x\n") })))
+    });
+    assert_eq!(
+        (found(&e)[0].0.as_str(), e.data["safe"]["findings"][0]["line"].as_u64()),
+        ("event.json#data.out", Some(2))
+    );
+    w.refused(|| r.journal_record(Step { summary: say.clone(), ..step(json!({})) }));
+    w.refused(|| r.journal_record(Step { agent: Some(t.clone()), ..step(json!({})) }));
+    w.refused(|| r.journal_record(Step { branch: Some(t.clone()), ..step(json!({})) }));
+    let attach = |name: &str, bytes: &[u8]| {
+        let mut rec = Rec::new("end", "", json!({}));
+        rec.attach.push((name.into(), bytes.to_vec()));
+        journal::record(&r, "s1", "x", rec)
+    };
+    let line = json!({ "message": { "content": say } }).to_string();
+    let e = w.refused(|| attach("transcript.jsonl", format!("{{}}\n{line}\n").as_bytes()));
+    assert!(names(e).iter().all(|n| n.starts_with("transcript.jsonl")));
+    w.refused(|| attach(&t, b"x"));
+    // clean ones pass
+    attach("transcript.jsonl", b"{}\n").unwrap();
+    r.journal_record(step(json!({ "out": "password=$PASSWORD" }))).unwrap();
+    branch::desc(&r, vec!["Adds a thing".into()], None, false).unwrap();
+    r.branch_adopt(adopt("fine", None)).unwrap();
+    review::add(&r, "t1", Verdict::Comment, "nice").unwrap();
+    locks::lock_cmd(&r, vec!["a.txt".into()], Some("mine".into())).unwrap();
+    marks::log(&r, "prod", "out").unwrap();
+    w.nowhere(&t);
+}
+
+#[test]
+fn a_failure_of_the_journal_reaches_the_caller() {
+    let w = World::new();
+    w.write("c.txt", token());
+    // the old call that only told of it in its answer still does, and publishes nothing
+    let off = Repo::open(&w.dir, Options { journal_push: Some(JournalPush::All), ..opts() }).unwrap();
+    off.journal_record(snapshot(&w)).unwrap();
+    let r = w.with_journal(JournalPush::All);
+    let before = w.state();
+    let v = r.journal_push();
+    assert_eq!((v["pushed"].as_bool(), v["safe"]["status"].as_str()), (Some(false), Some("findings")), "{v}");
+    assert_eq!(w.state(), before);
+    w.refused(|| journal::try_push_journals(&r));
+}
+
+// ---- what git generates ------------------------------------------------------------------------------------------
+
+/// Two halves that are nothing by themselves; a merge puts them together.
+const HALVES: [&str; 3] =
+    ["title:\n\n\n  placeholder\n", "pass~word:\n\n\n  placeholder\n", "title:\n\n\n  hunter22x\n"];
+
+impl World {
+    /// Commit files on top of `from` without spruce; returns the commit. The worktree comes back to task `t1`.
+    fn elsewhere(&self, from: &str, files: &[(&str, &str)]) -> String {
+        self.git(&["switch", "-q", "--detach", from]);
+        for (p, text) in files {
+            self.write(p, text);
+        }
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "elsewhere"]);
+        let c = self.git(&["rev-parse", "HEAD"]);
+        self.git(&["switch", "-q", "t1"]);
+        c
+    }
+
+    fn move_main(&self, files: &[(&str, &str)]) -> String {
+        self.git(&["fetch", "-q", "origin"]);
+        let c = self.elsewhere("origin/main", files);
+        self.git(&["push", "-q", "origin", &format!("{c}:refs/heads/main")]);
+        c
+    }
+
+    /// `t1` with `files`, committed, pushed and ready, by someone without safe mode.
+    fn finished(&self, files: &[(&str, &str)]) {
+        for (p, text) in files {
+            self.write(p, text);
+        }
+        branch::finish(&self.off(), Some("Do things".into())).unwrap();
+    }
+
+    fn halves(&self) {
+        let off = self.off();
+        self.move_main(&[("x.yml", HALVES[0])]);
+        work::pull(&off, false, false).unwrap();
+        self.move_main(&[("x.yml", &s(HALVES[1]))]);
+        self.finished(&[("x.yml", HALVES[2])]);
+    }
+}
+
+#[test]
+fn a_merge_that_makes_a_secret() {
+    let w = World::new();
+    w.halves();
+    let r = w.on();
+    r.fetch().unwrap();
+    for f in [
+        &|| work::pull(&r, false, false).map(drop) as Result<(), Error>,
+        &|| land(&r, "t1", &MergeOpts::default()).map(drop),
+        &|| land(&r, "t1", &MergeOpts { dry_run: true, ..MergeOpts::default() }).map(drop),
+        &|| {
+            let since = w.git(&["merge-base", "t1", "origin/main"]);
+            stack::replay(&r, &since, "origin/main", "t1", "main").map(drop)
+        },
+    ] as [&dyn Fn() -> Result<(), Error>; 4]
+    {
+        let e = w.refused_as(safe::BLOCKED, "hunter22x", f);
+        assert_eq!(found(&e), [("x.yml".to_string(), "secret/assignment".to_string())]);
+        assert_eq!(w.git(&["status", "--porcelain"]), "", "the files are as they were");
+        assert!(!w.dir.join(".git/MERGE_HEAD").exists());
+    }
+    // asking what conflicts, or what changed between revisions, keeps nothing either
+    let before = w.state();
+    assert!(spruce_vcs_core::overlap::conflicts(&r, "t1", "origin/main").is_empty());
+    assert_eq!(w.state(), before);
+    // half of it gone: it merges
+    w.finished(&[("x.yml", HALVES[0]), ("b.txt", "b\n")]);
+    land(&r, "t1", &MergeOpts::default()).unwrap();
+}
+
+#[test]
+fn a_pull_with_conflicts_and_their_resolution() {
+    let w = World::new();
+    w.finished(&[("a.txt", "mine\n")]);
+    w.move_main(&[("a.txt", "theirs\n"), ("b.txt", "b\n")]);
+    let r = w.on();
+    let v = work::pull(&r, false, false).unwrap();
+    assert!(v.data["conflicts"].as_array().is_some_and(|c| c.len() == 1), "{}", v.data);
+    assert!(w.git(&["show", "HEAD:a.txt"]).contains("<<<<<<<"));
+    assert_eq!(w.git(&["rev-list", "--parents", "-1", "HEAD"]).split(' ').count(), 3);
+    // the same as git makes without safe mode
+    let same = World::new();
+    same.finished(&[("a.txt", "mine\n")]);
+    same.move_main(&[("a.txt", "theirs\n"), ("b.txt", "b\n")]);
+    work::pull(&same.off(), false, false).unwrap();
+    assert_eq!(w.git(&["ls-files", "-s", "b.txt"]), same.git(&["ls-files", "-s", "b.txt"]));
+    w.write("a.txt", format!("both {}\n", token()));
+    w.refused(|| commit(&r));
+    w.write("a.txt", "both\n");
+    commit(&r).unwrap().unwrap();
+}
+
+#[test]
+fn a_revert_and_an_undo_bring_nothing_back() {
+    let w = World::new();
+    let off = w.off();
+    w.finished(&[("old.txt", &token())]);
+    land(&off, "t1", &MergeOpts::default()).unwrap();
+    branch::start(&off, vec!["Clean up".into()], Some("t2".into()), false, None).unwrap();
+    std::fs::remove_file(w.dir.join("old.txt")).unwrap();
+    branch::finish(&off, Some("Remove it".into())).unwrap();
+    let removed = land(&off, "t2", &MergeOpts::default()).unwrap().commit.unwrap();
+    let r = w.on();
+    w.refused(|| spruce_vcs_core::ops::revert::revert(&r, removed.clone(), None));
+    w.refused(|| r.op_undo(None, false));
+}
+
+#[test]
+fn a_split_takes_only_clean_trees() {
+    let w = World::new();
+    w.write("x.txt", "x\n");
+    w.write("y.txt", token());
+    work::commit(&w.off(), vec![], true, false).unwrap();
+    let r = w.on();
+    w.refused(|| r.branch_split("t1", &["x.txt".into()], Some("t2"), "Move x"));
+    let w = World::new();
+    w.write("x.txt", "x\n");
+    w.write("y.txt", "y\n");
+    work::commit(&w.off(), vec![], true, false).unwrap();
+    let r = w.on();
+    w.refused(|| r.branch_split("t1", &["x.txt".into()], Some("t2"), &format!("Move {}", token())));
+    r.branch_split("t1", &["x.txt".into()], Some("t2"), "Move x").unwrap();
+    assert_eq!(w.git(&["diff", "--name-only", "origin/main", "t2"]), "x.txt");
+}
+
+#[test]
+fn the_lock_driver_on_a_bare_git_dir_keeps_no_objects() {
+    let w = World::new();
+    w.halves();
+    let (ours, theirs) = (w.git(&["rev-parse", "origin/main"]), w.git(&["rev-parse", "t1"]));
+    let file = |n: &str, t: &str| {
+        w.write(&format!("../{n}"), t);
+        w.tmp.join(n)
+    };
+    let (o, a, b) = (file("o", "x v1 h1\n"), file("a", "x v1 h1\ny v1 h1\n"), file("b", "x v1 h1\nz v1 h1\n"));
+    let env = |safe: bool| -> Vec<(String, String)> {
+        let sides = [(lockmerge::OURS_ENV, &ours), (lockmerge::THEIRS_ENV, &theirs)];
+        let mut env: Vec<_> = sides.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        env.extend(safe.then(|| (safe::ENV.to_string(), "1".to_string())));
+        env
+    };
+    let before = objects(&w.dir);
+    lockmerge::merge_at(Some(&w.dir.join(".git")), &o, &a, &b, "go.sum", &env(true)).unwrap();
+    assert_eq!(objects(&w.dir), before);
+    w.personal("safe = true\n");
+    lockmerge::merge_at(Some(&w.dir.join(".git")), &o, &a, &b, "go.sum", &env(false)).unwrap();
+    assert_eq!(objects(&w.dir), before);
+}
+
+// ---- publication -------------------------------------------------------------------------------------------------
+
+/// `t1` with a commit that has a secret and one that takes it out: the tip is clean.
+fn hidden_history(w: &World) {
+    let off = w.off();
+    w.write("n.txt", token());
+    commit(&off).unwrap().unwrap();
+    std::fs::remove_file(w.dir.join("n.txt")).unwrap();
+    w.write("m.txt", "m\n");
+    commit(&off).unwrap().unwrap();
+}
+
+#[test]
+fn a_secret_before_the_tip_stops_a_push_and_a_landing() {
+    let w = World::new();
+    hidden_history(&w);
+    let r = w.on();
+    // no commit of a push that would be refused
+    w.write("next.txt", "x\n");
+    for f in [
+        &|| work::push(&r, false).map(drop) as Result<(), Error>,
+        &|| work::commit(&r, vec![], true, false).map(drop),
+        &|| branch::finish(&r, None).map(drop),
+    ] as [&dyn Fn() -> Result<(), Error>; 3]
+    {
+        let e = w.refused(f);
+        let f = &e.data["safe"]["findings"][0];
+        assert_eq!(
+            (f["path"].as_str(), f["revision"].as_str()),
+            (Some("n.txt"), Some(&*w.git(&["rev-parse", "HEAD^"])))
+        );
+        assert!(f["remediation"].as_str().unwrap().contains("revoke"));
+    }
+    std::fs::remove_file(w.dir.join("next.txt")).unwrap();
+    // published by someone else: more can be pushed on top, but it does not land
+    work::push(&w.off(), false).unwrap();
+    w.write("next.txt", "x\n");
+    work::commit(&r, vec![], true, false).unwrap();
+    branch::finish(&r, Some("Done".into())).unwrap();
+    for o in [MergeOpts::default(), MergeOpts { dry_run: true, ..Default::default() }] {
+        assert_eq!(found(&w.refused(|| land(&r, "t1", &o)))[0].0, "n.txt");
+    }
+    // main as a local branch, nothing on the network
+    w.git(&["branch", "main", "origin/main"]);
+    let local = |o: Options| Repo::open(&w.dir, Options { main: Some(Main::Local("main".into())), ..o }).unwrap();
+    let here = MergeOpts { local_only: true, ..MergeOpts::default() };
+    let l = local(opts().safe());
+    w.refused(|| land(&l, "t1", &here));
+}
+
+#[test]
+fn clean_work_goes_all_the_way() {
+    let w = World::new();
+    let r = w.with_journal(JournalPush::All);
+    w.write("m.txt", "m\n");
+    r.journal_record(snapshot(&w)).unwrap();
+    branch::finish(&r, Some("Adds m".into())).unwrap();
+    assert!(git(&w.remote, &["for-each-ref"]).contains("refs/spruce/journal/s1"));
+    let m = land(&r, "t1", &MergeOpts::default()).unwrap();
+    assert_eq!(git(&w.remote, &["rev-parse", "main"]), m.commit.unwrap());
+    // and with main as a local branch
+    let w = World::new();
+    w.git(&["branch", "main", "origin/main"]);
+    let r = Repo::open(&w.dir, Options { main: Some(Main::Local("main".into())), ..opts() }.safe()).unwrap();
+    w.write("m.txt", "m\n");
+    branch::finish(&r, Some("Adds m".into())).unwrap();
+    let here = MergeOpts { local_only: true, ..MergeOpts::default() };
+    let m = land(&r, "t1", &here).unwrap();
+    assert_eq!(w.git(&["rev-parse", "main"]), m.commit.unwrap());
+}
+
+#[test]
+fn one_bad_ref_stops_the_whole_set() {
+    let w = World::new();
+    let main = w.git(&["rev-parse", "origin/main"]);
+    let r = w.on();
+    let up = |dst: &str, src: &str| RefUpdate { src: Some(src.into()), dst: dst.into(), expect: None };
+    let push = |ups: Vec<RefUpdate>| w.refused(|| r.push(&ups));
+    let clean = w.elsewhere(&main, &[("fine.txt", "x\n")]);
+    let dirty = w.elsewhere(&main, &[("bad.txt", &token())]);
+    assert_eq!(found(&push(vec![up("refs/heads/one", &clean), up("refs/heads/two", &dirty)]))[0].0, "bad.txt");
+    // through the second parent of a merge, with a clean tree of its own
+    let tree = format!("{clean}^{{tree}}");
+    let merged = w.git(&["commit-tree", &tree, "-p", &clean, "-p", &dirty, "-m", "merge"]);
+    push(vec![up("refs/heads/m", &merged)]);
+    // in a message, a tag, an author, a path, the name of the ref
+    let said = w.git(&["commit-tree", &tree, "-p", &clean, "-m", &format!("fix\n\nuses {}", token())]);
+    assert_eq!(found(&push(vec![up("refs/heads/m", &said)]))[0].0, "commit-message");
+    w.git(&["tag", "-a", "v1", "-m", &token(), &clean]);
+    push(vec![up("refs/heads/m", &w.git(&["rev-parse", "v1"]))]);
+    let who = format!("user.name={}", token());
+    let mut c = Command::new("git");
+    c.current_dir(&w.dir).envs(isolated()).args(["-c", &who, "-c", "user.email=x@example.com"]);
+    let by = c.args(["commit-tree", &tree, "-p", &clean, "-m", "x"]).output().unwrap();
+    let by = String::from_utf8_lossy(&by.stdout).trim().to_string();
+    assert_eq!(found(&push(vec![up("refs/heads/m", &by)]))[0].0, "commit-header");
+    let named = w.elsewhere(&main, &[(&format!("dir/{}.txt", token()), "x\n")]);
+    assert_eq!(found(&push(vec![up("refs/heads/m", &named)]))[0].0, "dir/[hidden]");
+    push(vec![up(&format!("refs/heads/{}", token()), &clean)]);
+    // no base in common: the whole history is looked at
+    let root = w.git(&["commit-tree", &format!("{dirty}^{{tree}}"), "-m", "root"]);
+    let next = w.git(&["commit-tree", &tree, "-p", &root, "-m", "next"]);
+    push(vec![up("refs/heads/unrelated", &next)]);
+    r.push(&[up("refs/heads/one", &clean)]).unwrap();
+}
+
+#[test]
+fn history_that_is_not_here_is_not_clean() {
+    let w = World::new();
+    w.finished(&[("m.txt", "1\n")]);
+    w.finished(&[("m.txt", "2\n")]);
+    let hidden = token();
+    // a shallow clone: what is pushed starts at the cut
+    let shallow = w.tmp.join("shallow");
+    let url = format!("file://{}", w.remote.display());
+    git(&w.tmp, &["clone", "-q", "--depth", "1", "--branch", "t1", &url, "shallow"]);
+    let r = Repo::open(&shallow, opts().safe()).unwrap();
+    let a = r.safe_check(true).unwrap();
+    assert_eq!(a.report.status(), Status::InspectionFailed);
+    assert!(a.report.failures.iter().any(|f| f.reason.contains("shallow") && f.revision.is_some()));
+    let up = |src: String| [RefUpdate { src: Some(src), dst: "refs/heads/new".into(), expect: None }];
+    let before = (objects(&w.remote), git(&w.remote, &["for-each-ref"]));
+    let e = r.push(&up(git(&shallow, &["rev-parse", "HEAD"]))).unwrap_err();
+    assert_eq!(e.slug, safe::NOT_INSPECTED);
+    assert_eq!((objects(&w.remote), git(&w.remote, &["for-each-ref"])), before);
+    // a missing object, in the store of a repository that is no partial clone
+    w.write("gone.txt", "gone\n");
+    let c = commit(&w.off()).unwrap().unwrap();
+    let id = w.git(&["rev-parse", "HEAD:gone.txt"]);
+    std::fs::remove_file(w.dir.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
+    let r = w.on();
+    let refs = git(&w.remote, &["for-each-ref"]);
+    let e = r.push(&up(c)).unwrap_err();
+    silent(&e, &hidden);
+    assert_eq!(
+        (e.slug.as_str(), e.data["safe"]["failures"][0]["what"].as_str()),
+        (safe::NOT_INSPECTED, Some("gone.txt"))
+    );
+    assert_eq!(git(&w.remote, &["for-each-ref"]), refs);
+    assert_eq!(r.safe_check(true).unwrap().report.status(), Status::InspectionFailed);
+}
+
+#[test]
+fn a_stack_lands_whole_or_not_at_all() {
+    let w = World::new();
+    let off = w.off();
+    w.finished(&[("one.txt", "1\n")]);
+    branch::start_on(&off, "Second", Some("t2".into()), false, None, Some("t1".into())).unwrap();
+    hidden_history(&w);
+    branch::finish(&off, Some("Second".into())).unwrap();
+    let r = w.on();
+    w.refused(|| merge::merge_stack(&r, "t2".into()));
+    // both clean: both land
+    let w = World::new();
+    let off = w.off();
+    w.finished(&[("one.txt", "1\n")]);
+    branch::start_on(&off, "Second", Some("t2".into()), false, None, Some("t1".into())).unwrap();
+    w.finished(&[("two.txt", "2\n")]);
+    merge::merge_stack(&w.on(), "t2".into()).unwrap();
+    let files = git(&w.remote, &["ls-tree", "--name-only", "main"]);
+    assert!(files.contains("one.txt") && files.contains("two.txt"));
+}
+
+#[test]
+fn an_old_record_of_the_task_stops_the_landing() {
+    let w = World::new();
+    let off = w.off();
+    w.finished(&[("one.txt", "1\n")]);
+    branch::desc(&off, vec![format!("see {}", token())], None, false).unwrap();
+    branch::desc(&off, vec!["clean now".into()], None, false).unwrap();
+    let e = w.refused(|| land(&w.on(), "t1", &MergeOpts::default()));
+    assert!(found(&e)[0].0.starts_with("description.md"), "{e:?}");
+}
+
+/// Main moves while the landing merges (a merge driver of the repository does it): the landing starts again on the
+/// new main, and what it makes there is checked again.
+#[cfg(unix)]
+#[test]
+fn a_landing_retried_on_a_new_main_is_checked_again() {
+    for bad in [true, false] {
+        let w = World::new();
+        let off = w.off();
+        w.move_main(&[("x.yml", HALVES[0]), ("race.x", "0\n")]);
+        work::pull(&off, false, false).unwrap();
+        w.finished(&[("x.yml", HALVES[2]), ("race.x", "0\nmine\n")]);
+        w.move_main(&[("race.x", "theirs\n0\n")]);
+        let next = if bad { s(HALVES[1]) } else { HALVES[1].replace("pass~word", "name") };
+        w.git(&["fetch", "-q", "origin"]);
+        let next = w.elsewhere("origin/main", &[("x.yml", &next)]);
+        w.git(&["push", "-q", "origin", &format!("{next}:refs/heads/next")]);
+        let (once, script) = (w.tmp.join("once"), w.tmp.join("driver.sh"));
+        std::fs::write(
+            &script,
+            format!(
+                "[ -e '{o}' ] || env -i PATH=\"$PATH\" git --git-dir='{r}' update-ref refs/heads/main {next}\necho x >> '{o}'\n",
+                o = once.display(),
+                r = w.remote.display()
+            ),
+        )
+        .unwrap();
+        w.git(&["config", "merge.race.driver", &format!("sh '{}'", script.display())]);
+        w.write(".git/info/attributes", "*.x merge=race\n");
+        let r = w.on();
+        let main = || git(&w.remote, &["rev-parse", "main"]);
+        let landed = land(&r, "t1", &MergeOpts::default());
+        let tries = std::fs::read_to_string(&once).unwrap().lines().count();
+        assert!(tries >= 2, "retried: {tries}");
+        if bad {
+            let e = landed.unwrap_err();
+            assert_eq!(found(&e), [("x.yml".to_string(), "secret/assignment".to_string())]);
+            silent(&e, "hunter22x");
+            assert_eq!(main(), next);
+        } else {
+            let m = landed.unwrap();
+            assert_eq!((m.main_before, main()), (next, m.commit.unwrap()));
+        }
+    }
+}
+
+#[test]
+fn journals_are_published_whole_or_not_at_all() {
+    for mode in [JournalPush::All, JournalPush::Metadata] {
+        let w = World::new();
+        let off = w.off();
+        // `a` is clean, `b` holds a secret redaction does not know (one of this project's own rules)
+        let step = |s: &str, text: &str| Step {
+            session: s.into(),
+            kind: "prompt".into(),
+            summary: text.into(),
+            data: json!({ "prompt": text }),
+            ..Step::default()
+        };
+        off.journal_record(step("a", "clean")).unwrap();
+        off.journal_record(step("b", "about zebra-7 now")).unwrap();
+        off.journal_record(step("b", "clean again")).unwrap();
+        w.personal("safe = true\n[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n");
+        let r = w.with_journal(mode);
+        let e = w.refused_as(safe::BLOCKED, "about zebra-7 now", || journal::try_push_journals(&r));
+        assert!(found(&e).iter().all(|(_, rule)| rule == "custom/codename"), "{e:?}");
+        // the same from a landing or a push of the code: they go together
+        w.write("m.txt", "m\n");
+        commit(&w.off_or_on()).unwrap().unwrap();
+        w.refused_as(safe::BLOCKED, "about zebra-7 now", || work::push(&r, false));
+        w.git(&["update-ref", "-d", "refs/spruce/journal/b"]);
+        assert_eq!(journal::try_push_journals(&r).unwrap()["pushed"], true);
+        assert!(git(&w.remote, &["for-each-ref"]).contains("/a"));
+    }
+}
+
+#[test]
+fn pruning_deletes_and_publishes_nothing() {
+    let w = World::new();
+    let off = Repo::open(&w.dir, Options { journal_push: Some(JournalPush::All), ..opts() }).unwrap();
+    w.write("c.txt", token());
+    // an old session of a finished task, with a secret, on the remote
+    off.journal_record(Step { time: Some("2020-01-01T00:00:00Z".into()), ..snapshot(&w) }).unwrap();
+    assert_eq!(off.journal_push()["pushed"], true);
+    branch::close(&off, vec!["t1".into()], None).unwrap();
+    let r = w.with_journal(JournalPush::All);
+    let (before, remote) = (objects(&w.dir), objects(&w.remote));
+    let out = spruce_vcs_core::journal_prune::prune_cmd(&r, Some("30d".into()), false, true).unwrap();
+    assert_eq!(out.data["pruned"].as_array().unwrap().len(), 1, "{}", out.data);
+    assert!(!git(&w.remote, &["for-each-ref"]).contains("refs/spruce/journal/"));
+    assert!(!w.git(&["for-each-ref"]).contains("refs/spruce/journal/"));
+    assert_eq!((objects(&w.dir), objects(&w.remote)), (before, remote), "nothing written");
+}
+
+// ---- a slot of CM ------------------------------------------------------------------------------------------------
+
+#[test]
+fn slot_reuse_is_checked() {
+    // decided from the files, and through git (a config from the environment is more than the files say)
+    for by_files in [true, false] {
+        let w = World::new();
+        w.git(&["branch", "main", "origin/main"]);
+        let slot_dir = w.tmp.join("slots/0");
+        w.git(&["worktree", "add", "-q", "--detach", slot_dir.to_str().unwrap(), "main"]);
+        let req = |description: &str, start: &str, safe: bool| {
+            let mut git_env = if safe { opts().safe().git_env } else { isolated() };
+            git_env.retain(|(k, _)| !by_files || !(k.contains("COUNT") || k.contains("KEY") || k.contains("VALUE")));
+            slot::Reuse {
+                slot: slot_dir.clone(),
+                branch: "cm/x-01".into(),
+                start: start.into(),
+                description: description.into(),
+                identity: opts().identity,
+                git_env,
+                ..slot::Reuse::default()
+            }
+        };
+        let say = format!("about {}", token());
+        w.refused(|| slot::reuse(&req(&say, "main", true)));
+        // a start with a secret on the way
+        let bad = w.elsewhere("main", &[("bad.txt", &token())]);
+        w.refused(|| slot::reuse(&req("fine", &bad, true)));
+        // the personal config is enough; a broken config of the slot, about to be replaced, neither stops it nor
+        // turns safe mode off
+        w.personal("safe = true\n");
+        w.refused(|| slot::reuse(&req(&say, "main", false)));
+        w.personal("");
+        write(&slot_dir, ".spruce/config.toml", format!("safe = {}", token()));
+        w.refused(|| slot::reuse(&req(&say, "main", false)));
+        let done = slot::reuse(&req("fine", "main", false)).unwrap();
+        assert_eq!((done.record.is_some(), done.by_files), (true, by_files));
+    }
+}
+
+// ---- audits ------------------------------------------------------------------------------------------------------
+
+/// Every file of a folder with its bytes and times.
+fn files(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+    let mut all = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                todo.push(e.path());
+            } else {
+                let time = e.metadata().unwrap().modified().unwrap();
+                all.insert(e.path(), (std::fs::read(e.path()).unwrap_or_default(), time));
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn an_audit_covers_every_ref_and_changes_nothing() {
+    let w = World::new();
+    let r = w.off();
+    let main = w.git(&["rev-parse", "origin/main"]);
+    let check = |history: bool| {
+        let before = files(&w.tmp);
+        let a = r.safe_check(history).unwrap();
+        let after = files(&w.tmp);
+        let changed: Vec<_> = after.iter().filter(|(p, f)| before.get(*p) != Some(f)).map(|(p, _)| p).collect();
+        assert!(changed.is_empty() && after.len() == before.len(), "changed: {changed:?}");
+        let said = format!("{} {:?}", a.json(), a.out().map(|o| o.human).map_err(|e| e.message.clone()));
+        assert!(!said.contains(&token()), "{said}");
+        a
+    };
+    assert_eq!((check(false).report.status(), check(true).report.status()), (Status::Clean, Status::Clean));
+    let bad = w.elsewhere(&main, &[("bad.txt", &token())]);
+    let gone = w.git(&["commit-tree", &format!("{main}^{{tree}}"), "-p", &bad, "-m", "taken out"]);
+    // a commit no ref names is nobody's history
+    assert_eq!(check(true).report.status(), Status::Clean);
+    let places = ["refs/heads/b", "refs/tags/v1", "refs/remotes/origin/b", "refs/spruce/journal/x", "refs/marks/m"];
+    for name in places {
+        w.git(&["update-ref", name, &gone]);
+        let a = check(true);
+        let f = &a.report.findings[0];
+        assert_eq!(
+            (a.report.status(), f.path.as_deref(), f.revision.as_deref()),
+            (Status::Findings, Some("bad.txt"), Some(&*bad)),
+            "{name}"
+        );
+        w.git(&["update-ref", "-d", name]);
+    }
+    w.git(&["switch", "-q", "--detach", &gone]);
+    assert_eq!(check(true).report.status(), Status::Findings, "a detached HEAD");
+    w.git(&["switch", "-q", "t1"]);
+    w.git(&["tag", "-a", "v2", "-m", &token(), &main]);
+    assert_eq!(check(true).report.findings[0].record.as_deref(), Some("commit-message"));
+    w.git(&["tag", "-d", "v2"]);
+    // the worktree: what a commit takes, what is staged, what a mark hides from git
+    w.write("staged.txt", token());
+    w.git(&["add", "staged.txt"]);
+    w.write("staged.txt", "clean\n");
+    w.write("new.txt", token());
+    w.write("a.txt", token());
+    w.git(&["update-index", "--assume-unchanged", "a.txt"]);
+    let a = check(false);
+    let paths: BTreeSet<_> = a.report.findings.iter().filter_map(|f| f.path.clone()).collect();
+    assert_eq!(paths, BTreeSet::from(["a.txt", "new.txt", "staged.txt"].map(String::from)));
+    assert_eq!(check(true).report.status(), Status::Clean);
+    // a ref that names nothing here
+    w.write(".git/refs/heads/broken", format!("{}\n", "1".repeat(40)));
+    assert_eq!(check(true).report.status(), Status::InspectionFailed);
+}
+
+// ---- the cache ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn clean_checks_are_kept_by_content_and_policy() {
+    let w = World::new();
+    let big = "a line of text\n".repeat(20_000);
+    w.write("big.txt", &big);
+    let r = w.on();
+    commit(&r).unwrap().unwrap();
+    let first = r.safe_stats();
+    assert!(first.bytes_inspected >= big.len() as u64, "{first:?}");
+    // another process: nothing of it is read by the detectors again
+    let again = |r: &Repo| {
+        r.journal_record(snapshot(&w)).unwrap();
+        r.safe_stats()
+    };
+    let warm = again(&w.on());
+    assert!(warm.bytes_inspected < 20_000 && warm.checks_reused > 0, "{warm:?}");
+    // the same content under a name that is forbidden, or in another place: the path is judged each time
+    w.write("id_rsa", &big);
+    w.git(&["add", "-f", "id_rsa"]);
+    assert_eq!(found(&w.refused(|| commit(&w.on()))), [("id_rsa".to_string(), "path/secret-file".to_string())]);
+    w.git(&["rm", "-q", "--cached", "id_rsa"]);
+    std::fs::remove_file(w.dir.join("id_rsa")).unwrap();
+    // another policy knows nothing of what this one found clean
+    w.personal("[[safe_rules.contents]]\nid = \"line\"\npattern = \"a line of t[e]xt\"\n");
+    assert!(
+        w.refused_as(safe::BLOCKED, "a line of text", || w.on().journal_record(snapshot(&w)))
+            .message
+            .contains("custom/line")
+    );
+    w.personal("[safe_rules]\nmax_file_bytes = 5000000\n");
+    assert!(again(&w.on()).bytes_inspected >= big.len() as u64);
+    // back to the first one: its checks are still there, unless the file was cut or altered
+    w.personal("");
+    assert!(again(&w.on()).bytes_inspected < 20_000);
+    let dir = w.dir.join(".git/spruce/safe");
+    for how in 0..3 {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let mut b = std::fs::read(e.path()).unwrap();
+            assert!(!b.windows(6).any(|x| x == b"a line"), "no content in the cache");
+            match how {
+                0 => b.truncate(b.len() - 3),
+                1 => b[5] ^= 1,
+                _ => b = b"nothing like a cache".to_vec(),
+            }
+            std::fs::write(e.path(), b).unwrap();
+        }
+        assert!(again(&w.on()).bytes_inspected >= big.len() as u64, "{how}: checked again");
+        assert!(again(&w.on()).bytes_inspected < 20_000, "{how}: and kept again");
+    }
+    // a refusal is never kept as a pass
+    w.write("bad.txt", token());
+    for _ in 0..2 {
+        w.refused(|| commit(&w.on()));
+    }
+}

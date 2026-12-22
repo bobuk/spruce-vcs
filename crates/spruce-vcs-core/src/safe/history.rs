@@ -69,6 +69,8 @@ pub(super) struct Placed {
 }
 
 const GITLINK: &str = "160000";
+/// Where the records of the tasks are (see [`meta_ref`](crate::meta::meta_ref)).
+const BRANCHES: &str = "refs/spruce/branches/";
 
 /// Check the names and contents of `files`: names always, contents unless the same object was found clean before.
 pub(super) fn files(git: &Git, files: Vec<Placed>, batch: &mut Batch<'_>) -> Result<()> {
@@ -379,13 +381,20 @@ pub(crate) fn publish(repo: &Repo, remote: Option<&str>, updates: &[RefUpdate], 
         batch.text("ref-name", dst);
     }
     let main = format!("refs/heads/{}", repo.main);
+    // the record of a task has the head of its branch for a parent: the branch as it is there is known there
+    let branches: Vec<String> = sources
+        .iter()
+        .filter_map(|(d, _)| d.strip_prefix(BRANCHES))
+        .map(|b| format!("refs/heads/{b}"))
+        .filter(|b| !sources.iter().any(|(d, _)| d == b))
+        .collect();
     let bases: Vec<String> = match remote {
         Some(r) => {
             let mut args = vec!["ls-remote", "--quiet", r, &main];
-            args.extend(sources.iter().map(|(d, _)| d.as_str()));
+            args.extend(sources.iter().map(|(d, _)| d).chain(&branches).map(String::as_str));
             let have = repo.git.run(&args)?;
             // patterns match the ends of names: only the refs named count
-            let named = |n: &str| n == main || sources.iter().any(|(d, _)| d == n);
+            let named = |n: &str| n == main || sources.iter().map(|(d, _)| d).chain(&branches).any(|d| d == n);
             have.lines()
                 .filter_map(|l| l.split_once('\t'))
                 .filter(|(_, n)| named(n))
@@ -395,7 +404,7 @@ pub(crate) fn publish(repo: &Repo, remote: Option<&str>, updates: &[RefUpdate], 
         None => {
             let old = updates.iter().filter(|u| u.src.is_some()).filter_map(|u| u.expect.clone());
             let main = (!sources.iter().any(|(d, _)| *d == repo.main_ref())).then(|| repo.main_head()).flatten();
-            old.chain(main).collect()
+            old.chain(main).chain(branches.iter().filter_map(|b| repo.git.rev(b))).collect()
         }
     };
     walk(&repo.git, &sources, &bases, &mut batch)?;
