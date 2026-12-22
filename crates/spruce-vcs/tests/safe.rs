@@ -353,8 +353,7 @@ fn names_urls_and_arguments_are_masked() {
         w.run(args).silent();
     }
     assert_ne!(w.run(&["clone", &url, "elsewhere", "--safe"]).silent().code, 0);
-    let journal = w.run(&["journal", "list", "--json"]).silent();
-    assert_eq!(journal.code, 0);
+    assert_eq!(w.run(&["op", "log", "--json"]).silent().code, 0);
 }
 
 // ---- agents -----------------------------------------------------------------------------------------------------
@@ -745,7 +744,10 @@ fn the_config_in_the_readme_does_what_it_says() {
     let path = field("path");
     w.write(&path, format!("{}\n", token()));
     let v = w.refused(&["commit"]);
-    let sha = v["safe"]["findings"][0]["sha256"].as_str().unwrap().to_string();
+    // as the README says to get it
+    let sum = "shasum -a 256 \"$0\" 2>/dev/null || sha256sum \"$0\"";
+    let sha = w.env.cmd("sh", &w.a, &["-c", sum, &path]).output().unwrap().stdout;
+    let sha = String::from_utf8(sha).unwrap().split(' ').next().unwrap().to_string();
     assert_eq!(v["safe"]["findings"][0]["rule"].as_str(), Some(field("rule").as_str()), "{v:#}");
     let exception = exception.replace(&field("sha256"), &sha);
     w.personal(&format!("safe = true\n{exception}"));

@@ -30,6 +30,7 @@ exit codes and suggests `recommended_next_commands`.
 - [Core concepts](#core-concepts)
 - [Command reference](#command-reference)
 - [Configuration](#configuration)
+- [Safe mode](#safe-mode)
 - [Protecting main](#protecting-main)
 - [The viewer](#the-viewer)
 - [Worktrees and parallel agents](#worktrees-and-parallel-agents)
@@ -227,6 +228,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce agent install <claude\|codex\|gemini\|cursor> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex: `.codex/` or `$CODEX_HOME` / `~/.codex`; Gemini CLI: `.gemini/` or `~/.gemini`; Cursor: `.cursor/hooks.json` or `~/.cursor`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. `--absolute` makes hooks call this binary by absolute path. |
 | `spruce agent uninstall <claude\|codex\|gemini\|cursor> [--global \| --local]` | Remove spruce hooks and the skill. |
 | `spruce completions <bash\|zsh\|fish\|elvish\|powershell>` | Print a shell completion script. |
+| `spruce safe check [--history]` | Look for secrets, unknown binary files and oversized files in what a commit would take now, or in everything the refs reach. See [Safe mode](#safe-mode). |
 | `spruce doctor [--fix]` | git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). In a repository also its tracked secrets: tracked paths whose [path class](#path-classes) is `local`. JSON: `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`, `tracked_secrets` (`path`, `rule`). |
 
 ### Working on a task
@@ -406,6 +408,7 @@ worktree; it is shared by all worktrees and never committed. Keys missing from b
 the personal file is merged over the repository one key by key.
 
 ```toml
+safe = false                # refuse secrets, unknown binary files and oversized files: see "Safe mode"
 main = "remote"             # remote: main lives only on the remote, merges push it | local: main is a local branch
 
 [checkpoint]
@@ -463,6 +466,7 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 
 | Key | Default | Meaning |
 |---|---|---|
+| `safe` | `false` | [Safe mode](#safe-mode). On when either file says `true`, or with `--safe`. `[safe_rules]` and `[[safe_exceptions]]` are described there. |
 | `checkpoint.message` | `""` | Message of checkpoint commits. |
 | `journal.enabled` | `true` | Record agent steps at all. |
 | `journal.push` | `"all"` | `all`: push journals with the branch; `metadata`: push a stripped copy (events without tool output, thinking, transcripts and snapshots); `none`: keep them local. |
@@ -670,6 +674,123 @@ Programs that merge without a work tree (the CM train, servers holding bare copi
   conflict: the conflicted paths follow the tree (with `--name-only`), and their blobs in the tree hold standard
   `<<<<<<<` / `=======` / `>>>>>>>` markers.
 
+## Safe mode
+
+Safe mode refuses to store or publish what looks like a secret, unknown binary files and oversized files. A refused
+operation fails before its first object is written: there is nothing to clean out of `.git` afterwards, and nothing
+reaches a remote. It is off by default.
+
+Any one of these turns it on, and none of them turns off what another turned on (`safe = false` only means "not turned
+on here"):
+
+- `spruce --safe <command>`, or `SPRUCE_SAFE=1` in the environment (what spruce sets for the agents, hooks and commands
+  it starts itself);
+- `safe = true` at the top of `.spruce/config.toml`: for everyone who works on the repository;
+- `safe = true` at the top of `<git dir>/spruce/config.toml` (the personal config): for this clone;
+- `Options::default().safe()` in the library, `spruce.Repo(path, safe=True)` from Python.
+
+There is no way around it on the command line: `--no-verify` skips git hooks, not safe mode. A policy that cannot be
+read or has a mistake in it stops the command instead of counting as "off".
+
+**What is looked at.** Everything an operation is about to store, as the exact bytes git will keep: files (new, changed,
+staged before by anyone, and tracked ones that `.gitignore` names), what a merge puts together, commit messages, task
+descriptions, reviews, marks, locks, the operation log, journal events with their snapshots and transcripts, pull request
+discussions and their attachments. Before refs are pushed, or a task lands on `main`, every commit they add is looked
+at, not only the last: a secret that a later commit removed still stops them, and one bad ref stops all of them.
+
+**What is refused**, by rule:
+
+| Rule | What |
+|---|---|
+| `path/secret-file` | Names that hold secrets: `.env`, `*.pem`, `id_rsa`, `.npmrc`, `.aws/`, `.ssh/`, ... (the pattern `secret` of the [path classes](#path-classes); `.env.example` and the like are fine) |
+| `path/local-rule` | Paths the project's own `[paths]` rules class as `local` |
+| `secret/...` | Private keys, tokens of known services, passwords in URLs and connection strings, `password = "..."` and the like. References such as `$PASSWORD`, `${{ secrets.X }}` or `os.environ["X"]` and evident placeholders are fine |
+| `format/...` | Executables (`elf`, `macho`, `pe`), archives (`zip`, `tar`, `gzip`, `7z`, `rar`), by name or by content, and any other binary (`unknown-binary`). PNG, JPEG, GIF and WebP images pass when the text inside them does |
+| `limit/file-size` | Files over `max_file_bytes` (10 MiB) |
+| `custom/...` | Your own patterns |
+
+A refusal names the file or record, the line, the rule and what to do; never the value, also not in `--json`, the
+journal or spruce's logs.
+
+### Rules and exceptions
+
+In either config file; the lists of both are joined:
+
+```toml
+safe = true
+
+[safe_rules]
+max_file_bytes = 5000000          # default: 10485760
+blocked_formats = ["gif"]         # besides the ones always blocked
+
+[[safe_rules.paths]]
+id = "customer-export"            # the rule is then custom/customer-export
+pattern = "exports/*.csv"         # a .gitignore glob, no negation
+
+[[safe_rules.contents]]
+id = "codename"
+pattern = "(?i)project[ -]zebra"  # a regular expression
+```
+
+An exception lets one finding through: this rule, in this file, with exactly this content. When the file changes, the
+exception no longer holds. `sha256` is that of the content as git stores it (`git show :PATH | shasum -a 256` for a
+staged file; `shasum -a 256 PATH` when git converts nothing, such as line ends).
+
+```toml
+[[safe_exceptions]]
+path = "tests/fixtures/token.txt"   # or: record = "commit-message", as the refusal names it
+rule = "secret/github-token"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+reason = "a made-up token the parser tests need"
+```
+
+What could not be inspected (an unreadable file, a missing object, a shallow clone, the output of a filter such as
+git-lfs) is refused too, and no exception covers it.
+
+### `spruce safe check`
+
+| Command | What it does |
+|---|---|
+| `spruce safe check` | Look at what a commit or a snapshot would take now. |
+| `spruce safe check --history` | Look at everything `HEAD`, the branches, tags, remote-tracking refs and spruce's own refs reach. |
+
+Both work with safe mode off and only read: run them before turning it on. The exit code is 0 when clean, 1 when
+something was found, 8 when something could not be inspected (another one but 0 when the check could not start at all).
+With `--json`: `safe.status` (`clean`, `findings`, `inspection_failed`), `safe.findings` (`path` or `record`, `line`,
+`rule`, `revision`, `remediation`), `safe.failures`, and what the check cost.
+
+Clean results are remembered in `<git dir>/spruce/safe/` as hashes, never contents, and only for the same policy and
+version of the rules; names and exceptions are judged every time.
+
+### When a secret got out
+
+A check finds; it does not delete objects, rewrite history or revoke credentials. When it finds a secret in the history:
+
+1. Revoke the credential and make a new one. Do this first: whoever fetched it has it.
+2. Rewrite the history that holds it (`git filter-repo`), push that, and have the others clone again; ask the host to
+   drop what it keeps (pull requests, forks, caches). Journals are refs too: `spruce journal prune` deletes sessions.
+3. Remove what is left here: `git reflog expire --expire=now --all && git gc --prune=now`.
+4. `spruce safe check --history` again.
+
+### What it does not do
+
+It guards what goes through spruce, and is a net, not a proof:
+
+- **Plain git goes past it.** `git commit` and `git push` typed by a person, run by an agent, by git hooks or by other
+  programs are not checked. The next spruce push or landing of that branch is, and so is `spruce safe check --history`;
+  a rule everyone must follow needs a check on the server or in CI.
+- **Agents and hooks can do anything their user can**: send a file elsewhere, print it, call git. Safe mode passes on to
+  the processes spruce starts, and holds for the spruce commands they run, nothing more.
+- **Whoever may change the config may change the policy.** An agent that edits `.spruce/config.toml` can add an exception:
+  review changes to that file, and put `safe = true` into the personal config where a branch must not turn it off.
+- **What comes in is not checked**: `fetch`, `clone` and the pull request heads spruce fetches store what others
+  published. It is looked at when spruce is about to publish or land it.
+- **A secret it does not recognise passes**: an unusual format, a password in prose, one split over several files, text in
+  a picture, steganography, encrypted or encoded data. Archives are refused, not opened.
+- `spruce doctor` only warns about tracked files with secret names. `journal.redact` masks what the journal records, with
+  safe mode off as well; in safe mode the original is looked at before anything is masked, and the step is refused, so
+  that the secret is dealt with instead of hidden.
+
 ## Protecting main
 
 spruce enforces its rules in the client. GitHub or GitLab do not know them: whoever can push `main` can skip
@@ -866,14 +987,14 @@ With `--json` every command prints one JSON object: `"ok": true` plus command-sp
 | Code | Meaning |
 |---|---|
 | 0 | OK |
-| 1 | General error |
+| 1 | General error; also what safe mode refuses |
 | 2 | Usage error (bad arguments, wrong state for the command) |
 | 3 | Locked — another spruce process holds the lock; retry |
 | 4 | Dirty — uncommitted or unpushed changes in the way |
 | 5 | Conflict — see `spruce status` (unresolved conflicts) or `spruce conflict status` |
 | 6 | Network or authentication failure talking to the remote |
 | 7 | Merge prediction not certified (reserved) |
-| 8 | Integrity check inconclusive |
+| 8 | Integrity check inconclusive; safe mode could not inspect something |
 
 In the library every code is one or more `ErrorKind` variants (`spruce_vcs_core::ErrorKind::code()`): 1 `General`, `Git`;
 2 `Usage`, `NotFound`; 3 `Locked`; 4 `Dirty`; 5 `Conflict`, `RefMoved`; 6 `Network`, `Auth`; 7 `Uncertified`;
