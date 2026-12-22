@@ -24,22 +24,30 @@ struct State {
     turn_branch: Option<String>,
     /// When the current turn's prompt was typed (ms).
     turn_start: Option<i64>,
+    /// How many lines of the transcript are counted (`None`: an older spruce wrote this).
+    lines: Option<usize>,
+    /// An event with new counts was about to be written: whether the journal has it, only the journal knows.
+    writing: bool,
+}
+
+impl State {
+    /// What is counted ends where the lines from `start` on begin.
+    fn goes_on_at(&self, start: usize) -> bool {
+        !self.writing && self.lines.is_none_or(|n| n == start)
+    }
 }
 
 fn state_path(repo: &Repo, session: &str) -> Result<PathBuf> {
     Ok(repo.spruce_dir()?.join(format!("usage-{}.json", journal_store::split(session).1)))
 }
 
-fn load_state(repo: &Repo, session: &str) -> State {
-    state_path(repo, session)
-        .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+fn load_state(repo: &Repo, session: &str) -> Option<State> {
+    let text = std::fs::read_to_string(state_path(repo, session).ok()?).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 fn save_state(repo: &Repo, session: &str, st: &State) -> Result<()> {
-    std::fs::write(state_path(repo, session)?, serde_json::to_string(st)?)?;
+    journal::write_atomic(&state_path(repo, session)?, serde_json::to_string(st)?.as_bytes())?;
     Ok(())
 }
 
@@ -136,25 +144,32 @@ fn tally(
 }
 
 /// Count the usage in new lines of the session transcript (`lines[start..]`); reading from the start recounts
-/// the whole session. Called by `flush_transcript` under its lock. Returns the number of events added.
+/// the whole session. So does a count that does not go on where the last one ended, because that one was killed: the
+/// new event then replaces what the journal has, and nothing is lost or counted twice. Called by `read_transcript` under
+/// its lock. Returns the number of events added.
 pub fn import_transcript(repo: &Repo, session: &str, lines: &[&str], start: usize) -> Result<usize> {
     let pricing = crate::pricing::of(repo);
-    let reset = start == 0;
-    let mut st = if reset { State::default() } else { load_state(repo, session) };
+    let known = load_state(repo, session).filter(|st| start > 0 && st.goes_on_at(start));
+    let reset = known.is_none();
+    let start = if reset { 0 } else { start.min(lines.len()) };
+    let mut st = known.unwrap_or_default();
     let evs = journal::read_events(repo, session).unwrap_or_default();
     let marks = journal_branches(&evs, &repo.main);
     let at = |from: i64, to: Option<i64>| branch_in(&marks, from, to);
-    let (rows, last) = tally(&lines[start.min(lines.len())..], &mut st, &pricing, &repo.main, true, &at);
-    save_state(repo, session, &st)?;
-    if reset {
-        let before = stream_rows(&evs, MAIN_STREAM);
-        if canon(&rows) == canon(before.as_deref().unwrap_or_default()) {
-            return Ok(0);
-        }
-    } else if rows.is_empty() {
-        return Ok(0);
+    let (rows, last) = tally(&lines[start..], &mut st, &pricing, &repo.main, true, &at);
+    st.lines = Some(lines.len());
+    let nothing_new = if reset {
+        canon(&rows) == canon(stream_rows(&evs, MAIN_STREAM).as_deref().unwrap_or_default())
+    } else {
+        rows.is_empty()
+    };
+    let mut added = 0;
+    if !nothing_new {
+        save_state(repo, session, &State { writing: true, ..State::default() })?;
+        added = record_rows(repo, AGENT, session, MAIN_STREAM, reset, rows, last, st.turn_branch.clone())?;
     }
-    record_rows(repo, AGENT, session, MAIN_STREAM, reset, rows, last, st.turn_branch)
+    save_state(repo, session, &st)?;
+    Ok(added)
 }
 
 /// Count a subagent transcript as a whole (its stream replaces what it recorded before). `live`: called from
@@ -250,9 +265,6 @@ pub fn resync_cmd(repo: &Repo, session: Option<String>, transcript: Option<PathB
 }
 
 fn resync_one(repo: &Repo, s: &str, transcript: Option<&std::path::Path>) -> Result<usize> {
-    let mut st = journal_state(repo, s);
-    st.transcript_lines = 0;
-    journal::save_state(repo, s, &st)?;
-    let added = agent::flush_transcript(repo, s, transcript, None)?;
+    let added = agent::reread_transcript(repo, s, transcript)?;
     Ok(added + resync_subagents(repo, s)?)
 }

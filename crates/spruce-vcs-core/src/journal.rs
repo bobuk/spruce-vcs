@@ -154,9 +154,17 @@ pub fn bind_session(repo: &Repo, session: &str) -> Result<String> {
     Ok(if store.is_project() && store::only_project(repo) { bare } else { format!("{}:{bare}", store.id()) })
 }
 
+/// Whole or not at all, also when the process is killed. A [`Repo::completing`] handle leaves no state of a session that
+/// has no steps (`unknown_session`): it would pass for a session that is still to get its first one.
 pub fn save_state(repo: &Repo, session: &str, st: &State) -> Result<()> {
-    std::fs::write(state_path(repo, session)?, serde_json::to_string(st)?)?;
-    Ok(())
+    let path = state_path(repo, session)?;
+    let there = || repo.check_steps(session);
+    there()?;
+    write_atomic(&path, serde_json::to_string(st)?.as_bytes())?;
+    // a prune deletes the steps first and the state files after that: either it finds this one, or its work shows here
+    there().inspect_err(|_| {
+        let _ = std::fs::remove_file(&path);
+    })
 }
 
 fn walk_strings(v: &mut Value, f: &dyn Fn(&str) -> String) {
@@ -474,7 +482,7 @@ fn index_key(repo: &Repo, git_dir: &Path) -> Option<String> {
 
 /// Write `path` whole or not at all (a temporary file renamed over it), so a reader in another process never sees
 /// half of it.
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(d) = path.parent() {

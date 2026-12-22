@@ -7,6 +7,18 @@
   read once and the ancestry comes from one `git rev-list`, whatever the number of branches; the journals of a command
   are read once too. The answers are the same, also in shallow and partial clones. `spruce why FILE:LINE`, the viewer
   and `Repo::why` use the same code. Nothing changes for a program that uses the library.
+- **Fixed: `spruce journal resync` beside a running import could say "0 added" and leave out prompts and replies.** The
+  `spruce agent flush` a finished turn leaves behind set the place up to which the transcript is read back to its own, and
+  the resync read only what came after it. What it left out came back only with another resync. Now a resync reads the
+  whole transcript once the other import is done. It says on stderr that it waits, and fails with `locked` (exit 3) after
+  ten seconds, as before.
+- **Fixed: a killed hook or flush loses nothing.** Its lock on the transcript ends with the process (it held the others
+  up for a minute, in which hooks recorded nothing); a prompt that was in the transcript before its hook recorded it, and
+  the tokens of the last lines, are found by the next import. Tokens are not counted twice either.
+- **Fixed: a pruned session could still come back** when a flush that was running during the prune had nothing to add: it
+  left a state file, and the next flush took the session for a new one.
+  - Library: `journal::save_state` with a `Repo::completing` handle fails with `unknown_session` for a session without
+    steps, and writes the file whole or not at all; new `journal::write_atomic`. CM has nothing to change.
 
 ## 0.9.1
 
