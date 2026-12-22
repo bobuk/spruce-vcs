@@ -794,7 +794,7 @@ fn what_cannot_be_read_is_not_clean() {
     let w = World::new();
     let r = w.on();
     w.write("closed.txt", "x\n");
-    std::fs::set_permissions(w.dir.join("closed.txt"), std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(w.dir.join("closed.txt"), std::fs::Permissions::from_mode(0o0)).unwrap();
     if std::fs::read(w.dir.join("closed.txt")).is_ok() {
         return; // root reads everything
     }
