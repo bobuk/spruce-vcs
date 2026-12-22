@@ -9,9 +9,18 @@
 #    GitHub, the GitHub release with the 4 archives, the 4 crates on crates.io, `spruce-vcs` on PyPI, and the formula
 #    of this version in the Homebrew tap. When only the formula is stale, runs only stage "homebrew".
 # 3. Refuses when the checkout is dirty or HEAD (or CM_DEPLOY_COMMIT) is not on main in GitHub.
-# 4. Stages: (a) checks, (b) tag `v<version>` on HEAD in GitHub, (c) wait for the `release` workflow,
+# 4. Stages: (a) checks (below), (b) tag `v<version>` on HEAD in GitHub, (c) wait for the `release` workflow,
 #    (d) homebrew: write the formula of the release to the tap bobuk-io/homebrew-tap (scripts/homebrew.sh --publish),
 #    (e) `cargo publish` the crates that are not on crates.io yet, (f) final check of all of it.
+#
+# Stage "checks" does not repeat what the workflow `ci` (.github/workflows/ci.yml, a push to main) has already done on
+# exactly this commit. Its latest run
+#   - passed: fmt, clippy and the tests are not run again;
+#   - is still going (or has not shown up yet): waits for it, for a limited time;
+#   - failed or was cancelled: refuses, nothing is tagged or published (rerun it on GitHub, then run this again).
+# With no such run, no answer from GitHub, or the wait over, they run here: fmt, clippy, `cargo nextest run` and the doc
+# tests (`cargo test --workspace` when cargo-nextest is not installed). RELEASE_FULL_CHECKS=1 runs them here without
+# asking GitHub. `cargo package` always runs here.
 #
 # GitHub is reached only through `gh` (the tag, main, the release, the runs): the checkout needs no git remote, and
 # the CM deploy checkout has none.
@@ -20,7 +29,9 @@
 # (crates.io). PyPI is published by the `release` workflow (trusted publishing). The script never reads credential
 # files, never prints the environment and never turns on tracing.
 #
-# Environment (all optional): RELEASE_POLL_SECONDS (pause between polls, default 10), RELEASE_RUN_APPEAR_TIMEOUT
+# Environment (all optional): RELEASE_FULL_CHECKS (1: every check runs here), RELEASE_CI_APPEAR_TIMEOUT (seconds to wait
+# for the `ci` run to show up, default 60), RELEASE_CI_TIMEOUT (seconds to wait for a `ci` run that is going, default
+# 1800), RELEASE_POLL_SECONDS (pause between polls, default 10), RELEASE_RUN_APPEAR_TIMEOUT
 # (seconds to wait for the `release` run to show up, default 300), RELEASE_INDEX_TIMEOUT (seconds to wait for a
 # published crate in the crates.io index, default 600), RELEASE_PYPI_TIMEOUT (seconds to wait for PyPI to show the
 # version after the `release` run this script watched, default 180), RELEASE_GH_REPO (owner/name, default from Cargo.toml's
@@ -40,6 +51,8 @@ cd "$ROOT" || exit 1
 
 POLL=${RELEASE_POLL_SECONDS:-10}
 RUN_APPEAR_TIMEOUT=${RELEASE_RUN_APPEAR_TIMEOUT:-300}
+CI_APPEAR_TIMEOUT=${RELEASE_CI_APPEAR_TIMEOUT:-60}
+CI_TIMEOUT=${RELEASE_CI_TIMEOUT:-1800}
 INDEX_TIMEOUT=${RELEASE_INDEX_TIMEOUT:-600}
 PYPI_TIMEOUT=${RELEASE_PYPI_TIMEOUT:-180}
 
@@ -243,9 +256,84 @@ run_check() {
     echo "\$ $*"
     "$@" || die "check failed: $*"
 }
-run_check cargo fmt --all --check
-run_check cargo clippy --workspace --all-targets -- -D warnings
-run_check cargo test --workspace
+
+# "<status> <conclusion> <url>" of the latest `ci` run for the push of $HEAD_COMMIT to main, nothing when there is none;
+# exit 1 when GitHub does not answer
+ci_run() {
+    local rows
+    rows=$(gh api "repos/$GH_REPO_NAME/actions/workflows/ci.yml/runs?head_sha=$HEAD_COMMIT&event=push&branch=main" \
+        --jq '.workflow_runs | sort_by(-.run_number)[] | "\(.head_sha) \(.status) \(.conclusion // "none") \(.html_url)"' \
+        2>"$GH_ERR") || return 1
+    # the commit is compared here too: a run of another commit says nothing about this one
+    printf '%s\n' "$rows" | awk -v sha="$HEAD_COMMIT" '$1 == sha && !seen++ { print $2, $3, $4 }'
+}
+
+# exit 0 when `ci` passed on $HEAD_COMMIT, 1 when the checks must run here (a line says why); dies when `ci` failed
+ci_passed() {
+    local run status conclusion url n_appear n_going appear=0 going=0 errors=0
+    n_appear=$(tries_for "$CI_APPEAR_TIMEOUT")
+    n_going=$(tries_for "$CI_TIMEOUT")
+    while :; do
+        if ! run=$(ci_run); then
+            # one lost answer must not throw away a long wait
+            errors=$((errors + 1))
+            if [ "$errors" -ge 3 ]; then
+                echo "GitHub does not answer about the ci run of $HEAD_COMMIT ($(gh_err)): checking here"
+                return 1
+            fi
+            echo "asking GitHub about the ci run of $HEAD_COMMIT again: $(gh_err)"
+        elif [ -z "$run" ]; then
+            errors=0
+            appear=$((appear + 1))
+            if [ "$appear" -ge "$n_appear" ]; then
+                echo "no ci run for $HEAD_COMMIT after ${CI_APPEAR_TIMEOUT}s: checking here"
+                return 1
+            fi
+            echo "waiting for the ci run of $HEAD_COMMIT to show up"
+        else
+            errors=0
+            read -r status conclusion url <<<"$run"
+            case "$status $conclusion" in
+                "completed success")
+                    echo "ci passed on $HEAD_COMMIT, not repeating fmt, clippy and the tests: $url"
+                    return 0 ;;
+                "completed failure" | "completed cancelled" | "completed timed_out" | "completed startup_failure")
+                    die "ci did not pass on $HEAD_COMMIT ($conclusion), not releasing: $url" ;;
+                completed\ *)
+                    # skipped, neutral, stale...: it checked nothing
+                    echo "ci checked nothing on $HEAD_COMMIT ($conclusion, $url): checking here"
+                    return 1 ;;
+            esac
+            going=$((going + 1))
+            if [ "$going" -ge "$n_going" ]; then
+                echo "ci is still $status after ${CI_TIMEOUT}s ($url): checking here"
+                return 1
+            fi
+            echo "waiting for ci ($status): $url"
+        fi
+        sleep "$POLL"
+    done
+}
+
+if [ "${RELEASE_FULL_CHECKS:-}" = 1 ]; then
+    echo "RELEASE_FULL_CHECKS=1: every check runs here"
+    CI_PASSED=0
+elif ci_passed; then
+    CI_PASSED=1
+else
+    CI_PASSED=0
+fi
+if [ "$CI_PASSED" = 0 ]; then
+    run_check cargo fmt --all --check
+    run_check cargo clippy --workspace --all-targets -- -D warnings
+    if cargo nextest --version >/dev/null 2>&1; then
+        run_check cargo nextest run --workspace
+        run_check cargo test --workspace --doc # nextest does not run doc tests
+    else
+        echo "cargo-nextest is not installed: running cargo test"
+        run_check cargo test --workspace
+    fi
+fi
 run_check cargo package --workspace --exclude spruce-vcs-py
 
 # --- (b) tag -------------------------------------------------------------------------------------------------------

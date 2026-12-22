@@ -65,4 +65,7 @@ A plain `cp` over the running binary gets it killed on macOS (exit 137).
 - Journals stay local (`journal.push = "none"`): the repository is public.
 - Who may land is in `.spruce/people.toml`; `spruce verify` checks every landing on `main` against it.
 - Not planned for now (decided 2026-12-16): the validating server mode, large-file chunks, Windows.
-- Releases: see `RELEASING.md`.
+- Releases: see `RELEASING.md`. `scripts/release_next.sh` does not repeat fmt, clippy and the tests when the workflow
+  `ci` passed on exactly the released commit: it waits for a run that is going, refuses when it failed or was
+  cancelled, and runs them itself when there is no run or no answer (`RELEASE_FULL_CHECKS=1`: always). `cargo package`
+  always runs there. Its tests: `bash ci/release_next_test.sh`.
