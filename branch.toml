@@ -3,9 +3,11 @@ name = "cm/relchecks-01"
 author = "CM"
 created = "2026-12-22T07:18:56Z"
 base = "7062d0451c266bce6a99929b42af472bc932402e"
-status = "open"
+status = "merged"
 head = "093ed47f86340e78e075db8ed8fece7ef8360792"
 ready_head = "093ed47f86340e78e075db8ed8fece7ef8360792"
+merged_as = "e153e97ae9543887dc4d85b9dccb9e8e538b70e5"
+merged_by = "CM <cm@localhost>"
 external_id = "relchecks#01"
 
 [[revisions]]
