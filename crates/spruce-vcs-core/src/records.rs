@@ -155,19 +155,14 @@ pub fn doctor(repo: &Repo, out: &mut Out) {
 
 // ---- fetch ----
 
-/// Take the record refspecs an earlier `spruce init` or `clone` wrote out of `remote.<name>.fetch`: a plain
-/// `git fetch --prune` would overwrite and delete records too. Every other value stays as it is.
+/// Take the record and journal refspecs an earlier `spruce init` or `clone` wrote out of `remote.<name>.fetch`: a
+/// plain `git fetch --prune` would overwrite and delete records too. Every other value stays as it is. `Repo::open`
+/// does it, so that whatever says that records are local has also made them safe; with nothing to remove it only looks
+/// at the config read there.
 pub(crate) fn stop_mirroring(repo: &Repo) {
-    let key = format!("remote.{}.fetch", repo.remote);
-    let ours = |v: &str| crate::ops::setup::REFSPECS.contains(&v);
-    let there = match repo.git.config_cached() {
-        Some(list) => list.iter().any(|(k, v)| *k == key && ours(v)),
-        None => repo.git.run(&["config", "--get-all", &key]).is_ok_and(|out| out.lines().any(ours)),
-    };
-    for spec in crate::ops::setup::REFSPECS.iter().filter(|_| there) {
-        // fails when there is no such value (any more): then there is nothing to remove
-        let _ = repo.git.run(&["config", "--local", "--fixed-value", "--unset-all", &key, spec]);
-    }
+    let mut ours = crate::ops::setup::REFSPECS.map(String::from).to_vec();
+    ours.extend(crate::journal_sync::tracking_refspecs(repo));
+    crate::journal_sync::unset_refspecs(repo, &ours);
 }
 
 /// Every ref under `prefixes` with its id: from the ref files when they tell, else one git process. `None`: git

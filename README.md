@@ -656,12 +656,15 @@ clones the project; the personal file wins.
   share them. A lock or a review binds nobody else; `lock`, `locks` and `review` say so, `status` and `doctor` say that
   records are local. Back up `.git` if you need them.
 - **What was published stays on the remote** until you delete it there: `git push origin --delete <ref>` for each ref
-  `git ls-remote origin 'refs/spruce/*' 'refs/marks/*'` lists. Set `records = "local"` in every clone first.
+  `git ls-remote origin 'refs/spruce/*' 'refs/marks/*'` lists. First set `records = "local"` in every clone and run
+  `spruce records` there: the first spruce command after the change also stops a plain `git fetch --prune` from deleting
+  the records of that clone.
 - **Switching back** to `"remote"` publishes nothing by itself. The clone stays local until `spruce records publish`
   has shown you what would go and you repeat it with `--yes` (or take the remote's with `spruce records discard`).
 - **A remote that lost its records** (with `records = "remote"`): a fetch that finds all of them, or many at once, gone
   keeps the ones of this clone, says so and leaves records local until you choose. One record deleted elsewhere is
-  deleted here too, as always. A plain `git fetch --prune` is git's own and deletes them unless `records` is `"local"`.
+  deleted here too, as always. A plain `git fetch --prune` is git's own and deletes them unless `records` is `"local"`
+  and a spruce command has run since it was set.
 
 ### Bringing journals to another computer
 

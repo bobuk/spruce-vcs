@@ -176,6 +176,38 @@ fn a_fetch_leaves_local_records_alone() {
     assert_eq!(w.there(), "", "nothing was put back");
 }
 
+/// The README's order: the setting, one look at it, the refs deleted on the remote; then git's own fetch.
+#[test]
+fn whatever_says_records_are_local_also_stops_a_plain_fetch() {
+    let w = world();
+    w.land("one");
+    w.task("two");
+    let add = |spec: &str| w.env.git(&w.app, &["config", "--add", "remote.origin.fetch", spec]);
+    add("+refs/notes/*:refs/notes/*");
+    let own = "+refs/heads/*:refs/remotes/origin/*\n+refs/notes/*:refs/notes/*";
+    let before = w.here();
+    w.local();
+    for args in [&["records"][..], &["doctor"], &["status"], &["commit"]] {
+        // as an init of a project whose journals are fetched leaves it
+        for kind in ["branches", "marks"] {
+            let spec = format!("+refs/spruce/{kind}/*:refs/spruce/{kind}/*");
+            if !w.fetch_refspecs().contains(&spec) {
+                add(&spec);
+            }
+        }
+        for kind in ["journal", "journal-meta"] {
+            add(&format!("+refs/spruce/{kind}/*:refs/spruce/remotes/origin/{kind}/*"));
+        }
+        std::fs::write(w.app.join("more.txt"), "more").unwrap();
+        w.ok(args);
+        assert_eq!(w.fetch_refspecs(), own, "{args:?}");
+    }
+    w.empty_remote();
+    w.env.git(&w.app, &["fetch", "--prune"]);
+    let kept = w.here();
+    assert_eq!(kept.lines().count(), before.lines().count(), "{kept}");
+}
+
 #[test]
 fn status_and_doctor_say_it_in_one_line() {
     let w = world();

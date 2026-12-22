@@ -392,3 +392,53 @@ fn a_fetch_of_one_branch_keeps_records_of_an_emptied_remote() {
         assert_eq!(there.lines().count(), if emptied { 0 } else { 2 });
     }
 }
+
+/// Opening a clone that shared its records before takes their refspecs out of git's config, without a fetch; a later
+/// open starts no git process for it.
+#[test]
+fn opening_with_local_records_stops_mirroring() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = plain_git;
+    let (work, trace) = (tmp.path().join("work"), tmp.path().join("trace"));
+    git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "r.git"]);
+    git(tmp.path(), &["init", "-q", "-b", "main", "work"]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&work, &["remote", "add", "origin", tmp.path().join("r.git").to_str().unwrap()]);
+    git(&work, &["push", "-q", "origin", "main"]);
+    for spec in ["branches/*", "marks/*"].map(|p| format!("+refs/spruce/{p}:refs/spruce/{p}")) {
+        git(&work, &["config", "--add", "remote.origin.fetch", &spec]);
+    }
+    git(&work, &["config", "--add", "remote.origin.fetch", "+refs/marks/*:refs/marks/*"]);
+    std::fs::create_dir_all(&trace).unwrap(); // a directory: one file per git process
+    let git_env = vec![("GIT_TRACE2_EVENT".to_string(), trace.to_string_lossy().into_owned())];
+    let identity = spruce_vcs_core::Identity { name: "T".into(), email: "t@example.com".into(), signing_key: None };
+    let opts = spruce_vcs_core::Options { identity: Some(identity), git_env, ..Default::default() };
+    let open = || spruce_vcs_core::Repo::open(&work, opts.clone()).unwrap();
+    // `git config` commands of an open that change something
+    let writes = || {
+        let files = std::fs::read_dir(&trace).unwrap().map(|e| e.unwrap().path());
+        files.filter(|p| std::fs::read_to_string(p).unwrap().contains("--unset-all")).count()
+    };
+    let specs = || git(&work, &["config", "--get-all", "remote.origin.fetch"]);
+
+    // shared records: nothing is touched
+    let before = specs();
+    open();
+    assert_eq!((specs(), writes()), (before, 0));
+
+    let repo = open();
+    git(&work, &["branch", "task"]);
+    let adopt = spruce_vcs_core::Adopt { name: "task".into(), push: true, ..Default::default() };
+    repo.branch_adopt(adopt).unwrap();
+    std::fs::create_dir_all(work.join(".git/spruce")).unwrap();
+    std::fs::write(work.join(".git/spruce/config.toml"), "records = \"local\"\n").unwrap();
+    assert!(open().local_records());
+    assert_eq!((specs().as_str(), writes()), ("+refs/heads/*:refs/remotes/origin/*", 3));
+    open();
+    assert_eq!(writes(), 3, "nothing left to remove");
+
+    // the record deleted there stays here
+    git(&work, &["push", "-q", "origin", ":refs/spruce/branches/task"]);
+    git(&work, &["fetch", "-q", "--prune"]);
+    assert_eq!(open().branch_list().unwrap().len(), 1);
+}
