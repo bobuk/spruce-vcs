@@ -23,7 +23,11 @@
 //! **Import** takes nothing on trust. Every id is computed again, names are names and not paths, sizes and depths have
 //! limits, a snapshot is only stored with everything it holds, and the step comes last: what a cut or broken stream
 //! leaves are whole steps and, at most, contents no step names, which a prune removes. In safe mode what a step brings
-//! is looked at, as when it is recorded, before any of it is stored.
+//! is looked at, as when it is recorded, before any of it is stored. What is here is looked for in this clone only: a
+//! partial clone does not ask its server.
+//!
+//! **What the sender cannot read** does not hold up the rest: a snapshot is left out of its step
+//! ([`Sent::without_snapshot`]), a session ends before the step ([`Sent::unreadable`]), the other sessions go on.
 //!
 //! **The same session on both sides** is told by a digest over its events that does not depend on how a store names
 //! its snapshots. A session whose steps differ is left as it is and reported ([`State::Diverged`]).
@@ -64,21 +68,30 @@ const FILES: usize = 1000;
 
 /// What a receiver takes.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Limits {
     /// Bytes of one content or attachment. [`export`] leaves out a snapshot that holds a larger one than the default.
     pub content: u64,
     /// Bytes of the whole stream. What was stored before the limit stays, so the next transfer goes on from there.
     pub total: u64,
+    /// New contents (`blob` records) of one step. [`export`] leaves out a snapshot that brings more than the default.
+    pub blobs: u64,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { content: 1024 * 1024 * 1024, total: 256 * 1024 * 1024 * 1024 }
+        Limits { content: 1024 * 1024 * 1024, total: 256 * 1024 * 1024 * 1024, blobs: 1_000_000 }
     }
 }
 
 /// Which sessions: those named, and those whose id begins with `prefix` (none is no error).
+///
+/// ```
+/// let mut what = spruce_vcs_core::journal_stream::Select::default();
+/// what.prefix = Some("ticket-12-".into());
+/// ```
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct Select {
     /// `[<source>:]<session>`, a whole id or a beginning that only one has.
     pub sessions: Vec<String>,
@@ -91,12 +104,14 @@ pub struct Select {
 /// What became of a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum State {
     /// Steps were added.
     Imported,
     /// Everything that came was here.
     UpToDate,
-    /// The session here has other steps than the one sent: it stays as it is.
+    /// The session here has other steps than the one sent: they stay as they are, and nothing more is added. Steps
+    /// may have been added before that was seen ([`Received::added`]): someone else wrote to the session meanwhile.
     Diverged,
     /// The stream goes on from a step that is not here (the list of [`have`] was of another clone or is old): export
     /// again with a new one.
@@ -108,6 +123,7 @@ pub enum State {
 
 /// One session of an [`import`].
 #[derive(Clone, Debug, Serialize)]
+#[non_exhaustive]
 pub struct Received {
     pub session: String,
     /// The source it comes from.
@@ -125,6 +141,7 @@ pub struct Received {
 
 /// What an [`import`] did.
 #[derive(Clone, Debug, Default, Serialize)]
+#[non_exhaustive]
 pub struct Imported {
     pub sessions: Vec<Received>,
     /// Bytes read.
@@ -133,23 +150,28 @@ pub struct Imported {
 
 /// One session of an [`export`].
 #[derive(Clone, Debug, Serialize)]
+#[non_exhaustive]
 pub struct Sent {
     pub session: String,
     pub source: String,
     /// The receiver has the steps up to this one.
     pub after: u64,
-    /// The last step here.
+    /// The last step here (0: not known, see `unreadable`).
     pub step: u64,
     /// Steps sent.
     pub sent: u64,
     /// The receiver's session is not a beginning of this one (it diverged, or is further along): no step was sent.
     pub differs: bool,
-    /// Steps sent without their snapshot: it is not here whole, or holds what a receiver would not take.
+    /// Steps sent without their snapshot: it cannot be read whole here, or holds what a receiver would not take.
     pub without_snapshot: u64,
+    /// Why not all of its steps were sent: one cannot be read, or is what a receiver would not take. The steps before
+    /// it are sent. `None`: nothing was in the way.
+    pub unreadable: Option<String>,
 }
 
 /// What an [`export`] wrote.
 #[derive(Clone, Debug, Default, Serialize)]
+#[non_exhaustive]
 pub struct Exported {
     pub sessions: Vec<Sent>,
     /// Contents and folders sent.
@@ -301,13 +323,32 @@ struct Parts {
 struct Side<'r> {
     repo: &'r Repo,
     store: Store,
+    /// A partial clone may ask its server for a snapshot's objects.
+    fetch: bool,
+    ids: Odb,
     contents: Option<Cat>,
+    /// What is here.
+    here: Option<Cat>,
+    /// What is here or on the server of a partial clone.
     heads: Option<Cat>,
+    /// Contents that could not be read: each is tried once.
+    lost: HashSet<String>,
+}
+
+/// What a `git cat-file` answers. One that ends over an object it cannot read (a damaged one, one of a server that is
+/// away) knows nothing of it, and the next question gets a new one.
+fn ask<T>(cat: &mut Option<Cat>, question: impl FnOnce(&mut Cat) -> Result<Option<T>>) -> Option<T> {
+    let answer = question(cat.as_mut()?);
+    if answer.is_err() {
+        *cat = None;
+    }
+    answer.ok().flatten()
 }
 
 impl<'r> Side<'r> {
-    fn new(repo: &'r Repo, store: Store) -> Side<'r> {
-        Side { repo, store, contents: None, heads: None }
+    fn new(repo: &'r Repo, store: Store, fetch: bool) -> Side<'r> {
+        let ids = Odb::of_store(Default::default(), true, repo.sha256);
+        Side { repo, store, fetch, ids, contents: None, here: None, heads: None, lost: HashSet::new() }
     }
 
     /// The repository whose refs and objects hold the store (for ordinary files: the project's).
@@ -326,29 +367,29 @@ impl<'r> Side<'r> {
         if self.contents.is_none() {
             self.contents = Some(self.of().git.cat(true)?);
         }
-        self.contents.as_mut().expect("made above").read(name, kind)
-    }
-
-    fn head_git(&mut self, id: &str) -> Result<Option<(String, u64)>> {
-        if self.heads.is_none() {
-            self.heads = Some(self.of().git.cat(false)?);
-        }
-        self.heads.as_mut().expect("made above").info(id)
+        Ok(ask(&mut self.contents, |c| c.read(name, kind)))
     }
 
     /// An object of this store.
     fn read(&mut self, kind: &str, id: &str) -> Result<Option<Vec<u8>>> {
-        match self.plain() {
-            Some(odb) => Ok(odb.read_checked(kind, id)),
-            None => self.read_git(id, kind),
+        if let Some(odb) = self.plain() {
+            return Ok(odb.read_checked(kind, id));
         }
+        if !self.fetch && !self.has(kind, id)? {
+            return Ok(None);
+        }
+        Ok(self.read_git(id, kind)?.filter(|d| self.ids.id(kind, d) == id))
     }
 
+    /// The object is here: a partial clone does not ask its server, which would be a fetch for each.
     fn has(&mut self, kind: &str, id: &str) -> Result<bool> {
-        match self.plain() {
-            Some(odb) => Ok(odb.has(kind, id)),
-            None => Ok(self.head_git(id)?.is_some_and(|(k, _)| k == kind)),
+        if let Some(odb) = self.plain() {
+            return Ok(odb.has(kind, id));
         }
+        if self.here.is_none() {
+            self.here = Some(self.of().git.with_env("GIT_NO_LAZY_FETCH", "1").cat(false)?);
+        }
+        Ok(ask(&mut self.here, |c| c.info(id)).is_some_and(|(k, _)| k == kind))
     }
 
     /// The size of a snapshot's content. The `local` store of a partial clone leaves out what the project's objects
@@ -358,14 +399,28 @@ impl<'r> Side<'r> {
         if here.is_some() {
             return Ok(here);
         }
-        Ok(self.head_git(id)?.filter(|(k, _)| k == "blob").map(|(_, n)| n))
+        if self.heads.is_none() {
+            self.heads = Some(self.of().git.cat(false)?);
+        }
+        Ok(ask(&mut self.heads, |c| c.info(id)).filter(|(k, _)| k == "blob").map(|(_, n)| n))
     }
 
     fn blob(&mut self, id: &str) -> Result<Option<Vec<u8>>> {
         match self.plain().and_then(|o| o.read_checked("blob", id)) {
             Some(b) => Ok(Some(b)),
-            None => self.read_git(id, "blob"),
+            None => Ok(self.read_git(id, "blob")?.filter(|d| self.ids.id("blob", d) == id)),
         }
+    }
+
+    /// A snapshot's content can be sent: it is all there, and no larger than a receiver takes.
+    fn blob_ok(&mut self, id: &str) -> Result<bool> {
+        let ok = !self.lost.contains(id)
+            && self.blob_size(id)?.is_some_and(|n| n <= Limits::default().content)
+            && self.blob(id)?.is_some();
+        if !ok {
+            self.lost.insert(id.into());
+        }
+        Ok(ok)
     }
 
     /// The steps of a session, oldest first, and whether they are a metadata copy. `metadata`: which of the two to
@@ -381,7 +436,7 @@ impl<'r> Side<'r> {
         for meta in [false, true].into_iter().filter(|m| metadata.is_none_or(|want| want == *m)) {
             let name = format!("{}{session}", if meta { META_PREFIX } else { PREFIX });
             let Some(tip) = self.of().git.rev(&name) else { continue };
-            let Some(event) = self.read_git(&format!("{tip}:event.json"), "blob")? else { continue };
+            let event = self.read_git(&format!("{tip}:event.json"), "blob")?.ok_or_else(|| unreadable(session))?;
             let seq = parse_event(&event)?.seq;
             if best.as_ref().is_none_or(|(_, s, _)| seq > *s) {
                 best = Some((tip, seq, meta));
@@ -436,6 +491,45 @@ impl<'r> Side<'r> {
         found.ok_or_else(|| unreadable(session))
     }
 
+    /// The number of a step.
+    fn seq(&mut self, session: &str, at: &At) -> Option<u64> {
+        match at {
+            At::Local(n) => Some(*n),
+            At::Commit(_) => Some(parse_event(&self.event(session, at).ok()?).ok()?.seq),
+        }
+    }
+
+    /// The step after `last` with the ids of its attachments, when all of it can be read and a receiver takes it. Its
+    /// snapshot is not looked at.
+    fn sendable(&mut self, session: &str, at: &At, last: u64, metadata: bool) -> Result<(Event, Parts, Vec<String>)> {
+        let bad = |why: &str| Error::new(INTEGRITY, "journal_step", why);
+        let step = self.step(session, at)?;
+        let e = parse_event(&step.event)?;
+        if let Some(why) = misplaced(self.repo, &e, session, last, metadata) {
+            return Err(bad(why));
+        }
+        if step.event.len() as u64 > EVENT || step.commit.len() as u64 > COMMIT || step.files.len() > FILES {
+            return Err(bad("the step is larger than a receiver takes"));
+        }
+        let (mut ids, mut names) = (vec![], HashSet::new());
+        for (name, id) in &step.files {
+            if !file_name_ok(name) {
+                return Err(bad(&format!("the name of the attachment {name:?} is a path")));
+            }
+            if !names.insert(name.to_lowercase()) {
+                return Err(bad(&format!("two attachments have the name {name:?}")));
+            }
+            let data = self
+                .file(session, at, name, id)
+                .map_err(|_| bad(&format!("the attachment {name:?} cannot be read")))?;
+            if data.len() as u64 > Limits::default().content {
+                return Err(bad(&format!("the attachment {name:?} is larger than a receiver takes")));
+            }
+            ids.push(self.ids.id("blob", &data));
+        }
+        Ok((e, step, ids))
+    }
+
     /// (step, digest of the session up to it) of each step.
     fn chain(&mut self, session: &str, steps: &[At]) -> Result<Vec<(u64, String)>> {
         let mut chain: Vec<(u64, String)> = Vec::with_capacity(steps.len());
@@ -457,6 +551,35 @@ fn parse_event(bytes: &[u8]) -> Result<Event> {
         .map_err(|e| Error::new(INTEGRITY, "journal_step", format!("an event cannot be read: {e}")))?;
     check_format("journal event", &format!("step {}", e.seq), e.format, journal::FORMAT)?;
     Ok(e)
+}
+
+/// Why the event cannot be the step of `session` after `last`.
+fn misplaced(repo: &Repo, e: &Event, session: &str, last: u64, metadata: bool) -> Option<&'static str> {
+    if e.session != session {
+        return Some("a step of another session");
+    }
+    // (a metadata copy leaves some steps out)
+    if !(e.seq == last.saturating_add(1) || metadata && e.seq > last) {
+        return Some("the steps are not in their order");
+    }
+    let ids = [&e.snapshot, &e.tree].into_iter().flatten().all(|i| is_id(repo, i));
+    (!ids).then_some("a snapshot without a proper id")
+}
+
+/// The names of a store's sessions, also of those whose last step cannot be read.
+fn names(repo: &Repo, store: &Store) -> Result<Vec<String>> {
+    let git = match store {
+        Store::Local(l) => return Ok(l.names()),
+        Store::Remote(r) if !r.exists() => return Ok(vec![]),
+        Store::Remote(r) => &r.repo.git,
+        Store::Project => &repo.git,
+    };
+    let refs = git.run(&["for-each-ref", "--format=%(refname)", PREFIX, META_PREFIX])?;
+    Ok(refs
+        .lines()
+        .filter_map(|r| r.strip_prefix(PREFIX).or_else(|| r.strip_prefix(META_PREFIX)))
+        .map(String::from)
+        .collect())
 }
 
 /// The sessions `what` names, each once.
@@ -487,7 +610,7 @@ fn selected(repo: &Repo, what: &Select) -> Result<Vec<(Store, String)>> {
             None => store::all(repo),
         };
         for st in stores {
-            let mut names: Vec<String> = st.sessions(repo)?.into_iter().map(|(s, _)| s).collect();
+            let mut names = names(repo, &st)?;
             names.retain(|s| s.starts_with(bare));
             names.sort();
             names.into_iter().for_each(|s| add(st.clone(), s));
@@ -536,8 +659,9 @@ pub struct Have {
 }
 
 /// Write what this clone has of the sessions `what` names, and the contents of its journals, for `spruce journal
-/// export --have` in another clone. A name or a prefix no session has is no error. `into`: the source [`import`] will
-/// be told to store in (as [`ImportOpts::source`]).
+/// export --have` in another clone. A name or a prefix no session has is no error. The contents are those of the whole
+/// store, not of these sessions only: the list has the ids of what other sessions hold too (never the contents, nor
+/// the names of those sessions). `into`: the source [`import`] will be told to store in (as [`ImportOpts::source`]).
 pub fn have(repo: &Repo, what: &Select, into: Option<&str>, to: &mut dyn Write) -> Result<()> {
     let mut to = BufWriter::new(to);
     let mut line = |v: serde_json::Value| -> Result<()> { Ok(writeln!(to, "{v}")?) };
@@ -557,7 +681,7 @@ pub fn have(repo: &Repo, what: &Select, into: Option<&str>, to: &mut dyn Write) 
         what.sessions.iter().any(|x| is(x, true)) || what.prefix.as_deref().is_some_and(|p| is(p, false))
     };
     for st in &stores {
-        let mut side = Side::new(repo, st.clone());
+        let mut side = Side::new(repo, st.clone(), true);
         let mut trees: Vec<String> = vec![];
         for (session, tip) in st.sessions(repo)?.into_iter().filter(|(s, _)| named(st, s)) {
             for meta in if st.odb().is_some_and(Odb::is_plain) { vec![None] } else { vec![Some(false), Some(true)] } {
@@ -705,7 +829,8 @@ impl Known<'_> {
     }
 }
 
-/// Write the sessions `what` names to `to`. `have`: what the receiver has.
+/// Write the sessions `what` names to `to`. `have`: what the receiver has. What cannot be read is left out and
+/// reported, see [`Sent`].
 pub fn export(repo: &Repo, what: &Select, have: Option<&Have>, to: &mut dyn Write) -> Result<Exported> {
     if let Some(h) = have.filter(|h| h.ids != ids_of(repo)) {
         return Err(other_ids(repo, &h.ids));
@@ -728,7 +853,7 @@ pub fn export(repo: &Repo, what: &Select, have: Option<&Have>, to: &mut dyn Writ
         if !sides.contains_key(&id) {
             // no prune while it is read
             let reading = store.begin(repo)?;
-            sides.insert(id.clone(), (Side::new(repo, store), reading));
+            sides.insert(id.clone(), (Side::new(repo, store, true), reading));
         }
         let (side, _) = sides.get_mut(&id).expect("made above");
         done.sessions.push(export_session(side, &session, have, known, &mut out)?);
@@ -749,20 +874,27 @@ fn other_ids(repo: &Repo, ids: &str) -> Error {
     )
 }
 
-fn export_session(
-    side: &mut Side,
-    session: &str,
-    have: Option<&Have>,
-    known: &mut Known,
-    out: &mut Output,
-) -> Result<Sent> {
+/// What goes out of a session.
+struct Begun {
+    steps: Vec<At>,
+    metadata: bool,
+    /// The receiver has the first `from` of them, up to the step `after`, with this digest.
+    from: usize,
+    after: u64,
+    digest: String,
+    differs: bool,
+}
+
+fn begin_session(side: &mut Side, session: &str, have: Option<&Have>) -> Result<Begun> {
     if !session_ok(session) {
         return Err(Error::new(USAGE, "bad_session", format!("the id of the session {session:?} is not a name")));
     }
-    let source = side.store.id().to_string();
     let (steps, metadata) = side.steps(session, None)?;
+    if steps.is_empty() {
+        return Err(unreadable(session));
+    }
     // how far the receiver is, as long as its steps are these
-    let theirs = have.and_then(|h| h.session(&source, session, metadata));
+    let theirs = have.and_then(|h| h.session(side.store.id(), session, metadata));
     let (mut after, mut sum, mut from) = (0, String::new(), 0);
     if let Some((step, _)) = theirs {
         for at in &steps {
@@ -774,26 +906,57 @@ fn export_session(
         }
     }
     let differs = theirs.is_some_and(|(step, d)| (after, &sum) != (*step, d));
-    let destination = side.store.key().map(String::from);
-    let head =
-        Record::Session { session: session.into(), source: source.clone(), destination, metadata, after, digest: sum };
-    out.record(&head, &[])?;
-    let mut sent = Sent { session: session.into(), source, after, step: after, sent: 0, differs, without_snapshot: 0 };
-    let odb = Odb::of_store(Default::default(), true, side.repo.sha256);
-    if differs {
-        if let Some(at) = steps.last() {
-            sent.step = parse_event(&side.event(session, at)?)?.seq;
+    Ok(Begun { steps, metadata, from, after, digest: sum, differs })
+}
+
+fn export_session(
+    side: &mut Side,
+    session: &str,
+    have: Option<&Have>,
+    known: &mut Known,
+    out: &mut Output,
+) -> Result<Sent> {
+    let source = side.store.id().to_string();
+    let mut sent = Sent {
+        session: session.into(),
+        source: source.clone(),
+        after: 0,
+        step: 0,
+        sent: 0,
+        differs: false,
+        without_snapshot: 0,
+        unreadable: None,
+    };
+    // (only what is read may fail for this session alone: what cannot be written ends the export)
+    let Begun { steps, metadata, from, after, digest, differs } = match begin_session(side, session, have) {
+        Ok(b) => b,
+        Err(e) => {
+            sent.unreadable = Some(e.message.clone());
+            return Ok(sent);
         }
+    };
+    let destination = side.store.key().map(String::from);
+    out.record(&Record::Session { session: session.into(), source, destination, metadata, after, digest }, &[])?;
+    (sent.after, sent.differs) = (after, differs);
+    sent.step = steps.last().and_then(|at| side.seq(session, at)).unwrap_or(after);
+    if differs {
         return Ok(sent);
     }
+    let mut last = after;
     for at in &steps[from..] {
-        let step = side.step(session, at)?;
-        let e = parse_event(&step.event)?;
+        // all of it is read before the first part goes out: a part that no step names would break the stream
+        let (e, step, ids) = match side.sendable(session, at, last, metadata) {
+            Ok(s) => s,
+            Err(e) => {
+                sent.unreadable = Some(format!("after step {last}: {}", e.message));
+                break;
+            }
+        };
         let snapshot = match &e.snapshot {
             Some(s) => {
                 let whole = match known.snapshots.get(s) {
                     Some(w) => *w,
-                    None => export_snapshot(side, s, known, out)?,
+                    None => export_snapshot(side, s, e.tree.as_deref(), known, out)?,
                 };
                 known.snapshots.insert(s.clone(), whole);
                 sent.without_snapshot += u64::from(!whole);
@@ -801,38 +964,44 @@ fn export_session(
             }
             None => false,
         };
-        let mut files: Vec<(String, String)> = vec![];
-        for (name, id) in &step.files {
-            if !file_name_ok(name) {
-                let why = format!("step {} of {session} has an attachment whose name is a path", e.seq);
-                return Err(Error::new(INTEGRITY, "journal_step", why));
+        for ((name, file), id) in step.files.iter().zip(&ids) {
+            let data = side.file(session, at, name, file)?;
+            if side.ids.id("blob", &data) != *id {
+                return Err(changed(id));
             }
-            let data = side.file(session, at, name, id)?;
-            let id = odb.id("blob", &data);
-            files.push((name.clone(), id.clone()));
-            out.record(&Record::File { name: name.clone(), id, size: data.len() as u64 }, &[&data])?;
+            out.record(&Record::File { name: name.clone(), id: id.clone(), size: data.len() as u64 }, &[&data])?;
         }
         let head = Record::Step {
-            id: odb.id("blob", &step.event),
+            id: side.ids.id("blob", &step.event),
             size: step.event.len() as u64,
             commit: step.commit.len() as u64,
-            files: digest_files(files.iter().map(|(n, i)| (n.as_str(), i.as_str()))),
+            files: digest_files(step.files.iter().zip(&ids).map(|((n, _), i)| (n.as_str(), i.as_str()))),
             snapshot,
         };
         out.record(&head, &[&step.event, &step.commit])?;
-        (sent.step, sent.sent) = (e.seq, sent.sent + 1);
+        last = e.seq;
+        (sent.step, sent.sent) = (sent.step.max(last), sent.sent + 1);
     }
     Ok(sent)
 }
 
-/// Send a snapshot with what the receiver lacks of it. `false`: it is not here whole, and none of it was sent.
-fn export_snapshot(side: &mut Side, id: &str, known: &mut Known, out: &mut Output) -> Result<bool> {
+/// A content that was read is not there any more, in the middle of what it belongs to.
+fn changed(id: &str) -> Error {
+    Error::new(INTEGRITY, "missing_object", format!("the content {id} went away while it was sent; export again"))
+}
+
+/// Send a snapshot with what the receiver lacks of it. `tree`: what its step says it holds. `false`: it cannot be read
+/// whole here, or a receiver would not take it, and none of it was sent.
+fn export_snapshot(side: &mut Side, id: &str, tree: Option<&str>, known: &mut Known, out: &mut Output) -> Result<bool> {
     if !is_id(side.repo, id) {
         return Ok(false);
     }
     let Some(raw) = side.read("commit", id)?.filter(|r| r.len() as u64 <= COMMIT) else { return Ok(false) };
     let Some(snap) = parse_snapshot(side.repo, &raw) else { return Ok(false) };
-    // all of it is looked for before the first part goes out
+    if tree.is_some_and(|t| t != snap.tree) {
+        return Ok(false);
+    }
+    // all of it is read before the first part goes out (the contents one at a time, so once more to send them)
     let (mut trees, mut blobs, mut seen) = (vec![], vec![], HashSet::new());
     let mut size = 0;
     let mut todo = vec![snap.tree];
@@ -845,7 +1014,7 @@ fn export_snapshot(side: &mut Side, id: &str, known: &mut Known, out: &mut Outpu
             return Ok(false);
         };
         size += data.len() as u64;
-        if data.len() as u64 > TREE || size > TREES || !entries.iter().all(|e| entry_name_ok(&e.name)) {
+        if data.len() as u64 > TREE || size > TREES || check_entries(&entries).is_err() {
             return Ok(false);
         }
         for e in entries {
@@ -853,18 +1022,14 @@ fn export_snapshot(side: &mut Side, id: &str, known: &mut Known, out: &mut Outpu
                 "40000" => todo.push(e.id),
                 GITLINK => {}
                 _ if known.has(&e.id) || !seen.insert(e.id.clone()) => {}
-                _ => match side.blob_size(&e.id)? {
-                    Some(n) if n <= Limits::default().content => blobs.push(e.id),
-                    _ => return Ok(false),
-                },
+                _ if blobs.len() as u64 >= Limits::default().blobs || !side.blob_ok(&e.id)? => return Ok(false),
+                _ => blobs.push(e.id),
             }
         }
         trees.push((t, data));
     }
     for id in blobs {
-        let data = side.blob(&id)?.ok_or_else(|| {
-            Error::new(INTEGRITY, "missing_object", format!("the content {id} of a snapshot cannot be read"))
-        })?;
+        let data = side.blob(&id)?.ok_or_else(|| changed(&id))?;
         out.record(&Record::Blob { id: id.clone(), size: data.len() as u64 }, &[&data])?;
         known.sent.insert(id);
     }
@@ -878,8 +1043,9 @@ fn export_snapshot(side: &mut Side, id: &str, known: &mut Known, out: &mut Outpu
 
 // ---- import ----
 
-/// How [`import`] stores what comes.
+/// How [`import`] stores what comes. Made with `ImportOpts::default()`; its fields can be set then.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ImportOpts {
     /// The source that gets every session (`normal`, `local`, `remote-<hash>`); `None`: the one each comes from.
     pub source: Option<String>,
@@ -1158,7 +1324,7 @@ impl Import<'_> {
             self.targets.insert(
                 target.clone(),
                 Target {
-                    side: Side::new(self.repo, store),
+                    side: Side::new(self.repo, store, false),
                     _writing: writing,
                     odb,
                     measured: HashMap::new(),
@@ -1221,6 +1387,9 @@ impl Import<'_> {
     fn blob(&mut self, id: String, data: &[u8]) -> Result<()> {
         let target = self.now.as_ref().map(|c| c.target.clone()).unwrap_or_default();
         let target = self.targets.get_mut(&target).expect("its target");
+        if self.pending.blobs.len() as u64 >= self.opts.limits.blobs {
+            return Err(too_much("the contents of a step"));
+        }
         if !target.side.has("blob", &id)? {
             if self.repo.is_safe() {
                 if self.stage.is_none() {
@@ -1259,7 +1428,7 @@ impl Import<'_> {
         Ok(())
     }
 
-    /// A folder for a step to come, where it can be renamed into the store.
+    /// A folder for what comes with a step, or for the step itself: it can be renamed into the store.
     fn spool(&self) -> Result<TmpDir> {
         let store = self.now.as_ref().and_then(|c| self.targets.get(&c.target)).map(|t| &t.side.store);
         match store {
@@ -1271,18 +1440,13 @@ impl Import<'_> {
     fn step(&mut self, raw: Vec<u8>, commit: Vec<u8>, has_snapshot: bool) -> Result<()> {
         let pending = std::mem::take(&mut self.pending);
         let c = self.now.as_ref().ok_or_else(|| broken("a step of no session"))?;
-        let (metadata, last) = (c.metadata, c.at);
+        let (metadata, last, stopped) = (c.metadata, c.at, c.stopped);
         let e: Event = serde_json::from_slice(&raw).map_err(|_| broken("an event that cannot be read"))?;
         check_format("journal event", &format!("step {}", e.seq), e.format, journal::FORMAT)?;
-        if e.session != c.session {
-            return Err(broken("a step of another session"));
+        if let Some(why) = misplaced(self.repo, &e, &c.session, last, metadata) {
+            return Err(broken(why));
         }
-        // (a metadata copy leaves some steps out)
-        if !(e.seq == last.saturating_add(1) || metadata && e.seq > last) {
-            return Err(broken("the steps are not in their order"));
-        }
-        let has = [&e.snapshot, &e.tree].into_iter().flatten().all(|i| is_id(self.repo, i));
-        if !has || has_snapshot && e.snapshot.is_none() {
+        if has_snapshot && e.snapshot.is_none() {
             return Err(broken("a snapshot without a proper id"));
         }
         let sum = digest(&c.digest, &e)?;
@@ -1296,19 +1460,19 @@ impl Import<'_> {
             None if pending.blobs.is_empty() && pending.trees.is_empty() => None,
             None => return Err(broken("contents that no step names")),
         };
-        let order = match &snap {
+        let (order, lacks) = match &snap {
             Some(s) => {
                 if e.tree.as_ref().is_some_and(|t| *t != s.tree) {
                     return Err(broken("a snapshot of another tree than its step says"));
                 }
                 self.whole(&s.tree, &pending)?
             }
-            None => vec![],
+            None => Default::default(),
         };
         if self.repo.is_safe() {
-            self.look(&e, &raw, &commit, snap.as_ref(), &pending)?;
+            self.look(&e, &raw, &commit, snap.as_ref(), &pending, &lacks)?;
         }
-        // contents first
+        // contents first; also those of a session that gets no more steps, since another one of the stream may need them
         let key = self.now.as_ref().map(|c| c.target.clone()).unwrap_or_default();
         let target = self.targets.get_mut(&key).expect("its target");
         if let Some((_, stage)) = &self.stage {
@@ -1322,7 +1486,7 @@ impl Import<'_> {
         for id in &order {
             target.write("tree", &pending.trees[id])?;
         }
-        if let (Some(s), Some((id, data))) = (&snap, &pending.snapshot) {
+        if let (Some(s), Some((id, data)), true) = (&snap, &pending.snapshot, lacks.is_empty()) {
             let stored = store_snapshot(target, s, id, data)?;
             target.snapshots.insert(id.clone(), stored);
         }
@@ -1330,7 +1494,8 @@ impl Import<'_> {
         let snapshot = match (&e.snapshot, has_snapshot) {
             (Some(id), true) => match target.snapshots.get(id) {
                 Some(s) => Some(s.clone()),
-                None => return Err(broken("a snapshot that did not come")),
+                None if stopped => None,
+                None => return Err(broken("a snapshot that did not come, or not whole")),
             },
             _ => None,
         };
@@ -1339,7 +1504,7 @@ impl Import<'_> {
         let c = self.now.as_mut().expect("in a session");
         let before = std::mem::replace(&mut c.digest, sum);
         c.at = e.seq;
-        if c.stopped {
+        if stopped {
             return Ok(());
         }
         self.place(e, raw, commit, snapshot, &before, pending)
@@ -1353,7 +1518,7 @@ impl Import<'_> {
         commit: Vec<u8>,
         snapshot: Option<Option<String>>,
         before: &str,
-        mut pending: Pending,
+        pending: Pending,
     ) -> Result<()> {
         // names of the project's store for snapshots of its own are kept; others are written into the event
         let (event, named) = match (&e.snapshot, &snapshot) {
@@ -1364,7 +1529,8 @@ impl Import<'_> {
             (_, Some(Some(s))) => (raw, Some(s.clone())),
             _ => (raw, None),
         };
-        let mut spool = pending.spool.take();
+        // the step as a folder, for ordinary files
+        let mut made: Option<TmpDir> = None;
         for _ in 0..20 {
             let c = self.now.as_ref().expect("in a session");
             let last = c.chain.last();
@@ -1385,24 +1551,26 @@ impl Import<'_> {
             let target = &self.targets[&c.target];
             let added = match &target.side.store {
                 Store::Local(l) => {
-                    let made = match spool.take() {
-                        Some(s) => s,
-                        None => self.spool()?,
-                    };
-                    for (name, file, _) in &pending.files {
-                        if made.0.join(file).exists() {
-                            std::fs::rename(made.0.join(file), made.0.join(name))?;
+                    let step = match &made {
+                        Some(m) => m,
+                        None => {
+                            // a folder of its own, and the event first: no name of an attachment is in the way
+                            let step = self.spool()?;
+                            crate::git::write_new(&step.0.join("event.json"), &event)?;
+                            for (name, file, _) in &pending.files {
+                                let spool = &pending.spool.as_ref().expect("has the files").0;
+                                std::fs::rename(spool.join(file), step.0.join(name))?;
+                            }
+                            made.insert(step)
                         }
-                    }
-                    crate::git::write_new(&made.0.join("event.json"), &event)?;
-                    let added = l.add_made(&c.session, e.seq, last.map(|(n, _)| *n), &made)?;
-                    spool = Some(made);
+                    };
+                    let added = l.add_made(&c.session, e.seq, last.map(|(n, _)| *n), step)?;
                     added.then_some(None)
                 }
                 _ => {
                     let mut entries = vec![("event.json".to_string(), target.write("blob", &event)?)];
                     for (name, file, id) in &pending.files {
-                        let data = std::fs::read(spool.as_ref().expect("has the files").0.join(file))?;
+                        let data = std::fs::read(pending.spool.as_ref().expect("has the files").0.join(file))?;
                         target.write("blob", &data)?;
                         entries.push((name.clone(), id.clone()));
                     }
@@ -1433,17 +1601,22 @@ impl Import<'_> {
     }
 
     /// The snapshot `root` is here with everything it holds, once what came is stored. Returns the new folders, each
-    /// after those in it.
-    fn whole(&mut self, root: &str, pending: &Pending) -> Result<Vec<String>> {
-        let key = self.now.as_ref().map(|c| c.target.clone()).unwrap_or_default();
+    /// after those in it. In a session that gets no more steps (an old list of [`have`] can be why) it need not be whole:
+    /// the folders are those that are, and the second value has the contents and folders that are not here whole.
+    fn whole(&mut self, root: &str, pending: &Pending) -> Result<(Vec<String>, HashSet<String>)> {
+        let (key, stopped) = self.now.as_ref().map(|c| (c.target.clone(), c.stopped)).unwrap_or_default();
         let target = self.targets.get_mut(&key).expect("its target");
         let blobs: HashSet<&str> = pending.blobs.iter().map(String::as_str).collect();
         let (mut used, mut order, mut there) = (HashSet::new(), vec![], HashSet::new());
+        let mut lacks: HashSet<String> = HashSet::new();
         // (folder, its entries once it was opened)
         let mut todo: Vec<(String, Option<Vec<store::TreeEntry>>)> = vec![(root.into(), None)];
-        let missing = || broken("a snapshot without all that it holds (the list of `journal have` may be old)");
         while let Some((id, opened)) = todo.pop() {
             if let Some(entries) = opened {
+                if entries.iter().any(|e| e.mode != GITLINK && lacks.contains(&e.id)) {
+                    lacks.insert(id);
+                    continue;
+                }
                 let (mut paths, mut depth) = (0u64, 0);
                 for e in &entries {
                     let (p, d) = if e.mode == "40000" { target.measured[&e.id] } else { (1, 0) };
@@ -1459,7 +1632,7 @@ impl Import<'_> {
                 continue;
             }
             let new = pending.trees.get(&id);
-            if target.measured.contains_key(&id) && (new.is_none() || used.contains(&id)) {
+            if lacks.contains(&id) || target.measured.contains_key(&id) && (new.is_none() || used.contains(&id)) {
                 continue;
             }
             if todo.len() as u64 > PATHS {
@@ -1474,20 +1647,27 @@ impl Import<'_> {
                         if blobs.contains(e.id.as_str()) {
                             used.insert(e.id.clone());
                         } else if there.insert(e.id.clone()) && !target.side.has("blob", &e.id)? {
-                            return Err(missing());
+                            lacks.insert(e.id.clone());
                         }
                     }
                     entries
                 }
                 // in the store: with all it holds, as everything there
                 None => {
-                    let data = target.side.read("tree", &id)?.ok_or_else(missing)?;
-                    parse_tree(&data, id.len() / 2).ok_or_else(missing)?
+                    let data = target.side.read("tree", &id)?;
+                    let Some(entries) = data.and_then(|d| parse_tree(&d, id.len() / 2)) else {
+                        lacks.insert(id);
+                        continue;
+                    };
+                    entries
                 }
             };
             let folders: Vec<String> = entries.iter().filter(|e| e.mode == "40000").map(|e| e.id.clone()).collect();
             todo.push((id, Some(entries)));
             todo.extend(folders.into_iter().map(|f| (f, None)));
+        }
+        if !stopped && !lacks.is_empty() {
+            return Err(broken("a snapshot without all that it holds (the list of `journal have` may be old)"));
         }
         let all = pending.blobs.iter().chain(pending.trees.keys());
         if all.into_iter().any(|id| !used.contains(id)) {
@@ -1496,11 +1676,19 @@ impl Import<'_> {
         // (a folder two others hold may be opened twice)
         let mut seen = HashSet::new();
         order.retain(|id| seen.insert(id.clone()));
-        Ok(order)
+        Ok((order, lacks))
     }
 
-    /// Safe mode: all that a step brings, before any of it is stored.
-    fn look(&mut self, e: &Event, raw: &[u8], commit: &[u8], snap: Option<&Snapshot>, pending: &Pending) -> Result<()> {
+    /// Safe mode: all that a step brings, before any of it is stored. `lacks`: what [`Import::whole`] did not find.
+    fn look(
+        &mut self,
+        e: &Event,
+        raw: &[u8],
+        commit: &[u8],
+        snap: Option<&Snapshot>,
+        pending: &Pending,
+        lacks: &HashSet<String>,
+    ) -> Result<()> {
         let Some(guard) = &self.repo.guard else { return Ok(()) };
         let c = self.now.as_ref().expect("in a session");
         let target = self.targets.get_mut(&c.target).expect("its target");
@@ -1541,10 +1729,13 @@ impl Import<'_> {
                     match e.mode.as_str() {
                         "40000" => todo.push((path, e.id)),
                         GITLINK => batch.file_name(&path, None),
+                        _ if lacks.contains(&e.id) => batch.file_name(&path, None),
                         _ => files.push(Placed { path, id: e.id, rev: None }),
                     }
                 }
-                looked.push(place);
+                if !lacks.contains(&place.1) {
+                    looked.push(place);
+                }
             }
             if let Some((_, stage)) = &self.stage {
                 batch.also_in(stage);
@@ -1653,6 +1844,9 @@ impl Exported {
             if s.without_snapshot > 0 {
                 out.push_str(&format!("{}: {} step(s) without their snapshot\n", s.session, s.without_snapshot));
             }
+            if let Some(why) = &s.unreadable {
+                out.push_str(&format!("{}: NOT ALL SENT: {why}\n", s.session));
+            }
         }
         let steps: u64 = self.sessions.iter().map(|s| s.sent).sum();
         out.push_str(&format!("{} session(s), {steps} new step(s), {} bytes", self.sessions.len(), self.bytes));
@@ -1702,5 +1896,45 @@ impl Repo {
     /// Write what this clone has, for [`Repo::journal_export`] in another; see [`crate::journal_stream`].
     pub fn journal_have(&self, what: &Select, into: Option<&str>, to: &mut dyn Write) -> Result<()> {
         have(self, what, into, to)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The count of contents that wait for a step has a limit, whatever their size, in every session.
+    #[test]
+    fn one_step_brings_a_limited_number_of_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let made = std::process::Command::new(crate::git::program())
+            .args(["-c", "init.defaultBranch=main", "init", "-q"])
+            .arg(tmp.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let repo = Repo::open(tmp.path(), crate::Options::default()).unwrap();
+        let ids = Odb::of_store(Default::default(), true, false);
+        let stream = |after: u64, count: u64| {
+            let digest = if after > 0 { "x" } else { "" };
+            let mut s = format!("{}\n", json!({ "spruce_journal_stream": 1, "ids": "sha1" }));
+            let head = json!({ "is": "session", "session": "s", "source": "local", "after": after, "digest": digest });
+            s.push_str(&format!("{head}\n\n"));
+            for n in 0..count {
+                let text = format!("{n:03}");
+                let id = ids.id("blob", text.as_bytes());
+                s.push_str(&format!("{}\n{text}\n", json!({ "is": "blob", "id": id, "size": 3 })));
+            }
+            s
+        };
+        let mut opts = ImportOpts::default();
+        assert_eq!(opts.limits.blobs, 1_000_000);
+        opts.limits.blobs = 5;
+        let slug = |s: String| import(&repo, &mut s.as_bytes(), &opts).unwrap_err().slug.clone();
+        for after in [0, 7] {
+            assert_eq!(slug(stream(after, 5)), "journal_stream_cut");
+            assert_eq!(slug(stream(after, 6)), "journal_stream_limit");
+        }
     }
 }

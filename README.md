@@ -344,7 +344,7 @@ with its files. The cache can be deleted at any time.
 | `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Re-import prompts and replies the journal lacks from the agent transcript and recount token usage. |
 | `spruce journal prune [--older-than 30d] [--dry-run] [--remote] [--journal-source ID]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. When a file of a pruned journal cannot be deleted (`local`, `remote`), it fails with `prune_incomplete` and names what is left; the next prune finishes the work. |
 | `spruce journal export --session ID... \| --prefix TEXT [--have FILE\|-] [--journal-source ID]` | Write sessions as one stream to stdout, whatever source they are in; `--have`: only what the receiver lacks. See [Bringing journals to another computer](#bringing-journals-to-another-computer). |
-| `spruce journal have --session ID... \| --prefix TEXT [--journal-source ID]` | Write what this clone has, for `export --have` in the other one. |
+| `spruce journal have --session ID... \| --prefix TEXT [--journal-source ID]` | Write what this clone has, for `export --have` in the other one: the last step of each of these sessions, and the ids of the contents of the whole store. |
 | `spruce journal import [--journal-source ID]` | Store the sessions of a stream from stdin. |
 | `spruce journal stats` | Number of sessions and events, and the size of journal objects. |
 | `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|pr\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal and of PR discussions kept by `spruce pr sync` (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
@@ -647,17 +647,26 @@ spruce journal have --prefix ticket-12- |
   nothing, and nothing of a `local` or `remote` session gets into the project's git objects or refs. A session in
   `normal` is one like any other there: the next `spruce push` sends it as `journal.push` says.
 - **What comes**: events, attachments and snapshots with all their files. `spruce journal`, `restore`, `why` and the
-  viewer read them as if they had been recorded here. A snapshot the sender does not have whole is left out, and both
-  sides say so.
+  viewer read them as if they had been recorded here. A snapshot the sender cannot read whole (a damaged file, a file of
+  a partial clone whose server is away) is left out, and both sides say so.
+- **What cannot be sent at all**: a step whose event or attachment cannot be read, or whose attachment has a name with
+  `/`, `\` or `:`, ends its session there. The steps before it and the other sessions are sent; `export` names the session
+  and the reason (`unreadable` in its JSON), and still ends with 0.
+- **What `have` tells**: the last step of the sessions you name, but the content ids of the whole store, whichever session
+  they are of (ids only: no contents, no names). In `normal`: of the files of `HEAD`, main and these sessions' last
+  steps. Someone with that list can tell whether you have a file they have too.
 - **Cut, repeated, different**: a step is stored last, after everything it needs, so a cut stream leaves whole steps;
-  the next one goes on from there, and nothing is added twice. A session that has other steps here stays as it is and is
-  reported as diverged; the others of the stream come in.
-- **A stream is data from outside.** Every id is computed again, no name in it can be a path, and contents (1 GiB), steps,
-  folders and the whole stream (256 GiB) have limits. With [safe mode](#safe-mode) on at the receiver, each step is
-  looked at before any of it is stored; a refusal ends the import, and the steps before it stay. It is not signed: take
-  streams only from computers you trust with the session's history.
+  the next one goes on from there, and nothing is added twice. A session that has other steps here keeps them and is
+  reported as diverged; the others of the stream come in. `diverged` can come with steps added: someone wrote to the
+  session while it came in, and nothing was added from there on. A session sent after a list of `have` that is not true
+  any more is reported as `gap`; run `have` and `export` again.
+- **A stream is data from outside.** Every id is computed again, no name in it can be a path, and contents (1 GiB, a
+  million new ones in a step), steps, folders and the whole stream (256 GiB) have limits. With [safe mode](#safe-mode)
+  on at the receiver, each step is looked at before any of it is stored; a refusal ends the import, and the steps before
+  it stay. It is not signed: take streams only from computers you trust with the session's history.
 - A snapshot of a `normal` session names the project commit it was taken on. When `normal` receives it and that commit
-  is not here, the session stops before that step (`missing_base`): fetch the project first, or import into `local`.
+  is not here, the session stops before that step (`missing_base`): fetch the project first, or import into `local`. A
+  partial clone does the same: `import` asks the project's server for nothing.
 - A session of `local` or `remote` imported into `normal` has no diff for its first snapshot.
 
 ### Who may land: `.spruce/people.toml`
