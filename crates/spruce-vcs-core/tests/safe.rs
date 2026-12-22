@@ -29,6 +29,11 @@ fn token() -> String {
     s("gh~p_Zt8Qw2Lk9Xv4Zt8Qw2Lk9Xv4Zt8Qw2Lk9Xv4")
 }
 
+/// `text` with its `p` written as JSON, TOML and most languages may write it.
+fn escaped(text: &str) -> String {
+    text.replacen('p', "\\u0070", 1)
+}
+
 fn isolated() -> Vec<(String, String)> {
     [
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -454,6 +459,19 @@ fn forbidden() -> Vec<(&'static str, Vec<u8>, &'static str)> {
         ("next.sh", text("export PASS~WORD=\\\n  hunter22x\n"), "secret/assignment"),
         ("app.json", text("{\"api_~key\": \"a1b2c3d4e5f6\"}\n"), "secret/assignment"),
         ("escaped.json", text("{\"note\": \"pass~word\\u003dhunter22x\"}\n"), "secret/assignment"),
+        // the same in a name, a name that says what its value is, and a document that is a string of another
+        ("name.json", format!("{{\"{}\": 1}}\n", escaped(&t)).into_bytes(), "secret/github-token"),
+        ("name.toml", format!("\"{}\" = 1\n", escaped(&t)).into_bytes(), "secret/github-token"),
+        ("named.json", text("{\"pass\\u0077~ord\": \"hunter22x\"}\n"), "secret/assignment"),
+        ("slashes.json", text("{\"postgres:\\/\\/app:hun~ter22@db\\/x\": 1}\n"), "secret/url-credentials"),
+        (
+            "inner.json",
+            json!({ "body": format!("{{\"{}\": 1}}", escaped(&t)) }).to_string().into_bytes(),
+            "secret/github-token",
+        ),
+        // not a document a program can read as a whole, and another language
+        ("comments.json", format!("{{ // mine\n  \"k\": \"{}\" }}\n", escaped(&t)).into_bytes(), "secret/github-token"),
+        ("escaped.yml", format!("k: \"{}\"\n", escaped(&t)).into_bytes(), "secret/github-token"),
         ("triple.py", text("PASS~WORD = \"\"\"\nhunter22x!\n\"\"\"\n"), "secret/assignment"),
         ("crlf.ini", text("pass~word=hunter22x\r\n"), "secret/assignment"),
         ("wide.txt", utf16(&s("pass~word=hunter22x\n")), "secret/assignment"),
@@ -1687,6 +1705,19 @@ fn an_old_record_of_the_task_stops_the_landing() {
     branch::desc(&off, vec!["clean now".into()], None, false).unwrap();
     let e = w.refused(|| land(&w.on(), "t1", &MergeOpts::default()));
     assert!(found(&e)[0].0.starts_with("description.md"), "{e:?}");
+}
+
+/// Escapes hide nothing in what is stored already, in the name of a member either.
+#[test]
+fn an_escaped_name_is_not_published_and_not_called_clean() {
+    let w = World::new();
+    w.write("name.json", format!("{{\"{}\": 1}}\n", escaped(&token())));
+    commit(&w.off()).unwrap();
+    let r = w.on();
+    let e = w.refused(|| work::push(&r, false));
+    assert_eq!(found(&e), [("name.json".to_string(), "secret/github-token".to_string())]);
+    assert_eq!(e.data["safe"]["findings"][0]["line"], 1);
+    assert_eq!(r.safe_check(true).unwrap().report.status(), Status::Findings);
 }
 
 /// What an old record says counts, not how TOML writes it down (a tab is `\t` there).

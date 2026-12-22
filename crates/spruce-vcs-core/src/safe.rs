@@ -761,18 +761,14 @@ impl Guard {
         self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         self.inspected.fetch_add(1, Ordering::Relaxed);
         let mut found = detect::scan(bytes, &self.policy.blocked, &self.policy.contents);
-        if found.is_empty() {
-            // strings of a JSON or TOML document as a program reads them: `\n` and `\u0070` hide nothing
+        // (with no escapes the text is what it says, and was read as such)
+        if found.is_empty() && bytes.contains(&b'\\') {
+            // the strings of a JSON or TOML document as a program reads them: `\n` and `\/` hide nothing
             let mut rules = BTreeSet::new();
-            // (with no escapes the text is what it says, and was read as such)
-            let mut docs = vec![];
-            if bytes.contains(&b'\\') {
-                docs = json_documents(bytes);
-                docs.extend(toml_document(bytes));
-            }
-            for mut doc in docs {
-                walk(&mut doc, &mut String::new(), &mut |_, s| {
-                    rules.extend(detect::secrets(s, &self.policy.contents).into_iter().map(|(_, rule)| rule));
+            for doc in json_documents(bytes).iter().chain(&toml_document(bytes)) {
+                strings(doc, &mut |s| {
+                    let found = detect::secrets(&detect::unescaped(s), &self.policy.contents);
+                    rules.extend(found.into_iter().map(|(_, rule)| rule));
                 });
             }
             found.extend(rules.into_iter().map(|rule| Found { line: None, rule }));
@@ -1112,7 +1108,21 @@ fn json_documents(bytes: &[u8]) -> Vec<serde_json::Value> {
     }
 }
 
-/// Every string of a document with its place (`data.input.command`, `comments[2].body`).
+/// Every string of a document, the names of its members too.
+fn strings(v: &serde_json::Value, f: &mut dyn FnMut(&str)) {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => f(s),
+        Value::Array(a) => a.iter().for_each(|x| strings(x, f)),
+        Value::Object(o) => o.iter().for_each(|(k, x)| {
+            f(k);
+            strings(x, f);
+        }),
+        _ => {}
+    }
+}
+
+/// Every value of a document that is a string, with its place (`data.input.command`, `comments[2].body`).
 fn walk(v: &mut serde_json::Value, at: &mut String, f: &mut dyn FnMut(&str, &mut String)) {
     use serde_json::Value;
     let len = at.len();

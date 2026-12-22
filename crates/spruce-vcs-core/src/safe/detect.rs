@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 /// Goes into the policy version: raise it whenever a rule, a check or a format here (or in `redact.rs`) changes, so
 /// that contents checked by an older detector are checked again.
-pub const DETECTOR_VERSION: u32 = 1;
+pub const DETECTOR_VERSION: u32 = 2;
 
 /// A forbidden thing in a content.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -198,7 +198,22 @@ pub(super) fn scan(bytes: &[u8], blocked: &BTreeSet<Format>, extra: &[(String, R
         }
     };
     found.extend(at_lines(&text, secrets(&text, extra)));
+    if let Cow::Owned(plain) = unescaped(&text) {
+        found.extend(at_lines(&plain, secrets(&plain, extra)));
+    }
     found.into_iter().collect()
+}
+
+/// `text` with the characters it gives by number in their place: `\u0070` is a `p` in JSON, TOML, YAML and most
+/// languages, in a name as in a value. Control characters stay as they are, and so the lines too.
+pub(super) fn unescaped(text: &str) -> Cow<'_, str> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let re = R.get_or_init(|| Regex::new(r"\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))").expect("valid regex"));
+    re.replace_all(text, |c: &regex::Captures| {
+        let code = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+        let named = u32::from_str_radix(code, 16).ok().and_then(char::from_u32).filter(|c| !c.is_control());
+        named.map_or_else(|| c[0].to_string(), String::from)
+    })
 }
 
 fn at_lines(text: &str, mut hits: Vec<(usize, String)>) -> Vec<Found> {
