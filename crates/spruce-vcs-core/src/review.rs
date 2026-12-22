@@ -115,7 +115,10 @@ pub fn add(repo: &Repo, name: &str, verdict: Verdict, text: &str) -> Result<(Bra
     if verdict == Verdict::RequestChanges && text.is_empty() {
         return Err(Error::new(USAGE, "empty_comment", "say what to change"));
     }
-    repo.safe_texts("review", &[("review.toml#comments.text", text)])?;
+    repo.safe_values("review", &[text], || {
+        let _ = repo.fetch_soft();
+        Ok(vec![format!("{FILE}#comment[{}].text", read(&repo.git, name).comments.len())])
+    })?;
     let mut last = None;
     let attempt = || {
         repo.fetch()?;

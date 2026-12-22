@@ -128,10 +128,31 @@ pub fn lock_cmd(repo: &Repo, paths: Vec<String>, reason: Option<String>) -> Resu
         return Err(Error::new(USAGE, "no_paths", "name the files or directories to lock"));
     }
     let paths = rel(repo, &paths);
-    let said = paths.iter().map(|p| ("locks.toml#locks.path", p.as_str()));
-    let texts: Vec<_> = said.chain(reason.iter().map(|r| ("locks.toml#locks.reason", r.as_str()))).collect();
-    repo.safe_texts("lock", &texts)?;
     let owner = repo.user();
+    let msg = format!("lock {} for {branch}", paths.join(", "));
+    let place = |t: &mut Table, p: &String| {
+        let here = t.locks.iter().position(|l| l.branch == branch && l.path == *p);
+        if here.is_none() {
+            t.locks.push(Lock {
+                path: p.clone(),
+                branch: branch.clone(),
+                owner: owner.clone(),
+                time: now(),
+                reason: reason.clone().unwrap_or_default(),
+            });
+        }
+        (here.unwrap_or(t.locks.len() - 1), here.is_none())
+    };
+    // each path with the reason, as the table will have them
+    let said = paths.iter().flat_map(|p| [p.as_str(), reason.as_deref().unwrap_or_default()]);
+    let texts: Vec<&str> = said.chain([msg.as_str()]).collect();
+    repo.safe_values("lock", &texts, || {
+        let _ = repo.fetch_soft();
+        let (mut table, _) = read(repo)?;
+        let at = paths.iter().map(|p| place(&mut table, p).0);
+        let names = at.flat_map(|i| [format!("{FILE}#lock[{i}].path"), format!("{FILE}#lock[{i}].reason")]);
+        Ok(names.chain(["commit-message".to_string()]).collect())
+    })?;
     let add = |t: &mut Table| {
         let mut added = vec![];
         for p in &paths {
@@ -139,20 +160,12 @@ pub fn lock_cmd(repo: &Repo, paths: Vec<String>, reason: Option<String>) -> Resu
             if let Some(l) = t.locks.iter().find(|l| l.branch != branch && (l.covers(p) || covers_path(p, &l.path))) {
                 return Err(held_err(l, p).next(format!("spruce locks   # {} holds it", l.branch)));
             }
-            if !t.locks.iter().any(|l| l.branch == branch && l.path == *p) {
-                t.locks.push(Lock {
-                    path: p.clone(),
-                    branch: branch.clone(),
-                    owner: owner.clone(),
-                    time: now(),
-                    reason: reason.clone().unwrap_or_default(),
-                });
+            if place(t, p).1 {
                 added.push(p.clone());
             }
         }
         Ok(added)
     };
-    let msg = format!("lock {} for {branch}", paths.join(", "));
     if meta::read(&repo.git, &branch)?.is_none() {
         if repo.is_safe() {
             // the task is not published for a table that is refused then
