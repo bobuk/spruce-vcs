@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
 
+Released 2026-12-22.
+
+- **Fixed: in 0.9.0 a commit in safe mode could leave out an edit, without a word.** It happened to an edit made in the
+  same second as the commit before that left the file at the same size: the new commit did not have it, and `git status`
+  was clean afterwards. The edit stayed in the file on disk. It is committed now. An edit that 0.9.0 left out shows again
+  in `git status` once the times of the files change: `git ls-files -z | xargs -0 touch -c` in that worktree.
 - **Bringing journals to another computer** (README «Bringing journals to another computer»): `spruce journal export
   --session ID... | --prefix TEXT [--have FILE|-]` writes sessions of any source (`normal`, `local`, `remote`) as one
   stream with events, attachments and snapshots, `spruce journal import` stores them, and `spruce journal have` says what a
@@ -15,16 +21,12 @@
     `State`), and `Repo::journal_export`, `journal_import`, `journal_have`. They work on a `Write` and a `Read`, one
     content at a time. The structs and `State` of the module are `#[non_exhaustive]`: make `Select` and `ImportOpts` (with
     its `Limits`) with `default()` and set their fields, and give a `match` on `State` a `_` arm.
-  - **CM has nothing to change**: no public item changed. To bring a Run's journal home, pipe `have` (home) → `export --have
-    -` (Machine) → `import` (home), or call the three functions.
 - **Safe mode: what git stages is staged by git itself**, outside the object store, and checked there. Programs of
   `filter=...` (`.gitattributes`: git-lfs and others) are not run in safe mode any more, since they may keep a copy of
   what they are given: a new or changed file with such a filter is refused (`safe_not_inspected`), also when the program
-  would change nothing in it, but for a git-lfs pointer standing in the place of its file. **CM has nothing to change.**
+  would change nothing in it, but for a git-lfs pointer standing in the place of its file.
   - A file with a filter that nobody changed since git wrote it does not stop the work: `pull` brings one that changed on
     main, `revert` one back, and a commit in the second of a checkout goes through.
-  - An edit of the same size made in the second of the commit before is committed. It was left out without a word, and
-    `git status` was clean afterwards (also in 0.9.0).
   - A file over the limit is refused by its size, in a commit, `safe check` and a snapshot, and not copied into
     `.git/spruce` first; one that grows in between is still refused.
   - What a killed process left (`index.lock`, its folder in `.git/spruce`) is cleared by the next operation in safe mode,
@@ -44,7 +46,21 @@
   turn leaves behind for some seconds made the session anew from the whole transcript when a prune was faster. It now
   leaves a session alone that has neither steps nor a state file here (called by hand for such a session, too).
   - Library: new `Repo::completing` (a handle that adds steps to existing sessions only, else `unknown_session`) and
-    `journal_store::presence`. **CM has nothing to change**: no public item changed.
+    `journal_store::presence`.
+- **The release does not repeat checks that already passed**: `scripts/release_next.sh` asks GitHub for the workflow `ci`
+  on exactly the released commit. Passed: formatting, clippy and the tests are not run again; still going: it waits;
+  failed or cancelled: it refuses and publishes nothing; no run or no answer: it runs them itself, with `cargo nextest`
+  when it is installed. `RELEASE_FULL_CHECKS=1` always runs them; `cargo package` always runs.
+
+**What CM changes for this release:** nothing has to change: public items were only added, and `Options`, `Identity` and
+`Adopt` are as they were. Good to know:
+
+1. To bring a Run's journal home, pipe `spruce journal have` (home) → `export --have -` (Machine) → `import` (home), or
+   call the three functions of `journal_stream`. Both sides need 0.9.1.
+2. `spruce journal prune` (and `journal_prune::prune_cmd`, `prune_source_cmd`) may return the new error
+   `prune_incomplete` (code 1) with `journal.mode` `local` or `remote`: run it again, or show what `left[]` names.
+3. With safe mode on, a new or changed file with a filter program is refused with the known slug `safe_not_inspected`,
+   also where 0.9.0 took it because the program changed nothing.
 
 ## 0.9.0
 
