@@ -1,0 +1,8 @@
+format = 1
+name = "cm/rel092-01"
+author = "CM"
+created = "2026-12-22T11:36:20Z"
+base = "caa20929082a41982c5f5ad36150b47e1a13c704"
+status = "open"
+head = "7ff04340cf2052338f43e8b9decc285a9fc2d179"
+external_id = "rel092#01"
