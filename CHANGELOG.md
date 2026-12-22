@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **`spruce why FILE` is several times faster in a repository with many landed branches.** For each commit that names no
+  task it read the branch records again and asked git about every landed branch, one process each. Now the records are
+  read once and the ancestry comes from one `git rev-list`, whatever the number of branches; the journals of a command
+  are read once too. The answers are the same, also in shallow and partial clones. `spruce why FILE:LINE`, the viewer
+  and `Repo::why` use the same code. Nothing changes for a program that uses the library.
+
 ## 0.9.1
 
 Released 2026-12-22.
