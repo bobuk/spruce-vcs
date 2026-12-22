@@ -2,6 +2,7 @@
 
 use super::html::{ago, enc, esc, page, pct_decode, pill};
 use spruce_vcs_core::error::Result;
+use spruce_vcs_core::journal_store::short_id;
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::search::{self, Kind, Opts};
 
@@ -99,7 +100,7 @@ pub fn page_html(repo: &Repo, query: &str) -> Result<Option<String>> {
                 h.step,
                 search::mark(h, esc, "<mark>", "</mark>"),
                 h.step,
-                esc(&h.session[..h.session.len().min(8)]),
+                esc(short_id(&h.session)),
                 esc(h.branch.as_deref().unwrap_or("-")),
                 ago(&h.time),
                 pill("plain", &h.kind)

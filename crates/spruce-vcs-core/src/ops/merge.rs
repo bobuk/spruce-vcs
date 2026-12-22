@@ -273,7 +273,8 @@ pub(crate) fn land(
             return Err(Error::new(USAGE, "no_description", format!("{name} has no description"))
                 .next("spruce desc \"<what and why>\""));
         }
-        let sessions = journal::sessions_for_branch(repo, &name).unwrap_or_default();
+        // only sessions of the project's own journal are named in the commit
+        let sessions = crate::journal_store::project_sessions(repo, &name);
         let landed =
             BranchMeta { ready_head: Some(head.clone()), merged_by: Some(repo.identity_string()), ..m.clone() };
         let mut msg = format!("{}\n\n{}", m.description.trim(), meta::trailers(&landed));

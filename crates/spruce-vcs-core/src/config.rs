@@ -10,7 +10,15 @@ main = "remote"             # remote: main lives only on the remote, merges push
 message = ""                # message of checkpoint commits; empty = no message, like Oak
 
 [journal]
-enabled = true              # record every agent step into refs/spruce/journal/<session>
+enabled = true              # record every agent step (where: see `mode`)
+mode = "normal"             # where journals are kept:
+                            #   normal: in this repository's git objects (refs/spruce/journal/<session>), `push` and
+                            #           `fetch` exchange them with the project's remote
+                            #   local:  ordinary files in .git/spruce/journal-local/, never sent anywhere
+                            #   remote: a git database of its own in .git/spruce/journal-remotes/, `push` and `fetch`
+                            #           exchange it with the private repository `remote` names, never with the project's
+# remote = "git@github.com:<you>/<private-journal>.git"
+#                           # only read from the personal .git/spruce/config.toml: an absolute path, SSH or HTTPS
 push = "all"                # all | metadata (events without tool output, thinking, transcript, snapshots) | none
 fetch = "all"               # all | none: fetch teammates' journals (whatever they push) on every fetch and clone
 snapshots = true            # snapshot the working tree after each step (enables `spruce restore --step N`)
@@ -154,6 +162,17 @@ pub struct Checkpoint {
 #[serde(default)]
 pub struct Journal {
     pub enabled: bool,
+    /// Where journals are kept: `normal` (the project's git objects), `local` (ordinary files) or `remote` (a git
+    /// database of its own, exchanged with [`Journal::remote`]). See [`crate::journal_store`]; an unknown value is
+    /// refused when something is recorded or exchanged.
+    pub mode: String,
+    /// `mode = "remote"`: the journal repository (an absolute path, SSH or HTTPS). Taken from the personal config
+    /// only: a value in `.spruce/config.toml` is ignored (see [`Journal::remote_ignored`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// `.spruce/config.toml` names a `journal.remote`, which is not used.
+    #[serde(skip)]
+    pub remote_ignored: bool,
     pub push: String,
     pub fetch: String,
     pub snapshots: bool,
@@ -177,6 +196,9 @@ impl Default for Journal {
     fn default() -> Self {
         Journal {
             enabled: true,
+            mode: "normal".into(),
+            remote: None,
+            remote_ignored: false,
             push: "all".into(),
             fetch: "all".into(),
             snapshots: true,
@@ -197,16 +219,23 @@ impl Default for Journal {
 
 impl Config {
     /// Repo config (`.spruce/config.toml` in the worktree) overlaid with personal config
-    /// (`<common git dir>/spruce/config.toml`).
+    /// (`<common git dir>/spruce/config.toml`). `journal.remote` counts only in the personal one: whoever can change
+    /// the project's files must not choose where a person's journals go.
     pub fn load(root: &Path, common_dir: &Path) -> Result<Config> {
         let mut merged = toml::Value::Table(Default::default());
-        for p in [root.join(".spruce/config.toml"), common_dir.join("spruce/config.toml")] {
+        let mut remote_ignored = false;
+        for (p, personal) in [(root.join(".spruce/config.toml"), false), (common_dir.join("spruce/config.toml"), true)]
+        {
             if p.exists() {
-                let v: toml::Value = toml::from_str(&std::fs::read_to_string(&p)?)?;
+                let mut v: toml::Value = toml::from_str(&std::fs::read_to_string(&p)?)?;
+                if !personal && let Some(j) = v.get_mut("journal").and_then(|j| j.as_table_mut()) {
+                    remote_ignored = j.remove("remote").is_some();
+                }
                 merge(&mut merged, v);
             }
         }
         let mut c: Config = merged.clone().try_into()?;
+        c.journal.remote_ignored = remote_ignored;
         if let toml::Value::Table(t) = merged {
             c.raw = t;
         }

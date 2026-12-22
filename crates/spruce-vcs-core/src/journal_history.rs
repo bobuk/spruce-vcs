@@ -13,21 +13,26 @@
 //!   `git diff-tree --stdin`. The answer is kept in memory by the journal tip's event blob: a call on a journal
 //!   that did not change starts no git process, a grown journal computes only its new steps.
 //!
+//! Sessions kept outside the project's git objects ([`crate::journal_store`]) are read the same way: `local` ones from
+//! their files, those of a journal repository from its own git database. Where several sources have a session, its
+//! name has the source in front (`local:<session>`); [`Reader::source_of`] tells the source of any.
+//!
 //! Where the files cannot tell (packed objects after `git gc`, reftable, SHA-256, `GIT_DIR` and the like in the
 //! environment), git is asked, with the same answer.
 
 use crate::error::{Error, GENERAL, Result};
 use crate::git::{Files, Git, classify};
 use crate::journal::{Event, FORMAT, PREFIX};
+use crate::journal_store::{self as store, LocalStore, View};
 use crate::journal_sync::META_PREFIX;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// One step of a session: its journal commit, its event and the paths its snapshot changed.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct HistoryStep {
-    /// The journal commit of the step.
+    /// The journal commit of the step (in the `local` source, which has no commits: the id of its event).
     pub commit: String,
     pub event: Event,
     /// The paths that differ between the previous snapshot of the session (else the snapshot's parent) and this
@@ -48,6 +53,22 @@ pub struct Reader {
     dirs: Option<(PathBuf, PathBuf)>,
     /// The memory's key for this repository: its common git dir (else the clone path).
     key: PathBuf,
+    /// The journal store of another repository: git of the project, able to read the store's objects. Snapshots
+    /// there have no parent and name the project commit they were taken on.
+    private: Option<Git>,
+}
+
+/// Where a session is.
+enum Place {
+    Project,
+    Local(LocalStore),
+    /// The git database of a journal repository.
+    Remote(Box<Reader>),
+}
+
+fn unknown_source(id: &str) -> Error {
+    Error::new(crate::error::USAGE, "unknown_source", format!("no journal source '{}'", crate::journal_dest::scrub(id)))
+        .next("spruce journal sources")
 }
 
 impl Reader {
@@ -58,7 +79,77 @@ impl Reader {
         let dirs = git_dirs(clone);
         let key = dirs.as_ref().map(|(_, c)| c.as_path()).unwrap_or(clone);
         let key = key.canonicalize().unwrap_or_else(|_| key.to_path_buf());
-        Reader { git: Git::with_envs(clone, git_env), dirs, key }
+        Reader { git: Git::with_envs(clone, git_env), dirs, key, private: None }
+    }
+
+    /// The places beside the project's git objects, with their source ids. Costs a look at two folders.
+    fn others(&self) -> Vec<(String, Place)> {
+        if self.private.is_some() {
+            return vec![];
+        }
+        let asked;
+        let common = match &self.dirs {
+            Some((_, c)) => c,
+            None => match self.git.run(&["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+                Ok(c) => {
+                    asked = PathBuf::from(c);
+                    &asked
+                }
+                Err(_) => return vec![],
+            },
+        };
+        let local = LocalStore::of_common(common).map(|l| (store::LOCAL.to_string(), Place::Local(l)));
+        let remotes = store::remote_dirs(common).into_iter().map(|(dir, id, _)| {
+            let view = View::of(dir.join("objects"));
+            let reader = Reader {
+                git: Git::with_envs(&dir, self.git.envs().to_vec()).only_in(&dir),
+                private: Some(store::reading(&self.git, &[&view])),
+                key: dir.canonicalize().unwrap_or_else(|_| dir.clone()),
+                dirs: Some((dir.clone(), dir)),
+            };
+            (id, Place::Remote(Box::new(reader)))
+        });
+        local.into_iter().chain(remotes).collect()
+    }
+
+    fn has(&self, session: &str) -> Result<bool> {
+        let tips = self.tips(&[format!("{PREFIX}{session}"), format!("{META_PREFIX}{session}")])?;
+        Ok(tips.iter().any(|t| t.is_some()))
+    }
+
+    /// Where `session` (`[<source>:]<session>`) is, with the source's id. One that is nowhere is looked for in the
+    /// project; one in several sources is an error that names them.
+    fn place(&self, session: &str) -> Result<(String, Place)> {
+        let (source, bare) = store::split(session);
+        match source {
+            Some(store::NORMAL) => return Ok((store::NORMAL.into(), Place::Project)),
+            Some(s) => return self.others().into_iter().find(|(id, _)| id == s).ok_or_else(|| unknown_source(s)),
+            None => {}
+        }
+        let mut hits = vec![];
+        for (id, p) in self.others() {
+            let has = match &p {
+                Place::Local(l) => l.last(bare).is_some(),
+                Place::Remote(r) => r.has(bare)?,
+                Place::Project => false,
+            };
+            if has {
+                hits.push((id, p));
+            }
+        }
+        if !hits.is_empty() && self.has(bare)? {
+            hits.insert(0, (store::NORMAL.into(), Place::Project));
+        }
+        match hits.len() {
+            0 => Ok((store::NORMAL.into(), Place::Project)),
+            1 => Ok(hits.remove(0)),
+            _ => Err(store::ambiguous(bare, &hits.iter().map(|(id, _)| format!("{id}:{bare}")).collect::<Vec<_>>())),
+        }
+    }
+
+    /// The journal source of a session as [`Reader::sessions`] names it: `normal`, `local` or `remote-<hash>`.
+    pub fn source_of(&self, session: &str) -> Result<String> {
+        self.place(session).map(|(id, _)| id)
     }
 
     /// The files reader, when the files can answer for this repository now.
@@ -68,8 +159,42 @@ impl Reader {
     }
 
     /// The sessions whose name starts with `prefix` (e.g. `<ticket>-run-`), full journals and metadata copies, each
-    /// once, sorted by name.
+    /// once, sorted by name. Those of every source, with `<source>:` in front where several have the session; with
+    /// `<source>:` in front of the prefix, that source's.
     pub fn sessions(&self, prefix: &str) -> Result<Vec<String>> {
+        let (source, bare) = store::split(prefix);
+        let others = match source {
+            Some(store::NORMAL) => vec![],
+            _ => self.others(),
+        };
+        if let Some(s) = source.filter(|s| *s != store::NORMAL && !others.iter().any(|(id, _)| id == s)) {
+            return Err(unknown_source(s));
+        }
+        let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        if source.is_none_or(|s| s == store::NORMAL) {
+            for s in self.own_sessions(bare)? {
+                found.entry(s).or_default().push(store::NORMAL.into());
+            }
+        }
+        for (id, p) in others.into_iter().filter(|(id, _)| source.is_none_or(|s| s == id)) {
+            let names = match p {
+                Place::Local(l) => l.names().into_iter().filter(|s| s.starts_with(bare)).collect(),
+                Place::Remote(r) => r.own_sessions(bare)?,
+                Place::Project => vec![],
+            };
+            for s in names {
+                found.entry(s).or_default().push(id.clone());
+            }
+        }
+        let name = |s: String, ids: Vec<String>| match (source, ids.len()) {
+            (None, 1) => vec![s],
+            _ => ids.iter().map(|id| format!("{id}:{s}")).collect(),
+        };
+        Ok(found.into_iter().flat_map(|(s, ids)| name(s, ids)).collect())
+    }
+
+    /// The sessions in the refs of this repository.
+    fn own_sessions(&self, prefix: &str) -> Result<Vec<String>> {
         let from_files = self.files().and_then(|f| {
             let mut names: Vec<String> = f.refs_under(PREFIX)?.into_keys().collect();
             names.extend(f.refs_under(META_PREFIX)?.into_keys());
@@ -95,8 +220,64 @@ impl Reader {
 
     /// Every step of `session`, oldest first, with the paths it changed. Reads the full journal, or the metadata
     /// copy when that is all there is or it is further along (as [`journal::events`](crate::journal::events)).
-    /// Empty when there is no such session.
+    /// Empty when there is no such session; an error when several sources have it and none is named.
     pub fn steps(&self, session: &str) -> Result<HistorySteps> {
+        let bare = store::split(session).1;
+        match self.place(session)?.1 {
+            Place::Project => self.own_steps(bare),
+            Place::Remote(r) => r.own_steps(bare),
+            Place::Local(l) => self.local_steps(&l, bare),
+        }
+    }
+
+    /// [`steps`](Self::steps) of a session in ordinary files.
+    fn local_steps(&self, l: &LocalStore, session: &str) -> Result<HistorySteps> {
+        let evs = l.events(session)?;
+        let Some((id, event)) = evs.last() else { return Ok(Arc::new(vec![])) };
+        let ckey = (self.key.clone(), format!("{}:{session}", store::LOCAL));
+        let known = cache().lock().ok().and_then(|c| c.get(&ckey).cloned());
+        if let Some(k) = known.as_ref().filter(|k| k.tip.commit == *id) {
+            return Ok(k.steps.clone());
+        }
+        let grown = known.filter(|k| {
+            k.steps.len() < evs.len() && k.steps.iter().zip(evs.iter()).all(|(s, (id, _))| s.commit == *id)
+        });
+        let mut all = grown.map(|k| k.steps.as_ref().clone()).unwrap_or_default();
+        let new = &evs[all.len()..];
+        let prev = all.iter().rev().find_map(|s| s.event.snapshot.clone());
+        let snaps: Vec<&str> = prev.iter().map(String::as_str).chain(snapshots(new)).collect();
+        let paths = if snaps.is_empty() {
+            vec![vec![]; new.len()]
+        } else {
+            let view = l.materialize_trees(&snaps)?;
+            let git = store::reading(&self.git, &[&view]);
+            let r = Reader { private: Some(git), ..self.clone() };
+            r.paths(prev.clone(), new, &|s| l.base_of(s))?
+        };
+        let step = |((id, e), paths): (&(String, Event), Vec<String>)| HistoryStep {
+            commit: id.clone(),
+            event: e.clone(),
+            paths,
+        };
+        all.extend(new.iter().zip(paths).map(step));
+        let steps = Arc::new(all);
+        if let Ok(mut c) = cache().lock() {
+            if c.len() >= 512 {
+                c.clear();
+            }
+            let tip = Tip { commit: id.clone(), blob: id.clone(), event: event.clone() };
+            c.insert(ckey, Known { tip, steps: steps.clone() });
+        }
+        Ok(steps)
+    }
+
+    /// The project commit a snapshot of this journal store was taken on.
+    fn base_of(&self, snapshot: &str) -> Option<String> {
+        store::base_line(&self.git.run_bytes(&["cat-file", "commit", snapshot], None).ok()?)
+    }
+
+    /// [`steps`](Self::steps) of a session in the refs of this repository.
+    fn own_steps(&self, session: &str) -> Result<HistorySteps> {
         let refs = [format!("{PREFIX}{session}"), format!("{META_PREFIX}{session}")];
         let tips = self.tips(&refs)?;
         let pick = match (&tips[0], &tips[1]) {
@@ -222,7 +403,7 @@ impl Reader {
         let new: Vec<(String, Event)> = new.into_iter().filter_map(|l| Some((l.commit, l.event?))).collect();
         check_formats(&new)?;
         let prev = known.steps.iter().rev().find_map(|s| s.event.snapshot.clone());
-        let paths = self.paths(prev, &new)?;
+        let paths = self.paths(prev, &new, &|s| self.base_of(s))?;
         let mut all = known.steps.as_ref().clone();
         all.extend(new.into_iter().zip(paths).map(|((commit, event), paths)| HistoryStep { commit, event, paths }));
         Ok(Some(all))
@@ -233,7 +414,7 @@ impl Reader {
         let evs: Vec<(String, Event)> =
             self.chain(&tip.commit, tip.event.seq)?.into_iter().filter_map(|l| Some((l.commit, l.event?))).collect();
         check_formats(&evs)?;
-        let paths = self.paths(None, &evs)?;
+        let paths = self.paths(None, &evs, &|s| self.base_of(s))?;
         Ok(evs.into_iter().zip(paths).map(|((commit, event), paths)| HistoryStep { commit, event, paths }).collect())
     }
 
@@ -265,8 +446,14 @@ impl Reader {
     }
 
     /// The paths each of `evs` changed, `prev` the last snapshot before them in the session: one
-    /// `git diff-tree --stdin` for all of them (none when no step needs one).
-    fn paths(&self, mut prev: Option<String>, evs: &[(String, Event)]) -> Result<Vec<Vec<String>>> {
+    /// `git diff-tree --stdin` for all of them (none when no step needs one). `base`: what the first snapshot of a
+    /// journal store is compared with.
+    fn paths(
+        &self,
+        mut prev: Option<String>,
+        evs: &[(String, Event)],
+        base: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Vec<Vec<String>>> {
         // each step's line of input (`<from> <to>`, or `<to>` for its first parent), the same line asked once
         let mut lines: Vec<String> = vec![];
         let mut index: HashMap<String, usize> = HashMap::new();
@@ -279,6 +466,7 @@ impl Reader {
             let line = match prev.as_deref() {
                 Some(p) if p == snap => None, // the snapshot was reused: nothing changed
                 Some(p) => Some(format!("{p} {snap}")),
+                None if self.private.is_some() => base(snap).map(|b| format!("{b} {snap}")),
                 None => Some(snap.to_string()),
             };
             of_step.push(line.map(|l| {
@@ -365,8 +553,12 @@ impl Reader {
 
     /// Git for the diff: never fetches a missing object from a promisor remote.
     fn git(&self) -> Git {
-        self.git.with_env("GIT_NO_LAZY_FETCH", "1")
+        self.private.as_ref().unwrap_or(&self.git).with_env("GIT_NO_LAZY_FETCH", "1")
     }
+}
+
+fn snapshots(evs: &[(String, Event)]) -> impl Iterator<Item = &str> {
+    evs.iter().filter_map(|(_, e)| e.snapshot.as_deref())
 }
 
 /// A journal tip: its commit, the blob of its `event.json` and the event.

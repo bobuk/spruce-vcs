@@ -5,6 +5,7 @@
 use super::html::{ago, enc, esc, pill, text};
 use spruce_vcs_core::error::Error;
 use spruce_vcs_core::journal::{self, Event};
+use spruce_vcs_core::journal_store::short_id;
 use spruce_vcs_core::meta::{self, BranchMeta, Status};
 use spruce_vcs_core::ops::{branch as branch_cmd, merge as merge_cmd};
 use spruce_vcs_core::repo::Repo;
@@ -176,7 +177,10 @@ fn fork_step(srv: &Server, root: &Path, session: &str, step: &str, f: &HashMap<S
         Err(e) => return refuse(500, &e.message),
     };
     let summary = f.get("summary").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let summary = summary.unwrap_or_else(|| format!("From step {step} of {}", &session[..session.len().min(8)]));
+    // the summary is published with the task: it does not name a session that is not
+    let own = spruce_vcs_core::journal_store::source_of(&repo, session) == spruce_vcs_core::journal_store::NORMAL;
+    let of = if own { short_id(session) } else { "a session" };
+    let summary = summary.unwrap_or_else(|| format!("From step {step} of {of}"));
     let args = vec!["(viewer)".to_string(), "fork".into(), session.to_string(), step.to_string()];
     let res = repo.op("start", &args, || {
         branch_cmd::start_from(

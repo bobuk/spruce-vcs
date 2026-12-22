@@ -45,6 +45,8 @@ pub struct Repo {
     /// Where relative path arguments are resolved from (the caller's directory, or the root).
     pub cwd: PathBuf,
     pub opts: Options,
+    /// The repository's object ids are SHA-256.
+    pub(crate) sha256: bool,
     /// Direct object writer (SHA-1 repositories without object-directory overrides), else `None`.
     pub odb: Option<crate::git::Odb>,
     ident: std::sync::OnceLock<String>,
@@ -52,6 +54,8 @@ pub struct Repo {
     pub(crate) recorder: std::sync::Mutex<Option<Vec<crate::oplog::RefChange>>>,
     /// The remote found configured during the operation running now (`has_remote` asks git once per operation).
     pub(crate) remote_seen: std::sync::Mutex<Option<String>>,
+    /// Failed exchanges with the journal repository, for [`Repo::take_journal_warnings`].
+    journal_warnings: std::sync::Mutex<Vec<String>>,
 }
 
 /// Who acts: written as author and committer of every commit spruce makes.
@@ -272,11 +276,63 @@ impl Repo {
             config,
             cwd,
             opts,
+            sha256: format == "sha256",
             odb,
             ident: std::sync::OnceLock::new(),
             recorder: std::sync::Mutex::new(None),
             remote_seen: std::sync::Mutex::new(None),
+            journal_warnings: std::sync::Mutex::new(vec![]),
         })
+    }
+
+    /// The git database `dir` of a journal store (`journal.mode = "remote"`), opened as a repository whose journals
+    /// are in its own refs. No git process, and nothing in the environment can lead its git elsewhere.
+    pub(crate) fn journal_repo(&self, dir: &Path, odb: &crate::git::Odb) -> Repo {
+        let mut git = Git::with_envs(dir, self.git.envs().to_vec()).only_in(dir);
+        if !self.sha256 {
+            // of the project's config, only how the files of a ref are written matters there
+            let keep = ["core.fsync", "core.fsyncobjectfiles", "core.filesreflocktimeout"];
+            let config = self.git.config_cached().unwrap_or_default().iter();
+            let config = config.filter(|(k, _)| keep.contains(&k.to_ascii_lowercase().as_str())).cloned().collect();
+            let fast = crate::git::Fast::with_config(odb.clone(), dir.to_path_buf(), dir.to_path_buf(), config);
+            git = git.with_fast(fast);
+        }
+        let mut config = self.config.clone();
+        config.journal.mode = crate::journal_store::NORMAL.into();
+        config.journal.remote = None;
+        Repo {
+            git: git.with_timeout(self.config.git.timeout()),
+            root: dir.to_path_buf(),
+            git_dir: dir.to_path_buf(),
+            common_dir: dir.to_path_buf(),
+            remote: "journal".into(),
+            main: self.main.clone(),
+            main_mode: MainMode::Local,
+            config,
+            cwd: dir.to_path_buf(),
+            opts: self.opts.clone(),
+            sha256: self.sha256,
+            odb: (!self.sha256).then(|| odb.clone()),
+            ident: std::sync::OnceLock::new(),
+            recorder: std::sync::Mutex::new(None),
+            remote_seen: std::sync::Mutex::new(None),
+            journal_warnings: std::sync::Mutex::new(vec![]),
+        }
+    }
+
+    /// Note a journal exchange that failed: the operation it was part of goes on.
+    pub(crate) fn journal_warning(&self, text: String) {
+        if let Ok(mut w) = self.journal_warnings.lock()
+            && !w.contains(&text)
+        {
+            w.push(text);
+        }
+    }
+
+    /// Exchanges with the journal repository (`journal.mode = "remote"`) that failed since the last call, without
+    /// secrets. What was not sent is kept and sent with the next exchange.
+    pub fn take_journal_warnings(&self) -> Vec<String> {
+        self.journal_warnings.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default()
     }
 
     /// The same options for another worktree of this repository (or another repository).
@@ -386,6 +442,7 @@ impl Repo {
         if self.opts.local_records {
             return self.fetch_specs(vec![heads], false);
         }
+        crate::journal_sync::fetch_active(self);
         let specs = [
             heads.as_str(),
             "+refs/spruce/branches/*:refs/spruce/branches/*",

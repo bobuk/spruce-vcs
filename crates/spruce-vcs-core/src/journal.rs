@@ -1,7 +1,12 @@
 //! Agent journal: `refs/spruce/journal/<session>`, one commit per event.
 //! Tree: event.json (+ attachments). Parents: [previous event, working-tree snapshot].
+//!
+//! That is `journal.mode = "normal"`; with `local` and `remote` the same events are kept elsewhere, chosen before
+//! anything is written (see [`crate::journal_store`]). The functions here read every store: a session id may be
+//! written `<source>:<session>`, and has to be when several sources have the session.
 
 use crate::error::{Error, LOCKED, Result, USAGE};
+use crate::journal_store::{self as store, Store};
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::{now, one_line, short, truncate};
@@ -101,18 +106,47 @@ pub struct State {
     pub warned: Vec<String>,
     /// To tell the agent with its next prompt (what happened to its task between turns).
     pub note: Option<String>,
+    /// The journal source the session belongs to since its first step (see [`crate::journal_store`]): what is still
+    /// to come of it (a late reply in the transcript) goes there or nowhere.
+    pub source: Option<String>,
 }
 
 fn state_path(repo: &Repo, session: &str) -> Result<PathBuf> {
-    Ok(repo.spruce_dir()?.join(format!("journal-{session}.json")))
+    Ok(repo.spruce_dir()?.join(format!("journal-{}.json", store::split(session).1)))
 }
 
+/// The session's state in this worktree. For `<source>:<session>`, only when it is that source's.
 pub fn load_state(repo: &Repo, session: &str) -> State {
-    state_path(repo, session)
+    let st: State = state_path(repo, session)
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    match (store::split(session).0, &st.source) {
+        (Some(want), Some(has)) if want != has => State::default(),
+        _ => st,
+    }
+}
+
+/// [`sanitize_session`] of the session in `[<source>:]<session>`.
+pub fn sanitize_id(id: &str) -> String {
+    match store::split(id) {
+        (Some(src), bare) => format!("{src}:{}", sanitize_session(bare)),
+        (None, bare) => sanitize_session(bare),
+    }
+}
+
+/// Before the first step of an agent's turn: the session may be recorded by the configuration as it is now, and it
+/// belongs to that journal source from here on. Returns how to name it so that no other source is read by mistake.
+/// An error says why nothing is recorded.
+pub fn bind_session(repo: &Repo, session: &str) -> Result<String> {
+    let (store, bare) = store::for_append(repo, session)?;
+    let mut st = load_state(repo, &bare);
+    if st.source.is_none() {
+        st.source = Some(store.id().to_string());
+        save_state(repo, &bare, &st)?;
+    }
+    Ok(if store.is_project() && store::only_project(repo) { bare } else { format!("{}:{bare}", store.id()) })
 }
 
 pub fn save_state(repo: &Repo, session: &str, st: &State) -> Result<()> {
@@ -127,7 +161,10 @@ fn walk_strings(v: &mut Value, f: &dyn Fn(&str) -> String) {
 /// Tree of the working directory as it is now (tracked and untracked, honouring .gitignore), built in spruce's own
 /// index: the user's index and branch are never touched.
 pub fn working_tree(repo: &Repo, _session: &str) -> Result<String> {
-    snapshot_tree(repo, &repo.root, &repo.git_dir, &[])
+    // its contents go where the journal goes now, whatever store the session is in
+    let store = store::active(repo)?;
+    let _writing = store.begin(repo)?;
+    snapshot_tree(repo, &store, &repo.root, &repo.git_dir, &[])
 }
 
 /// The git directory of a worktree (`<dir>/.git`, or what its `.git` file points to).
@@ -143,7 +180,7 @@ pub(crate) fn worktree_git_dir(dir: &Path) -> Option<PathBuf> {
 
 /// The common git directory of another worktree's git directory, when it is the repository's own (else `None`:
 /// the worktree belongs to another repository, and only git knows its refs).
-fn same_common_dir(git_dir: &Path, repo: &Repo) -> Option<PathBuf> {
+pub(crate) fn same_common_dir(git_dir: &Path, repo: &Repo) -> Option<PathBuf> {
     let common = match std::fs::read_to_string(git_dir.join("commondir")) {
         Ok(t) => git_dir.join(t.trim_end_matches(['\n', '\r'])),
         Err(_) => git_dir.to_path_buf(),
@@ -153,7 +190,7 @@ fn same_common_dir(git_dir: &Path, repo: &Repo) -> Option<PathBuf> {
 }
 
 /// The branch checked out in a worktree, read from its `HEAD` file.
-fn head_branch(git_dir: &Path) -> Option<String> {
+pub(crate) fn head_branch(git_dir: &Path) -> Option<String> {
     let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
     head.trim().strip_prefix("ref: refs/heads/").map(String::from)
 }
@@ -161,7 +198,14 @@ fn head_branch(git_dir: &Path) -> Option<String> {
 /// Write the tree of `dir` minus `exclude` (paths relative to its root). Uses a private index per worktree and
 /// exclusion set (so excluded paths never get into it), copied for each call so that parallel writers don't
 /// collide on its lock and the stat cache stays warm.
-fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) -> Result<String> {
+/// The objects go to `store`; each has its own index, whose entries say "this content is in the store".
+pub(crate) fn snapshot_tree(
+    repo: &Repo,
+    store: &Store,
+    dir: &Path,
+    git_dir: &Path,
+    exclude: &[String],
+) -> Result<String> {
     use std::hash::{Hash, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -175,18 +219,15 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
     (exclude, &caches, rules.signature()).hash(&mut h);
     let sd = git_dir.join("spruce");
     std::fs::create_dir_all(&sd)?;
-    let idx = sd.join(format!("snapshot-{:016x}.index", h.finish()));
-    let tmp = sd.join(format!(
-        "snapshot-{:016x}.{}-{}.tmp",
-        h.finish(),
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let name = format!("{}{:016x}", store.index_prefix(), h.finish());
+    let idx = sd.join(format!("{name}.index"));
+    let tmp = sd.join(format!("{name}.{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     // in this process when nothing needs git (see `snapshot.rs`); else `git add` + `write-tree` as below, on the
     // same index file
     if !git_reads_forced()
         && same_common_dir(git_dir, repo).is_some()
-        && let Some(tree) = crate::snapshot::take(repo, dir, git_dir, &idx, exclude, &caches, &rules)
+        && let Some(odb) = store.odb().or(repo.odb.as_ref())
+        && let Some(tree) = crate::snapshot::take(repo, odb, dir, git_dir, &idx, exclude, &caches, &rules)
     {
         return Ok(tree);
     }
@@ -205,7 +246,13 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
         let mtime = std::fs::metadata(&from)?.modified()?;
         std::fs::File::options().write(true).open(&tmp)?.set_modified(mtime)?;
     }
-    let g = repo.git.at(dir).with_env("GIT_INDEX_FILE", &tmp.to_string_lossy());
+    // another store than the project's: what git writes goes to a folder of its own first
+    let aside = store.staging(repo)?;
+    let g = match &aside {
+        Some(a) => a.git(&repo.git.at(dir)),
+        None => repo.git.at(dir),
+    };
+    let g = g.with_env("GIT_INDEX_FILE", &tmp.to_string_lossy());
     // `--sparse`: files written outside the cone are in the snapshot too (and the copied index keeps those it
     // leaves out); excluded paths the index has keep its version
     let mut args: Vec<String> = ["add", "-A", "--sparse", "--", ":/"].map(String::from).to_vec();
@@ -213,7 +260,15 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
     args.extend(caches.iter().map(|n| format!(":(top,exclude,glob)**/{n}/**")));
     let left_out = rules_leave_out(&g, &args[4..], &rules);
     args.extend(left_out.iter().flat_map(|p| exclude_specs(p)));
-    let res = g.run_owned(&args).and_then(|_| g.run(&["write-tree"]));
+    let res = g.run_owned(&args).and_then(|_| match &aside {
+        None => g.run(&["write-tree"]),
+        // the index may name contents only the store has
+        Some(_) => {
+            let tree = g.with_env("GIT_NO_LAZY_FETCH", "1").run(&["write-tree", "--missing-ok"])?;
+            store.import(repo, &g, &tree)?;
+            Ok(tree)
+        }
+    });
     match &res {
         Ok(_) if !sparse => {
             let _ = std::fs::rename(&tmp, &idx);
@@ -454,11 +509,15 @@ pub struct SnapshotOf<'a> {
 pub fn record(repo: &Repo, session: &str, agent: &str, r: Rec) -> Result<Event> {
     let snap = (r.snapshot && repo.config.journal.snapshots).then_some(SnapshotOf { dir: &repo.root, exclude: &[] });
     let ev = append(repo, session, agent, r, snap)?;
+    let session = ev.session.as_str();
     if ev.snapshot.is_some() {
         // the hooks compare the working tree with the one at the prompt (lazy branch start)
         let mut st = load_state(repo, session);
         st.last_tree = ev.tree.clone();
         st.last_snapshot = ev.snapshot.clone();
+        if session != crate::ops::throwaway::SESSION {
+            st.source = store::active_id(repo);
+        }
         save_state(repo, session, &st)?;
     }
     Ok(ev)
@@ -481,7 +540,7 @@ pub enum SnapshotSource<'a> {
 }
 
 /// A ready tree resolved: (tree, the snapshot's parent: the commit's first parent, if a commit was named).
-fn resolve_tree(repo: &Repo, name: &str) -> Result<(String, Option<String>)> {
+pub(crate) fn resolve_tree(repo: &Repo, name: &str) -> Result<(String, Option<String>)> {
     let missing = || Error::not_found("tree", format!("{name} does not name a tree"));
     if name.is_empty() || name.starts_with('-') {
         return Err(missing());
@@ -496,22 +555,19 @@ fn resolve_tree(repo: &Repo, name: &str) -> Result<(String, Option<String>)> {
 
 /// [`append`] with any [`SnapshotSource`].
 pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<SnapshotSource>) -> Result<Event> {
-    let cfg = &repo.config.journal;
+    // where the step goes is settled before anything of it is written
+    let (store, session) = store::for_append(repo, session)?;
+    if !store.is_project() {
+        return crate::journal_private::append(repo, &store, &session, agent, r, snap);
+    }
+    let session = session.as_str();
     let refname = jref(session);
     // a ready tree is resolved first: a bad name leaves the journal as it is
     let ready = match &snap {
         Some(SnapshotSource::Tree(name)) => Some(resolve_tree(repo, name)?),
         _ => None,
     };
-    let (dir, git_dir) = match &snap {
-        Some(SnapshotSource::Dir(s)) if s.dir != repo.root => {
-            let gd = worktree_git_dir(s.dir).ok_or_else(|| {
-                Error::new(USAGE, "not_a_worktree", format!("{} is not a git worktree", s.dir.display()))
-            })?;
-            (s.dir.to_path_buf(), gd)
-        }
-        _ => (repo.root.clone(), repo.git_dir.clone()),
-    };
+    let (dir, git_dir) = place_of(repo, &snap)?;
     let at = repo.git.at(&dir);
     let with_head = ready.is_none();
     // the refs and loose objects are read from the files when they can be (no git process); else with git
@@ -588,7 +644,7 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
             (Some(tree.clone()), parent.iter().cloned().collect(), base)
         }
         (Some(SnapshotSource::Dir(s)), None) => {
-            let tree = snapshot_tree(repo, &dir, &git_dir, s.exclude)?;
+            let tree = snapshot_tree(repo, &store, &dir, &git_dir, s.exclude)?;
             let base = if tip_ev.as_ref().is_some_and(|e| e.tree.is_some()) { None } else { head_tree()? };
             (Some(tree), head.iter().cloned().collect(), base)
         }
@@ -609,26 +665,10 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
             }
         }
     };
-    let mut data = r.data;
-    if matches!(r.kind.as_str(), "tool" | "tool.call") {
-        let max = cfg.max_output_bytes;
-        walk_strings(&mut data, &|s| truncate(s, max));
-    }
-    let redactor = if cfg.redact { Some(crate::redact::Redactor::new(&cfg.redact_patterns)?) } else { None };
-    let mut summary = r.summary;
-    let mut attach = r.attach;
-    if let Some(red) = &redactor {
-        red.redact_value(&mut data);
-        summary = red.redact(&summary);
-        // attachments (the full transcript) go through the same rules when they are text
-        for (_, bytes) in attach.iter_mut() {
-            if let Ok(text) = std::str::from_utf8(bytes) {
-                *bytes = red.redact(text).into_bytes();
-            }
-        }
-    }
+    let r = masked(repo, r)?;
+    let (data, summary) = (r.data, r.summary);
     let mut attached = vec![];
-    for (name, bytes) in attach {
+    for (name, bytes) in r.attach {
         attached.push((name, repo.write_blob(&bytes)?));
     }
     // a ready tree belongs to no worktree: only the step names its branch
@@ -673,9 +713,43 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
     Err(Error::new(LOCKED, "busy", format!("journal {session} keeps moving; try again")))
 }
 
+/// The worktree a step is recorded for and its git directory: the snapshot's, else the repository's.
+pub(crate) fn place_of(repo: &Repo, snap: &Option<SnapshotSource>) -> Result<(PathBuf, PathBuf)> {
+    match snap {
+        Some(SnapshotSource::Dir(s)) if s.dir != repo.root => {
+            let gd = worktree_git_dir(s.dir).ok_or_else(|| {
+                Error::new(USAGE, "not_a_worktree", format!("{} is not a git worktree", s.dir.display()))
+            })?;
+            Ok((s.dir.to_path_buf(), gd))
+        }
+        _ => Ok((repo.root.clone(), repo.git_dir.clone())),
+    }
+}
+
+/// `r` as it may be written: tool outputs cut to `journal.max_output_bytes`, secrets masked (`journal.redact`).
+pub(crate) fn masked(repo: &Repo, mut r: Rec) -> Result<Rec> {
+    let cfg = &repo.config.journal;
+    if matches!(r.kind.as_str(), "tool" | "tool.call") {
+        let max = cfg.max_output_bytes;
+        walk_strings(&mut r.data, &|s| truncate(s, max));
+    }
+    if cfg.redact {
+        let red = crate::redact::Redactor::new(&cfg.redact_patterns)?;
+        red.redact_value(&mut r.data);
+        r.summary = red.redact(&r.summary);
+        // attachments (the full transcript) go through the same rules when they are text
+        for (_, bytes) in r.attach.iter_mut() {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                *bytes = red.redact(text).into_bytes();
+            }
+        }
+    }
+    Ok(r)
+}
+
 /// Move the journal ref from `old` (`None`: it must not exist) to `new`, as `git update-ref -m "spruce journal"`
 /// would: by the ref files in this process when they allow it (see `Files::update_ref`), else with git.
-fn update_ref(
+pub(crate) fn update_ref(
     repo: &Repo,
     files: Option<&crate::git::Files>,
     refname: &str,
@@ -702,6 +776,12 @@ pub fn read_events(repo: &Repo, session: &str) -> Result<Vec<(String, Event)>> {
 /// A session's events, shared: one read of both journal tips (full and metadata copy, as in `session_ref`), then
 /// memory when the journal did not change.
 pub fn events(repo: &Repo, session: &str) -> Result<Events> {
+    let (store, bare) = store::locate(repo, session)?;
+    store.events(repo, &bare)
+}
+
+/// [`events`] of a journal in the refs of `repo` itself.
+pub(crate) fn git_events(repo: &Repo, session: &str) -> Result<Events> {
     let meta = crate::journal_sync::META_PREFIX;
     let refs = [format!("{PREFIX}{session}"), format!("{meta}{session}")];
     let tips: Vec<Option<(String, Event)>> = repo
@@ -743,6 +823,18 @@ pub fn all_events(repo: &Repo) -> Result<Vec<(String, Events)>> {
 
 /// `all_events` for the sessions `keep(session, tip event)` accepts; the others are not read.
 pub fn all_events_where(repo: &Repo, keep: impl Fn(&str, &Event) -> bool) -> Result<Vec<(String, Events)>> {
+    if store::only_project(repo) {
+        return git_events_where(repo, &keep);
+    }
+    let mut out = vec![];
+    for l in store::listed(repo)?.into_iter().filter(|l| keep(&l.name, &l.tip)) {
+        out.push((l.name, l.store.events(repo, &l.session)?));
+    }
+    Ok(out)
+}
+
+/// [`all_events_where`] of the journals in the refs of `repo` itself.
+pub(crate) fn git_events_where(repo: &Repo, keep: &dyn Fn(&str, &Event) -> bool) -> Result<Vec<(String, Events)>> {
     let meta = crate::journal_sync::META_PREFIX;
     let out = repo.git.run(&["for-each-ref", "--format=%(refname)", PREFIX, meta])?;
     let refs: Vec<&str> = out.lines().filter(|l| !l.is_empty()).collect();
@@ -856,8 +948,17 @@ fn read_events_uncached(repo: &Repo, refname: &str) -> Result<Vec<(String, Event
     Ok(evs)
 }
 
-/// (session, tip event), newest first. Full journals and metadata copies; a session in both counts once.
+/// (session, tip event), newest first. Full journals and metadata copies; a session in both counts once. A session
+/// id several journal sources have is `<source>:<session>` in each.
 pub fn sessions(repo: &Repo) -> Result<Vec<(String, Event)>> {
+    if store::only_project(repo) {
+        return git_sessions(repo);
+    }
+    Ok(store::listed(repo)?.into_iter().map(|l| (l.name, l.tip)).collect())
+}
+
+/// [`sessions`] in the refs of `repo` itself.
+pub(crate) fn git_sessions(repo: &Repo) -> Result<Vec<(String, Event)>> {
     let meta = crate::journal_sync::META_PREFIX;
     let out = repo.git.run(&["for-each-ref", "--format=%(refname)\t%(objectname)", PREFIX, meta])?;
     let rows: Vec<(String, String)> = out
@@ -887,17 +988,32 @@ pub fn sessions_for_branch(repo: &Repo, branch: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The session `given` names (an id or a beginning of one, with `<source>:` in front only in that source), as
+/// [`sessions`] writes it; without one, the newest of the current branch, else the newest.
 pub fn resolve_session(repo: &Repo, given: Option<String>) -> Result<String> {
-    let all = sessions(repo)?;
-    if let Some(g) = given {
-        let hits: Vec<&String> = all.iter().map(|(s, _)| s).filter(|s| s.starts_with(&g)).collect();
+    let mut all = store::listed(repo)?;
+    let (source, want) = match &given {
+        Some(g) => store::split(g),
+        None => (None, ""),
+    };
+    if let Some(src) = source {
+        let id = store::by_id(repo, src)?.id().to_string();
+        all.retain(|l| l.store.id() == id);
+    }
+    if !want.is_empty() {
+        let hits: Vec<&store::Listed> = all.iter().filter(|l| l.session.starts_with(want)).collect();
         return match hits.as_slice() {
-            [one] => Ok((*one).clone()),
-            [] => Err(Error::new(USAGE, "unknown_session", format!("no journal session '{g}'"))
+            [one] => Ok(one.name.clone()),
+            [] => Err(Error::new(USAGE, "unknown_session", format!("no journal session '{want}'"))
                 .next("spruce journal sessions")),
-            _ => Err(Error::new(USAGE, "ambiguous_session", format!("'{g}' matches several sessions"))),
+            // one id in several sources: naming the source settles it
+            [a, rest @ ..] if rest.iter().all(|l| l.session == a.session) => {
+                Err(store::ambiguous(&a.session, &hits.iter().map(|l| l.name.clone()).collect::<Vec<_>>()))
+            }
+            _ => Err(Error::new(USAGE, "ambiguous_session", format!("'{want}' matches several sessions"))),
         };
     }
+    let all: Vec<(String, Event)> = all.into_iter().map(|l| (l.name, l.tip)).collect();
     let cur = repo.current_branch();
     all.iter()
         .find(|(_, e)| cur.is_some() && e.branch == cur)
@@ -923,18 +1039,21 @@ pub fn brief(e: &Event) -> Value {
 
 pub fn list_cmd(repo: &Repo, session: Option<String>, n: Option<usize>) -> Result<Out> {
     let s = resolve_session(repo, session)?;
+    let source = store::source_of(repo, &s);
     let evs = read_events(repo, &s)?;
     let skip = n.map(|n| evs.len().saturating_sub(n)).unwrap_or(0);
     let shown: Vec<&Event> = evs.iter().skip(skip).map(|(_, e)| e).collect();
     let keep = evs.last().is_some_and(|(_, e)| e.keep);
-    let mut human = format!("session {s}{}\n", if keep { "  (kept)" } else { "" });
+    let from = if source == store::NORMAL { String::new() } else { format!("  [{source}]") };
+    let mut human = format!("session {s}{from}{}\n", if keep { "  (kept)" } else { "" });
     for e in &shown {
         human.push_str(&event_line(e));
         human.push('\n');
     }
     Ok(Out::new(
         human,
-        json!({ "session": s, "keep": keep, "events": shown.iter().map(|e| brief(e)).collect::<Vec<_>>() }),
+        json!({ "session": s, "source": source, "keep": keep,
+                "events": shown.iter().map(|e| brief(e)).collect::<Vec<_>>() }),
     )
     .next("spruce journal show <N>")
     .next("spruce journal diff <N>")
@@ -942,15 +1061,24 @@ pub fn list_cmd(repo: &Repo, session: Option<String>, n: Option<usize>) -> Resul
 }
 
 pub fn sessions_cmd(repo: &Repo) -> Result<Out> {
-    let all = sessions(repo)?;
+    sessions_of_cmd(repo, None)
+}
+
+/// `spruce journal sessions`; with `source`, only of that journal source.
+pub fn sessions_of_cmd(repo: &Repo, source: Option<&str>) -> Result<Out> {
+    let only = source.map(|s| store::by_id(repo, s).map(|s| s.id().to_string())).transpose()?;
+    let mut all = store::listed(repo)?;
+    all.retain(|l| only.as_ref().is_none_or(|o| l.store.id() == o));
     let mut human = String::new();
-    for (s, e) in &all {
+    for l in &all {
+        let (s, e) = (&l.name, &l.tip);
         human.push_str(&format!(
-            "{s}  {:<24} {:>4} steps  {}  {}{}\n",
+            "{s}  {:<24} {:>4} steps  {}  {}{}{}\n",
             e.branch.clone().unwrap_or_else(|| "-".into()),
             e.seq,
             e.time,
             e.agent,
+            if l.store.is_project() { String::new() } else { format!("  [{}]", l.store.id()) },
             if e.keep { "  (kept)" } else { "" }
         ));
     }
@@ -959,8 +1087,10 @@ pub fn sessions_cmd(repo: &Repo) -> Result<Out> {
     }
     let rows: Vec<Value> = all
         .iter()
-        .map(|(s, e)| {
-            json!({ "session": s, "branch": e.branch, "steps": e.seq, "last": e.time, "agent": e.agent, "keep": e.keep })
+        .map(|l| {
+            let e = &l.tip;
+            json!({ "session": l.name, "source": l.store.id(), "branch": e.branch, "steps": e.seq, "last": e.time,
+                    "agent": e.agent, "keep": e.keep })
         })
         .collect();
     Ok(Out::new(human, json!({ "sessions": rows })))
@@ -977,7 +1107,8 @@ pub fn show_cmd(repo: &Repo, step: u64, session: Option<String>) -> Result<Out> 
     let evs = read_events(repo, &s)?;
     let (c, e) = &evs[find_step(&evs, step)?];
     let v = serde_json::to_value(e)?;
-    Ok(Out::new(serde_json::to_string_pretty(&v)?, json!({ "commit": c, "event": v }))
+    let source = store::source_of(repo, &s);
+    Ok(Out::new(serde_json::to_string_pretty(&v)?, json!({ "commit": c, "source": source, "event": v }))
         .next(format!("spruce journal diff {step}")))
 }
 
@@ -988,47 +1119,56 @@ pub struct StepDiff {
     pub from: Option<String>,
     pub to: Option<String>,
     pub diff: String,
+    /// The journal source of the session ([`crate::journal_store`]).
+    pub source: String,
 }
 
 pub fn step_diff(repo: &Repo, session: &str, step: u64, stat: bool) -> Result<StepDiff> {
-    let evs = read_events(repo, session)?;
+    let (store, bare) = store::locate(repo, session)?;
+    let source = store.id().to_string();
+    let evs = store.events(repo, &bare)?;
     let i = find_step(&evs, step)?;
     let Some(snap) = evs[i].1.snapshot.clone() else {
-        return Ok(StepDiff { from: None, to: None, diff: String::new() });
+        return Ok(StepDiff { from: None, to: None, diff: String::new(), source });
     };
-    let prev =
-        evs[..i].iter().rev().find_map(|(_, e)| e.snapshot.clone()).or_else(|| repo.git.rev(&format!("{snap}^")));
+    let before = evs[..i].iter().rev().find_map(|(_, e)| e.snapshot.clone());
+    let needed: Vec<&str> = before.iter().map(String::as_str).chain([snap.as_str()]).collect();
+    let view = store.view(repo, &needed)?;
+    let prev = before.clone().or_else(|| store.base_commit(repo, &snap));
     let Some(prev) = prev else {
-        return Ok(StepDiff { from: None, to: Some(snap), diff: String::new() });
+        return Ok(StepDiff { from: None, to: Some(snap), diff: String::new(), source });
     };
-    let mut args = vec!["diff"];
+    let mut args = vec!["diff", "-M", "--no-color", "--no-ext-diff"];
     if stat {
         args.push("--stat");
     }
     args.push(&prev);
     args.push(&snap);
-    let diff = repo.git.run(&args)?;
-    Ok(StepDiff { from: Some(prev), to: Some(snap), diff })
+    let git = store::reading(&repo.git, &[&view]);
+    let diff = git.run(&args)?;
+    Ok(StepDiff { from: Some(prev), to: Some(snap), diff, source })
 }
 
 pub fn diff_cmd(repo: &Repo, step: u64, session: Option<String>, stat: bool) -> Result<Out> {
     let s = resolve_session(repo, session)?;
     let d = step_diff(repo, &s, step, stat)?;
+    let source = &d.source;
     let (Some(from), Some(to)) = (&d.from, &d.to) else {
         let why = if d.to.is_none() { "this step has no snapshot" } else { "first snapshot of the repository" };
-        return Ok(Out::new(why, json!({ "diff": "" })));
+        return Ok(Out::new(why, json!({ "source": source, "diff": "" })));
     };
     let human = if d.diff.is_empty() { "no changes in this step".to_string() } else { d.diff.clone() };
-    Ok(Out::new(human, json!({ "from": from, "to": to, "diff": d.diff })))
+    Ok(Out::new(human, json!({ "source": source, "from": from, "to": to, "diff": d.diff })))
 }
 
 /// `spruce journal record` without a step file: `r` is the event to record (kind, summary, data, snapshot, keep).
 pub fn record_cmd(repo: &Repo, session: Option<String>, agent: String, r: Rec) -> Result<Out> {
     let session = session
-        .map(|s| sanitize_session(&s))
+        .map(|s| sanitize_id(&s))
         .ok_or_else(|| Error::new(USAGE, "no_session", "pass --session or set SPRUCE_SESSION"))?;
     let e = record(repo, &session, &agent, r)?;
-    Ok(Out::new(format!("recorded step {} in {session}", e.seq), json!({ "event": brief(&e) })))
+    let source = store::active_id(repo);
+    Ok(Out::new(format!("recorded step {} in {}", e.seq, e.session), json!({ "event": brief(&e), "source": source })))
 }
 
 /// The result of rolling the working tree back to a step.
@@ -1040,6 +1180,11 @@ pub struct Restored {
     pub snapshot: String,
     /// The step recorded first with the tree as it was before: restore it to undo.
     pub undo_step: u64,
+    /// The session of `undo_step`: `session`, or a new one when `session` belongs to a journal source steps are not
+    /// recorded in now.
+    pub undo_session: String,
+    /// The journal source `snapshot` came from.
+    pub source: String,
     /// What was rolled back, relative to the worktree root; empty: the whole tree.
     pub paths: Vec<String>,
 }
@@ -1051,9 +1196,14 @@ pub fn restore_step(repo: &Repo, step: u64, session: Option<String>, paths: &[St
     let what = if r.paths.is_empty() { "working tree".to_string() } else { r.paths.join(" ") };
     Ok(Out::new(
         format!("{what} restored to step {} ({}) of {s}", r.step, short(&r.snapshot)),
-        json!({ "session": s, "step": r.step, "snapshot": r.snapshot, "undo_step": r.undo_step, "paths": r.paths }),
+        json!({ "session": s, "source": r.source, "step": r.step, "snapshot": r.snapshot, "undo_step": r.undo_step,
+                "undo_session": r.undo_session, "paths": r.paths }),
     )
-    .next(format!("spruce restore --step {}   # undo", r.undo_step))
+    .next(if r.undo_session == s {
+        format!("spruce restore --step {}   # undo", r.undo_step)
+    } else {
+        format!("spruce restore --step {} --session {}   # undo", r.undo_step, r.undo_session)
+    })
     .next("spruce commit"))
 }
 
@@ -1082,7 +1232,11 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64, paths: &[String]) -> Result<R
     if repo.merge_in_progress() {
         return Err(Error::new(USAGE, "merge_in_progress", "finish or abort the pull first"));
     }
-    let evs = read_events(repo, s)?;
+    let (store, bare) = store::locate(repo, s)?;
+    let evs = store.events(repo, &bare)?;
+    if !evs.is_empty() && evs.iter().all(|(_, e)| e.snapshot.is_none()) {
+        return Err(no_snapshots(&bare));
+    }
     let target = evs
         .iter()
         .rev()
@@ -1090,9 +1244,12 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64, paths: &[String]) -> Result<R
         .find(|e| e.seq <= step && e.snapshot.is_some())
         .ok_or_else(|| Error::new(USAGE, "no_snapshot", format!("no snapshot at or before step {step}")))?;
     let snap = target.snapshot.clone().expect("snapshot");
+    // read before the step is recorded: a snapshot that is not here changes nothing
+    let view = store.view(repo, &[&snap])?;
+    let into = continuation(repo, &store, &bare)?;
     let undo = record(
         repo,
-        s,
+        &into,
         repo.opts.agent.as_deref().unwrap_or("user"),
         Rec::new(
             "restore",
@@ -1106,20 +1263,32 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64, paths: &[String]) -> Result<R
         if paths.is_empty() { vec![":/".into()] } else { paths.iter().map(|p| format!(":(top,literal){p}")).collect() };
     // `git add` refuses an ignored path named on its command line: those are left out of it (the restore still
     // takes them: a file of the snapshot or the index under them comes back, ignored files are left alone)
-    let ignored = ignored_paths(repo, &paths)?;
+    // a snapshot kept outside the project's objects, or a working tree that must stay out of them: staged aside
+    let aside = if store.is_project() && store::in_project(repo) {
+        None
+    } else {
+        Some(crate::journal_private::AsideIndex::new(repo, &view)?)
+    };
+    let git = aside.as_ref().map(|a| &a.git).unwrap_or(&repo.git);
+    let ignored = ignored_paths(repo, git, &paths)?;
+    // nor one that is neither on disk nor in the index: only the snapshot has it
+    let known = |p: &String, spec: &String| {
+        repo.root.join(p).symlink_metadata().is_ok()
+            || !git.run(&["ls-files", "--cached", "--", spec]).unwrap_or_default().is_empty()
+    };
     let add_specs: Vec<&String> = if paths.is_empty() {
         specs.iter().collect()
     } else {
-        specs.iter().zip(&paths).filter(|(_, p)| !ignored.contains(*p)).map(|(s, _)| s).collect()
+        specs.iter().zip(&paths).filter(|(s, p)| !ignored.contains(*p) && known(p, s)).map(|(s, _)| s).collect()
     };
     if paths.is_empty() || !add_specs.is_empty() {
         let mut add: Vec<String> = ["add", "-A", "--sparse", "--"].map(String::from).to_vec();
         add.extend(add_specs.into_iter().cloned());
-        repo.git.run_owned(&add)?;
+        git.run_owned(&add)?;
     }
     // an ignored path that neither the snapshot nor the index has matches nothing (git would refuse it): there is
     // nothing to restore under it
-    let g = repo.git.at(&repo.root);
+    let g = git.at(&repo.root);
     let has = |p: &String| {
         let spec = format!(":(top,literal){p}");
         let tree = g.run(&["ls-tree", "-r", "--name-only", &snap, "--", p]).unwrap_or_default();
@@ -1134,19 +1303,56 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64, paths: &[String]) -> Result<R
         let mut restore: Vec<String> =
             vec!["restore".into(), format!("--source={snap}"), "--staged".into(), "--worktree".into(), "--".into()];
         restore.extend(restore_specs);
-        repo.git.run_owned(&restore)?;
+        git.run_owned(&restore)?;
     }
-    Ok(Restored { session: s.to_string(), step: target.seq, snapshot: snap, undo_step: undo.seq, paths })
+    if let Some(a) = &aside {
+        a.settle(repo)?;
+    }
+    Ok(Restored {
+        session: s.to_string(),
+        step: target.seq,
+        snapshot: snap,
+        undo_step: undo.seq,
+        undo_session: if undo.session == bare { s.to_string() } else { undo.session },
+        source: store.id().to_string(),
+        paths,
+    })
+}
+
+/// A session without any snapshot: a metadata copy, or `journal.snapshots = false`.
+pub(crate) fn no_snapshots(session: &str) -> Error {
+    Error::new(
+        USAGE,
+        "no_snapshot",
+        format!(
+            "no step of {session} has a snapshot here: it was pushed as metadata only (journal.push = \"metadata\") or \
+             recorded without snapshots"
+        ),
+    )
+}
+
+/// The session steps about `session` of `store` go to: itself, or a new one of the active source when steps are not
+/// recorded in `store` now.
+pub(crate) fn continuation(repo: &Repo, store: &Store, session: &str) -> Result<String> {
+    let active = store::active(repo)?;
+    if active.id() != store.id() {
+        let t: String = now().chars().filter(char::is_ascii_digit).collect();
+        return Ok(format!("restore-{t}-{}", crate::util::rand_hex(4)));
+    }
+    Ok(match store {
+        Store::Project if store::only_project(repo) => session.to_string(),
+        _ => format!("{}:{session}", store.id()),
+    })
 }
 
 /// Those of `paths` (relative to the worktree root) that `git check-ignore` reports as ignored.
-fn ignored_paths(repo: &Repo, paths: &[String]) -> Result<std::collections::HashSet<String>> {
+fn ignored_paths(repo: &Repo, git: &crate::git::Git, paths: &[String]) -> Result<std::collections::HashSet<String>> {
     if paths.is_empty() {
         return Ok(Default::default());
     }
     let input: Vec<u8> = paths.iter().flat_map(|p| p.bytes().chain([0])).collect();
     let args = ["check-ignore", "-z", "--stdin"];
-    let out = repo.git.at(&repo.root).output(&args, Some(&input))?;
+    let out = git.at(&repo.root).output(&args, Some(&input))?;
     // 0: some are ignored, 1: none is
     if !matches!(out.status.code(), Some(0 | 1)) {
         return Err(crate::git::classify(&args, &out));

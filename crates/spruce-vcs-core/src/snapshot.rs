@@ -34,9 +34,11 @@ type Bail = &'static str;
 
 /// The tree of `dir` (a worktree of `repo` whose git directory is `git_dir`) minus `exclude`, the untracked
 /// `snapshot_ignore` folders `caches` and the untracked paths `rules` leave out (see `paths.rs`), kept in the private
-/// index `index`; `None`: git must do it.
+/// index `index`, its objects written to `odb`; `None`: git must do it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn take(
     repo: &Repo,
+    odb: &Odb,
     dir: &Path,
     git_dir: &Path,
     index: &Path,
@@ -46,11 +48,11 @@ pub(crate) fn take(
 ) -> Option<String> {
     #[cfg(unix)]
     {
-        unix::take(repo, dir, git_dir, index, exclude, caches, rules).ok()
+        unix::take(repo, odb, dir, git_dir, index, exclude, caches, rules).ok()
     }
     #[cfg(not(unix))]
     {
-        let _ = (repo, dir, git_dir, index, exclude, caches, rules);
+        let _ = (repo, odb, dir, git_dir, index, exclude, caches, rules);
         None
     }
 }
@@ -333,6 +335,16 @@ fn pack_indexes() -> &'static std::sync::Mutex<PackIndexes> {
     PACKS.get_or_init(Default::default)
 }
 
+/// The tree `oid` is in `odb`. A journal store is looked at each time (another process may prune it), the project's
+/// objects once per process.
+fn tree_exists(odb: &Odb, oid: &[u8; 20]) -> bool {
+    if odb.is_volatile() {
+        let hex: String = oid.iter().map(|b| format!("{b:02x}")).collect();
+        return odb.has("tree", &hex);
+    }
+    object_exists(&odb.dir, oid)
+}
+
 /// The object is in the repository: a loose file, or listed in a pack index (version 2).
 fn object_exists(objects: &Path, oid: &[u8; 20]) -> bool {
     let key = (objects.to_path_buf(), *oid);
@@ -350,7 +362,7 @@ fn object_exists(objects: &Path, oid: &[u8; 20]) -> bool {
     found
 }
 
-fn in_a_pack(objects: &Path, oid: &[u8; 20]) -> bool {
+pub(crate) fn in_a_pack(objects: &Path, oid: &[u8; 20]) -> bool {
     let Ok(dir) = std::fs::read_dir(objects.join("pack")) else { return false };
     for e in dir.flatten() {
         let path = e.path();
@@ -533,8 +545,10 @@ mod unix {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn take(
         repo: &Repo,
+        odb: &Odb,
         dir: &Path,
         git_dir: &Path,
         index: &Path,
@@ -542,7 +556,9 @@ mod unix {
         caches: &[String],
         rules: &crate::paths::PathRules,
     ) -> Result<String, Bail> {
-        let odb = repo.odb.as_ref().ok_or("no object writer (SHA-256 or an object-directory override)")?;
+        if repo.odb.is_none() {
+            return Err("no object writer (SHA-256 or an object-directory override)");
+        }
         let config = repo.git.config_cached().ok_or("no config read")?;
         let get =
             |k: &str| config.iter().rev().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.to_ascii_lowercase());
@@ -780,8 +796,7 @@ mod unix {
             }
         }
         let changed_set = !dirty.is_empty();
-        let objects = &odb.dir;
-        let mut b = Build { entries: &entries, dirty: &dirty, cache: &old.tree, odb, objects, rebuilt: false };
+        let mut b = Build { entries: &entries, dirty: &dirty, cache: &old.tree, odb, rebuilt: false };
         let root = b.build(0, entries.len(), 0, b"")?;
         let rebuilt = b.rebuilt;
         let tree: String = root.oid.iter().map(|x| format!("{x:02x}")).collect();
@@ -1310,7 +1325,6 @@ mod unix {
         dirty: &'a HashSet<Vec<u8>>,
         cache: &'a CacheTree,
         odb: &'a Odb,
-        objects: &'a Path,
         /// A tree was written (not taken from the cache-tree).
         rebuilt: bool,
     }
@@ -1368,7 +1382,7 @@ mod unix {
                     .get(dir)
                     .filter(|(n, _)| *n == count as i64)
                     .and_then(|(_, id)| *id)
-                    .filter(|id| object_exists(self.objects, id))
+                    .filter(|id| tree_exists(self.odb, id))
             };
             let oid = match cached {
                 Some(id) => id,

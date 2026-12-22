@@ -72,9 +72,12 @@ fn tree_of(repo: &Repo, commit: &str) -> Option<String> {
 }
 
 /// The snapshot to fork from: (main commit it was based on, first checkpoint's tree, session, step).
-fn step_origin(repo: &Repo, session: Option<String>, step: u64) -> Result<(String, String, String, u64)> {
+/// The last value: the session is in the project's own journal (else the task's record, which is published, does not
+/// name it).
+fn step_origin(repo: &Repo, session: Option<String>, step: u64) -> Result<(String, String, String, u64, bool)> {
     let s = crate::journal::resolve_session(repo, session)?;
-    let evs = crate::journal::read_events(repo, &s)?;
+    let (store, bare) = crate::journal_store::locate(repo, &s)?;
+    let evs = store.events(repo, &bare)?;
     let e = evs
         .iter()
         .rev()
@@ -82,19 +85,21 @@ fn step_origin(repo: &Repo, session: Option<String>, step: u64) -> Result<(Strin
         .find(|e| e.seq <= step && e.snapshot.is_some())
         .ok_or_else(|| Error::new(USAGE, "no_snapshot", format!("no snapshot at or before step {step} of {s}")))?;
     let snap = e.snapshot.clone().expect("snapshot");
-    let tree = tree_of(repo, &snap).ok_or_else(|| {
+    let view = store.view(repo, &[&snap])?;
+    let tree = if store.is_project() { tree_of(repo, &snap) } else { e.tree.clone() }.ok_or_else(|| {
         Error::new(crate::error::INTEGRITY, "missing_snapshot", format!("snapshot {snap} is not in this clone"))
             .next("spruce journal pull")
     })?;
     let main = repo.main_head();
-    let base = repo
-        .git
-        .rev(&format!("{snap}^"))
+    let base = store
+        .base_commit(repo, &snap)
         .and_then(|h| main.as_ref().and_then(|mh| repo.git.run(&["merge-base", mh, &h]).ok()))
         .filter(|b| !b.is_empty())
         .or(main)
         .ok_or_else(|| Error::new(USAGE, "no_main", "the remote has no main branch yet").next("spruce init"))?;
-    Ok((base, tree, s, e.seq))
+    // the task starts with these files: from here on they are the project's
+    crate::journal_store::tree_into_project(repo, &view, &tree)?;
+    Ok((base, tree, s, e.seq, store.is_project()))
 }
 
 pub fn start_from(repo: &Repo, summary: &str, name: Option<String>, place: Place, origin: Origin) -> Result<Out> {
@@ -125,16 +130,18 @@ pub fn start_with(
         _ => None,
     };
     let mut forked = None;
+    let mut recorded = true;
     let mut first = None;
     let base = match &origin {
         Origin::Main => main,
         Origin::Step { session, step } => {
-            let (base, tree, s, n) = step_origin(repo, session.clone(), *step)?;
+            let (base, tree, s, n, named) = step_origin(repo, session.clone(), *step)?;
             if tree_of(repo, &base).as_deref() != Some(tree.as_str()) {
                 first =
                     Some(repo.git.commit_tree(&tree, std::slice::from_ref(&base), &repo.config.checkpoint.message)?);
             }
             forked = Some(meta::ForkedFrom { session: s, step: n });
+            recorded = named;
             base
         }
         Origin::On(p) => {
@@ -208,7 +215,7 @@ pub fn start_with(
         description: summary.trim().to_string(),
         parent: on.clone(),
         parent_head: on.as_ref().map(|_| base.clone()),
-        forked_from: forked.clone(),
+        forked_from: forked.clone().filter(|_| recorded),
         ..Default::default()
     };
     let c = meta::write(&repo.git, &m, std::slice::from_ref(&head), "start")?;

@@ -152,6 +152,11 @@ fn init<'py>(
     run_out(py, || setup::init(path, remote, create_remote, spruce_vcs_core::config::DEFAULT_CONFIG, opts))
 }
 
+/// A session as the library names it: in `source` when it is given.
+fn in_source(source: Option<&str>, session: &str) -> String {
+    spruce_vcs_core::journal_store::qualify(source, Some(session)).unwrap_or_default()
+}
+
 /// A spruce repository: any directory inside one of its worktrees.
 #[pyclass(frozen, module = "spruce")]
 struct Repo {
@@ -256,19 +261,38 @@ impl Repo {
         call(py, || self.inner.branch_adopt(Adopt { name, base, description, external_id, push, parent }).map(branch))
     }
 
-    /// Ids of all journal sessions.
-    fn journal_sessions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.journal_sessions())
+    /// The places journals are kept (`journal.mode`): `id` (`normal`, `local`, `remote-<hash>`), `active`,
+    /// `destination`, `sessions`, `pending`, `sync_error`.
+    fn journal_sources<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        call(py, || Ok(self.inner.journal_sources()))
     }
 
-    /// A session's events, oldest first.
-    fn journal<'py>(&self, py: Python<'py>, session: &str) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.journal(session))
+    /// The id of the journal source a session is in.
+    fn journal_source<'py>(&self, py: Python<'py>, session: &str) -> PyResult<Bound<'py, PyAny>> {
+        call(py, || self.inner.journal_source(session))
+    }
+
+    /// Ids of all journal sessions, newest first; one that several sources have is `<source>:<session>`. With
+    /// `source`, those of that source, each as `<source>:<session>`.
+    #[pyo3(signature = (source=None))]
+    fn journal_sessions<'py>(&self, py: Python<'py>, source: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
+        call(py, || match source {
+            Some(s) => self.inner.journal_sessions_in(s),
+            None => self.inner.journal_sessions(),
+        })
+    }
+
+    /// A session's events, oldest first. `source`: the journal source to read (needed when several have the
+    /// session; `<source>:<session>` says the same).
+    #[pyo3(signature = (session, source=None))]
+    fn journal<'py>(&self, py: Python<'py>, session: &str, source: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
+        call(py, || self.inner.journal(&in_source(source, session)))
     }
 
     /// Append a step to a session's journal; with `worktree`, snapshot its files (minus `exclude`); with `tree` (a
     /// tree, a commit or a ref; not with `worktree`), snapshot that tree. `keep`: mark the session kept, so
-    /// `journal prune` never deletes it (later steps carry the mark). Returns the event.
+    /// `journal prune` never deletes it (later steps carry the mark). Returns the event. The step goes to the active
+    /// journal source; a session that began in another one is refused (`session_source`).
     #[pyo3(signature = (session, kind, summary, data=None, agent=None, worktree=None, exclude=None, branch=None, time=None, keep=false, tree=None))]
     #[allow(clippy::too_many_arguments)]
     fn journal_record<'py>(
@@ -295,23 +319,31 @@ impl Repo {
         call(py, || self.inner.journal_record(step))
     }
 
-    /// What step `step` of a session changed: the snapshots and the patch.
-    fn journal_diff<'py>(&self, py: Python<'py>, session: &str, step: u64) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.journal_diff(session, step))
+    /// What step `step` of a session changed: the snapshots, the patch and the journal source.
+    #[pyo3(signature = (session, step, source=None))]
+    fn journal_diff<'py>(
+        &self,
+        py: Python<'py>,
+        session: &str,
+        step: u64,
+        source: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        call(py, || self.inner.journal_diff(&in_source(source, session), step))
     }
 
-    /// Roll the working tree (or only `paths`, exactly) back to a step's snapshot; recorded as a step itself, so it
-    /// can be undone.
-    #[pyo3(signature = (session, step, paths=None))]
+    /// Roll the working tree (or only `paths`, exactly) back to a step's snapshot; recorded as a step itself
+    /// (`undo_step` of `undo_session`), so it can be undone.
+    #[pyo3(signature = (session, step, paths=None, source=None))]
     fn restore_step<'py>(
         &self,
         py: Python<'py>,
         session: &str,
         step: u64,
         paths: Option<Vec<String>>,
+        source: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let paths = paths.unwrap_or_default();
-        call(py, || self.inner.restore_step_paths(session, step, &paths))
+        call(py, || self.inner.restore_step_paths(&in_source(source, session), step, &paths))
     }
 
     /// Where line `line` of `path` came from: commit, task branch, the agent step and its prompt.
@@ -398,16 +430,23 @@ impl Repo {
         call(py, || Ok(self.inner.prepare_worktree(&path, rules.as_deref())))
     }
 
-    /// Push journals as the push policy says; returns what happened.
+    /// Push journals as the push policy says; returns what happened. With `journal.mode = "remote"` they go to the
+    /// journal repository only, with `local` nowhere, whatever the policy.
     fn journal_push<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         call(py, || Ok(self.inner.journal_push()))
+    }
+
+    /// Exchanges with the journal repository that failed since the last call (without secrets).
+    fn take_journal_warnings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        call(py, || Ok(self.inner.take_journal_warnings()))
     }
 
     // ---------- commands: what the CLI does, returning its `--json` document ----------
 
     /// Start a task branch, like `spruce start`: from the head of main; `on`: stacked on another open branch;
-    /// `from_step`: from the snapshot of a journal step (of `session`). `worktree`: in a new worktree (at `dir`).
-    #[pyo3(signature = (summary="", name=None, on=None, from_step=None, session=None, worktree=false, dir=None))]
+    /// `from_step`: from the snapshot of a journal step (of `session`, in `journal_source`). `worktree`: in a new
+    /// worktree (at `dir`).
+    #[pyo3(signature = (summary="", name=None, on=None, from_step=None, session=None, worktree=false, dir=None, journal_source=None))]
     #[allow(clippy::too_many_arguments)]
     fn start<'py>(
         &self,
@@ -419,7 +458,9 @@ impl Repo {
         session: Option<String>,
         worktree: bool,
         dir: Option<PathBuf>,
+        journal_source: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let session = spruce_vcs_core::journal_store::qualify(journal_source, session.as_deref());
         if on.is_some() && from_step.is_some() {
             return Err(PyValueError::new_err("give on or from_step, not both"));
         }
@@ -572,8 +613,8 @@ impl Repo {
 
     /// Like `spruce restore`: put `paths` back as they are in `source` (default: the branch head); or, with
     /// `step`, roll the working tree (or only `paths`, exactly) back to that journal step of `session` (recorded as
-    /// a step, so it can be undone).
-    #[pyo3(signature = (paths=None, source=None, step=None, session=None))]
+    /// a step, so it can be undone). `journal_source`: where the session is (`source` is a revision).
+    #[pyo3(signature = (paths=None, source=None, step=None, session=None, journal_source=None))]
     fn restore<'py>(
         &self,
         py: Python<'py>,
@@ -581,7 +622,9 @@ impl Repo {
         source: Option<String>,
         step: Option<u64>,
         session: Option<String>,
+        journal_source: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let session = spruce_vcs_core::journal_store::qualify(journal_source, session.as_deref());
         let paths = paths.unwrap_or_default();
         if step.is_some() && source.is_some() {
             return Err(PyValueError::new_err("give source or step, not both"));

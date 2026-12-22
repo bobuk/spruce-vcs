@@ -9,9 +9,16 @@
 //!   (`journal.fetch = "all"`) updates these and fast-forwards local journals from the ones that changed; push
 //!   sends only sessions whose local ref differs from them. A session is written in one place only, so a local
 //!   journal that is ahead of the remote one is never moved back.
+//!
+//! All this is between the project's repository and its remote with `journal.mode = "normal"`. With `remote` the same
+//! refs live in the git database of the active journal store, and only that store is exchanged, with its own
+//! destination; the project's remote gets and gives no journal. With `local` nothing is exchanged. See
+//! [`crate::journal_store`].
 
 use crate::error::Result;
 use crate::journal::{self, Event, PREFIX};
+use crate::journal_dest as dest;
+use crate::journal_store::{self as store, Mode, RemoteStore, Store};
 use crate::redact::{Redactor, walk_strings};
 use crate::repo::Repo;
 use crate::util::{truncate, ts_ms};
@@ -105,9 +112,34 @@ fn tracking_refspecs(repo: &Repo) -> Vec<String> {
     BOTH.iter().map(|ns| format!("+{}*:{}*", ns.local(), ns.tracking(repo))).collect()
 }
 
-/// Refspecs to add to every fetch (and to `remote.<name>.fetch` on clone/init) when `journal.fetch = "all"`.
+/// Journals come with every fetch of `repo` (a project whose journals are its own, or a journal store).
+fn fetched(repo: &Repo) -> bool {
+    repo.config.journal.fetch == "all" && store::in_project(repo)
+}
+
+/// Refspecs to add to every fetch (and to `remote.<name>.fetch` on clone/init) when `journal.fetch = "all"` and
+/// journals are the project's.
 pub fn fetch_refspecs(repo: &Repo) -> Vec<String> {
-    if repo.config.journal.fetch == "all" { tracking_refspecs(repo) } else { vec![] }
+    if fetched(repo) { tracking_refspecs(repo) } else { vec![] }
+}
+
+/// With journals kept outside the project: take the journal refspecs an earlier `spruce init` or `clone` wrote out of
+/// `remote.<name>.fetch`, so that a plain `git fetch` brings none either. Every other value stays as it is.
+pub(crate) fn drop_refspecs(repo: &Repo) {
+    if !matches!(store::mode(repo), Ok(Mode::Local | Mode::Remote)) {
+        return;
+    }
+    let key = format!("remote.{}.fetch", repo.remote);
+    let ours = tracking_refspecs(repo);
+    let stale = |v: &str| ours.iter().any(|o| o == v);
+    let known = match repo.git.config_cached() {
+        Some(list) => list.iter().any(|(k, v)| *k == key && stale(v)),
+        None => repo.git.run(&["config", "--get-all", &key]).is_ok_and(|out| out.lines().any(stale)),
+    };
+    for spec in ours.iter().filter(|_| known) {
+        // fails when there is no such value (any more): then there is nothing to remove
+        let _ = repo.git.run(&["config", "--local", "--fixed-value", "--unset-all", &key, spec]);
+    }
 }
 
 /// Remote-tracking journal refs before a fetch; `None` when journals are not fetched.
@@ -115,7 +147,7 @@ pub struct Tracked(Option<Vec<BTreeMap<String, String>>>);
 
 pub fn before_fetch(repo: &Repo) -> Tracked {
     let prefixes: Vec<String> = BOTH.iter().map(|ns| ns.tracking(repo)).collect();
-    Tracked((repo.config.journal.fetch == "all").then(|| list_all(repo, &prefixes)))
+    Tracked(fetched(repo).then(|| list_all(repo, &prefixes)))
 }
 
 /// Bring local journals up to date with the remote-tracking refs that this fetch changed: create new sessions,
@@ -151,19 +183,118 @@ pub fn after_fetch(repo: &Repo, before: Tracked) {
 
 /// Fetch the remote's journals (both kinds) into the remote-tracking refs, whatever `journal.fetch` says.
 pub fn fetch_tracking(repo: &Repo) -> Result<()> {
+    fetch_from(repo, &repo.remote)
+}
+
+fn fetch_from(repo: &Repo, address: &str) -> Result<()> {
     let before = before_fetch(repo);
-    let mut args: Vec<String> = ["fetch", "--prune", "--quiet", &repo.remote].map(String::from).to_vec();
+    let mut args: Vec<String> =
+        ["fetch", "--prune", "--quiet", "--no-tags", "--no-recurse-submodules", address].map(String::from).to_vec();
     args.extend(tracking_refspecs(repo));
     repo.git.run_owned(&args)?;
     after_fetch(repo, before);
     Ok(())
 }
 
+/// The checked address of an active journal store. Its checks look through ssh host aliases: nothing is sent to, or
+/// taken from, the project's repository under another name.
+pub(crate) fn address(repo: &Repo, r: &RemoteStore) -> Result<String> {
+    let Some(d) = &r.dest else {
+        return Err(crate::error::Error::new(
+            crate::error::USAGE,
+            "journal_remote",
+            "this journal source is not the active one: it is not exchanged",
+        ));
+    };
+    dest::check_aliases(repo, d)?;
+    Ok(d.url.clone())
+}
+
+/// Bring the journals of the active store's repository here (`journal.mode = "remote"`), whatever `journal.fetch`
+/// says.
+pub(crate) fn fetch_store(repo: &Repo, r: &RemoteStore) -> Result<()> {
+    let to = address(repo, r)?;
+    r.create(repo)?;
+    let done = fetch_from(&r.repo, &to).map_err(dest::scrub_error);
+    r.note_sync("fetch", done.as_ref().err().map(|e| e.message.as_str()));
+    done
+}
+
+/// Part of every fetch of the project: with `journal.mode = "remote"` and `journal.fetch = "all"`, the journals of the
+/// active store too. A failure is a warning ([`Repo::take_journal_warnings`]): the project's exchange goes on.
+pub(crate) fn fetch_active(repo: &Repo) {
+    drop_refspecs(repo);
+    if store::mode(repo).is_ok_and(|m| m != Mode::Remote) || repo.config.journal.fetch != "all" {
+        return;
+    }
+    let done = match store::active(repo) {
+        Ok(Store::Remote(r)) => fetch_store(repo, &r),
+        Ok(_) => Ok(()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = done {
+        repo.journal_warning(format!("journals were not fetched: {}", e.message.trim()));
+    }
+}
+
+/// Sessions of the store with steps its repository does not have, by the push policy.
+pub(crate) fn pending(repo: &Repo, r: &RemoteStore) -> usize {
+    if repo.config.journal.push == "none" || !r.exists() {
+        return 0;
+    }
+    let tracked = list_all(&r.repo, &BOTH.map(|ns| ns.tracking(&r.repo)));
+    let sources = if repo.config.journal.push == "metadata" { meta_sources(&r.repo) } else { BTreeMap::new() };
+    list(&r.repo, PREFIX)
+        .iter()
+        .filter(|(s, c)| {
+            let sent = sources.get(*s).filter(|(m, _)| tracked[1].get(*s) == Some(m)).and_then(|(_, src)| src.as_ref());
+            tracked[0].get(*s) != Some(*c) && sent != Some(*c)
+        })
+        .count()
+}
+
 // ---- push ----
 
 /// Push journals as `journal.push` says: `all` the full journals, `metadata` the stripped copies, `none` nothing.
-/// Only sessions that changed since the last push or fetch are sent; never forced.
+/// Only sessions that changed since the last push or fetch are sent; never forced. They go to the project's remote
+/// with `journal.mode = "normal"`, to the journal repository with `remote`, and nowhere with `local`.
 pub fn push(repo: &Repo) -> Value {
+    drop_refspecs(repo);
+    let mode = &repo.config.journal.push;
+    let mut res = match store::active(repo) {
+        Ok(Store::Project) => {
+            let mut res = push_to(repo, &repo.remote, repo.has_remote());
+            res["source"] = json!(store::NORMAL);
+            return res;
+        }
+        Ok(Store::Local(_)) => return json!({ "pushed": false, "mode": mode, "source": store::LOCAL }),
+        Ok(Store::Remote(r)) => {
+            let idle = mode == "none" || repo.opts.local_records || !r.exists();
+            let res = match if idle { Ok(String::new()) } else { address(repo, &r) } {
+                Ok(to) => push_to(&r.repo, &to, !idle),
+                Err(e) => json!({ "pushed": false, "mode": mode, "error": e.message }),
+            };
+            let mut res = res;
+            if let Some(e) = res["error"].as_str().map(dest::scrub) {
+                res["error"] = json!(e);
+            }
+            if !idle {
+                r.note_sync("push", res["error"].as_str());
+            }
+            res["source"] = json!(store::Store::Remote(r).id());
+            res
+        }
+        Err(e) => json!({ "pushed": false, "mode": mode, "source": null, "error": e.message }),
+    };
+    if let Some(e) = res["error"].as_str() {
+        repo.journal_warning(format!("journals were not pushed (what is recorded is kept for the next push): {e}"));
+        res["pending"] = json!(true);
+    }
+    res
+}
+
+/// Push the journals in the refs of `repo` to `address`.
+fn push_to(repo: &Repo, address: &str, reachable: bool) -> Value {
     let mode = repo.config.journal.push.clone();
     let ns = match mode.as_str() {
         "all" => Ns::Full,
@@ -174,7 +305,7 @@ pub fn push(repo: &Repo) -> Value {
                            "error": format!("unknown journal.push '{mode}' (all | metadata | none)") });
         }
     };
-    if !repo.has_remote() || repo.opts.local_records {
+    if !reachable || repo.opts.local_records {
         return json!({ "pushed": false, "mode": mode });
     }
     if ns == Ns::Meta
@@ -187,7 +318,12 @@ pub fn push(repo: &Repo) -> Value {
     if todo.is_empty() {
         return json!({ "pushed": false, "mode": mode, "sessions": 0 });
     }
-    let mut args: Vec<String> = ["push", "--porcelain", &repo.remote].map(String::from).to_vec();
+    let mut args: Vec<String> = vec!["push".into(), "--porcelain".into()];
+    if address != repo.remote {
+        // settings of the person's git that would send more than the journals named here
+        args.extend(["--no-follow-tags", "--recurse-submodules=no", "--no-signed"].map(String::from));
+    }
+    args.push(address.to_string());
     args.extend(todo.iter().map(|s| format!("{p}{s}:{p}{s}", p = ns.local())));
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = match repo.git.output(&a, None) {

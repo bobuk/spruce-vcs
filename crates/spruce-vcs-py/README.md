@@ -24,9 +24,24 @@ except spruce.SpruceError as e:
 
 Methods mirror `spruce_vcs_core::Repo`: `branches`, `branch`, `branch_ready`, `branch_merged`, `branch_adopt`,
 `journal_sessions`, `journal`, `journal_record`, `journal_diff`, `restore_step`, `why`, `log`, `verify`,
-`prepare_worktree`, `journal_push`. They return plain dicts and lists (the same fields as the library's types; see
+`prepare_worktree`, `journal_push`, `journal_sources`, `journal_source`, `take_journal_warnings`. They return plain dicts and lists (the same fields as the library's types; see
 `spruce.pyi`), release the GIL while git works, and raise `spruce.SpruceError` with `kind`, `code` (the CLI exit
 code), `slug`, `message`, `next` and `data`.
+
+Where the journal is kept is the clone's `journal.mode` (`.git/spruce/config.toml`): in the project's git objects
+(`normal`), in ordinary files (`local`) or in a private repository of its own (`remote`). The calls stay the same;
+`journal_push="all"` never sends a `local` or `remote` journal to the project's remote:
+
+```python
+for s in repo.journal_sources():
+    print(s["id"], s["active"], s["sessions"], s["pending"], s["sync_error"])   # normal, local, remote-<hash>
+repo.journal("run-42", source="local")                     # or repo.journal("local:run-42")
+r = repo.restore_step("run-42", 1, source="local")         # files as they were after step 1
+repo.restore_step(r["undo_session"], r["undo_step"])       # and back
+```
+
+`source` is needed only when several sources have the session (`ambiguous_session`). A session that began in another
+source is not continued (`session_source`): use a new id.
 
 The commands of the CLI's task workflow are there too, without the binary: `spruce.init(path, local_main=True)`,
 and on `Repo`: `start`, `commit`, `push`, `pull`, `resolve`, `status`, `desc`, `ready`, `finish`, `merge`, `close`, `reopen`,
@@ -67,4 +82,5 @@ uvx maturin build --release -m crates/spruce-vcs-py/Cargo.toml -o dist
 uv pip install dist/spruce_vcs-*.whl
 ```
 
-Tests: `crates/spruce-vcs-py/run-tests.sh` (builds the wheel and the CLI, runs pytest in a throwaway environment).
+Tests: `crates/spruce-vcs-py/run-tests.sh` (builds the wheel and the CLI, runs pytest in a throwaway environment);
+`crates/spruce-vcs-py/test-journal-modes.sh` runs the journal mode tests on a debug build.
