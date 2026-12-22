@@ -12,8 +12,12 @@ const REFSPECS: [&str; 3] = [
 ];
 
 /// Spruce refspecs for plain `git fetch` too; journals only with `journal.fetch = "all"`.
-fn configure_refspecs(g: &Git, remote: &str, journals: &[String]) -> Result<()> {
+fn configure_refspecs(repo: &Repo, journals: &[String]) -> Result<()> {
+    let (g, remote) = (&repo.git, &repo.remote);
     let key = format!("remote.{remote}.fetch");
+    if journals.is_empty() {
+        crate::journal_sync::drop_refspecs(repo);
+    }
     let existing = g.run(&["config", "--get-all", &key]).unwrap_or_default();
     for spec in REFSPECS.iter().copied().chain(journals.iter().map(String::as_str)) {
         if !existing.lines().any(|l| l == spec) {
@@ -70,7 +74,7 @@ pub fn init(
             .next("spruce init --create-remote ../<name>.git"));
     }
     if has_remote {
-        configure_refspecs(&g, &rname, &crate::journal_sync::fetch_refspecs(&pre))?;
+        configure_refspecs(&pre, &crate::journal_sync::fetch_refspecs(&pre))?;
     }
     let repo = Repo::open(&dir, opts)?;
     let g = repo.git.clone();
@@ -150,7 +154,7 @@ pub fn clone_paths(url: String, dest: PathBuf, paths: &[String], opts: Options) 
     };
     let repo = Repo::open(&dir, opts)?;
     let g = repo.git.clone();
-    configure_refspecs(&g, &repo.remote, &crate::journal_sync::fetch_refspecs(&repo))?;
+    configure_refspecs(&repo, &crate::journal_sync::fetch_refspecs(&repo))?;
     repo.fetch()?;
     repo.leave_main()?;
     let sparse = crate::sparse::current(&repo);

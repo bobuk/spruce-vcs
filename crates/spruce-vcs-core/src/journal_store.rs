@@ -15,7 +15,7 @@
 //! A session belongs to the source it began in: continuing it when another one is active is refused.
 
 use crate::error::{Error, GENERAL, INTEGRITY, LOCKED, Result, USAGE};
-use crate::git::{Git, Odb};
+use crate::git::{Files, Git, Odb};
 use crate::journal::{self, Event, Events, PREFIX};
 use crate::journal_dest::{self as dest, Dest};
 use crate::journal_sync::META_PREFIX;
@@ -80,6 +80,11 @@ pub struct Source {
     /// The journal repository of a `remote` source, without the scheme's differences (`github.com/me/journal`).
     pub destination: Option<String>,
     pub sessions: usize,
+    /// Sessions of the active `remote` source with steps its repository does not have yet, as far as this clone knows
+    /// (`None`: nothing is sent from this source).
+    pub pending: Option<usize>,
+    /// Why the last exchange with the journal repository failed (`None`: it did not).
+    pub sync_error: Option<String>,
 }
 
 /// One store of journals.
@@ -176,6 +181,52 @@ fn others(repo: &Repo) -> Vec<Store> {
     found
 }
 
+/// No journal is kept outside the project's git objects.
+pub(crate) fn only_project(repo: &Repo) -> bool {
+    others(repo).is_empty()
+}
+
+/// The sessions that worked on `branch` and may be named in the project's history: none unless journals are the
+/// project's (`journal.mode = "normal"`), and then only those kept there.
+pub(crate) fn project_sessions(repo: &Repo, branch: &str) -> Vec<String> {
+    if !in_project(repo) {
+        return vec![];
+    }
+    let all = journal::git_events_where(repo, &|_, _| true).unwrap_or_default();
+    all.into_iter()
+        .filter(|(_, evs)| evs.iter().any(|(_, e)| e.branch.as_deref() == Some(branch)))
+        .map(|(s, _)| s)
+        .collect()
+}
+
+/// A session of one store.
+pub(crate) struct Listed {
+    /// How it is written where every store is read: the id, with `<source>:` in front when several have it.
+    pub name: String,
+    pub session: String,
+    pub store: Store,
+    /// Its last event.
+    pub tip: Event,
+}
+
+/// The sessions of every store, newest first.
+pub(crate) fn listed(repo: &Repo) -> Result<Vec<Listed>> {
+    let mut out = vec![];
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for store in all(repo) {
+        for (session, tip) in store.sessions(repo)? {
+            *count.entry(session.clone()).or_default() += 1;
+            out.push(Listed { name: session.clone(), session, store: store.clone(), tip });
+        }
+    }
+    for l in out.iter_mut().filter(|l| count[&l.session] > 1) {
+        l.name = format!("{}:{}", l.store.id(), l.session);
+    }
+    // stable: within one store the order stays as it was
+    out.sort_by(|a, b| b.tip.time.cmp(&a.tip.time));
+    Ok(out)
+}
+
 /// Every store there is, the project's first.
 pub(crate) fn all(repo: &Repo) -> Vec<Store> {
     let mut v = vec![Store::Project];
@@ -195,8 +246,9 @@ pub(crate) fn by_id(repo: &Repo, id: &str) -> Result<Store> {
     {
         return Ok(a);
     }
-    let hits: Vec<usize> =
-        (0..ids.len()).filter(|&i| id.len() > REMOTE.len() && id.starts_with(REMOTE) && ids[i].starts_with(id)).collect();
+    let hits: Vec<usize> = (0..ids.len())
+        .filter(|&i| id.len() > REMOTE.len() && id.starts_with(REMOTE) && ids[i].starts_with(id))
+        .collect();
     match hits.as_slice() {
         [i] => Ok(all[*i].clone()),
         _ => Err(Error::new(
@@ -219,8 +271,7 @@ pub(crate) fn locate(repo: &Repo, id: &str) -> Result<(Store, String)> {
     if others.is_empty() {
         return Ok((Store::Project, bare.to_string()));
     }
-    let mut hits: Vec<Store> =
-        std::iter::once(Store::Project).chain(others).filter(|s| s.has(repo, bare)).collect();
+    let mut hits: Vec<Store> = std::iter::once(Store::Project).chain(others).filter(|s| s.has(repo, bare)).collect();
     match hits.len() {
         0 => Ok((Store::Project, bare.to_string())),
         1 => Ok((hits.remove(0), bare.to_string())),
@@ -258,6 +309,10 @@ pub(crate) fn for_append(repo: &Repo, session: &str) -> Result<(Store, String)> 
     }
     if bare == crate::ops::throwaway::SESSION {
         return Ok((store, bare.to_string()));
+    }
+    // the source it was bound to when its first step was asked for, also when nothing of it was recorded
+    if let Some(from) = journal::load_state(repo, bare).source.filter(|s| s != store.id()) {
+        return Err(not_continued(bare, &from, store.id()));
     }
     let elsewhere: Vec<Store> = all(repo).into_iter().filter(|s| s.id() != store.id()).collect();
     if !elsewhere.is_empty()
@@ -298,6 +353,16 @@ pub fn sources(repo: &Repo) -> Vec<Source> {
             active: active.as_ref().is_some_and(|a| a.id() == s.id()),
             destination: s.destination(),
             sessions: s.sessions(repo).map(|v| v.len()).unwrap_or(0),
+            pending: match s {
+                Store::Remote(r) if active.as_ref().is_some_and(|a| a.id() == s.id()) => {
+                    Some(crate::journal_sync::pending(repo, r))
+                }
+                _ => None,
+            },
+            sync_error: match s {
+                Store::Remote(r) => r.sync_error(),
+                _ => None,
+            },
         })
         .collect()
 }
@@ -319,6 +384,12 @@ pub fn sources_cmd(repo: &Repo) -> Result<crate::output::Out> {
                 _ => "this repository's git objects",
             }
         ));
+        if let Some(n) = s.pending.filter(|n| *n > 0) {
+            human.push_str(&format!("    {n} session(s) with steps not sent yet\n"));
+        }
+        if let Some(e) = &s.sync_error {
+            human.push_str(&format!("    last exchange failed: {e}\n"));
+        }
     }
     if let Some(e) = &problem {
         human.push_str(&format!("nothing is recorded: {}\n", e.message));
@@ -329,19 +400,6 @@ pub fn sources_cmd(repo: &Repo) -> Result<crate::output::Out> {
                             "error": problem.map(|e| e.message.clone()) }),
     )
     .next("spruce journal sessions"))
-}
-
-/// Sessions of several stores side by side: a name that several have gets its source in front.
-pub(crate) fn name_apart<T>(lists: Vec<(String, Vec<(String, T)>)>) -> Vec<(String, T)> {
-    let mut count: BTreeMap<String, usize> = BTreeMap::new();
-    for (s, _) in lists.iter().flat_map(|(_, l)| l) {
-        *count.entry(s.clone()).or_default() += 1;
-    }
-    let mut out = vec![];
-    for (id, list) in lists {
-        out.extend(list.into_iter().map(|(s, t)| (if count[&s] > 1 { format!("{id}:{s}") } else { s }, t)));
-    }
-    out
 }
 
 /// The source of a session as [`journal::sessions`] names it.
@@ -417,18 +475,65 @@ impl Store {
         }
     }
 
-    pub fn events_where(&self, repo: &Repo, keep: &dyn Fn(&str, &Event) -> bool) -> Result<Vec<(String, Events)>> {
-        match self {
-            Store::Project => journal::git_events_where(repo, keep),
-            Store::Remote(r) if r.exists() => journal::git_events_where(&r.repo, keep),
-            Store::Remote(_) => Ok(vec![]),
-            Store::Local(l) => l
-                .sessions()?
-                .into_iter()
-                .filter(|(s, e)| keep(s, e))
-                .map(|(s, _)| l.events(&s).map(|e| (s, e)))
-                .collect(),
+    /// The last step of a session: what names it in the store, and its event.
+    pub fn tip(&self, repo: &Repo, session: &str) -> Result<Option<(String, Event)>> {
+        let found = match self {
+            Store::Project => return Err(Error::new(GENERAL, "journal", "the project's journal is read with git")),
+            Store::Local(l) => l.last(session).and_then(|n| l.read(session, n)),
+            Store::Remote(r) => r.tip(session)?,
+        };
+        if let Some((id, e)) = &found {
+            crate::util::check_format("journal event", id, e.format, journal::FORMAT)?; // never onto a newer format
         }
+        let _ = repo;
+        Ok(found)
+    }
+
+    /// Add step `ev` after `tip`; `false`: another writer was first.
+    pub fn add(
+        &self,
+        repo: &Repo,
+        ev: &Event,
+        attached: &[(String, Vec<u8>)],
+        tip: Option<&(String, Event)>,
+    ) -> Result<bool> {
+        match self {
+            Store::Project => Err(Error::new(GENERAL, "journal", "the project's journal is written with git")),
+            Store::Local(l) => l.add(ev, attached),
+            Store::Remote(r) => r.add(repo, ev, attached, tip.map(|(id, _)| id.as_str())),
+        }
+    }
+
+    /// The start of the names of this store's private snapshot indexes.
+    pub fn index_prefix(&self) -> String {
+        let (id, dir) = match self {
+            Store::Project => return "snapshot-".into(),
+            Store::Local(l) => (LOCAL, &l.dir),
+            Store::Remote(r) => (r.id.as_str(), &r.dir),
+        };
+        // a store deleted by hand and made again has none of what an older index says it has
+        format!("snapshot-{id}-{}-", Made::read(dir).map(|m| m.token).unwrap_or_default())
+    }
+
+    /// Where git writes what a snapshot adds, before it is copied into this store (`None`: the project's objects).
+    pub fn staging(&self, repo: &Repo) -> Result<Option<Staging>> {
+        if self.is_project() {
+            return Ok(None);
+        }
+        let also = match self {
+            Store::Remote(r) => Some(r.dir.join("objects")),
+            _ => None,
+        };
+        Staging::new(repo, also).map(Some)
+    }
+
+    /// Copy a tree git can read into this store.
+    pub fn import(&self, repo: &Repo, from: &Git, tree: &str) -> Result<()> {
+        let Some(odb) = self.odb() else { return Ok(()) };
+        // contents only the project's server has (a partial clone): ordinary files do without them, a journal
+        // that goes to another repository has to be whole
+        let skip = odb.is_plain() && is_partial(repo);
+        import_tree(from, tree, odb, skip)
     }
 
     /// A git that can read these snapshots and what they hold. An error when one is not here.
@@ -445,15 +550,15 @@ impl Store {
             )
         };
         match self {
-            Store::Project => Ok(View { git: repo.git.clone(), objects: None, _tmp: None }),
+            Store::Project => Ok(View { objects: None, _tmp: None }),
             Store::Remote(r) => {
                 if let Some(s) = snapshots.iter().find(|s| r.repo.git.rev(s).is_none()) {
                     return Err(missing(s));
                 }
-                Ok(View { git: r.repo.git.clone(), objects: Some(r.dir.join("objects")), _tmp: None })
+                Ok(View { objects: Some(r.dir.join("objects")), _tmp: None })
             }
             Store::Local(l) => {
-                let (view, lost) = l.materialize(repo, snapshots)?;
+                let (view, lost) = l.materialize(&repo.common_dir, repo.sha256, is_partial(repo), snapshots)?;
                 match lost.first() {
                     Some(s) => Err(missing(s)),
                     None => Ok(view),
@@ -479,8 +584,7 @@ impl Store {
             Store::Local(l) => l.odb.read_plain("commit", snapshot)?,
             Store::Remote(r) => r.repo.git.run_bytes(&["cat-file", "commit", snapshot], None).ok()?,
         };
-        let text = String::from_utf8_lossy(&text).into_owned();
-        text.lines().find_map(|l| l.strip_prefix(BASE)).and_then(|c| repo.git.rev(c.trim()))
+        base_line(&text).and_then(|c| repo.git.rev(&c))
     }
 
     /// Ready to be written to, and kept from being pruned while the guard lives.
@@ -489,6 +593,7 @@ impl Store {
             Store::Project => Ok(None),
             Store::Local(l) => {
                 private_dir(&l.dir)?;
+                Made::write(&l.dir, repo.sha256)?;
                 Writing::begin(&l.dir).map(Some)
             }
             Store::Remote(r) => {
@@ -502,9 +607,17 @@ impl Store {
 /// In a snapshot's message: the project commit it was taken on (its name only).
 pub(crate) const BASE: &str = "Spruce-Base: ";
 
-/// A git that reads snapshots of one store.
+/// The [`BASE`] of a snapshot commit's text.
+pub(crate) fn base_line(commit: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(commit);
+    text.lines()
+        .find_map(|l| l.strip_prefix(BASE))
+        .map(|c| c.trim().to_string())
+        .filter(|c| matches!(c.len(), 40 | 64) && c.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Snapshots of one store, readable with git through [`reading`].
 pub(crate) struct View {
-    pub git: Git,
     /// The objects folder that has them; `None`: the project's own.
     pub objects: Option<PathBuf>,
     _tmp: Option<TmpDir>,
@@ -529,9 +642,68 @@ pub(crate) fn reading(git: &Git, views: &[&View]) -> Git {
     if dirs.is_empty() {
         return git.clone();
     }
-    const VAR: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
-    dirs.extend(git.env_value(VAR).filter(|v| !v.is_empty()));
-    git.with_env(VAR, &dirs.join(":"))
+    dirs.extend(git.env_value(ALTERNATES).filter(|v| !v.is_empty()));
+    git.with_env(ALTERNATES, &dirs.join(":"))
+}
+
+const ALTERNATES: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
+
+/// The clone gets contents from its server when they are first needed (`git clone --filter`).
+fn is_partial(repo: &Repo) -> bool {
+    let list = repo.git.config_cached().unwrap_or_default();
+    list.iter().any(|(k, v)| {
+        let k = k.to_ascii_lowercase();
+        k == "extensions.partialclone" || (k.starts_with("remote.") && k.ends_with(".promisor") && v != "false")
+    })
+}
+
+/// An objects folder of a moment: git run through it reads the project's objects and writes none there.
+pub(crate) struct Staging {
+    tmp: TmpDir,
+    also: Vec<PathBuf>,
+}
+
+impl Staging {
+    pub fn new(repo: &Repo, also: Option<PathBuf>) -> Result<Staging> {
+        let tmp = TmpDir::new(&base(repo).join("tmp"), "objects")?;
+        let project = repo.git.env_value("GIT_OBJECT_DIRECTORY").filter(|v| !v.is_empty()).map(PathBuf::from);
+        let project = project.map(|p| repo.root.join(p)).unwrap_or_else(|| repo.common_dir.join("objects"));
+        Ok(Staging { tmp, also: std::iter::once(project).chain(also).collect() })
+    }
+
+    pub fn git(&self, git: &Git) -> Git {
+        let views: Vec<View> = self.also.iter().map(|o| View { objects: Some(o.clone()), _tmp: None }).collect();
+        reading(git, &views.iter().collect::<Vec<_>>()).with_env("GIT_OBJECT_DIRECTORY", &self.tmp.0.to_string_lossy())
+    }
+}
+
+/// `<store>/made`: a token of the time the store was made, and the format of its ids.
+struct Made {
+    token: String,
+    sha256: bool,
+}
+
+impl Made {
+    fn read(dir: &Path) -> Option<Made> {
+        let text = std::fs::read_to_string(dir.join("made")).ok()?;
+        let (token, format) = text.trim_end().split_once(' ')?;
+        Some(Made { token: token.to_string(), sha256: format == "sha256" })
+    }
+
+    /// The first writer's stays.
+    fn write(dir: &Path, sha256: bool) -> Result<()> {
+        if dir.join("made").is_file() {
+            return Ok(());
+        }
+        let tmp = TmpDir::new(&dir.join("tmp"), "made")?;
+        let f = tmp.0.join("made");
+        let format = if sha256 { "sha256" } else { "sha1" };
+        std::fs::write(&f, format!("{} {format}\n", crate::util::rand_hex(8)))?;
+        match std::fs::hard_link(&f, dir.join("made")) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
 }
 
 // ---- ordinary files ----
@@ -545,6 +717,22 @@ impl LocalStore {
 
     pub fn at(dir: PathBuf, sha256: bool) -> LocalStore {
         LocalStore { odb: Odb::of_store(dir.clone(), true, sha256), dir }
+    }
+
+    /// The local store of the clone with this common git directory, when it has one.
+    pub fn of_common(common_dir: &Path) -> Option<LocalStore> {
+        let dir = common_dir.join("spruce/journal-local");
+        let made = Made::read(&dir)?;
+        Some(LocalStore::at(dir, made.sha256))
+    }
+
+    pub fn is_sha256(&self) -> bool {
+        Made::read(&self.dir).is_some_and(|m| m.sha256)
+    }
+
+    /// The project commit a snapshot was taken on.
+    pub fn base_of(&self, snapshot: &str) -> Option<String> {
+        base_line(&self.odb.read_plain("commit", snapshot)?)
     }
 
     fn session_dir(&self, session: &str) -> Option<PathBuf> {
@@ -575,6 +763,11 @@ impl LocalStore {
 
     pub fn tip(&self, session: &str) -> Option<Event> {
         self.read(session, self.last(session)?).map(|(_, e)| e)
+    }
+
+    /// The last step of `session` is step `seq`.
+    pub fn is_at(&self, session: &str, seq: u64) -> bool {
+        self.last(session) == Some(seq)
     }
 
     pub fn sessions(&self) -> Result<Vec<(String, Event)>> {
@@ -667,44 +860,34 @@ impl LocalStore {
         None
     }
 
-    /// A git repository of a moment outside the project, with these snapshots; and the ones that are not complete.
+    /// An objects folder of a moment outside the project's, with these snapshots; and the ones that are not complete.
     /// Files the project has as git objects too are read from there.
-    fn materialize(&self, repo: &Repo, snapshots: &[&str]) -> Result<(View, Vec<String>)> {
+    pub fn materialize(
+        &self,
+        common_dir: &Path,
+        sha256: bool,
+        partial: bool,
+        snapshots: &[&str],
+    ) -> Result<(View, Vec<String>)> {
         let tmp = TmpDir::new(&self.dir.join("tmp"), "view")?;
-        let project = repo.common_dir.join("objects");
-        std::fs::create_dir_all(tmp.0.join("objects/info"))?;
-        std::fs::create_dir_all(tmp.0.join("refs"))?;
-        std::fs::write(tmp.0.join("HEAD"), "ref: refs/heads/none\n")?;
-        let format = if repo.sha256 {
-            "[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n"
-        } else {
-            "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"
-        };
-        std::fs::write(tmp.0.join("config"), format)?;
-        std::fs::write(tmp.0.join("objects/info/alternates"), format!("{}\n", project.display()))?;
-        let to = Odb::of_store(tmp.0.join("objects"), false, repo.sha256);
-        let have = Odb::of_store(project, false, repo.sha256);
+        let to = Odb::of_store(tmp.0.clone(), false, sha256);
+        let have = Odb::of_store(common_dir.join("objects"), false, sha256);
         let mut done: HashSet<String> = HashSet::new();
         let mut lost = vec![];
         for s in snapshots {
-            if !self.copy_snapshot(s, &to, &have, &mut done)? {
+            let whole = match self.snapshot(s) {
+                Some((tree, _)) => {
+                    to.write("commit", &self.odb.read_plain("commit", s).unwrap_or_default())?;
+                    self.copy_tree(&tree, &to, &have, &mut done)?
+                }
+                None => false,
+            };
+            // in a partial clone, git asks the project's server for what neither has when it is needed
+            if !whole && !(partial && self.snapshot(s).is_some()) {
                 lost.push(s.to_string());
             }
         }
-        let git = Git::with_envs(&tmp.0, repo.git.envs().to_vec()).only_in(&tmp.0);
-        let objects = Some(tmp.0.join("objects"));
-        Ok((View { git, objects, _tmp: Some(tmp) }, lost))
-    }
-
-    fn copy_snapshot(&self, id: &str, to: &Odb, have: &Odb, done: &mut HashSet<String>) -> Result<bool> {
-        let Some((tree, parents)) = self.snapshot(id) else { return Ok(false) };
-        if done.insert(id.to_string()) {
-            to.write("commit", &self.odb.read_plain("commit", id).unwrap_or_default())?;
-            for p in parents {
-                self.copy_snapshot(&p, to, have, done)?;
-            }
-        }
-        self.copy_tree(&tree, to, have, done)
+        Ok((View { objects: Some(tmp.0.clone()), _tmp: Some(tmp) }, lost))
     }
 
     fn copy_tree(&self, id: &str, to: &Odb, have: &Odb, done: &mut HashSet<String>) -> Result<bool> {
@@ -836,8 +1019,67 @@ fn parse_tree(mut data: &[u8], width: usize) -> Option<Vec<TreeEntry>> {
 impl RemoteStore {
     fn new(repo: &Repo, id: String, dir: PathBuf, key: String, dest: Option<Dest>) -> RemoteStore {
         let odb = Odb::of_store(dir.join("objects"), false, repo.sha256);
-        let url = dest.as_ref().map(|d| d.url.clone());
-        RemoteStore { id, repo: repo.journal_repo(&dir, &odb, url), dir, dest, key, odb }
+        RemoteStore { id, repo: repo.journal_repo(&dir, &odb), dir, dest, key, odb }
+    }
+
+    fn tip(&self, session: &str) -> Result<Option<(String, Event)>> {
+        let name = journal::jref(session);
+        let from_files = || -> Option<Option<(String, Vec<u8>)>> {
+            let f = Files::new(&self.dir, &self.dir, self.repo.git.envs()).filter(|_| !self.repo.sha256)?;
+            let Some(tip) = f.ref_id(&name)? else { return Some(None) };
+            let blob = f.tree_blob(&f.commit_tree(&tip)?, "event.json")??;
+            let bytes = f.object(&blob, "blob")?;
+            Some(Some((tip, bytes)))
+        };
+        let found = match from_files() {
+            Some(f) => f,
+            None => {
+                let mut got = self.repo.git.read_many_ids(&[name.clone(), format!("{name}:event.json")])?.into_iter();
+                match (got.next().flatten(), got.next().flatten()) {
+                    (Some((id, _)), Some((_, bytes))) => Some((id, bytes)),
+                    _ => None,
+                }
+            }
+        };
+        Ok(match found {
+            Some((id, bytes)) => Some((id, serde_json::from_slice(&bytes)?)),
+            None => None,
+        })
+    }
+
+    fn add(&self, repo: &Repo, ev: &Event, attached: &[(String, Vec<u8>)], tip: Option<&str>) -> Result<bool> {
+        let mut entries =
+            vec![("event.json".to_string(), self.odb.blob(serde_json::to_string_pretty(ev)?.as_bytes())?)];
+        for (name, bytes) in attached {
+            entries.push((name.clone(), self.odb.blob(bytes)?));
+        }
+        let tree = self.odb.tree(&entries)?;
+        let parents: Vec<String> = tip.map(String::from).into_iter().chain(ev.snapshot.clone()).collect();
+        let msg = format!("{}: {}", ev.kind, ev.summary);
+        let c = self.odb.commit(&tree, &parents, &repo.identity_string(), &msg)?;
+        let files = Files::new(&self.dir, &self.dir, self.repo.git.envs()).filter(|_| !self.repo.sha256);
+        match journal::update_ref(&self.repo, files.as_ref(), &journal::jref(&ev.session), &c, tip) {
+            Ok(()) => Ok(true),
+            // not a race: something else is wrong
+            Err(e) if self.tip(&ev.session)?.map(|(id, _)| id).as_deref() == tip => Err(e),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// The outcome of an exchange, for `spruce journal sources`: hooks and late flushes have nobody to tell.
+    pub fn note_sync(&self, what: &str, error: Option<&str>) {
+        let file = self.dir.join(format!("{what}-error"));
+        let _ = match error {
+            Some(e) => std::fs::write(&file, e),
+            None if file.exists() => std::fs::remove_file(&file),
+            None => return,
+        };
+    }
+
+    fn sync_error(&self) -> Option<String> {
+        let read = |what: &str| std::fs::read_to_string(self.dir.join(format!("{what}-error"))).ok();
+        let all: Vec<String> = ["push", "fetch"].iter().filter_map(|w| read(w)).collect();
+        (!all.is_empty()).then(|| all.join("; "))
     }
 
     pub fn exists(&self) -> bool {
@@ -845,7 +1087,7 @@ impl RemoteStore {
     }
 
     /// Make the store when it is not there yet: whole or not at all.
-    fn create(&self, repo: &Repo) -> Result<()> {
+    pub fn create(&self, repo: &Repo) -> Result<()> {
         if self.exists() {
             let of = std::fs::read_to_string(self.dir.join("destination")).unwrap_or_default();
             if of.trim_end() != self.key {
@@ -873,6 +1115,7 @@ impl RemoteStore {
         g.run(&["config", "core.hooksPath", "/dev/null"])?;
         g.run(&["config", "gc.pruneExpire", "never"])?;
         std::fs::write(tmp.0.join("destination"), format!("{}\n", self.key))?;
+        Made::write(&tmp.0, repo.sha256)?;
         match std::fs::rename(&tmp.0, &self.dir) {
             Ok(()) => private_dir(&self.dir),
             Err(_) if self.exists() => self.create(repo), // another process made it
@@ -891,9 +1134,7 @@ impl RemoteStore {
 /// The private snapshot indexes of a source, in every worktree: their entries say "this content is in the store".
 fn forget_indexes(repo: &Repo, source: &str) {
     let mut dirs = vec![repo.common_dir.clone()];
-    dirs.extend(
-        std::fs::read_dir(repo.common_dir.join("worktrees")).into_iter().flatten().flatten().map(|e| e.path()),
-    );
+    dirs.extend(std::fs::read_dir(repo.common_dir.join("worktrees")).into_iter().flatten().flatten().map(|e| e.path()));
     let start = format!("snapshot-{source}-");
     for f in dirs.iter().filter_map(|d| std::fs::read_dir(d.join("spruce")).ok()).flatten().flatten() {
         if f.file_name().to_string_lossy().starts_with(&start) {
@@ -905,8 +1146,10 @@ fn forget_indexes(repo: &Repo, source: &str) {
 // ---- contents from the project into a store ----
 
 /// Copy `tree` and all it holds from the repository `from` reads into `to`, what `to` lacks only; the tree itself
-/// last, so that a tree that is there is there with everything.
-pub(crate) fn import_tree(from: &Git, tree: &str, to: &Odb) -> Result<()> {
+/// last, so that a tree that is there is there with everything. `skip`: contents this clone lacks are left out and
+/// not fetched.
+pub(crate) fn import_tree(from: &Git, tree: &str, to: &Odb, skip: bool) -> Result<()> {
+    let from = if skip { from.with_env("GIT_NO_LAZY_FETCH", "1") } else { from.clone() };
     if to.has("tree", tree) {
         return Ok(());
     }
@@ -927,6 +1170,9 @@ pub(crate) fn import_tree(from: &Git, tree: &str, to: &Odb) -> Result<()> {
     for (kind, ids) in [("blob", blobs), ("tree", trees)] {
         for part in ids.chunks(200) {
             for (id, data) in part.iter().zip(from.read_many(part)?) {
+                if data.is_none() && skip && kind == "blob" {
+                    continue;
+                }
                 let data = data.ok_or_else(|| {
                     Error::new(INTEGRITY, "missing_object", format!("object {id} of the snapshot is not in this clone"))
                 })?;
@@ -941,10 +1187,24 @@ pub(crate) fn import_tree(from: &Git, tree: &str, to: &Odb) -> Result<()> {
 
 /// Put a snapshot's tree into the project's objects: only when the user makes a branch of it.
 pub(crate) fn tree_into_project(repo: &Repo, view: &View, tree: &str) -> Result<()> {
-    match &repo.odb {
-        Some(o) => import_tree(&view.git, tree, &Odb::of_store(o.dir.clone(), false, false)),
-        None => import_tree(&view.git, tree, &Odb::of_store(repo.common_dir.join("objects"), false, repo.sha256)),
+    if view.objects.is_none() {
+        return Ok(());
     }
+    let to = Odb::of_store(repo.common_dir.join("objects"), false, repo.sha256);
+    import_tree(&reading(&repo.git, &[view]), tree, &to, is_partial(repo))
+}
+
+/// A git that also reads the snapshot `id`, when a store beside the project's has it.
+pub fn git_with_snapshot(repo: &Repo, id: &str) -> Option<SnapshotGit> {
+    let store = others(repo).into_iter().find(|s| s.odb().is_some_and(|o| o.has("commit", id)))?;
+    let view = store.view(repo, &[id]).ok()?;
+    Some(SnapshotGit { git: reading(&repo.git, &[&view]), _view: view })
+}
+
+/// See [`git_with_snapshot`]; the objects may go away with the value.
+pub struct SnapshotGit {
+    pub git: Git,
+    _view: View,
 }
 
 /// A folder only its owner can look into (journals are private).

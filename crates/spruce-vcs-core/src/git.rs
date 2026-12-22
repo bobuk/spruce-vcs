@@ -285,11 +285,11 @@ impl Git {
             Some(p) => Command::new(p),
             None => Command::new(program()),
         };
-        c.current_dir(&self.dir)
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+        c.current_dir(&self.dir).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         self.set_env(&mut c);
         let mut child =
             spawn(&mut c).map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
@@ -1014,7 +1014,7 @@ impl Odb {
         let mut data = vec![];
         for (name, id) in sorted {
             data.extend_from_slice(format!("100644 {name}\0").as_bytes());
-            data.extend_from_slice(&hex20(id)?);
+            data.extend_from_slice(&hex_bytes(id)?);
         }
         self.write("tree", &data)
     }
@@ -1261,6 +1261,17 @@ fn pack_type(pack: &Path, offset: u64) -> Option<u8> {
     let mut b = [0u8; 1];
     f.read_exact(&mut b).ok()?;
     Some((b[0] >> 4) & 7)
+}
+
+/// The bytes of an object id of either format.
+fn hex_bytes(id: &str) -> Result<Vec<u8>> {
+    if id.len() != 64 {
+        return hex20(id).map(|b| b.to_vec());
+    }
+    (0..32)
+        .map(|i| id.get(2 * i..2 * i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect::<Option<Vec<u8>>>()
+        .ok_or_else(|| Error::new(GENERAL, "bad_object_id", format!("not an object id: {id}")))
 }
 
 fn hex20(id: &str) -> Result<[u8; 20]> {

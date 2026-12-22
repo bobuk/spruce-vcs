@@ -190,7 +190,7 @@ fn owner(reason: &str) -> Option<u32> {
 }
 
 /// The process is alive (`kill -0`). Best effort: when it cannot tell, it says alive.
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     let st = std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stdin(std::process::Stdio::null())

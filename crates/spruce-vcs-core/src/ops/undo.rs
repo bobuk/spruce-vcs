@@ -3,7 +3,9 @@
 //! "theirs" and the working tree as "ours" (what `git revert` does, but on journal snapshots).
 
 use crate::error::{CONFLICT, Error, Result, USAGE};
+use crate::git::Git;
 use crate::journal::{self, Event, Rec, record};
+use crate::journal_store as store;
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::short;
@@ -43,8 +45,8 @@ struct Entry {
     base: Option<(String, String)>,
 }
 
-fn changed_paths(repo: &Repo, from: &str, to: &str) -> Result<Vec<Entry>> {
-    let out = repo.git.output(&["diff-tree", "-r", "-z", "--no-renames", from, to], None)?;
+fn changed_paths(git: &Git, from: &str, to: &str) -> Result<Vec<Entry>> {
+    let out = git.output(&["diff-tree", "-r", "-z", "--no-renames", from, to], None)?;
     if !out.status.success() {
         return Err(Error::new(USAGE, "git", String::from_utf8_lossy(&out.stderr).trim().to_string()));
     }
@@ -134,8 +136,8 @@ enum Plan {
     Leave(&'static str),
 }
 
-fn blob(repo: &Repo, sha: &str) -> Result<Vec<u8>> {
-    let out = repo.git.output(&["cat-file", "blob", sha], None)?;
+fn blob(git: &Git, sha: &str) -> Result<Vec<u8>> {
+    let out = git.output(&["cat-file", "blob", sha], None)?;
     if !out.status.success() {
         return Err(Error::new(USAGE, "git", format!("missing object {sha}")));
     }
@@ -159,7 +161,7 @@ fn merge_file(
         // outside the cone: the index's version stands for the file
         Cur::Skipped { oid, .. } => {
             let p = tmp.join("ours");
-            std::fs::write(&p, blob(repo, oid)?)?;
+            std::fs::write(&p, blob(&repo.git, oid)?)?;
             p
         }
         _ => repo.root.join(path),
@@ -189,7 +191,8 @@ fn merge_file(
     })
 }
 
-fn plan(repo: &Repo, e: &Entry, cur: &Cur, what: &str) -> Result<Option<Plan>> {
+/// `git` reads the snapshots the steps left.
+fn plan(repo: &Repo, git: &Git, e: &Entry, cur: &Cur, what: &str) -> Result<Option<Plan>> {
     let cur_oid = match cur {
         Cur::Dir => return Ok(Some(Plan::Leave("now a directory"))),
         Cur::Absent => None,
@@ -200,7 +203,7 @@ fn plan(repo: &Repo, e: &Entry, cur: &Cur, what: &str) -> Result<Option<Plan>> {
     // untouched since the steps: take the version from before them
     if cur_oid == base_oid {
         return Ok(Some(Plan::Set(match &e.theirs {
-            Some((mode, sha)) => Some((mode.clone(), blob(repo, sha)?)),
+            Some((mode, sha)) => Some((mode.clone(), blob(git, sha)?)),
             None => None,
         })));
     }
@@ -216,10 +219,10 @@ fn plan(repo: &Repo, e: &Entry, cur: &Cur, what: &str) -> Result<Option<Plan>> {
         _ if link => Ok(Some(Plan::Leave("symlink changed since"))),
         (Some(_), Some((_, t))) => {
             let base = match base_oid {
-                Some(b) => blob(repo, b)?,
+                Some(b) => blob(git, b)?,
                 None => vec![],
             };
-            let theirs = blob(repo, t)?;
+            let theirs = blob(git, t)?;
             Ok(match merge_file(repo, &e.path, cur, &base, &theirs, what)? {
                 // the step's change is already gone from this file
                 Some((bytes, false)) if std::fs::read(repo.root.join(&e.path)).ok().as_ref() == Some(&bytes) => None,
@@ -230,7 +233,7 @@ fn plan(repo: &Repo, e: &Entry, cur: &Cur, what: &str) -> Result<Option<Plan>> {
     }
 }
 
-fn write_file(path: &Path, bytes: &[u8], mode: Option<&str>) -> Result<()> {
+pub(crate) fn write_file(path: &Path, bytes: &[u8], mode: Option<&str>) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -271,27 +274,23 @@ fn remove_file(root: &Path, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Tree of the working directory right now, built as journal snapshots are (so the two compare, and a sparse
-/// worktree's files outside the cone are in it).
-fn working_tree(repo: &Repo, session: &str) -> Result<String> {
-    journal::working_tree(repo, session)
-}
-
 fn agent_name(repo: &Repo) -> &str {
     repo.opts.agent.as_deref().unwrap_or("user")
 }
 
-/// Make sure the journal holds a snapshot of the working tree as it is now; returns its step.
-fn snapshot_before(repo: &Repo, session: &str, evs: &[(String, Event)], what: &str) -> Result<u64> {
-    let tree = working_tree(repo, session)?;
+/// Make sure the journal session `into` holds a snapshot of the working tree as it is now; returns its step. `evs`:
+/// its steps so far.
+fn snapshot_before(repo: &Repo, git: &Git, into: &str, evs: &[(String, Event)], what: &str) -> Result<u64> {
     if let Some(e) = evs.iter().rev().map(|(_, e)| e).find(|e| e.snapshot.is_some()) {
+        let tree = journal::working_tree(repo, into)?;
         let snap = e.snapshot.as_deref().unwrap_or_default();
-        if repo.git.run(&["rev-parse", &format!("{snap}^{{tree}}")]).ok().as_deref() == Some(tree.as_str()) {
+        let has = || git.run(&["rev-parse", &format!("{snap}^{{tree}}")]).ok();
+        if e.tree.clone().or_else(has).as_deref() == Some(tree.as_str()) {
             return Ok(e.seq);
         }
     }
     let r = Rec::new("snapshot", &format!("before undo of {what}"), json!({})).snap();
-    Ok(record(repo, session, agent_name(repo), r)?.seq)
+    Ok(record(repo, into, agent_name(repo), r)?.seq)
 }
 
 pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -> Result<Out> {
@@ -301,7 +300,8 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
     let (a, b) = parse_range(&step)?;
     let what = label(a, b);
     let s = journal::resolve_session(repo, session)?;
-    let evs = journal::read_events(repo, &s)?;
+    let (source, bare) = store::locate(repo, &s)?;
+    let evs = source.events(repo, &bare)?;
     let find = |n: u64| {
         evs.iter()
             .position(|(_, e)| e.seq == n)
@@ -312,21 +312,26 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
     let nothing = |why: &str| {
         Out::new(
             format!("{why}; nothing to undo"),
-            json!({ "session": s, "steps": [a, b], "files": [], "conflicts": [] }),
+            json!({ "session": s, "source": source.id(), "steps": [a, b], "files": [], "conflicts": [] }),
         )
         .next("spruce journal")
     };
     let (Some(first), Some(to)) = (snaps.first(), snaps.last()) else {
+        if evs.iter().all(|(_, e)| e.snapshot.is_none()) {
+            return Err(journal::no_snapshots(&bare));
+        }
         return Ok(nothing(&format!("{what} recorded no file changes")));
     };
     let to = to.to_string();
-    let from = evs[..ia]
-        .iter()
-        .rev()
-        .find_map(|(_, e)| e.snapshot.clone())
-        .or_else(|| repo.git.rev(&format!("{first}^")))
+    let before = evs[..ia].iter().rev().find_map(|(_, e)| e.snapshot.clone());
+    let needed: Vec<&str> = before.iter().map(String::as_str).chain([to.as_str()]).collect();
+    let view = source.view(repo, &needed)?;
+    let git = crate::journal_private::read_with(repo, &view);
+    let from = before
+        .clone()
+        .or_else(|| source.base_commit(repo, first))
         .ok_or_else(|| Error::new(USAGE, "no_base", format!("nothing before {what} to compare with")))?;
-    let entries = changed_paths(repo, &from, &to)?;
+    let entries = changed_paths(&git, &from, &to)?;
     if entries.is_empty() {
         return Ok(nothing(&format!("{what} changed no files")));
     }
@@ -335,7 +340,7 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
     let curs = current(repo, &paths)?;
     let mut plans = vec![];
     for (e, c) in entries.iter().zip(&curs) {
-        if let Some(p) = plan(repo, e, c, &what)? {
+        if let Some(p) = plan(repo, &git, e, c, &what)? {
             plans.push((e, c, p));
         }
     }
@@ -370,7 +375,7 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let base = json!({ "session": s, "steps": [a, b], "from": from, "to": to, "files": files,
+    let base = json!({ "session": s, "source": source.id(), "steps": [a, b], "from": from, "to": to, "files": files,
                        "conflicts": conflicts, "conflict_paths": conflict_paths, "dry_run": dry_run });
 
     if dry_run {
@@ -388,7 +393,10 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
     }
 
     // the current working tree goes into the journal first, so the undo itself can be undone
-    let before = snapshot_before(repo, &s, &evs, &what)?;
+    // (in a new session when this one belongs to a journal source nothing is recorded in now)
+    let into = journal::continuation(repo, &source, &bare)?;
+    let own = store::split(&into).1 == bare;
+    let before = snapshot_before(repo, &git, &into, if own { &evs } else { &[] }, &what)?;
     for (e, c, p) in &plans {
         let full = repo.root.join(&e.path);
         match p {
@@ -405,9 +413,11 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
     }
     let mut data = base.clone();
     data["before_step"] = json!(before);
-    let ev = record(repo, &s, agent_name(repo), Rec::new("undo", &format!("undo {what}"), data.clone()).snap())?;
+    let into_name = if own { s.clone() } else { into.clone() };
+    data["undo_session"] = json!(into_name);
+    let ev = record(repo, &into, agent_name(repo), Rec::new("undo", &format!("undo {what}"), data.clone()).snap())?;
     data["undo_step"] = json!(ev.seq);
-    let back = format!("spruce restore --step {before} --session {s}   # back to before the undo");
+    let back = format!("spruce restore --step {before} --session {into_name}   # back to before the undo");
     if !conflicts.is_empty() {
         let leave: Vec<String> = conflicts
             .iter()
@@ -431,7 +441,7 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
     Ok(Out::new(format!("undid {what} of {} ({} → {}):\n{}", s, short(&to), short(&from), human_files(&files)), data)
         .next("spruce diff")
         .next("spruce commit")
-        .next(format!("spruce undo --step {} --session {s}   # redo", ev.seq))
+        .next(format!("spruce undo --step {} --session {into_name}   # redo", ev.seq))
         .next(back))
 }
 

@@ -235,7 +235,8 @@ impl Place {
             }
             (None, None) => match (self, other) {
                 (Place::Net { host: h1, path: p1, .. }, Place::Net { host: h2, path: p2, .. }) => {
-                    let host = |p: &Place, h: &str| if p.is_github() { "github.com".to_string() } else { h.to_string() };
+                    let host =
+                        |p: &Place, h: &str| if p.is_github() { "github.com".to_string() } else { h.to_string() };
                     host(self, h1) == host(other, h2)
                         && plain_path(p1).to_ascii_lowercase() == plain_path(p2).to_ascii_lowercase()
                 }

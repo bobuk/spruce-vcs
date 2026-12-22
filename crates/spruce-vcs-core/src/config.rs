@@ -224,8 +224,7 @@ impl Config {
     pub fn load(root: &Path, common_dir: &Path) -> Result<Config> {
         let mut merged = toml::Value::Table(Default::default());
         let mut remote_ignored = false;
-        for (p, personal) in
-            [(root.join(".spruce/config.toml"), false), (common_dir.join("spruce/config.toml"), true)]
+        for (p, personal) in [(root.join(".spruce/config.toml"), false), (common_dir.join("spruce/config.toml"), true)]
         {
             if p.exists() {
                 let mut v: toml::Value = toml::from_str(&std::fs::read_to_string(&p)?)?;
