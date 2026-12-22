@@ -8,10 +8,13 @@
   clone has, so that a repeated transfer carries only what is missing. A session keeps its id and its source unless
   `--journal-source` names another; nothing is pushed. A cut stream leaves whole steps, a repeat adds nothing twice, a
   diverged session stays as it is and is reported. Ids, names and sizes are checked, and safe mode at the receiver looks
-  at every step before it is stored.
+  at every step before it is stored. What the sender cannot read costs a snapshot or the rest of its session, never the
+  other sessions, and is reported (`without_snapshot`, `unreadable`). An import into a partial clone asks the project's
+  server for nothing: a snapshot on a commit that was not fetched is `missing_base`, as in any clone.
   - Library: new module `journal_stream` (`export`, `import`, `have`, `Have::read`; `Select`, `ImportOpts`, `Limits`,
     `State`), and `Repo::journal_export`, `journal_import`, `journal_have`. They work on a `Write` and a `Read`, one
-    content at a time.
+    content at a time. The structs and `State` of the module are `#[non_exhaustive]`: make `Select` and `ImportOpts` (with
+    its `Limits`) with `default()` and set their fields, and give a `match` on `State` a `_` arm.
   - **CM has nothing to change**: no public item changed. To bring a Run's journal home, pipe `have` (home) → `export --have
     -` (Machine) → `import` (home), or call the three functions.
 - **Safe mode: what git stages is staged by git itself**, outside the object store, and checked there. Programs of
