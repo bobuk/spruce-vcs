@@ -428,6 +428,110 @@ fn an_agent_is_told_what_was_refused() {
     assert_eq!(w.env.git(&w.remote, &["show", "t1:bad.txt"]), t);
 }
 
+/// The same where journals are kept beside the project's git database (`journal.mode`), and what goes to the journal
+/// repository.
+#[test]
+fn journals_beside_the_project_are_guarded_too() {
+    let t = token();
+    let old = "about zebra-7 now";
+    let rule = "safe = true\n[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n";
+    for mode in ["local", "remote"] {
+        let w = World::new();
+        let journals = w.env.root.join("journals.git");
+        w.env.git(&w.env.root, &["init", "-q", "--bare", journals.to_str().unwrap()]);
+        let set = |safe: &str| {
+            let to = if mode == "remote" { format!("remote = \"{}\"\n", journals.display()) } else { String::new() };
+            w.personal(&format!("{safe}[journal]\nmode = \"{mode}\"\n{to}push = \"all\"\n"));
+        };
+        // every object, step and snapshot index of those journals (not the marks of who writes, nor why a push failed)
+        let kept = || {
+            let mut all = files(&w.a.join(".git/spruce"));
+            let passing = ["writers", "push-error", "fetch-error", "FETCH_HEAD"];
+            all.retain(|(p, _, _)| {
+                let of = p.strip_prefix(w.a.join(".git/spruce")).unwrap().to_str().unwrap();
+                ["journal-local/", "journal-remotes/", "snapshot-"].iter().any(|d| of.starts_with(d))
+                    && !p.iter().any(|c| passing.contains(&c.to_str().unwrap()))
+            });
+            all.extend(files(&journals));
+            all
+        };
+        let refused = |r: Ran, what: &str| {
+            let r = r.silent();
+            assert!(![0, 2].contains(&r.code) && r.err.contains(what), "{mode}: {} {}", r.code, r.err);
+        };
+        let hook = |name: &str, more: Value| {
+            let mut v = json!({ "hook_event_name": name });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            w.hook(v)
+        };
+        let tool = |out: &str| {
+            hook(
+                "PostToolUse",
+                json!({ "tool_name": "Bash", "tool_use_id": "c1", "tool_input": { "command": "cat x" },
+                        "tool_response": { "stdout": out } }),
+            )
+        };
+        set("safe = true\n");
+        // clean turns go as ever: the code to the project's remote, the journal where it belongs
+        assert_eq!(hook("SessionStart", json!({ "source": "startup" })).code, 0);
+        assert_eq!(hook("UserPromptSubmit", json!({ "prompt": "Add a file" })).code, 0);
+        w.write("one.txt", "1\n");
+        assert_eq!(tool("fine").code, 0);
+        let r = hook("Stop", json!({}));
+        assert_eq!(r.code, 0, "{}", r.err);
+        assert_eq!(w.env.git(&w.remote, &["show", "t1:one.txt"]), "1", "the checkpoint is pushed");
+        assert_eq!(w.env.git(&journals, &["for-each-ref"]).contains("journal/s1"), mode == "remote");
+        // what is refused leaves nothing in any of them
+        let same = |had: &BTreeSet<(PathBuf, Vec<u8>, std::time::SystemTime)>| {
+            let now = kept();
+            let changed: Vec<&PathBuf> = now.symmetric_difference(had).map(|(p, _, _)| p).collect();
+            assert!(changed.is_empty(), "{mode}: {changed:?}");
+        };
+        let (before, had) = (w.state(), kept());
+        refused(tool(&t), "safe mode");
+        refused(hook("UserPromptSubmit", json!({ "prompt": format!("use {t}") })), "safe mode");
+        w.write("bad.txt", &t);
+        refused(hook("Stop", json!({})), "bad.txt");
+        std::fs::remove_file(w.a.join("bad.txt")).unwrap();
+        refused(w.run(&["run", "--", "true", &t]), "safe mode");
+        assert!(w.state() == before, "{mode}");
+        same(&had);
+        assert!(w.log().contains("safe_blocked"), "{}", w.log());
+        w.nowhere();
+        // a command that may be recorded is, and says where
+        let v = w.ok(&["--json", "run", "--", "true"]).out;
+        let v: Value = serde_json::from_str(v.lines().last().unwrap()).unwrap();
+        assert_eq!((v["journal"]["error"].is_null(), v["journal"]["step"].is_u64()), (true, true), "{v:#}");
+
+        // recorded before the project had the rule: the audit finds it and names the place
+        set("");
+        w.ok(&["journal", "record", "--type", "note", "--session", "old", "--summary", old]);
+        w.personal(rule);
+        let r = w.run(&["safe", "check", "--history"]);
+        assert!(r.code == 1 && !r.err.contains(old), "{} {}", r.code, r.err);
+        let v = w.run(&["--json", "safe", "check", "--history"]).json();
+        let f = &v["safe"]["findings"][0];
+        let (source, revision) = (f["source"].as_str().unwrap(), f["revision"].as_str().unwrap());
+        assert!(source.starts_with(mode) && (mode == "remote" || revision == "old:1"), "{f:#}");
+        assert!(r.err.contains(&format!("event.json#summary:1 in {source}:")), "{}", r.err);
+        // it does not go to the journal repository, and the code waits; files go nowhere and stop nothing
+        set(rule);
+        w.write("two.txt", "2\n");
+        w.ok(&["commit"]);
+        let (before, had) = (w.state(), kept());
+        let r = w.run(&["push"]);
+        let sources = w.ok(&["journal", "sources"]).out;
+        assert!(!format!("{} {} {sources}", r.out, r.err).contains(old), "{} {}", r.out, r.err);
+        if mode == "remote" {
+            assert!(r.code == 1 && r.err.contains("custom/codename"), "{} {}", r.code, r.err);
+            assert!(w.state() == before);
+            same(&had);
+        } else {
+            assert_eq!((r.code, w.env.git(&w.remote, &["show", "t1:two.txt"]).as_str()), (0, "2"), "{}", r.err);
+        }
+    }
+}
+
 fn wait_for(p: &Path) -> String {
     for _ in 0..400 {
         if let Ok(t) = std::fs::read_to_string(p)

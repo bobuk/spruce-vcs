@@ -1,7 +1,7 @@
 # spruce `--json` output
 
 `spruce --json <command>` prints one JSON object on stdout. This page documents the output of the commands that
-programs build on: `status`, `branch list`, `journal`, `log`, `verify`, `mark`, `why`, `pr`, `ls`, `cat`, and `serve`. Their fields are an interface: new
+programs build on: `status`, `branch list`, `journal`, `log`, `verify`, `mark`, `why`, `pr`, `ls`, `cat`, `safe check`, and `serve`. Their fields are an interface: new
 fields may be added, existing ones are not renamed, removed or given another type. Read fields by name and ignore
 those you do not know. `crates/spruce-vcs/tests/json_shapes.rs` checks the shapes against
 `crates/spruce-vcs/tests/snapshots/json-shapes.json` and checks that this page names every field.
@@ -28,7 +28,9 @@ On failure `ok` is `false`, the exit code is 1–8 (see the README) and the obje
 | `error.message` | string | For people. |
 
 Some errors add fields next to `error` (for example `conflict_paths` on a conflict, `clashes_with` on
-`name_clash`: the existing branch a new name cannot sit next to, as `cm` and `cm/x`).
+`name_clash`: the existing branch a new name cannot sit next to, as `cm` and `cm/x`). What safe mode refuses
+(`error.kind` `safe_blocked` or `safe_not_inspected`) has [`safe`](#spruce-safe-check---history): `status`, `findings`
+and `failures`.
 
 ## `spruce status`
 
@@ -577,11 +579,35 @@ One line after CMD's own output (CMD writes to the same stdout); the exit code i
 | `seconds` | number | From the start of `spruce run` to the end of CMD. |
 | `kept` | bool | `--keep`: the worktree is still there. |
 | `command` | array of string | CMD and its arguments. |
-| `journal` | object | Where the run was recorded: `source`, `session`, `step`; or null each, with `error`: why it was not (the exit code is still CMD's). |
+| `journal` | object | Where the run was recorded: `source`, `session`, `step`; or null each, with `error`: why it was not (the exit code is still CMD's; with safe mode on, a run that is not recorded is an error of `spruce run`). |
 
 The journal event `run` carries the same object, without `journal`, as its `data`. Errors before CMD starts (nothing is left behind):
 `unknown_commit` (exit 2: a revision that names no commit), `bad_take` (exit 2: not `REV:PATH`, or PATH is not in
 REV).
+
+## `spruce safe check [--history]`
+
+One object, `safe`. The exit code is 0 for `clean`, 1 for `findings`, 8 for `inspection_failed`; then `ok` is `false`
+and there is an `error` too, as for every failure.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `safe.status` | string | `clean`, `findings`, or `inspection_failed`: something could not be looked at (there may be findings too). |
+| `safe.findings` | array of object | What the rules forbid. No field holds the value found; a name that has one in it is `[hidden]`. |
+| `safe.findings[].path` | string | The file, from the root; or, without it: |
+| `safe.findings[].record` | string | The record or message: `commit-message`, `branch.toml#description`, `event.json#data.input.command`, ... |
+| `safe.findings[].line` | number | The line; absent when the rule is about the name, the size or the format. |
+| `safe.findings[].rule` | string | The id of the rule, as `[[safe_exceptions]]` names it. |
+| `safe.findings[].revision` | string | `--history`: the commit or tag that has it. |
+| `safe.findings[].source` | string | The journal source that has it (`spruce journal sources`), when it is not in the project's git database. `revision` is then a commit of that source's database, or `<session>:<step>` for `local`. |
+| `safe.findings[].remediation` | string | What to do. |
+| `safe.failures` | array of object | What could not be looked at: `what`, `reason`, and `revision`, `source` as above. |
+| `safe.history` | bool | `--history`. |
+| `safe.refs` | number | `--history`: refs looked at, `HEAD` and the sessions of the source `local` with them. |
+| `safe.bytes_inspected`, `safe.contents_inspected` | number | What the detectors read. |
+| `safe.checks_reused` | number | Contents known to be clean from earlier checks. |
+
+An operation safe mode refuses has the same `safe` next to its `error`, without the counters.
 
 ## `spruce serve`
 

@@ -230,7 +230,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce agent install <claude\|codex\|gemini\|cursor> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex: `.codex/` or `$CODEX_HOME` / `~/.codex`; Gemini CLI: `.gemini/` or `~/.gemini`; Cursor: `.cursor/hooks.json` or `~/.cursor`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. `--absolute` makes hooks call this binary by absolute path. |
 | `spruce agent uninstall <claude\|codex\|gemini\|cursor> [--global \| --local]` | Remove spruce hooks and the skill. |
 | `spruce completions <bash\|zsh\|fish\|elvish\|powershell>` | Print a shell completion script. |
-| `spruce safe check [--history]` | Look for secrets, unknown binary files and oversized files in what a commit would take now, or in everything the refs reach. See [Safe mode](#safe-mode). |
+| `spruce safe check [--history]` | Look for secrets, unknown binary files and oversized files in what a commit would take now, or in everything the refs reach and the journals hold. See [Safe mode](#safe-mode). |
 | `spruce doctor [--fix]` | git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). In a repository also its tracked secrets: tracked paths whose [path class](#path-classes) is `local`. JSON: `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`, `tracked_secrets` (`path`, `rule`). |
 
 ### Working on a task
@@ -619,7 +619,7 @@ one; the output says which. `spruce journal prune --remote` deletes in the activ
 - Files you restore from a snapshot and then commit are ordinary files of the project from there on.
 - Who reads a journal repository is up to its owner and its host; spruce does not check that it is private and does
   not encrypt. `local` files are as safe as the account and the disk they are on; secret-looking strings are masked in
-  every mode, but no mask is complete.
+  every mode, but no mask is complete. With [safe mode](#safe-mode) on, a step that has one is refused in every mode.
 - A snapshot in a journal repository names the project commit it was taken on (the id, no contents). Snapshots there
   are complete, so in a partial clone recording may fetch files the clone does not have yet.
 
@@ -812,9 +812,11 @@ read or has a mistake in it stops the command instead of counting as "off".
 
 **What is looked at.** Everything an operation is about to store, as the exact bytes git will keep: files (new, changed,
 staged before by anyone, and tracked ones that `.gitignore` names), what a merge puts together, commit messages, task
-descriptions, reviews, marks, locks, the operation log, journal events with their snapshots and transcripts, pull request
-discussions and their attachments. Before refs are pushed, or a task lands on `main`, every commit they add is looked
-at, not only the last: a secret that a later commit removed still stops them, and one bad ref stops all of them.
+descriptions, reviews, marks, locks, the operation log, journal events with their snapshots and transcripts (wherever
+[journals are kept](#where-journals-are-kept)), pull request discussions and their attachments. Before refs are pushed,
+or a task lands on `main`, every commit they add is looked at, not only the last: a secret that a later commit removed
+still stops them, and one bad ref stops all of them. Journals that go to a repository of their own are looked at in the
+same way, and stop the push or the landing they belong to.
 
 **What is refused**, by rule:
 
@@ -870,12 +872,13 @@ git-lfs) is refused too, and no exception covers it.
 | Command | What it does |
 |---|---|
 | `spruce safe check` | Look at what a commit or a snapshot would take now. |
-| `spruce safe check --history` | Look at everything `HEAD`, the branches, tags, remote-tracking refs and spruce's own refs reach. |
+| `spruce safe check --history` | Look at everything `HEAD`, the branches, tags, remote-tracking refs and spruce's own refs reach, and at the journals this clone keeps elsewhere (`journal.mode`), of every source. |
 
 Both work with safe mode off and only read: run them before turning it on. The exit code is 0 when clean, 1 when
 something was found, 8 when something could not be inspected (another one but 0 when the check could not start at all).
 With `--json`: `safe.status` (`clean`, `findings`, `inspection_failed`), `safe.findings` (`path` or `record`, `line`,
-`rule`, `revision`, `remediation`), `safe.failures`, and what the check cost.
+`rule`, `revision`, `source`, `remediation`), `safe.failures`, and what the check cost
+([every field](docs/json.md#spruce-safe-check---history)).
 
 Clean results are remembered in `<git dir>/spruce/safe/` as hashes, never contents, and only for the same policy and
 version of the rules; names and exceptions are judged every time.
@@ -886,7 +889,8 @@ A check finds; it does not delete objects, rewrite history or revoke credentials
 
 1. Revoke the credential and make a new one. Do this first: whoever fetched it has it.
 2. Rewrite the history that holds it (`git filter-repo`), push that, and have the others clone again; ask the host to
-   drop what it keeps (pull requests, forks, caches). Journals are refs too: `spruce journal prune` deletes sessions.
+   drop what it keeps (pull requests, forks, caches). Journals keep it too: `spruce journal prune` deletes sessions
+   (`--remote`: where they were pushed as well; `--journal-source ID`: in another source, `source` of the finding).
 3. Remove what is left here: `git reflog expire --expire=now --all && git gc --prune=now`.
 4. `spruce safe check --history` again.
 

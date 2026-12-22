@@ -158,6 +158,49 @@ def test_check(app):
     assert found["status"] == "findings" and found["findings"][0]["revision"] == git(app, "rev-parse", "HEAD").strip()
 
 
+@pytest.mark.parametrize("mode", ["local", "remote"])
+def test_journals_beside_the_project(app, mode):
+    """`journal.mode`: a journal store of its own takes no more than the project's, and so does its repository."""
+    journal = app.parent / "journal.git"
+    git(app.parent, "init", "-q", "--bare", str(journal))
+
+    def config(first=""):
+        to = f'remote = "{journal}"\n' if mode == "remote" else ""
+        text = f'{first}[journal]\nmode = "{mode}"\npush = "all"\n{to}'
+        (app / ".git/spruce/config.toml").write_text(text)
+
+    def kept():
+        """Every step, object and snapshot index there is (not the marks of who writes)."""
+        base = app / ".git/spruce"
+        files = [p for top in base.glob("journal-*") for p in top.rglob("*") if p.is_file() and "writers" not in p.parts]
+        return {p: p.read_bytes() for p in files + list(base.glob("snapshot-*"))}, state(journal)
+
+    config()
+    repo = spruce.Repo(app, safe=True, **ID)
+    repo.journal_record("s1", "note", "clean", worktree=app)
+    before = state(app), kept()
+    (app / "c.txt").write_text(TOKEN)
+    refused(repo.journal_record, "s1", "note", "a file", worktree=app)
+    refused(repo.journal_record, "s1", "note", f"use {TOKEN}")
+    refused(repo.journal_record, "s1", "tool", "x", data={"out": [TOKEN]})
+    assert (state(app), kept()) == before
+    (app / "c.txt").unlink()
+    # recorded before there was a rule: the check finds it and says where, a push does not send it
+    spruce.Repo(app, **ID).journal_record("s1", "note", "about zebra-7")
+    config("safe = true\n[[safe_rules.contents]]\nid = 'codename'\npattern = 'zebra-\\d'\n")
+    repo = spruce.Repo(app, **ID)
+    [active] = [s["id"] for s in repo.journal_sources() if s["active"]]
+    found = repo.safe_check(history=True)["findings"]
+    assert {(f["source"], f["rule"]) for f in found} == {(active, "custom/codename")}
+    if mode == "local":
+        assert repo.journal_push()["pushed"] is False
+        return
+    sent = state(journal)
+    e = refused(repo.journal_push)
+    assert "zebra-7" not in str(e) + json.dumps(e.data) + json.dumps(repo.journal_sources())
+    assert state(journal) == sent
+
+
 def test_exception_and_bad_policy(app):
     text = f"token = {TOKEN}\n"
     (app / "b.txt").write_text(text)

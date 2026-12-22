@@ -247,8 +247,9 @@ impl Repo {
     }
 
     /// Look for what safe mode forbids, like `spruce safe check`: in what a commit or a snapshot would take now, or
-    /// (`history`) in everything the refs here reach. Works with safe mode off and changes nothing. Returns `status`
-    /// ("clean", "findings" or "inspection_failed"), `findings`, `failures` and counters; it does not raise for them.
+    /// (`history`) in everything the refs and the journals here hold. Works with safe mode off and changes nothing.
+    /// Returns `status` ("clean", "findings" or "inspection_failed"), `findings`, `failures` and counters; it does not
+    /// raise for them.
     #[pyo3(signature = (history=false))]
     fn safe_check<'py>(&self, py: Python<'py>, history: bool) -> PyResult<Bound<'py, PyAny>> {
         call(py, || {

@@ -1422,3 +1422,40 @@ impl Drop for Pruning {
         let _ = std::fs::remove_file(&self.0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repo::Options;
+
+    /// What safe mode holds back for a store ends with the mark of its writer: a prune may then take what it builds on.
+    #[test]
+    fn nothing_is_left_waiting_after_its_writer() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let env = [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")];
+        let git_env: Vec<(String, String)> = env.map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+        Git::with_envs(&root, git_env.clone()).run(&["init", "-q", "-b", "main"]).unwrap();
+        std::fs::create_dir_all(root.join(".git/spruce")).unwrap();
+        std::fs::write(root.join(".git/spruce/config.toml"), "[journal]\nmode = \"local\"\n").unwrap();
+        let repo = Repo::open(&root, Options { git_env, ..Options::default() }.safe()).unwrap();
+        let store = active(&repo).unwrap();
+        let odb = store.odb().unwrap();
+        let there = |id: &str| odb.plain_path("blob", id).exists();
+        let ids = repo.holding(|| {
+            let writing = store.begin(&repo)?;
+            let named = odb.blob(b"named by a step")?;
+            assert_eq!(odb.blob(b"named by a step")?, named, "written twice");
+            assert!(!there(&named), "held back");
+            store.release_held()?;
+            assert!(there(&named));
+            let left = odb.blob(b"left when the writer ends")?;
+            drop(writing);
+            Ok((named, left))
+        });
+        let (named, left) = ids.unwrap();
+        assert!(there(&named) && !there(&left));
+        // outside an operation nothing waits
+        assert!(there(&odb.blob(b"on its own").unwrap()));
+    }
+}

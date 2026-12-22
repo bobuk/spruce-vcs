@@ -1712,7 +1712,8 @@ fn a_step_refused_after_its_snapshot_leaves_nothing_of_it_in_any_store() {
         w.write("new.txt", "clean\n");
         let r = w.on();
         journal::force_git_reads(through_git);
-        w.kept_out(|| r.journal_record(snapshot(&w)));
+        let e = w.kept_out(|| r.journal_record(snapshot(&w)));
+        assert_eq!(found(&e), [("event.json#branch".to_string(), "secret/github-token".to_string())]);
         // the next step has the file, and the one after it finds nothing new
         w.git(&["branch", "-m", &token(), "t1"]);
         let one = r.journal_record(snapshot(&w)).unwrap();
