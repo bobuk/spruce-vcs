@@ -159,7 +159,8 @@ search` have `source` (null for a PR).
 
 `spruce push` (and `spruce commit --push`) report the journal exchange in `journal`: `pushed`, `mode` (the push policy),
 `source` (null when the configuration is not valid), and when it failed `error` and `pending` (`true`: the steps are kept
-and go with the next exchange). It does not fail the command; the same text is a warning on stderr. `spruce init` and
+and go with the next exchange). It does not fail the command; the same text is a warning on stderr. `spruce commit` has
+`journal` only when a commit was made and pushed: not without `--push`, and not with `committed: false`. `spruce init` and
 `spruce clone` have `warnings` (array of string) when journals could not be fetched.
 
 `spruce journal record [--session S] STEP|-` reads one step as JSON and reports `event` (as in `list`) and `source`. The step's

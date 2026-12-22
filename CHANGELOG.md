@@ -36,6 +36,8 @@
   - **CM needs no change for it**: `Options`, `Identity`, `Adopt` and every public function are as they were, and without
     the setting so is the behaviour. On a Machine whose clone sets `journal.mode`, `journal_history::Reader` shows the
     sessions of every source; a name may then start with `<source>:`, when two sources have the same id.
+- Fixed: `spruce commit --push --json` now reports the journal exchange, as `spruce push` does: the JSON gains `journal`
+  (only when a commit was made and pushed). CM has nothing to change.
 - Fixed: `spruce restore --step N PATH` failed for a file that only the snapshot has (neither on disk nor in the index).
 
 **What CM changes for this release:**

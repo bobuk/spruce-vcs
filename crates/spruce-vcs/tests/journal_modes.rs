@@ -657,6 +657,42 @@ fn offline_work_is_kept_and_sent_once() {
 }
 
 #[test]
+fn commit_push_reports_the_journal_exchange() {
+    let w = World::new();
+    let app = &w.app;
+    w.set(app, M::A);
+    w.ok(app, &["start", "--name", "t1", "T1"]);
+    let away = w.env.root.join("away.git");
+    std::fs::rename(&w.ja, &away).unwrap();
+    w.record(app, "s1", "OFFLINE-MARK-1");
+    std::fs::write(app.join("f.txt"), "f\n").unwrap();
+    let (code, v, err) = w.run(app, &[], &["commit", "--push"]);
+    // the code is out, the journal waits and says so
+    assert_eq!(code, 0, "{v:#}\n{err}");
+    assert_eq!((&v["committed"], &v["pushed"]), (&json!(true), &json!(true)), "{v:#}");
+    assert_eq!(v["journal"]["pushed"], false, "{v:#}");
+    assert!(v["journal"]["error"].is_string() && err.contains("journals were not pushed"), "{v:#} {err}");
+    assert_eq!(v["journal"]["pending"], true, "{v:#}");
+    assert_eq!(w.env.git(&w.origin, &["rev-parse", "t1"]), w.env.git(app, &["rev-parse", "t1"]));
+    // the same report as `spruce push`
+    assert_eq!(v["journal"], w.ok(app, &["push"])["journal"]);
+
+    // no commit or no push: no exchange to report
+    let v = w.ok(app, &["commit", "--push"]);
+    assert_eq!((&v["committed"], v.get("journal")), (&json!(false), None), "{v:#}");
+    std::fs::write(app.join("f.txt"), "g\n").unwrap();
+    let v = w.ok(app, &["commit"]);
+    assert_eq!((&v["pushed"], v.get("journal")), (&json!(false), None), "{v:#}");
+
+    std::fs::rename(&away, &w.ja).unwrap();
+    std::fs::write(app.join("f.txt"), "h\n").unwrap();
+    let v = w.ok(app, &["commit", "--push"]);
+    assert_eq!(v["journal"]["pushed"], true, "{v:#}");
+    assert!(v["journal"]["mode"].is_string() && v["journal"]["source"].is_string(), "{v:#}");
+    assert_eq!(w.sent("s1"), 1);
+}
+
+#[test]
 fn a_diverged_session_is_not_forced() {
     let w = World::new();
     let app = &w.app;

@@ -82,15 +82,16 @@ pub fn commit(repo: &Repo, paths: Vec<String>, push: bool, no_verify: bool) -> R
     };
     let files = repo.git.run(&["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", &sha])?;
     let n = files.lines().filter(|l| !l.is_empty()).count();
-    if push {
-        push_in(repo, false)?;
-    }
+    let sent = if push { Some(push_in(repo, false)?) } else { None };
     let mut human = format!("checkpoint {} ({n} file(s)){}", short(&sha), if push { ", pushed" } else { "" });
     if !resolved.is_empty() {
         human.push_str(&format!("; resolved {}", resolved.join(", ")));
     }
-    let out =
-        Out::new(human, json!({ "committed": true, "commit": sha, "files": n, "pushed": push, "resolved": resolved }));
+    let mut data = json!({ "committed": true, "commit": sha, "files": n, "pushed": push, "resolved": resolved });
+    if let Some(sent) = sent {
+        data["journal"] = sent.data["journal"].clone();
+    }
+    let out = Out::new(human, data);
     Ok(if push { out.next("spruce finish") } else { out.next("spruce push").next("spruce finish") })
 }
 
