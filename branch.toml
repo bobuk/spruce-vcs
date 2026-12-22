@@ -3,9 +3,11 @@ name = "cm/safe-01"
 author = "CM"
 created = "2026-12-22T00:48:05Z"
 base = "27f6af20968d3606dbb80ae22371c6f61908ee4d"
-status = "open"
-head = "27f6af20968d3606dbb80ae22371c6f61908ee4d"
+status = "merged"
+head = "008a7a2d83ca558be230388c1597f84a32b0894f"
 ready_head = "008a7a2d83ca558be230388c1597f84a32b0894f"
+merged_as = "58bc6048dbd56e22f574f7d4521639dbbc337b04"
+merged_by = "CM <cm@localhost>"
 external_id = "safe#01"
 
 [[revisions]]
