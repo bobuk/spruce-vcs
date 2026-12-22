@@ -458,18 +458,26 @@ pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
         crate::safe::history::publish(repo, None, &back(Scope::Local), "undo")?;
         let mut skip_meta: Vec<String> = vec![];
         if let Some(mc) = &main_change {
-            let landing = revert_on_main(repo, &target, mc)?;
-            notes.push(format!("landed {} on {}", short(&landing), repo.main));
             // metadata of branches this operation landed: reopened (or closed when it made them) instead of rewound
+            let mut landed = vec![];
             for c in target.refs.iter().filter(|c| c.name.starts_with("refs/spruce/branches/")) {
                 let Some(after) = &c.after else { continue };
                 let m = meta::read_commit(&repo.git, after)?;
                 if m.status == Status::Merged && m.merged_as.as_deref() == mc.after.as_deref() {
-                    let reopen = c.before.is_some();
-                    reopen_reverted(repo, &m, after, &landing, reopen)?;
-                    notes.push(format!("{} {}", if reopen { "reopened" } else { "closed" }, m.name));
-                    skip_meta.push(c.name.clone());
+                    // that, and the journals that go with a landing, before the reverse is landed
+                    meta::check_next(repo, &m.name, None)?;
+                    repo.check_push(&branch_back(repo, &m, c.before.is_some()))?;
+                    landed.push((c, after, m));
                 }
+            }
+            crate::journal_sync::check(repo)?;
+            let landing = revert_on_main(repo, &target, mc)?;
+            notes.push(format!("landed {} on {}", short(&landing), repo.main));
+            for (c, after, m) in landed {
+                let reopen = c.before.is_some();
+                reopen_reverted(repo, &m, after, &landing, reopen)?;
+                notes.push(format!("{} {}", if reopen { "reopened" } else { "closed" }, m.name));
+                skip_meta.push(c.name.clone());
             }
         }
         let todo: Vec<&RefChange> =
@@ -604,12 +612,9 @@ fn reopen_reverted(repo: &Repo, m: &BranchMeta, old: &str, revert: &str, reopen:
     nm.merged_as = None;
     nm.merged_by = None;
     nm.ready_head = None;
-    let mut ups = vec![];
+    let mut ups = branch_back(repo, m, reopen);
     if reopen {
         nm.status = Status::Open;
-        if repo.remote_head(&m.name).is_none() {
-            ups.push(RefUpdate { src: Some(m.head.clone()), dst: format!("refs/heads/{}", m.name), expect: None });
-        }
     } else {
         nm.status = Status::Closed;
         nm.closed_reason = Some("its landing was undone".into());
@@ -617,6 +622,12 @@ fn reopen_reverted(repo: &Repo, m: &BranchMeta, old: &str, revert: &str, reopen:
     let c = meta::write(&repo.git, &nm, &[old.to_string(), m.head.clone()], &format!("reverted by {}", short(revert)))?;
     ups.insert(0, RefUpdate { src: Some(c), dst: meta_ref(&m.name), expect: Some(old.to_string()) });
     repo.push(&ups)
+}
+
+/// The published branch a reopened task needs, when it is gone.
+fn branch_back(repo: &Repo, m: &BranchMeta, reopen: bool) -> Vec<RefUpdate> {
+    let up = || RefUpdate { src: Some(m.head.clone()), dst: format!("refs/heads/{}", m.name), expect: None };
+    (reopen && repo.remote_head(&m.name).is_none()).then(up).into_iter().collect()
 }
 
 #[cfg(test)]

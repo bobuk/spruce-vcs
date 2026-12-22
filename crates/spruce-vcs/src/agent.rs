@@ -484,12 +484,16 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
             if let Some(last) = reply {
                 put_off(record_reply_once(repo, session, agent, last), &mut refused)?;
             }
-            start_if_changed(repo, session, true)?;
-            rec(Rec::new("stop", "", data.clone()).snap())?;
-            if cfg.checkpoint_on_stop {
-                checkpoint_and_push(repo)?;
-                pull_main(repo, session)?;
-            }
+            let turn = || {
+                start_if_changed(repo, session, true)?;
+                rec(Rec::new("stop", "", data.clone()).snap())?;
+                if cfg.checkpoint_on_stop {
+                    checkpoint_and_push(repo)?;
+                    pull_main(repo, session)?;
+                }
+                Ok(())
+            };
+            put_off(turn(), &mut refused)?;
             // the final reply often reaches the transcript only after this hook returns
             if agent == AGENT {
                 spawn_late_flush(repo, session, transcript);
@@ -551,11 +555,14 @@ fn push_journals(repo: &Repo) -> Result<()> {
 }
 
 /// After the turn's checkpoint: bring main in when that is clean, and leave a note for the agent's next prompt
-/// either way (its files changed under it; or main would conflict).
+/// either way (its files changed under it; or main would conflict). An error: safe mode refused the merge, or the push
+/// after it.
 fn pull_main(repo: &Repo, session: &str) -> Result<()> {
-    use spruce_vcs_core::ops::autopull::{Pulled, at_end_of_turn};
-    let note = match at_end_of_turn(repo) {
-        Some(Pulled::Done { subjects, .. }) => {
+    use spruce_vcs_core::ops::autopull::{Pulled, end_of_turn};
+    let Some((pulled, refused)) = end_of_turn(repo) else { return Ok(()) };
+    let refused = refused.map_or(Ok(()), Err);
+    let note = match pulled {
+        Pulled::Done { subjects, .. } => {
             let mut brought = subjects.iter().take(5).cloned().collect::<Vec<_>>().join("; ");
             if subjects.len() > 5 {
                 brought.push_str(&format!("; and {} more", subjects.len() - 5));
@@ -566,12 +573,12 @@ fn pull_main(repo: &Repo, session: &str) -> Result<()> {
                 repo.main
             )
         }
-        Some(Pulled::Skipped { reason: "conflict", extra, .. }) => {
+        Pulled::Skipped { reason: "conflict", extra, .. } => {
             // once per state of main
             let key = format!("main\t{}", repo.main_head().unwrap_or_default());
             let mut st = journal::load_state(repo, session);
             if st.warned.contains(&key) {
-                return Ok(());
+                return refused;
             }
             st.warned.push(key);
             let _ = journal::save_state(repo, session, &st);
@@ -584,17 +591,12 @@ fn pull_main(repo: &Repo, session: &str) -> Result<()> {
                 paths.join(", ")
             )
         }
-        Some(Pulled::Skipped { reason, message, extra })
-            if [spruce_vcs_core::safe::BLOCKED, spruce_vcs_core::safe::NOT_INSPECTED].contains(&reason) =>
-        {
-            return Err(Error::new(spruce_vcs_core::error::GENERAL, reason, message).data(extra));
-        }
-        _ => return Ok(()),
+        _ => return refused,
     };
     let mut st = journal::load_state(repo, session);
     st.note = Some(note);
     let _ = journal::save_state(repo, session, &st);
-    Ok(())
+    refused
 }
 
 /// The note left for the agent's next prompt, taken.

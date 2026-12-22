@@ -33,6 +33,8 @@ pub(crate) fn adopt(repo: &Repo, gh: &Gh, number: u64, remote: Option<&str>, nam
     let description = if body.trim().is_empty() { title } else { format!("{title}\n\n{}", body.trim()) };
     // as GitHub has it, before anything in it is masked, and before anything is fetched
     repo.safe_texts("adoption", &[("description.md", &description)])?;
+    let pr = pr_ref(&v, &r.host, &r.repo);
+    let news = news_first(repo, gh, &pr, None)?;
     // the PR's head, by a full refspec: no pattern, and nothing else of the remote is pruned
     let spec = format!("+refs/pull/{number}/head:refs/heads/{name}");
     repo.git.run(&["fetch", "--quiet", "--no-prune", "--no-tags", "--no-write-fetch-head", remote, &spec])?;
@@ -48,10 +50,32 @@ pub(crate) fn adopt(repo: &Repo, gh: &Gh, number: u64, remote: Option<&str>, nam
         let _ = repo.git.run(&["branch", "-D", &name]);
         return Err(e);
     }
-    let pr = pr_ref(&v, &r.host, &r.repo);
     record(repo, &name, &pr, "pr adopt")?;
-    sync::sync(repo, gh, &name)?;
+    sync_with(repo, gh, &name, &pr, news)?;
     Ok(PrTask { branch: name, head, pr })
+}
+
+/// Safe mode: the news of a PR before the first step of what ends with its sync, so that what they would be refused for
+/// refuses it all. `None` with safe mode off: the sync asks for them.
+fn news_first(repo: &Repo, gh: &Gh, pr: &PrRef, task: Option<&str>) -> Result<Option<sync::News>> {
+    if !repo.is_safe() {
+        return Ok(None);
+    }
+    let mut known = None;
+    if let Some(task) = task {
+        meta::check_next(repo, task, None)?;
+        known = repo.pr_discussion(task)?;
+    }
+    sync::news(repo, gh, pr, known.as_ref()).map(Some)
+}
+
+/// The sync at the end, with the news when they were asked for first.
+fn sync_with(repo: &Repo, gh: &Gh, name: &str, pr: &PrRef, news: Option<sync::News>) -> Result<()> {
+    match news {
+        Some(news) => sync::keep(repo, name, pr, news),
+        None => sync::sync(repo, gh, name),
+    }
+    .map(|_| ())
 }
 
 fn data_s(v: &serde_json::Value, k: &str) -> String {
@@ -242,6 +266,8 @@ pub(crate) fn reply(repo: &Repo, gh: &Gh, branch: &str, to: Option<u64>, body: &
     }
     repo.safe_texts("reply", &[("pr.toml#comments.body", body)])?;
     let pr = repo.pr_of(branch)?.ok_or_else(|| no_pr(branch))?;
+    // (the sync after it asks again: it brings the reply too)
+    news_first(repo, gh, &pr, Some(branch))?;
     let d = repo.pr_discussion(branch)?.unwrap_or_default();
     let (base, n) = (format!("repos/{}", pr.repo), pr.number);
     let created = match to {
@@ -292,12 +318,13 @@ pub(crate) fn attach(repo: &Repo, gh: &Gh, commit: &str, pr: &str) -> Result<PrT
     let v = gh.api(&repo.root, &r.host, &format!("repos/{}/pulls/{number}", r.repo))?;
     let pref = pr_ref(&v, &r.host, &r.repo);
     let landed = meta::list(&repo.git)?.into_iter().map(|(m, _)| m).find(|m| m.merged_as.as_deref() == Some(&sha));
+    let news = news_first(repo, gh, &pref, landed.as_ref().map(|m| m.name.as_str()))?;
     let name = match landed {
         Some(m) => m.name,
         None => new_merged_task(repo, &sha, number)?,
     };
     record(repo, &name, &pref, "pr attach")?;
-    sync::sync(repo, gh, &name)?;
+    sync_with(repo, gh, &name, &pref, news)?;
     Ok(PrTask { branch: name, head: sha, pr: pref })
 }
 

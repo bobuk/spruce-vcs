@@ -417,19 +417,22 @@ fn an_agent_is_told_what_was_refused() {
     let r = w.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Go on" })).silent();
     assert!(r.code == 0 && r.out.contains("journal was not completed"), "{} {}", r.out, r.err);
     assert_eq!(w.run(&flush).code, 0, "not tried again");
-    // what is refused of the talk is told when the step is done: the prompt is recorded, the turn's code is saved
-    let mut talk = std::fs::read_to_string(&transcript).unwrap();
+    // what is refused of the talk is told when the step is done: the prompt is recorded, the turn's code is saved (in a
+    // session no turn of which has ended: a late look at the transcript would find the line first, and leave a note)
+    let transcript = w.env.root.join("s3.jsonl");
+    let mut talk = String::new();
     let mut says_it_again = |id: &str| {
         talk += &format!("{}\n", reply(&format!("{id}: {t}"), id));
         std::fs::write(&transcript, &talk).unwrap();
     };
-    let told = |payload: Value| {
+    let told = |mut payload: Value| {
+        payload["session_id"] = json!("s3");
         let r = w.hook(payload).silent();
         assert!(![0, 2].contains(&r.code) && r.err.contains("safe mode"), "{} {}", r.code, r.err);
     };
     says_it_again("m3");
     told(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "And more", "transcript_path": transcript }));
-    assert!(w.ok(&["journal", "list", "--session", "s1"]).out.contains("And more"));
+    assert!(w.ok(&["journal", "list", "--session", "s3"]).out.contains("And more"));
     says_it_again("m4");
     w.write("two.txt", "2\n");
     told(json!({ "hook_event_name": "Stop", "transcript_path": transcript }));
@@ -438,6 +441,18 @@ fn an_agent_is_told_what_was_refused() {
     told(json!({ "hook_event_name": "Stop", "last_assistant_message": format!("it is {t}") }));
     assert_eq!(w.env.git(&w.remote, &["show", "t1:three.txt"]), "3", "the last reply");
     w.nowhere();
+    // the last reply reaches the transcript after the turn's end, also of one that was refused
+    let late = w.env.root.join("late.jsonl");
+    std::fs::write(&late, "").unwrap();
+    w.write("bad.txt", &t);
+    let r = w.hook(json!({ "hook_event_name": "Stop", "session_id": "s2", "transcript_path": late })).silent();
+    assert!(![0, 2].contains(&r.code) && r.err.contains("bad.txt"), "{} {}", r.code, r.err);
+    std::fs::write(&late, format!("{}\n", reply("the last word", "m9"))).unwrap();
+    let recorded = || w.run(&["journal", "list", "--session", "s2"]).out.contains("the last word");
+    assert!((0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        recorded()
+    }));
     // a policy that cannot be read is not silence either
     w.personal(&format!("safe = {t}\n"));
     assert_ne!(w.hook(tool("fine")).silent().code, 0);
@@ -446,6 +461,61 @@ fn an_agent_is_told_what_was_refused() {
     w.write("bad.txt", &t);
     assert_eq!((w.hook(tool(&t)).code, w.hook(stop).code), (0, 0));
     assert_eq!(w.env.git(&w.remote, &["show", "t1:bad.txt"]), t);
+}
+
+/// Main brought into the task at the end of a turn is a merge and a push: neither is made when the push would be
+/// refused, and one refused all the same is not kept quiet.
+#[cfg(unix)]
+#[test]
+fn an_agent_is_told_what_a_pull_of_main_was_refused_for() {
+    let w = World::new();
+    let t = token();
+    let other = w.env.root.join("other");
+    w.env.git(&w.env.root, &["clone", "-q", w.remote.to_str().unwrap(), "other"]);
+    let main = |file: &str| {
+        std::fs::write(other.join(file), "x\n").unwrap();
+        for args in [&["add", "-A"][..], &["commit", "-q", "-m", "Theirs"], &["push", "-q", "origin", "HEAD:main"]] {
+            w.env.git(&other, args);
+        }
+        w.env.git(&other, &["rev-parse", "HEAD"])
+    };
+    let refused = |what: &str| {
+        let r = w.hook(json!({ "hook_event_name": "Stop" })).silent();
+        assert!(![0, 2].contains(&r.code) && r.err.contains(what), "{} {}", r.code, r.err);
+    };
+    let next = || w.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Go on" })).silent().out;
+    // a ready task takes its record along, and that is from before safe mode
+    w.write("one.txt", "1\n");
+    w.ok(&["finish", "--desc", &format!("see {t}")]);
+    w.personal("safe = true\n");
+    main("two.txt");
+    let head = w.git(&["rev-parse", "HEAD"]);
+    refused("description.md");
+    assert_eq!((w.git(&["rev-parse", "HEAD"]), next().as_str()), (head, ""), "nothing was merged");
+    w.ok(&["desc", "Adds one"]);
+    assert_eq!(w.hook(json!({ "hook_event_name": "Stop" })).code, 0);
+    assert!(w.a.join("two.txt").exists() && next().contains("was merged into this task"));
+
+    // the remote loses the branch once main is in: a commit on the way to its tip is looked at then
+    w.personal("");
+    w.write("n.txt", &t);
+    w.ok(&["commit"]);
+    std::fs::remove_file(w.a.join("n.txt")).unwrap();
+    w.ok(&["commit", "--push"]);
+    w.personal("safe = true\n");
+    let (theirs, script) = (main("three.txt"), w.env.root.join("upload-pack.sh"));
+    let git = "env -i PATH=\"$PATH\" git --git-dir";
+    let text = format!(
+        "{git}='{}' merge-base --is-ancestor {theirs} t1 && {git}='{}' update-ref -d refs/heads/t1\n\
+         exec git upload-pack \"$@\"\n",
+        w.a.join(".git").display(),
+        w.remote.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    w.git(&["config", "remote.origin.uploadpack", &format!("sh '{}'", script.display())]);
+    refused("n.txt");
+    assert!(w.a.join("three.txt").exists() && next().contains("was merged into this task"), "both are told");
+    assert!(!w.env.git(&w.remote, &["for-each-ref"]).contains("refs/heads/t1"));
 }
 
 /// The same where journals are kept beside the project's git database (`journal.mode`), and what goes to the journal
@@ -772,6 +842,10 @@ fn a_pull_request_is_looked_at_as_github_has_it() {
     let good = head(&[("greet.txt", "hello\n")], "origin/main");
     gh.pr(&good, &say, "Fine", &png("hi"));
     gh.refused(&w, &["pr", "adopt", "7"]);
+    // what is said there comes last, and is looked at before the task is made
+    gh.pr(&good, "Add greeting", &say, &png("hi"));
+    gh.refused(&w, &["pr", "adopt", "7"]);
+    gh.refused(&w, &["pr", "attach", "origin/main", "7"]);
     gh.pr(&good, "Add greeting", "Fine", &png("hi"));
     let v = gh.ok(&w, &["pr", "adopt", "7"]);
     assert_eq!(v["branch"], "pr-7", "{v:#}");
@@ -789,10 +863,24 @@ fn a_pull_request_is_looked_at_as_github_has_it() {
     gh.refused(&w, &["pr", "sync", "pr-7"]);
     gh.route("21-img", url, &png("hi"));
     gh.ok(&w, &["pr", "sync", "pr-7"]);
-    // a reply is not sent
+    // a reply is not sent, nor one that could not be recorded
     gh.refused(&w, &["pr", "reply", "pr-7", "--body", &say]);
+    gh.pr(&good, "Add greeting", &say, &png("hi"));
+    gh.refused(&w, &["pr", "reply", "pr-7", "--body", "Fine"]);
     assert_eq!(gh.calls("POST"), 0);
     w.nowhere_but(&bad);
+    // the news of the PR go into the record first when it lands: not for a landing that is refused
+    gh.pr(&good, "Add greeting", "Go", &png("hi"));
+    w.git(&["switch", "-q", "pr-7"]);
+    for text in [Some(&t), None] {
+        match text {
+            Some(t) => w.write("old.txt", t),
+            None => std::fs::remove_file(w.a.join("old.txt")).unwrap(),
+        }
+        w.ok(&["commit", "--push"]);
+    }
+    gh.refused(&w, &["merge", "pr-7"]);
+    assert!(gh.run(&w, &["merge", "pr-7"]).code == 0, "without safe mode it lands");
 }
 
 impl World {

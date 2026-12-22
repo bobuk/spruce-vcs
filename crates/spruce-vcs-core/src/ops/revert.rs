@@ -37,9 +37,10 @@ pub fn revert(repo: &Repo, target: String, name: Option<String>) -> Result<Out> 
         format!("revert-{}", s.chars().take(33).collect::<String>().trim_end_matches('-'))
     });
     if repo.is_safe() {
-        // what the revert brings back, before the branch for it is made
+        // what the revert brings back, and the changes here that go into its commit, before the branch for it is made
         let texts = [("description.md", desc.as_str()), ("ref-name", name.as_str())];
         repo.safe_texts("revert", &texts)?;
+        crate::safe::stage::check_changes(repo, "revert")?;
         let (base, onto) = (format!("--merge-base={sha}"), format!("{sha}^"));
         if repo.git.rev(&onto).is_some() {
             let args = ["merge-tree", "--write-tree", "--no-messages", &base, &main_head, &onto];

@@ -10,10 +10,16 @@
   `spruce safe check [--history]` (exit 0 clean, 1 found, 8 not inspected; works with safe mode off, only reads). Python:
   `Repo(..., safe=False)`, `init(..., safe=False)`, `Repo.safe`, `Repo.safe_check(history=False)`. Off by default: nothing
   changes for those who do not turn it on. `cargo run --release -p spruce-vcs --example safe_bench` measures its cost.
+  - An operation of several steps is refused before the first one for what the last one would be refused for: `commit
+    --push`, `finish`, `pull`, `revert`, `merge --stack`, `close` of several tasks, `lock` in a task that is not
+    published yet, `op undo` of a landing, `pr adopt`, `attach` and `reply`, main brought into a task by itself. A
+    landing or a close whose locks could not be released is refused too.
   - It covers journals in every `journal.mode` (below): a store outside the project's git database takes no more than the
     project's would, a push to the journal repository is checked like one to the project's, and
     `spruce safe check --history` reads every store of this clone, the active one and the others; a finding there has
     the `source`.
+  - JSON of `merge`: a worktree in `auto_pull.updated` whose push safe mode refused has a `reason` (the slug) beside
+    `note`.
 - In safe mode agent hooks end with an error (exit 1) when a snapshot, a checkpoint or a journal event was refused (after
   the rest of the step, when it was only a line of the transcript or the last reply); with it off they never fail, as
   before. One exception: a config file spruce cannot read, or a broken one that mentions `safe`, is an error of the hook
@@ -52,7 +58,8 @@
    config of the repository.
 3. New in the library: module `safe` (`Report`, `Finding`, `Failure`, `Status`, `Audit`, `Stats`, `scrub`), `Options::safe`,
    `Repo::is_safe`, `Repo::safe_check`, `Repo::safe_stats`, `Config::load_with`, `journal::try_push_journals`,
-   `overlap::try_conflicts` (as `push_journals` and `conflicts`, but a refusal is returned); `Error` is `Clone`.
+   `overlap::try_conflicts`, `ops::autopull::end_of_turn` (as `push_journals`, `conflicts` and `at_end_of_turn`, but a
+   refusal is returned); `Error` is `Clone`.
 
 ## 0.8.2
 
