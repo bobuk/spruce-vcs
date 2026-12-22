@@ -73,23 +73,30 @@ pub(crate) fn index_paths(path: &Path) -> Option<Vec<Vec<u8>>> {
     Some(idx.entries.into_iter().map(|e| e.path).collect())
 }
 
+/// (path, (mode, blob), merged) of every entry of the SHA-1 index file `data`; `None`: see [`index_paths`].
+#[allow(clippy::type_complexity)]
+pub(crate) fn index_files(data: &[u8]) -> Option<Vec<(Vec<u8>, (String, String), bool)>> {
+    let entries = parse(data, true).ok()?.entries;
+    Some(entries.into_iter().map(|e| (e.path, (format!("{:06o}", e.mode), hex(&e.oid)), e.merged)).collect())
+}
+
 /// An entry's stat data as git keeps it (each field cut to 32 bits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-struct Stat {
-    ctime: u32,
-    ctime_ns: u32,
-    mtime: u32,
-    mtime_ns: u32,
-    dev: u32,
-    ino: u32,
-    uid: u32,
-    gid: u32,
-    size: u32,
+pub(crate) struct Stat {
+    pub(crate) ctime: u32,
+    pub(crate) ctime_ns: u32,
+    pub(crate) mtime: u32,
+    pub(crate) mtime_ns: u32,
+    pub(crate) dev: u32,
+    pub(crate) ino: u32,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    pub(crate) size: u32,
 }
 
 impl Stat {
     /// Equal for the clean check: everything but the device (git does not compare it either).
-    fn same(&self, o: &Stat) -> bool {
+    pub(crate) fn same(&self, o: &Stat) -> bool {
         (self.ctime, self.ctime_ns, self.mtime, self.mtime_ns, self.ino, self.uid, self.gid, self.size)
             == (o.ctime, o.ctime_ns, o.mtime, o.mtime_ns, o.ino, o.uid, o.gid, o.size)
     }
@@ -113,6 +120,8 @@ struct Entry {
     mode: u32,
     oid: [u8; 20],
     seen: Seen,
+    /// Not one of the sides of a conflict.
+    merged: bool,
 }
 
 /// The id of the empty blob: a zero size in its entry is real, not a smudge.
@@ -188,6 +197,7 @@ fn parse(data: &[u8], lenient: bool) -> Result<Index, Bail> {
                 return Err("a submodule or an unknown mode in the index");
             }
         }
+        let merged = flags & 0x3000 == 0;
         let name_at = at + fixed;
         let len = (flags & 0xfff) as usize;
         let len = if len < 0xfff {
@@ -198,7 +208,7 @@ fn parse(data: &[u8], lenient: bool) -> Result<Index, Bail> {
         if name_at + len > end {
             return Err("index cut short");
         }
-        entries.push(Entry { path: data[name_at..name_at + len].to_vec(), st, mode, oid, seen: Seen::Kept });
+        entries.push(Entry { path: data[name_at..name_at + len].to_vec(), st, mode, oid, seen: Seen::Kept, merged });
         at += (fixed + len + 8) & !7;
     }
     let mut tree = CacheTree::new();
@@ -514,12 +524,13 @@ fn suspicious_name(name: &[u8]) -> bool {
 }
 
 fn hex(oid: &[u8; 20]) -> String {
-    oid.iter().map(|b| format!("{b:02x}")).collect()
+    crate::safe::hex(oid)
 }
 
 #[cfg(unix)]
-mod unix {
+pub(crate) mod unix {
     use super::*;
+    use crate::util::par_map;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::os::unix::fs::MetadataExt;
 
@@ -527,7 +538,7 @@ mod unix {
         std::ffi::OsStr::from_bytes(p)
     }
 
-    fn stat_of(m: &std::fs::Metadata) -> Stat {
+    pub(crate) fn stat_of(m: &std::fs::Metadata) -> Stat {
         Stat {
             ctime: m.ctime() as u32,
             ctime_ns: m.ctime_nsec() as u32,
@@ -977,46 +988,6 @@ mod unix {
         Ok(out)
     }
 
-    /// `f` over `items` on a few threads (as git's preload of the index): stat calls and folder listings are
-    /// most of a snapshot, and the file system serves them in parallel.
-    /// Fewer than `min` items: on this thread (a thread costs ~20 µs to start).
-    fn par_map<T: Sync, R: Send>(items: &[T], min: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-        // asked once: on Linux the answer reads the cgroup files, which costs more than the listing itself
-        static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        let threads =
-            *THREADS.get_or_init(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(4));
-        if threads < 2 || items.len() < min {
-            return items.iter().map(&f).collect();
-        }
-        // small batches taken in turn from a shared counter, this thread working too: a thread the system leaves
-        // waiting holds up one batch, not a fixed share of the work
-        const BATCH: usize = 16;
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let work = || {
-            let mut done = vec![];
-            loop {
-                let start = next.fetch_add(BATCH, std::sync::atomic::Ordering::Relaxed);
-                if start >= items.len() {
-                    return done;
-                }
-                for (i, x) in items.iter().enumerate().skip(start).take(BATCH) {
-                    done.push((i, f(x)));
-                }
-            }
-        };
-        let parts: Vec<Vec<(usize, R)>> = std::thread::scope(|s| {
-            let handles: Vec<_> = (1..threads).map(|_| s.spawn(work)).collect();
-            let mut parts = vec![work()];
-            parts.extend(handles.into_iter().map(|h| h.join().unwrap_or_default()));
-            parts
-        });
-        let mut out: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
-        for (i, r) in parts.into_iter().flatten() {
-            out[i] = Some(r);
-        }
-        out.into_iter().map(|r| r.expect("every item mapped")).collect()
-    }
-
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Kind {
         Dir,
@@ -1076,7 +1047,14 @@ mod unix {
                 && b.too_big(path, meta.len())
             {
                 b.file_name(path, None);
-                return Ok(Entry { path: path.to_vec(), st: stat_of(meta), mode, oid: EMPTY_BLOB, seen: Seen::Read });
+                return Ok(Entry {
+                    path: path.to_vec(),
+                    st: stat_of(meta),
+                    mode,
+                    oid: EMPTY_BLOB,
+                    seen: Seen::Read,
+                    merged: true,
+                });
             }
             let data = if mode == 0o120000 {
                 std::fs::read_link(&abs).map_err(|_| "cannot read a link")?.into_os_string().into_vec()
@@ -1092,7 +1070,7 @@ mod unix {
             let id = if clean { self.odb.blob(&data).map_err(|_| "cannot write a blob")? } else { hex(&EMPTY_BLOB) };
             self.read_any = true;
             crate::journal::count_snapshot_read(data.len() as u64);
-            Ok(Entry { path: path.to_vec(), st: stat_of(meta), mode, oid: hex20(&id)?, seen: Seen::Read })
+            Ok(Entry { path: path.to_vec(), st: stat_of(meta), mode, oid: hex20(&id)?, seen: Seen::Read, merged: true })
         }
 
         /// An entry of the old index for a file still there: unchanged by its stat data, else read again.

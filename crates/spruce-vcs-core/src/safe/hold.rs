@@ -13,6 +13,8 @@
 
 use super::Guard;
 use crate::error::{Error, GENERAL, Result};
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,13 +35,90 @@ pub(crate) enum Target {
     Journal { dir: PathBuf, plain: bool },
 }
 
+/// The kernel's lock on an open file, without waiting: held until the file is closed, so until the process ends in
+/// whatever way. (`File::try_lock` is newer than the Rust this is built with.)
+#[cfg(unix)]
+fn try_lock(f: &File) -> bool {
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const EXCLUSIVE_NOW: i32 = 2 | 4;
+    // SAFETY: the descriptor is open as long as `f` is borrowed
+    unsafe { flock(std::os::fd::AsRawFd::as_raw_fd(f), EXCLUSIVE_NOW) == 0 }
+}
+
+#[cfg(not(unix))]
+fn try_lock(_: &File) -> bool {
+    false
+}
+
+/// The file in a scratch folder that its owner has locked as long as it lives.
+const OWNED: &str = "owned";
+
+/// Git's lock on an index, taken by spruce: other git commands wait or fail. Given back when dropped; the one of a
+/// process that was killed is known by [`IndexLock::MARK`] with no lock of the kernel on it.
+pub(super) struct IndexLock {
+    path: PathBuf,
+    _file: File,
+}
+
+impl IndexLock {
+    const MARK: &[u8] = b"spruce safe mode\n";
+
+    fn path_of(index: &Path) -> PathBuf {
+        PathBuf::from(format!("{}.lock", index.display()))
+    }
+
+    pub(super) fn take(index: &Path) -> Result<IndexLock> {
+        IndexLock::clear_dead(index);
+        let path = IndexLock::path_of(index);
+        let mut file = File::options().write(true).create_new(true).open(&path).map_err(|e| {
+            let why = format!("unable to create the index lock ({}): is another git running here?", e.kind());
+            Error::new(GENERAL, "git", why)
+        })?;
+        // the mark comes last: a file that has it was locked. Without locks (a file system may have none) there is none
+        if try_lock(&file) {
+            let _ = file.write_all(IndexLock::MARK);
+        }
+        Ok(IndexLock { path, _file: file })
+    }
+
+    /// Remove the lock a killed process of spruce left on `index`; never one of git's, or of someone who lives.
+    pub(super) fn clear_dead(index: &Path) {
+        let path = IndexLock::path_of(index);
+        let Ok(mut file) = File::options().read(true).write(true).open(&path) else { return };
+        let mut said = vec![];
+        let read = (&mut file).take(IndexLock::MARK.len() as u64 + 1).read_to_end(&mut said);
+        if read.is_err() || said != IndexLock::MARK || !try_lock(&file) {
+            return;
+        }
+        // whoever clears it has the lock: the name still stands for this very file, or for a new one by now
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let id = |m: std::io::Result<std::fs::Metadata>| m.ok().map(|m| (m.dev(), m.ino()));
+            if id(file.metadata()).is_some_and(|f| id(std::fs::symlink_metadata(&path)) == Some(f)) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// A folder git takes for an object store, with the repository's own as its alternate (or one of ordinary files, for a
-/// store of these). Removed when dropped.
+/// store of these). Removed when dropped; that of a process that was killed, by the next one ([`sweep`]).
 #[derive(Debug)]
 pub(super) struct Place {
     pub dir: PathBuf,
     /// The store it stands in front of.
     pub objects: PathBuf,
+    /// [`OWNED`], locked.
+    _owned: Option<File>,
 }
 
 impl Drop for Place {
@@ -56,7 +135,23 @@ impl Place {
             let why = "the path of the object store cannot be named in an alternates file";
             return Err(super::cannot("write", "objects", why));
         }
-        let place = Place::plain(base, objects)?;
+        Place::named(base, QUARANTINE, objects)?.with_alternate(&at)
+    }
+
+    /// [`Place::new`], in the temporary folder of the system when `base` cannot be written: a check that only reads
+    /// must work then too.
+    pub(super) fn anywhere(base: &Path, objects: PathBuf) -> Result<Place> {
+        let at = objects.to_string_lossy().into_owned();
+        Place::new(base, objects.clone()).or_else(|e| {
+            if e.slug != "io" {
+                return Err(e);
+            }
+            Place::named(&std::env::temp_dir(), "spruce-quarantine", objects).map_err(|_| e)?.with_alternate(&at)
+        })
+    }
+
+    fn with_alternate(self, at: &str) -> Result<Place> {
+        let place = self;
         std::fs::create_dir_all(place.dir.join("info"))?;
         std::fs::write(place.dir.join("info/alternates"), format!("{at}\n"))?;
         Ok(place)
@@ -64,15 +159,34 @@ impl Place {
 
     /// One in front of a store of ordinary files.
     fn plain(base: &Path, objects: PathBuf) -> Result<Place> {
+        Place::named(base, QUARANTINE, objects)
+    }
+
+    fn named(base: &Path, name: &str, objects: PathBuf) -> Result<Place> {
         std::fs::create_dir_all(base)?;
-        sweep(base);
-        let dir = base.join(unique("quarantine"));
+        sweep(base, name);
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.create(&dir)?;
+        let dir = loop {
+            let dir = base.join(unique(name));
+            match b.create(&dir) {
+                // a process with this id, in another container or before this one
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                made => made?,
+            }
+            break dir;
+        };
         // made before anything else can fail: the folder goes away with it
-        Ok(Place { dir, objects })
+        let mut place = Place { dir, objects, _owned: None };
+        // it gets its name once it is locked: with the name and no lock, the owner is dead
+        let new = place.dir.join("new");
+        let owned = File::create_new(&new)?;
+        if try_lock(&owned) {
+            std::fs::rename(&new, place.dir.join(OWNED))?;
+        }
+        place._owned = Some(owned);
+        Ok(place)
     }
 
     /// Move everything into the store: `order` (files of this folder) first and in this order, so that a tree gets
@@ -118,16 +232,30 @@ impl Place {
     }
 }
 
-/// Remove what a killed process left behind: it may hold what was refused.
-fn sweep(base: &Path) {
+/// The scratch folders of safe mode in a git directory are named so, with [`unique`].
+const QUARANTINE: &str = "quarantine";
+
+/// Remove what a killed process left behind: it may hold what was refused. What nobody can tell of (made by a version
+/// before 0.9.1, or where files cannot be locked) goes after a day. `ours`: what the names of these folders begin with.
+fn sweep(base: &Path, ours: &str) {
     let old = |p: &Path| {
         let t = std::fs::metadata(p).and_then(|m| m.modified()).ok()?;
         t.elapsed().ok().map(|d| d.as_secs() > 24 * 3600)
     };
     for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
-        let name = e.file_name();
-        if name.to_string_lossy().starts_with("quarantine-") && old(&e.path()) == Some(true) {
-            let _ = std::fs::remove_dir_all(e.path());
+        let (name, path) = (e.file_name(), e.path());
+        let name = name.to_string_lossy();
+        if name.starts_with("safe-index-") && old(&path) == Some(true) {
+            let _ = std::fs::remove_file(&path);
+        }
+        if name.strip_prefix(ours).is_some_and(|n| n.starts_with('-')) {
+            let dead = match File::options().write(true).open(path.join(OWNED)) {
+                Ok(owned) => try_lock(&owned),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound && old(&path) == Some(true),
+            };
+            if dead {
+                let _ = std::fs::remove_dir_all(&path);
+            }
         }
     }
 }

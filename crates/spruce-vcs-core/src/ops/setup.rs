@@ -97,7 +97,14 @@ pub fn init(
             if repo.is_safe() {
                 use crate::safe::stage;
                 let message = Some("Initial import");
-                let c = stage::Commit { specs: &[], message, no_verify: false, from: None, what: "initial import" };
+                let c = stage::Commit {
+                    specs: &[],
+                    message,
+                    no_verify: false,
+                    from: None,
+                    merged: false,
+                    what: "initial import",
+                };
                 stage::commit(&repo, c, |_| Ok(()))?;
             } else {
                 g.run(&["add", "-A"])?;

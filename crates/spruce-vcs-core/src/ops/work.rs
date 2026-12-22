@@ -18,6 +18,11 @@ fn merge_in_progress_err() -> Error {
 
 /// Checkpoint everything (or `paths`). Returns the new commit, or None if nothing changed.
 pub fn commit_in(repo: &Repo, paths: &[String], no_verify: bool) -> Result<Option<String>> {
+    commit_after(repo, paths, no_verify, false)
+}
+
+/// [`commit_in`]; `merged`: the index is what git just made here (a revert), which safe mode takes into account.
+pub(crate) fn commit_after(repo: &Repo, paths: &[String], no_verify: bool, merged: bool) -> Result<Option<String>> {
     repo.require_branch()?;
     if repo.merge_in_progress() {
         return Err(merge_in_progress_err());
@@ -25,7 +30,7 @@ pub fn commit_in(repo: &Repo, paths: &[String], no_verify: bool) -> Result<Optio
     if repo.is_safe() {
         let b = repo.current_branch();
         let message = Some(repo.config.checkpoint.message.as_str());
-        let c = stage::Commit { specs: paths, message, no_verify, from: None, what: "commit" };
+        let c = stage::Commit { specs: paths, message, no_verify, from: None, merged, what: "commit" };
         return stage::commit(repo, c, |files| b.map_or(Ok(()), |b| crate::locks::check(repo, &b, files)));
     }
     // `--sparse`: in a sparse worktree, also files written outside the cone (files the cone leaves out are kept
@@ -421,7 +426,8 @@ pub fn pull(repo: &Repo, cont: bool, abort: bool) -> Result<Out> {
             return Err(conflict_err(c));
         }
         if repo.is_safe() {
-            let c = stage::Commit { specs: &[], message: None, no_verify: true, from: None, what: "merge" };
+            let c =
+                stage::Commit { specs: &[], message: None, no_verify: true, from: None, merged: false, what: "merge" };
             stage::commit(repo, c, |_| Ok(()))?;
         } else {
             repo.git.run(&["add", "-A", "--sparse"])?;

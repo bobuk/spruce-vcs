@@ -141,3 +141,42 @@ pub fn poll<T>(
         std::thread::sleep(left.map_or(interval, |l| l.min(interval)));
     }
 }
+
+/// `f` over `items` on a few threads (as git's preload of the index): stat calls and folder listings are
+/// most of a snapshot, and the file system serves them in parallel; safe mode looks at the name of every file.
+/// Fewer than `min` items: on this thread (a thread costs ~20 µs to start).
+pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], min: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    // asked once: on Linux the answer reads the cgroup files, which costs more than the listing itself
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let threads = *THREADS.get_or_init(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(4));
+    if threads < 2 || items.len() < min {
+        return items.iter().map(&f).collect();
+    }
+    // small batches taken in turn from a shared counter, this thread working too: a thread the system leaves
+    // waiting holds up one batch, not a fixed share of the work
+    const BATCH: usize = 16;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = vec![];
+        loop {
+            let start = next.fetch_add(BATCH, std::sync::atomic::Ordering::Relaxed);
+            if start >= items.len() {
+                return done;
+            }
+            for (i, x) in items.iter().enumerate().skip(start).take(BATCH) {
+                done.push((i, f(x)));
+            }
+        }
+    };
+    let parts: Vec<Vec<(usize, R)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (1..threads).map(|_| s.spawn(work)).collect();
+        let mut parts = vec![work()];
+        parts.extend(handles.into_iter().map(|h| h.join().unwrap_or_default()));
+        parts
+    });
+    let mut out: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+    for (i, r) in parts.into_iter().flatten() {
+        out[i] = Some(r);
+    }
+    out.into_iter().map(|r| r.expect("every item mapped")).collect()
+}
