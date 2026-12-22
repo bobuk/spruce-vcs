@@ -123,7 +123,7 @@ fn split_now(repo: &Repo, name: String, paths: Vec<String>, new: Option<String>,
     ];
     // refused before anything moves
     repo.check_push(&ups)?;
-    meta::check(&repo.git, &BranchMeta { head: rest.clone(), ..m.clone() })?;
+    meta::check_next(repo, &name, None)?;
 
     // NAME: move its branch (and the worktree it is checked out in) to the checkpoint without those paths
     match crate::oplog::checked_out_in(repo, &name_ref) {

@@ -298,8 +298,7 @@ fn check_from(repo: &Repo, address: &str) -> Result<()> {
         "metadata" => Ns::Meta,
         _ => return Ok(()),
     };
-    // (the copies made to be looked at are held back with the rest of the operation; no ref names them yet)
-    repo.holding(|| {
+    repo.looking(|| {
         let copies = if ns == Ns::Meta { build_copies(repo)?.moved } else { vec![] };
         publishable(repo, address, &outgoing(repo, ns, &copies))
     })

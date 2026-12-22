@@ -839,6 +839,9 @@ fn a_pull_request_is_opened_with_clean_history_only() {
     let say = format!("with {}", token());
     gh.refused(&w, &["pr", "open", "t2", "--title", &say]);
     gh.refused(&w, &["pr", "open", "t2", "--body", &say]);
+    // nothing is opened that could not be recorded
+    w.ok(&["desc", &say]);
+    gh.refused(&w, &["pr", "open", "t2", "--title", "Fine", "--body", "Fine"]);
     assert_eq!(gh.calls("pr create"), 0);
 }
 

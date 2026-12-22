@@ -254,13 +254,27 @@ pub fn list(git: &Git) -> Result<Vec<(BranchMeta, String)>> {
         .collect()
 }
 
-/// Safe mode: this metadata may be written.
-pub(crate) fn check(git: &Git, m: &BranchMeta) -> Result<()> {
+/// Safe mode: this metadata may be written, with the files it carries (name, id).
+pub(crate) fn check(git: &Git, m: &BranchMeta, carried: &[(String, String)]) -> Result<()> {
     let Some(g) = git.guard() else { return Ok(()) };
     let mut batch = g.batch();
     batch.record("branch.toml", toml::to_string(m)?.as_bytes());
     batch.record("description.md", m.description.as_bytes());
+    crate::safe::history::carried(git, carried.iter(), &mut batch)?;
     batch.done("record")
+}
+
+/// Safe mode: the metadata of `name` as it is may be written again, with `desc` as the description when there is one.
+/// Asked before an operation that ends with a change of it writes anything else.
+pub(crate) fn check_next(repo: &Repo, name: &str, desc: Option<&str>) -> Result<()> {
+    if !repo.is_safe() {
+        return Ok(());
+    }
+    let Some(mut r) = read_with(&repo.git, name, &[])? else { return Ok(()) };
+    if let Some(d) = desc {
+        r.meta.description = d.trim().to_string();
+    }
+    check(&repo.git, &r.meta, &r.carried)
 }
 
 pub fn write(git: &Git, m: &BranchMeta, parents: &[String], event: &str) -> Result<String> {

@@ -1154,6 +1154,113 @@ fn a_pull_with_conflicts_and_their_resolution() {
     commit(&r).unwrap().unwrap();
 }
 
+/// What the last step of an operation would be refused for is asked before its first one.
+#[test]
+fn an_old_record_stops_what_would_end_with_a_change_of_it() {
+    let bad = |w: &World| branch::desc(&w.off(), vec![format!("see {}", token())], None, false).unwrap();
+    let names = |e: Error| found(&e).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    let w = World::new();
+    bad(&w);
+    let r = w.on();
+    w.write("m.txt", "m\n");
+    assert_eq!(names(w.refused(|| branch::finish(&r, None))), ["description.md"]);
+    // the record as it is stops only what writes it again
+    commit(&r).unwrap().unwrap();
+    branch::finish(&r, Some("Adds m".into())).unwrap();
+
+    // conflicts are recorded, and so is their resolution
+    let w = World::new();
+    w.finished(&[("a.txt", "mine\n")]);
+    bad(&w);
+    w.move_main(&[("a.txt", "theirs\n")]);
+    let r = w.on();
+    r.fetch().unwrap();
+    assert_eq!(names(w.refused(|| work::pull(&r, false, false))), ["description.md"]);
+    assert_eq!(w.git(&["status", "--porcelain"]), "");
+    work::pull(&w.off(), false, false).unwrap();
+    w.write("a.txt", "both\n");
+    w.refused(|| work::commit(&r, vec![], false, false));
+    w.refused(|| work::resolve(&r, vec![]));
+    branch::desc(&r, vec!["Fine".into()], None, false).unwrap();
+    work::resolve(&r, vec![]).unwrap();
+
+    // a stacked task follows its parent, or main once that has landed
+    let w = World::new();
+    w.finished(&[("one.txt", "1\n")]);
+    branch::start_on(&w.off(), "Second", Some("t2".into()), false, None, Some("t1".into())).unwrap();
+    bad(&w);
+    w.git(&["switch", "-q", "t1"]);
+    let r = w.on();
+    for landed in [false, true] {
+        w.finished(&[("one.txt", if landed { "3\n" } else { "2\n" })]);
+        if landed {
+            land(&w.off(), "t1", &MergeOpts::default()).unwrap();
+        }
+        w.git(&["switch", "-q", "t2"]);
+        r.fetch().unwrap();
+        assert_eq!(names(w.refused(|| work::pull(&r, false, false))), ["description.md"], "{landed}");
+        assert_eq!(w.git(&["status", "--porcelain"]), "");
+        if !landed {
+            w.git(&["switch", "-q", "t1"]);
+        }
+    }
+    branch::desc(&r, vec!["Fine".into()], None, false).unwrap();
+    work::pull(&r, false, false).unwrap();
+    assert_eq!(std::fs::read_to_string(w.dir.join("one.txt")).unwrap(), "3\n");
+}
+
+/// The second merge of a pull (main, after what others pushed to the branch) makes the secret: neither is made.
+#[test]
+fn a_pull_of_two_merges_is_made_whole_or_not_at_all() {
+    let w = World::new();
+    w.halves();
+    let theirs = w.elsewhere("t1", &[("more.txt", "x\n")]);
+    w.git(&["push", "-q", "origin", &format!("{theirs}:refs/heads/t1")]);
+    let r = w.on();
+    r.fetch().unwrap();
+    // the first one moves the branch, or is a merge itself
+    for own in [false, true] {
+        if own {
+            w.write("own.txt", "x\n");
+            commit(&r).unwrap().unwrap();
+        }
+        let e = w.refused_as(safe::BLOCKED, "hunter22x", || work::pull(&r, false, false));
+        assert_eq!(found(&e), [("x.yml".to_string(), "secret/assignment".to_string())]);
+        assert_eq!(w.git(&["status", "--porcelain"]), "");
+    }
+    // someone else merged main already: what they published comes in as it is
+    let main = w.git(&["rev-parse", "origin/main"]);
+    w.git(&["reset", "-q", "--hard", &theirs]);
+    w.git(&["merge", "-q", "--no-edit", &main]);
+    w.git(&["push", "-q", "origin", "t1"]);
+    w.git(&["reset", "-q", "--hard", &theirs]);
+    let v = work::pull(&w.on(), false, false).unwrap();
+    assert_eq!(v.data["merged"], json!(["branch"]));
+    // clean ones are both made
+    let w = World::new();
+    let theirs = w.elsewhere("t1", &[("more.txt", "x\n")]);
+    w.git(&["push", "-q", "origin", &format!("{theirs}:refs/heads/t1")]);
+    w.move_main(&[("b.txt", "b\n")]);
+    let v = work::pull(&w.on(), false, false).unwrap();
+    assert_eq!(v.data["merged"], json!(["branch", "main"]));
+}
+
+/// A task no one has published yet goes out with the first thing that needs it there.
+#[test]
+fn a_task_is_not_published_for_what_is_refused() {
+    let w = World::new();
+    w.git(&["switch", "-q", "-c", "mine"]);
+    let (r, say) = (w.on(), format!("about {}", token()));
+    w.refused(|| locks::lock_cmd(&r, vec!["a.txt".into()], Some(say.clone())));
+    // its record would be made of the summary it was started with
+    w.git(&["config", "branch.mine.sprucesummary", &say]);
+    w.write("m.txt", "m\n");
+    w.refused(|| work::commit(&r, vec![], true, false));
+    w.git(&["config", "branch.mine.sprucesummary", "Fine"]);
+    work::commit(&r, vec![], true, false).unwrap();
+    locks::lock_cmd(&r, vec!["a.txt".into()], Some("mine".into())).unwrap();
+}
+
 #[test]
 fn a_revert_and_an_undo_bring_nothing_back() {
     let w = World::new();
@@ -1479,12 +1586,18 @@ fn metadata_copies_are_made_only_for_a_push_that_may_go() {
     off.push(&[up]).unwrap();
     let r = w.with_journal(JournalPush::Metadata);
     w.refused(|| work::push(&r, false));
+    w.write("next.txt", "x\n");
+    w.refused(|| work::commit(&r, vec![], true, false));
     assert_eq!(w.git(&["for-each-ref", "refs/spruce/journal-meta"]), "");
 
     // clean, they are made and sent
     let w = World::new();
     w.on().journal_record(step("clean")).unwrap();
     let r = w.with_journal(JournalPush::Metadata);
+    // (not for a look at them before a commit that is then refused)
+    w.write("bad.txt", token());
+    w.refused(|| work::commit(&r, vec![], true, false));
+    std::fs::remove_file(w.dir.join("bad.txt")).unwrap();
     assert_eq!(journal::try_push_journals(&r).unwrap()["pushed"], true);
     r.journal_record(step("clean again")).unwrap();
     assert_eq!(work::push(&r, false).unwrap().data["journal"]["pushed"], true);
@@ -1517,6 +1630,9 @@ fn journals_are_published_whole_or_not_at_all() {
         w.write("m.txt", "m\n");
         commit(&w.off_or_on()).unwrap().unwrap();
         w.refused_as(safe::BLOCKED, "about zebra-7 now", || work::push(&r, false));
+        w.write("next.txt", "x\n");
+        w.refused_as(safe::BLOCKED, "about zebra-7 now", || work::commit(&r, vec![], true, false));
+        w.refused_as(safe::BLOCKED, "about zebra-7 now", || branch::finish(&r, Some("Done".into())));
         w.git(&["update-ref", "-d", "refs/spruce/journal/b"]);
         assert_eq!(journal::try_push_journals(&r).unwrap()["pushed"], true);
         assert!(git(&w.remote, &["for-each-ref"]).contains("/a"));
@@ -1849,6 +1965,8 @@ fn a_journal_repository_gets_only_what_may_be_published() {
         w.write("more.txt", "x\n");
         commit(&r).unwrap().unwrap();
         w.kept_out_as(old, || work::push(&r, false));
+        w.write("next.txt", "x\n");
+        w.kept_out_as(old, || work::commit(&r, vec![], true, false));
         // without that session, all of it goes where it should
         git(&w.journal_store(), &["update-ref", "-d", "refs/spruce/journal/b"]);
         assert_eq!(journal::try_push_journals(&r).unwrap()["pushed"], true);

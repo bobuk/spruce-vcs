@@ -419,7 +419,8 @@ pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
     if let Some(d) = &new_desc {
         repo.safe_texts("description", &[("description.md", d)])?;
     }
-    work::check_branch_push(repo)?;
+    meta::check_next(repo, &b, new_desc.as_deref())?;
+    work::check_rest(repo, true)?;
     let committed = work::commit_in(repo, &[], false)?;
     work::auto_resolved(repo, &b)?;
     work::push_in(repo, false)?;

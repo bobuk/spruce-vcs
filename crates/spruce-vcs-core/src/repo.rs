@@ -435,6 +435,13 @@ impl Repo {
         Ok(done)
     }
 
+    /// [`Repo::holding`] for objects made only to be looked at: none of them is kept. Inside an operation they go the
+    /// way of its own.
+    pub(crate) fn looking<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let _hold = crate::safe::hold::Hold::begin(self.guard.as_ref());
+        f()
+    }
+
     /// Safe mode: this set of refs could be pushed now ([`Repo::push`] looks again), asked before an operation does
     /// what comes before its push. The network being away is not the answer to that question.
     pub(crate) fn check_push(&self, updates: &[RefUpdate]) -> Result<()> {

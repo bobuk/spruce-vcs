@@ -121,10 +121,13 @@ pub fn lock_cmd(repo: &Repo, paths: Vec<String>, reason: Option<String>) -> Resu
     if paths.is_empty() {
         return Err(Error::new(USAGE, "no_paths", "name the files or directories to lock"));
     }
+    let paths = rel(repo, &paths);
+    let said = paths.iter().map(|p| ("locks.toml#locks.path", p.as_str()));
+    let texts: Vec<_> = said.chain(reason.iter().map(|r| ("locks.toml#locks.reason", r.as_str()))).collect();
+    repo.safe_texts("lock", &texts)?;
     if meta::read(&repo.git, &branch)?.is_none() {
         crate::ops::work::push_in(repo, false)?;
     }
-    let paths = rel(repo, &paths);
     let owner = repo.user();
     let added = mutate(repo, &format!("lock {} for {branch}", paths.join(", ")), |t| {
         let mut added = vec![];

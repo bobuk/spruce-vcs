@@ -796,7 +796,8 @@ Programs that merge without a work tree (the CM train, servers holding bare copi
 
 Safe mode refuses to store or publish what looks like a secret, unknown binary files and oversized files. A refused
 operation fails before its first object is written: there is nothing to clean out of `.git` afterwards, and nothing
-reaches a remote. It is off by default.
+reaches a remote. That holds for one of several steps too: `spruce commit --push` makes no commit when the push would be
+refused. It is off by default.
 
 Any one of these turns it on, and none of them turns off what another turned on (`safe = false` only means "not turned
 on here"):

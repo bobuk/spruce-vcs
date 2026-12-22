@@ -155,6 +155,8 @@ pub(crate) fn open(repo: &Repo, gh: &Gh, branch: &str, o: &OpenPr) -> Result<PrR
         .ok_or_else(|| Error::new(USAGE, "unpublished", format!("{branch} has no commits")))?;
     let (title, body) = title_body(&m.description, o);
     repo.safe_texts("pull request", &[("pull-request#title", &title), ("pull-request#body", &body)])?;
+    // (the PR goes into the task's record once it is open)
+    meta::check_next(repo, branch, None)?;
     // the repository the PR goes to: the task remote, or the one asked for
     let up_remote = o.remote.clone().unwrap_or_else(|| repo.remote.clone());
     let up_url = repo.git.run(&["remote", "get-url", &up_remote]).map_err(|_| {
