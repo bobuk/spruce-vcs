@@ -5,4 +5,12 @@ created = "2026-12-22T11:18:07Z"
 base = "5375da04c7712a13ab4fbc38e7291d2847776d71"
 status = "open"
 head = "84c3902a2094432d50fe06b26d998866cdc190cb"
+ready_head = "84c3902a2094432d50fe06b26d998866cdc190cb"
 external_id = "localrecords#02"
+
+[[revisions]]
+n = 1
+head = "84c3902a2094432d50fe06b26d998866cdc190cb"
+base = "5375da04c7712a13ab4fbc38e7291d2847776d71"
+time = "2026-12-22T11:18:18Z"
+desc = "4e4423ded0a60a10"
