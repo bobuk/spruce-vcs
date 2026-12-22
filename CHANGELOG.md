@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **`records = "remote" | "local"`: task records can stay in the clone.** With `local` (in `.spruce/config.toml`, or in
+  the personal `.git/spruce/config.toml`, which wins) no command, hook or merge sends a task, review, `pr.toml`, mark or
+  lock to the remote, and no fetch changes or deletes one; code is pushed as before. `status` and `doctor` say so in one
+  line, `lock`, `locks` and `review` say that nobody else sees them. With `journal.mode = "local"` nothing of spruce
+  leaves the computer (README «Nothing of spruce leaves my computer»).
+  - The switch to `local` deletes nothing, here or on the remote. The switch back publishes nothing by itself: the clone
+    stays local until `spruce records publish` has shown what would go and is repeated with `--yes`, or
+    `spruce records discard --yes` takes the remote's records.
+- **Fixed: a fetch from a remote whose `refs/spruce/*` had been removed deleted all records of the clone without a
+  word.** A fetch that finds all records gone, or many at once, now keeps them, says what can be done and leaves records
+  local until a person decides. One record deleted elsewhere is still deleted here.
+  - Library: new `Repo::local_records()` and module `records`; `status`, `doctor`, `lock`, `locks` and `review` have
+    `records` in their JSON. No field was added to a public struct.
+
+  **What CM changes:** nothing has to change in its code; the pinned version and the binary on Machines go up together.
+  - `Repo::open` with any options follows `records = "local"` of the repository. `Options.local_records: true` still
+    wins and works as before. Ask `repo.local_records()`, not the option, when it matters where records are.
+  - Records do not travel between Machines then: a task adopted on one is `not_found` on another. CM must read and
+    write the records of such a repository in one clone.
+  - After a fetch that found the remote emptied, `branch_ready` and `branch_merged` succeed with the record kept in the
+    clone only. `Repo::take_journal_warnings` has the text for a person; `status --json` says
+    `records.reason = "remote_emptied"`.
+
 - **Commands that read the journal no longer start three git processes for each session.** `journal stats`,
   `journal prune`, `usage`, `why FILE:LINE`, `merge` and the viewer read all the sessions they need at once, with a number
   of git processes that does not depend on the number of sessions, and keep what they read in

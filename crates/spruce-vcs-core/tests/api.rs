@@ -317,3 +317,78 @@ fn branch_ready_and_merged_retry_when_the_metadata_moves() {
     let meta = git_in(&remote, &["cat-file", "-p", &format!("{ours}:branch.toml")]);
     assert!(meta.contains("status = \"merged\"") && meta.contains(&format!("ready_head = \"{head}\"")), "{meta}");
 }
+
+fn plain_git(dir: &std::path::Path, args: &[&str]) -> String {
+    let id = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(id)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A program with default options follows `records = "local"` of the clone.
+#[test]
+fn default_options_follow_local_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = plain_git;
+    let (bare, work) = (tmp.path().join("r.git"), tmp.path().join("work"));
+    git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "r.git"]);
+    git(tmp.path(), &["init", "-q", "-b", "main", "work"]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&work, &["push", "-q", "origin", "main"]);
+    git(&work, &["branch", "task"]);
+    std::fs::create_dir_all(work.join(".git/spruce")).unwrap();
+    std::fs::write(work.join(".git/spruce/config.toml"), "records = \"local\"\n").unwrap();
+    let identity = spruce_vcs_core::Identity { name: "T".into(), email: "t@example.com".into(), signing_key: None };
+    let opts = spruce_vcs_core::Options { identity: Some(identity), ..Default::default() };
+    let repo = spruce_vcs_core::Repo::open(&work, opts).unwrap();
+    assert!(repo.local_records());
+    let adopt = spruce_vcs_core::Adopt { name: "task".into(), push: true, ..Default::default() };
+    repo.branch_adopt(adopt).unwrap();
+    repo.branch_ready("task", None, Some("A task".into())).unwrap();
+    repo.fetch().unwrap();
+    assert_eq!(repo.branch_list().unwrap().len(), 1);
+    assert_eq!(git(&bare, &["for-each-ref", "--format=%(refname)"]), "refs/heads/main\nrefs/heads/task");
+}
+
+/// `branch_ready` and `branch_merged` fetch one branch's record only: an emptied remote is noticed there too, and one
+/// record that went is not taken for that.
+#[test]
+fn a_fetch_of_one_branch_keeps_records_of_an_emptied_remote() {
+    for emptied in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = plain_git;
+        let (bare, work) = (tmp.path().join("r.git"), tmp.path().join("work"));
+        git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "r.git"]);
+        git(tmp.path(), &["init", "-q", "-b", "main", "work"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&work, &["push", "-q", "origin", "main"]);
+        let identity = spruce_vcs_core::Identity { name: "T".into(), email: "t@example.com".into(), signing_key: None };
+        let opts = spruce_vcs_core::Options { identity: Some(identity), ..Default::default() };
+        let repo = spruce_vcs_core::Repo::open(&work, opts).unwrap();
+        for name in ["a", "b", "c"] {
+            git(&work, &["branch", name]);
+            let adopt = spruce_vcs_core::Adopt { name: name.into(), push: true, ..Default::default() };
+            repo.branch_adopt(adopt).unwrap();
+        }
+        let gone: &[&str] = if emptied { &["a", "b", "c"] } else { &["a"] };
+        for name in gone {
+            git(&bare, &["update-ref", "-d", &format!("refs/spruce/branches/{name}")]);
+        }
+        let ready = repo.branch_ready("a", None, Some("Task a".into()));
+        assert_eq!(ready.is_ok(), emptied, "{ready:?}");
+        assert_eq!(repo.local_records(), emptied);
+        assert_eq!(repo.branch_list().unwrap().len(), if emptied { 3 } else { 2 });
+        assert_eq!(repo.take_journal_warnings().len(), usize::from(emptied));
+        let there = git(&bare, &["for-each-ref", "--format=%(refname)", "refs/spruce"]);
+        assert_eq!(there.lines().count(), if emptied { 0 } else { 2 });
+    }
+}

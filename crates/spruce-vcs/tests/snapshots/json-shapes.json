@@ -252,6 +252,10 @@
     "recommended_next_commands": [
       "string"
     ],
+    "records": {
+      "mode": "string",
+      "reason": "null"
+    },
     "sparse": "null",
     "status": "string",
     "unresolved_conflicts": []

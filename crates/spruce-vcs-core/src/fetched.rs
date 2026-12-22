@@ -42,7 +42,7 @@ fn read(repo: &Repo) -> Fetched {
 /// A fetch that began at `since` succeeded: of everything, or of the record of `branch`.
 pub(crate) fn note(repo: &Repo, branch: Option<&str>, since: u64) {
     // (with local records only code is fetched)
-    if repo.opts.local_records || !repo.has_remote() {
+    if repo.local_records() || !repo.has_remote() {
         return;
     }
     let mut f = read(repo);
@@ -57,7 +57,7 @@ pub(crate) fn note(repo: &Repo, branch: Option<&str>, since: u64) {
 /// Milliseconds since the last good fetch of everything or, with `branch`, of its record. `None`: there was none, or
 /// the clock was set back.
 fn age(repo: &Repo, branch: Option<&str>) -> Option<u64> {
-    if repo.opts.local_records || !repo.has_remote() {
+    if repo.local_records() || !repo.has_remote() {
         return None;
     }
     let f = read(repo);

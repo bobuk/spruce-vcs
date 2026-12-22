@@ -16,7 +16,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree, worktree_gc};
 use spruce_vcs_core::{
-    Options, Out, Repo, journal, journal_prune, journal_store, journal_stream, lockmerge, mark_follow, marks,
+    Options, Out, Repo, journal, journal_prune, journal_store, journal_stream, lockmerge, mark_follow, marks, records,
     remote_read, search, sparse, usage, why,
 };
 use std::io::Read;
@@ -300,6 +300,12 @@ enum Cmd {
     },
     /// List file locks
     Locks,
+    /// Where task records (tasks, reviews, marks, locks) are kept, `records = "remote" | "local"` in the config, and
+    /// the way back from local ones
+    Records {
+        #[command(subcommand)]
+        cmd: Option<RecordsCmd>,
+    },
     /// Marks: named deploy pointers to commits on main (`spruce mark` / `spruce marks` alone lists them)
     #[command(alias = "marks")]
     Mark {
@@ -496,6 +502,23 @@ enum OpCmd {
         /// Put local refs back even if they moved since
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum RecordsCmd {
+    /// Show what records kept in this clone would put on the remote; with --yes, publish them and share records again
+    Publish {
+        #[arg(long)]
+        yes: bool,
+        /// Records changed both here and on the remote: keep ours or theirs
+        #[arg(long, value_name = "SIDE", value_parser = ["ours", "theirs"])]
+        diverged: Option<String>,
+    },
+    /// Show which records of this clone the remote does not have; with --yes, delete them and take the remote's
+    Discard {
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -1099,6 +1122,7 @@ fn run(cmd: Cmd) -> Result<Out> {
             // in a repository: its tracked secrets too
             if let Ok(repo) = open_repo() {
                 spruce_vcs_core::ops::paths::doctor(&repo, &mut out)?;
+                records::doctor(&repo, &mut out);
             }
             Ok(out)
         }
@@ -1441,6 +1465,11 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         },
         Cmd::Unlock { paths, force } => spruce_vcs_core::locks::unlock_cmd(repo, paths, force),
         Cmd::Locks => spruce_vcs_core::locks::list_cmd(repo),
+        Cmd::Records { cmd } => match cmd {
+            None => records::show_cmd(repo),
+            Some(RecordsCmd::Publish { yes, diverged }) => records::publish_cmd(repo, yes, diverged.as_deref()),
+            Some(RecordsCmd::Discard { yes }) => records::discard_cmd(repo, yes),
+        },
         Cmd::Mark { cmd } => match cmd.unwrap_or(MarkCmd::List) {
             MarkCmd::List => marks::list_cmd(repo),
             MarkCmd::Show { name } => marks::show_cmd(repo, &name),
