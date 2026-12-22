@@ -155,7 +155,7 @@ fn label(s: &Side) -> String {
 
 /// `spruce branch revisions [NAME]`.
 pub fn revisions_cmd(repo: &Repo, name: String) -> Result<Out> {
-    let _ = repo.fetch_soft();
+    let _ = repo.fetch_to_read();
     let (m, _) = meta::read(&repo.git, &name)?.ok_or_else(|| meta::not_found(&name))?;
     let reviewed = reviewed_head(repo, &name);
     let mut human = String::new();
@@ -174,7 +174,9 @@ pub fn revisions_cmd(repo: &Repo, name: String) -> Result<Out> {
     if m.revisions.is_empty() {
         human = format!("{name} has no revisions yet: one is recorded each time it is marked ready at a new head");
     }
-    let out = Out::new(human, json!({ "branch": name, "revisions": m.revisions, "reviewed_head": reviewed }));
+    let data = json!({ "branch": name, "revisions": m.revisions, "reviewed_head": reviewed,
+                       "fetched_secs_ago": crate::fetched::secs_ago(repo, None) });
+    let out = Out::new(human, data);
     Ok(if m.revisions.len() > 1 || reviewed.is_some() {
         out.next(format!("spruce branch interdiff {name}"))
     } else {
@@ -184,7 +186,7 @@ pub fn revisions_cmd(repo: &Repo, name: String) -> Result<Out> {
 
 /// `spruce branch interdiff [NAME] [FROM] [TO]`.
 pub fn interdiff_cmd(repo: &Repo, name: String, from: Option<String>, to: Option<String>, stat: bool) -> Result<Out> {
-    let _ = repo.fetch_soft();
+    let _ = repo.fetch_to_read();
     let d = interdiff(repo, &name, from.as_deref(), to.as_deref())?;
     let mut human = format!(
         "{name}: {} → {}{}{}\n{}\n",
@@ -198,5 +200,7 @@ pub fn interdiff_cmd(repo: &Repo, name: String, from: Option<String>, to: Option
         human.push('\n');
         human.push_str(&d.diff);
     }
-    Ok(Out::new(human, serde_json::to_value(&d)?))
+    let mut data = serde_json::to_value(&d)?;
+    data["fetched_secs_ago"] = crate::fetched::secs_ago(repo, None);
+    Ok(Out::new(human, data))
 }

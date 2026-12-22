@@ -186,14 +186,15 @@ fn extract(repo: &Repo, commit: &str, d: &Discussion, dir: &Path) -> Result<Vec<
 }
 
 pub fn show_cmd(repo: &Repo, target: Option<String>, files: Option<&Path>) -> Result<Out> {
-    repo.fetch_soft()?;
+    repo.fetch_to_read()?;
     let b = resolve(repo, target)?;
     let (m, commit) = meta::read(&repo.git, &b)?.ok_or_else(|| meta::not_found(&b))?;
     let pr = m.pr.clone().ok_or_else(|| super::sync::no_pr(&b))?;
+    let ago = crate::fetched::secs_ago(repo, None);
     let Some(d) = discussion_at(repo, &commit) else {
         return Ok(Out::new(
             format!("{b}: {} (not synced yet)", pr.url),
-            json!({ "branch": b, "pr": pr, "discussion": null }),
+            json!({ "branch": b, "pr": pr, "discussion": null, "fetched_secs_ago": ago }),
         )
         .next(format!("spruce pr sync {b}")));
     };
@@ -223,7 +224,7 @@ pub fn show_cmd(repo: &Repo, target: Option<String>, files: Option<&Path>) -> Re
     let mut out = Out::new(
         human,
         json!({ "branch": b, "pr": pr, "state": d.state.as_str(), "title": d.title, "timeline": items,
-                "discussion": d, "extracted": extracted }),
+                "discussion": d, "extracted": extracted, "fetched_secs_ago": ago }),
     );
     if files.is_none() && d.files.iter().any(|a| a.fetched) {
         out = out.next(format!("spruce pr show {b} --files <dir>"));
@@ -233,7 +234,7 @@ pub fn show_cmd(repo: &Repo, target: Option<String>, files: Option<&Path>) -> Re
 
 /// Open tasks with a PR, with its state as last synced.
 pub fn list_cmd(repo: &Repo) -> Result<Out> {
-    repo.fetch_soft()?;
+    repo.fetch_to_read()?;
     let mut rows = vec![];
     let mut human = String::new();
     for (m, commit) in meta::list(&repo.git)? {
@@ -254,7 +255,7 @@ pub fn list_cmd(repo: &Repo) -> Result<Out> {
     if rows.is_empty() {
         human = "no open tasks with a pull request".into();
     }
-    Ok(Out::new(human, json!({ "tasks": rows })))
+    Ok(Out::new(human, json!({ "tasks": rows, "fetched_secs_ago": crate::fetched::secs_ago(repo, None) })))
 }
 
 fn row(name: &str, pr: &PrRef, state: &str, requested: bool, d: Option<&Discussion>) -> Value {

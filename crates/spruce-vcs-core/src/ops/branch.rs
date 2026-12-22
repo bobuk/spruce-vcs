@@ -293,11 +293,11 @@ fn start_now(
     .next("spruce finish"))
 }
 
-/// Make sure the current branch has metadata on the remote (publishing it if needed).
+/// Make sure the current branch has metadata on the remote (publishing it if needed). Always fetches.
 pub fn ensure_published(repo: &Repo, b: &str) -> Result<()> {
     repo.fetch()?;
     if meta::read(&repo.git, b)?.is_none() {
-        work::push_in(repo, false)?;
+        work::publish(repo, false, true, &[])?;
     }
     Ok(())
 }
@@ -350,7 +350,7 @@ pub fn desc(repo: &Repo, text: Vec<String>, file_text: Option<String>, append: b
         repo.safe_texts("description", &[("description.md", &after(&old()?))])?;
     }
     ensure_published(repo, &b)?;
-    let m = meta::mutate(repo, &b, "desc", |m| {
+    let m = meta::mutate_fetched(repo, &b, "desc", |m| {
         m.description = after(&m.description);
         Ok(())
     })?;
@@ -379,7 +379,10 @@ pub fn ready(repo: &Repo, off: bool) -> Result<Out> {
     if repo.remote_head(&b).as_deref() != Some(head.as_str()) {
         return Err(Error::new(DIRTY, "unpushed", "local commits are not pushed").next("spruce push"));
     }
-    mark_ready(repo, &b, &head, None)?;
+    if let Some((m, _)) = meta::read(&repo.git, &b)? {
+        crate::locks::check_branch(repo, &b, &m, &head)?;
+    }
+    meta::mutate_fetched(repo, &b, "ready", |m| set_ready(repo, m, &head, None))?;
     Ok(Out::new(format!("{b} is ready at {}", short(&head)), json!({ "branch": b, "ready": true, "head": head }))
         .next(format!("spruce merge {b}   # usually done by a human")))
 }
@@ -401,20 +404,23 @@ pub(crate) fn mark_ready_known(
     if let Some(m) = &known {
         crate::locks::check_branch(repo, b, m, head)?;
     }
-    meta::mutate(repo, b, "ready", |m| {
-        if let Some(d) = &new_desc {
-            m.description = d.trim().to_string();
-        }
-        if m.description.trim().is_empty() {
-            return Err(no_description(b));
-        }
-        if !m.conflicts.is_empty() {
-            return Err(meta::unresolved(m));
-        }
-        m.ready_head = Some(head.to_string());
-        crate::revisions::record(repo, m, head);
-        Ok(())
-    })
+    meta::mutate(repo, b, "ready", |m| set_ready(repo, m, head, new_desc.as_deref()))
+}
+
+/// The record of a branch that is ready at `head`.
+fn set_ready(repo: &Repo, m: &mut BranchMeta, head: &str, new_desc: Option<&str>) -> Result<()> {
+    if let Some(d) = new_desc {
+        m.description = d.trim().to_string();
+    }
+    if m.description.trim().is_empty() {
+        return Err(no_description(&m.name));
+    }
+    if !m.conflicts.is_empty() {
+        return Err(meta::unresolved(m));
+    }
+    m.ready_head = Some(head.to_string());
+    crate::revisions::record(repo, m, head);
+    Ok(())
 }
 
 pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
@@ -428,10 +434,16 @@ pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
     meta::check_next(repo, &b, new_desc.as_deref())?;
     work::check_rest(repo, true)?;
     let committed = work::commit_in(repo, &[], false)?;
-    work::auto_resolved(repo, &b)?;
-    work::push_in(repo, false)?;
-    let head = repo.head().expect("HEAD");
-    let m = mark_ready(repo, &b, &head, new_desc)?;
+    // one push for all of it: the branch, its record as resolved and ready, the journals
+    let resolved = work::cleared_now(repo, &b);
+    let mut changes = work::resolving(&resolved);
+    let ready = |m: &mut BranchMeta, head: &str| {
+        crate::locks::check_branch(repo, &b, m, head)?;
+        set_ready(repo, m, head, new_desc.as_deref())
+    };
+    changes.push(work::Change { event: "ready".into(), f: Box::new(ready) });
+    let (_, m) = work::publish(repo, false, false, &changes)?;
+    let head = m.head.clone();
     Ok(Out::new(
         format!("{b} pushed and ready at {}: {}", short(&head), first_line(&m.description)),
         json!({ "branch": b, "head": head, "ready": true, "committed": committed, "description": m.description }),
@@ -593,7 +605,7 @@ pub fn merged(repo: &Repo, name: &str, commit: &str, by: Option<String>) -> Resu
 }
 
 pub fn list(repo: &Repo, all: bool, ready_only: bool) -> Result<Out> {
-    let online = repo.fetch_soft()?;
+    let online = repo.fetch_to_read()?;
     let mut metas: Vec<BranchMeta> = meta::list(&repo.git)?
         .into_iter()
         .map(|(m, _)| m)
@@ -636,7 +648,10 @@ pub fn list(repo: &Repo, all: bool, ready_only: bool) -> Result<Out> {
             v
         })
         .collect();
-    Ok(Out::new(human, json!({ "branches": rows, "online": online })))
+    Ok(Out::new(
+        human,
+        json!({ "branches": rows, "online": online, "fetched_secs_ago": crate::fetched::secs_ago(repo, None) }),
+    ))
 }
 
 pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
@@ -644,7 +659,7 @@ pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
         Some(n) => n,
         None => repo.require_branch()?,
     };
-    repo.fetch_soft()?;
+    repo.fetch_to_read()?;
     let (m, _) = meta::read(&repo.git, &name)?.ok_or_else(|| meta::not_found(&name))?;
     let events: Vec<Value> = meta::events(&repo.git, &name)?
         .into_iter()
@@ -657,6 +672,7 @@ pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
         .unwrap_or_default();
     let mut data = meta_json(repo, &m);
     data["events"] = json!(events);
+    data["fetched_secs_ago"] = crate::fetched::secs_ago(repo, None);
     data["stat"] = json!(stat.trim());
     let conflicted = if m.conflicts.is_empty() {
         String::new()

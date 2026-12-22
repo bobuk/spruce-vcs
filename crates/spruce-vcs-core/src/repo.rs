@@ -615,6 +615,13 @@ impl Repo {
     /// Everything spruce keeps on the remote: all branches, the metadata of every branch, marks, locks (and journals
     /// when `journal.fetch` says so).
     pub fn fetch(&self) -> Result<()> {
+        let since = crate::fetched::now_ms();
+        self.fetch_everything()?;
+        crate::fetched::note(self, None, since);
+        Ok(())
+    }
+
+    fn fetch_everything(&self) -> Result<()> {
         let heads = format!("+refs/heads/*:refs/remotes/{}/*", self.remote);
         if self.opts.local_records {
             return self.fetch_specs(vec![heads], false);
@@ -695,6 +702,12 @@ impl Repo {
             Err(e) if e.code() == NETWORK => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    /// [`Repo::fetch_soft`] for a command that only shows what is on the remote: not done when the last good one was
+    /// moments ago (`git.fetch_fresh_secs`). Whatever changes something, or decides by what the remote has, fetches.
+    pub(crate) fn fetch_to_read(&self) -> Result<bool> {
+        if crate::fetched::is_fresh(self, None) { Ok(true) } else { self.fetch_soft() }
     }
 
     pub fn dirty_files(&self) -> Result<Vec<String>> {
@@ -849,6 +862,21 @@ impl Repo {
         self.push_with(updates, true)
     }
 
+    /// [`Repo::push`] with journals (ref, commit) in the same atomic push. They were checked already and are never
+    /// forced. `false`: they did not go. A remote that does not take the whole (a journal it has moved on, a rule or a
+    /// size limit of its own) is given the updates alone: a journal does not hold up the code.
+    pub(crate) fn push_along(&self, updates: &[RefUpdate], journals: &[(String, String)]) -> Result<bool> {
+        if journals.is_empty() || updates.is_empty() || !updates.iter().all(|u| self.goes_to_remote(u)) {
+            return self.push(updates).map(|()| false);
+        }
+        self.check_publish(updates)?;
+        if self.push_remote(updates, journals, false).is_err() {
+            return self.push_all(updates, false).map(|()| false);
+        }
+        self.record(updates, crate::oplog::Scope::Remote);
+        Ok(true)
+    }
+
     fn push_with(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
         // the whole set before any member of it, wherever each goes
         self.check_publish(updates)?;
@@ -895,7 +923,7 @@ impl Repo {
                 .into_iter()
                 .map(|u| RefUpdate { src: u.src.clone(), dst: u.dst.clone(), expect: u.expect.clone() })
                 .collect();
-            if let Err(e) = self.push_remote(&remote, new) {
+            if let Err(e) = self.push_remote(&remote, &[], new) {
                 let undo: Vec<RefUpdate> = local
                     .iter()
                     .map(|u| RefUpdate { src: u.expect.clone(), dst: u.dst.clone(), expect: u.src.clone() })
@@ -907,12 +935,12 @@ impl Repo {
             self.record(&remote, crate::oplog::Scope::Remote);
             return Ok(());
         }
-        self.push_remote(updates, new)?;
+        self.push_remote(updates, &[], new)?;
         self.record(updates, crate::oplog::Scope::Remote);
         Ok(())
     }
 
-    fn push_remote(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
+    fn push_remote(&self, updates: &[RefUpdate], journals: &[(String, String)], new: bool) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
         }
@@ -931,6 +959,8 @@ impl Repo {
                 None => format!(":{}", u.dst),
             });
         }
+        // (no lease: only a fast-forward or a new ref)
+        args.extend(journals.iter().map(|(r, c)| format!("{c}:{r}")));
         let out = self.git.vetted().run_owned(&args).map_err(|mut e| {
             if let ErrorKind::RefMoved { name, expected, actual } = &mut e.kind
                 && let Some(u) = updates.first()

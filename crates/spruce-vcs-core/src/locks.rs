@@ -225,7 +225,7 @@ pub fn unlock_cmd(repo: &Repo, paths: Vec<String>, force: bool) -> Result<Out> {
 
 /// `spruce locks`: every lock.
 pub fn list_cmd(repo: &Repo) -> Result<Out> {
-    let _ = repo.fetch_soft();
+    let _ = repo.fetch_to_read();
     let (t, _) = read(repo)?;
     let mut human = String::new();
     for l in &t.locks {
@@ -241,7 +241,9 @@ pub fn list_cmd(repo: &Repo) -> Result<Out> {
     if human.is_empty() {
         human = "no locks".into();
     }
-    Ok(Out::new(human, json!({ "locks": t.locks, "required": repo.config.locks.required })))
+    let data = json!({ "locks": t.locks, "required": repo.config.locks.required,
+                       "fetched_secs_ago": crate::fetched::secs_ago(repo, None) });
+    Ok(Out::new(human, data))
 }
 
 /// gitignore-like glob: `*` (no `/`), `**` (anything), `?`; a pattern without `/` matches the file name or a

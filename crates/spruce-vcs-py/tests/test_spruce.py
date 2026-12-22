@@ -287,7 +287,8 @@ def test_marks(local_repo):
     repo = local_repo
     first = land(repo, "one")
     second = land(repo, "two")
-    assert repo.mark_list() == {"ok": True, "marks": [], "recommended_next_commands": ["spruce mark create <name>"]}
+    none = {"ok": True, "marks": [], "fetched_secs_ago": None}
+    assert repo.mark_list() == {**none, "recommended_next_commands": ["spruce mark create <name>"]}
 
     c = repo.mark_create("prod", at="main~1", paths=["api", "web/"])
     assert c["ok"] and c["mark"]["target"] == first and c["mark"]["paths"] == ["api", "web"]

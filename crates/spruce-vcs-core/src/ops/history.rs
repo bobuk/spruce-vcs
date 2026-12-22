@@ -7,7 +7,7 @@ use crate::util::{first_line, short};
 use serde_json::json;
 
 pub fn log(repo: &Repo, n: Option<usize>) -> Result<Out> {
-    repo.fetch_soft()?;
+    repo.fetch_to_read()?;
     let ls = repo.log(Some(n.unwrap_or(20)))?;
     // the PR of each landing: its task's, or the task a PR was attached to for that commit
     let metas: Vec<_> = crate::meta::list(&repo.git).unwrap_or_default().into_iter().map(|(m, _)| m).collect();
@@ -37,7 +37,10 @@ pub fn log(repo: &Repo, n: Option<usize>) -> Result<Out> {
     if ls.is_empty() {
         human = format!("{} has no commits", repo.main);
     }
-    Ok(Out::new(human, json!({ "main": repo.main, "commits": rows })))
+    Ok(Out::new(
+        human,
+        json!({ "main": repo.main, "commits": rows, "fetched_secs_ago": crate::fetched::secs_ago(repo, None) }),
+    ))
 }
 
 pub fn verify(repo: &Repo) -> Result<Out> {

@@ -318,7 +318,7 @@ pub fn is_ready(repo: &Repo, m: &BranchMeta) -> bool {
 
 /// `write` of a change: the files of the previous metadata commit besides branch.toml and description.md are
 /// `carried` (as [`read_with`] found them) instead of listed with `ls-tree` again.
-fn write_carried(
+pub(crate) fn write_carried(
     git: &Git,
     m: &BranchMeta,
     parents: &[String],
@@ -336,6 +336,17 @@ fn write_carried(
 /// Fetch, change the metadata, push it with compare-and-swap; retry if someone raced us.
 pub fn mutate(repo: &Repo, name: &str, event: &str, f: impl Fn(&mut BranchMeta) -> Result<()>) -> Result<BranchMeta> {
     change(repo, name, || Ok(()), |_| event.to_string(), |m, _| f(m))
+}
+
+/// [`mutate`] right after a fetch of the same operation: another one only when someone moved the metadata since.
+pub(crate) fn mutate_fetched(
+    repo: &Repo,
+    name: &str,
+    event: &str,
+    f: impl Fn(&mut BranchMeta) -> Result<()>,
+) -> Result<BranchMeta> {
+    let event = |_: &()| event.to_string();
+    change_from(repo, name, true, || Ok(()), event, |m, _, _| f(m).map(|_| vec![]))
 }
 
 /// `mutate` with a check: one fetch of what the change needs (main, the branch and its metadata: see
@@ -360,9 +371,23 @@ pub(crate) fn change_files<T>(
     event: impl Fn(&T) -> String,
     f: impl Fn(&mut BranchMeta, &T, &[(String, String)]) -> Result<Vec<(String, String)>>,
 ) -> Result<BranchMeta> {
+    change_from(repo, name, false, check, event, f)
+}
+
+/// `change_files`; `fetched`: the caller has just fetched, so the first try does not.
+fn change_from<T>(
+    repo: &Repo,
+    name: &str,
+    fetched: bool,
+    check: impl Fn() -> Result<T>,
+    event: impl Fn(&T) -> String,
+    f: impl Fn(&mut BranchMeta, &T, &[(String, String)]) -> Result<Vec<(String, String)>>,
+) -> Result<BranchMeta> {
     let mut last = None;
-    let attempt = || {
-        repo.fetch_branch(name)?;
+    let attempt = |fetched: bool| {
+        if !fetched {
+            repo.fetch_branch(name)?;
+        }
         let v = check()?;
         let r = read_with(&repo.git, name, &[&repo.published_ref(name)])?.ok_or_else(|| not_found(name))?;
         let (mut m, old) = (r.meta, r.commit);
@@ -376,8 +401,8 @@ pub(crate) fn change_files<T>(
         repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
         Ok(m)
     };
-    for _ in 0..3 {
-        match repo.holding(attempt) {
+    for n in 0..3 {
+        match repo.holding(|| attempt(fetched && n == 0)) {
             Ok(m) => return Ok(m),
             Err(e) if e.slug == "remote_moved" => last = Some(e),
             Err(e) => return Err(e),
