@@ -117,7 +117,8 @@ impl World {
     }
 
     fn import_as(&self, stream: &[u8], source: Option<&str>) -> Result<Imported, Error> {
-        let opts = ImportOpts { source: source.map(String::from), ..Default::default() };
+        let mut opts = ImportOpts::default();
+        opts.source = source.map(String::from);
         self.open(&self.home).journal_import(&mut &stream[..], &opts)
     }
 
@@ -157,7 +158,9 @@ impl World {
 }
 
 fn all(prefix: &str) -> Select {
-    Select { prefix: Some(prefix.into()), ..Select::default() }
+    let mut what = Select::default();
+    what.prefix = Some(prefix.into());
+    what
 }
 
 /// The attachments of a session wherever it is, as (step, bytes).
@@ -472,33 +475,17 @@ fn a_diverged_session_stays() {
                 r["after"] = json!(7)
             }
         });
-        assert_eq!(states(&fresh.import(&late).unwrap_err_or_gap()), [("run-2", State::Gap, 0, 0)]);
+        assert_eq!(gap_of(fresh.import(&late)), ("run-2".into(), 0, 0));
     }
 }
 
-/// For a stream whose `after` was changed: its steps are out of order then, and the report says why it stopped.
-trait GapOf {
-    fn unwrap_err_or_gap(self) -> Imported;
-}
-
-impl GapOf for Result<Imported, Error> {
-    fn unwrap_err_or_gap(self) -> Imported {
-        let e = self.unwrap_err();
-        let s = &e.data["sessions"][0];
-        assert_eq!(s["state"], "gap", "{}", e.data);
-        Imported {
-            sessions: vec![spruce_vcs_core::journal_stream::Received {
-                session: s["session"].as_str().unwrap().into(),
-                from: String::new(),
-                source: String::new(),
-                state: State::Gap,
-                added: s["added"].as_u64().unwrap(),
-                step: s["step"].as_u64().unwrap(),
-                without_snapshot: 0,
-            }],
-            bytes: 0,
-        }
-    }
+/// (session, added, step) of a stream whose `after` was changed: its steps are out of order then, and the report says
+/// why it stopped.
+fn gap_of(got: Result<Imported, Error>) -> (String, u64, u64) {
+    let e = got.unwrap_err();
+    let s = &e.data["sessions"][0];
+    assert_eq!(s["state"], "gap", "{}", e.data);
+    (s["session"].as_str().unwrap().into(), s["added"].as_u64().unwrap(), s["step"].as_u64().unwrap())
 }
 
 // ---- streams made by hand ----
@@ -693,9 +680,13 @@ fn hostile_streams() {
     assert_eq!(states(&w.import(&join(&good)).unwrap()), [("s", State::Imported, 1, 1)]);
 
     // what a small receiver takes
-    let limited = |limits| w.open(&w.home).journal_import(&mut &join(&good)[..], &ImportOpts { source: None, limits });
-    assert_eq!(limited(Limits { content: 0, ..Limits::default() }).unwrap_err().slug, "journal_stream_limit");
-    assert_eq!(limited(Limits { total: 200, ..Limits::default() }).unwrap_err().slug, "journal_stream_limit");
+    let limited = |set: &dyn Fn(&mut Limits)| {
+        let mut opts = ImportOpts::default();
+        set(&mut opts.limits);
+        w.open(&w.home).journal_import(&mut &join(&good)[..], &opts)
+    };
+    assert_eq!(limited(&|l| l.content = 0).unwrap_err().slug, "journal_stream_limit");
+    assert_eq!(limited(&|l| l.total = 200).unwrap_err().slug, "journal_stream_limit");
 }
 
 /// Bytes changed anywhere never make a step that is not whole, and never a panic.
