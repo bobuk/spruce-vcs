@@ -3,12 +3,12 @@
 //! tags on the way. History that is not all here is a failure, never clean.
 
 use super::hold::{Place, Target};
-use super::{Batch, cannot};
+use super::{Batch, cannot, tree_entries};
 use crate::error::Result;
 use crate::git::{Git, Odb};
 use crate::journal_store::{GITLINK, View, reading};
 use crate::repo::{RefUpdate, Repo};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Bytes of blobs read from git at a time.
@@ -63,7 +63,7 @@ pub(super) fn sizes(git: &Git, ids: &[String]) -> Result<Vec<Option<(String, u64
 }
 
 /// A blob at a path of a commit (`rev`), of the index or of a tree (`None`).
-pub(super) struct Placed {
+pub(crate) struct Placed {
     pub path: Vec<u8>,
     pub id: String,
     pub rev: Option<String>,
@@ -72,18 +72,25 @@ pub(super) struct Placed {
 /// Where the records of the tasks are (see [`meta_ref`](crate::meta::meta_ref)).
 const BRANCHES: &str = "refs/spruce/branches/";
 
-/// Check the names and contents of `files`: names always, contents unless the same object was found clean before.
+/// Check the names and contents of `files`: names always, contents unless the same object was found clean before. What
+/// spruce's own commits hold are records: the rules for the names, sizes and formats of files are not for them.
 pub(super) fn files(git: &Git, files: Vec<Placed>, batch: &mut Batch<'_>) -> Result<()> {
     let mut todo: BTreeMap<String, Vec<Placed>> = BTreeMap::new();
     let mut known: HashMap<String, bool> = HashMap::new();
-    let mut records: HashMap<String, bool> = HashMap::new();
+    // clean contents under names that are refused, unless they are those of records
+    let mut named = vec![];
+    // the commits it matters for whether they are spruce's own
+    let mut asked = BTreeSet::new();
     for f in files {
         let clean = *known.entry(f.id.clone()).or_insert_with(|| batch.guard().object_is_clean("file", &f.id));
-        if clean && !batch.name_needs_content(&f.path) {
-            batch.at(f.rev.as_deref());
-            batch.file_name(&f.path, None);
-        } else {
+        let refused = batch.name_is_refused(&f.path);
+        if refused {
+            asked.extend(f.rev.clone());
+        }
+        if !clean || batch.name_needs_content(&f.path) {
             todo.entry(f.id.clone()).or_default().push(f);
+        } else if refused {
+            named.push(f);
         }
     }
     let all: Vec<String> = todo.keys().cloned().collect();
@@ -109,6 +116,16 @@ pub(super) fn files(git: &Git, files: Vec<Placed>, batch: &mut Batch<'_>) -> Res
     if borrowed.is_some() {
         sized = sizes(git, &ids)?;
     }
+    let mut records = Records { git, known: HashMap::new() };
+    records.look(asked)?;
+    for f in named {
+        batch.at(f.rev.as_deref());
+        if records.has(&f)? {
+            batch.record_name(&f.path);
+        } else {
+            batch.file_name(&f.path, None);
+        }
+    }
     let mut group: (Vec<String>, u64) = (vec![], 0);
     let mut groups = vec![];
     for (id, found) in ids.iter().zip(sized) {
@@ -120,9 +137,7 @@ pub(super) fn files(git: &Git, files: Vec<Placed>, batch: &mut Batch<'_>) -> Res
                     batch.at(f.rev.as_deref());
                     // the limit is for files: a long transcript is read whole. Too big and not excepted at every
                     // place it stands: not read, only its names are checked
-                    let record = f.rev.as_ref().is_some_and(|r| {
-                        batch.over_limit(size) && *records.entry(r.clone()).or_insert_with(|| is_record(git, r))
-                    });
+                    let record = batch.over_limit(size) && records.has(f)?;
                     if !record && batch.too_big(&f.path, size) {
                         batch.file_name(&f.path, None);
                     } else {
@@ -149,15 +164,20 @@ pub(super) fn files(git: &Git, files: Vec<Placed>, batch: &mut Batch<'_>) -> Res
     }
     groups.push(group.0);
     for ids in groups {
-        for (id, _, data) in read_objects(git, &ids)? {
+        let objects = read_objects(git, &ids)?;
+        let fine = |d: &[u8]| !batch.over_limit(d.len() as u64) && batch.guard().content(d).is_empty();
+        let clean: Vec<bool> = objects.iter().map(|(_, _, data)| fine(data)).collect();
+        let bad = objects.iter().zip(&clean).filter(|(_, clean)| !**clean);
+        records.look(bad.flat_map(|((id, ..), _)| todo[id].iter().filter_map(|f| f.rev.clone())).collect())?;
+        for ((id, _, data), clean) in objects.into_iter().zip(clean) {
             for f in &todo[&id] {
                 batch.at(f.rev.as_deref());
-                let record = f.rev.as_ref().is_some_and(|r| {
-                    (batch.over_limit(data.len() as u64) || !batch.guard().content(&data).is_empty())
-                        && *records.entry(r.clone()).or_insert_with(|| is_record(git, r))
-                });
-                if record {
+                if (!clean || batch.name_is_refused(&f.path)) && records.has(f)? {
+                    batch.record_name(&f.path);
                     batch.record(&String::from_utf8_lossy(&f.path), &data);
+                    if clean {
+                        batch.guard().object_set_clean("file", &id);
+                    }
                 } else {
                     batch.file_name(&f.path, Some(&data));
                     batch.file_content(&f.path, &data, Some(&id));
@@ -202,26 +222,79 @@ fn borrow(git: &Git, ids: &[&str]) -> Result<Option<Place>> {
     Ok(Some(place))
 }
 
-/// The tree of a commit of spruce's own refs: a branch's metadata, a journal step, an operation, a mark, the locks.
-/// What it holds are records, not files of the project.
-fn is_record(git: &Git, commit: &str) -> bool {
-    if !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false; // a step of a journal in ordinary files, whose records are looked at apart
+/// Which commits are of spruce's own refs: a branch's metadata, a journal step, an operation, a mark, the locks. What
+/// they hold are records, not files of the project.
+struct Records<'a> {
+    git: &'a Git,
+    known: HashMap<String, bool>,
+}
+
+impl Records<'_> {
+    /// The commit `f` is of is one of spruce's.
+    fn has(&mut self, f: &Placed) -> Result<bool> {
+        let Some(rev) = &f.rev else { return Ok(false) };
+        self.look([rev.clone()].into())?;
+        Ok(self.known.get(rev).is_some_and(|r| *r))
     }
-    let list = git.run(&["ls-tree", commit]).unwrap_or_default();
-    let names: Option<Vec<&str>> = list
-        .lines()
-        .map(|l| l.split_once('\t').filter(|(info, _)| info.starts_with("100644 blob")).map(|(_, name)| name))
-        .collect();
+
+    /// Ask about many commits in a few git processes. A commit is spruce's when its tree looks like one of spruce's and
+    /// the record that makes it one reads as such: a project may have a file `event.json` too.
+    fn look(&mut self, revs: BTreeSet<String>) -> Result<()> {
+        // (a step of a journal in ordinary files is no commit: its records are looked at apart)
+        let new = revs.into_iter().filter(|r| !self.known.contains_key(r));
+        let (commits, others): (Vec<_>, Vec<_>) = new.partition(|r| r.bytes().all(|b| b.is_ascii_hexdigit()));
+        self.known.extend(others.into_iter().map(|r| (r, false)));
+        for revs in commits.chunks(500) {
+            let trees = self.git.read_many(&revs.iter().map(|r| format!("{r}^{{tree}}")).collect::<Vec<_>>())?;
+            let main = |i: usize| trees.get(i)?.as_deref().and_then(main_record);
+            let found: Vec<(&String, &str)> =
+                revs.iter().enumerate().filter_map(|(i, r)| Some((r, main(i)?))).collect();
+            let texts = self.git.read_many(&found.iter().map(|(r, name)| format!("{r}:{name}")).collect::<Vec<_>>())?;
+            self.known.extend(revs.iter().map(|r| (r.clone(), false)));
+            for ((rev, name), text) in found.into_iter().zip(texts) {
+                self.known.insert(rev.clone(), text.is_some_and(|t| reads_as(name, &t)));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The record that a tree of spruce's has, by the names in it. `None`: a tree of a project.
+fn main_record(tree: &[u8]) -> Option<&'static str> {
+    let entries = tree_entries(tree)?;
     // spruce's records are flat
-    let Some(names) = names else { return false };
-    let of_branch = |n: &&str| {
-        matches!(*n, "branch.toml" | "description.md" | crate::review::FILE | crate::pr::FILE)
+    if entries.iter().any(|(mode, _)| mode != b"100644") {
+        return None;
+    }
+    let names: Vec<String> = entries.iter().map(|(_, n)| String::from_utf8_lossy(n).into_owned()).collect();
+    let of_branch = |n: &String| {
+        matches!(n.as_str(), "branch.toml" | "description.md" | crate::review::FILE | crate::pr::FILE)
             || n.starts_with(crate::pr::FILE_PREFIX)
     };
-    matches!(names[..], ["op.json" | "mark.toml" | "locks.toml"])
-        || names.contains(&"event.json")
-        || (names.contains(&"branch.toml") && names.iter().all(of_branch))
+    let has = |name: &str| names.iter().any(|n| n == name);
+    match ["op.json", "mark.toml", "locks.toml"].into_iter().find(|n| has(n)) {
+        Some(alone) if names.len() == 1 => Some(alone),
+        // (a step's attachments may have any name)
+        _ if has("event.json") => Some("event.json"),
+        _ => (has("branch.toml") && names.iter().all(of_branch)).then_some("branch.toml"),
+    }
+}
+
+/// `bytes` are what spruce writes into its record `name`.
+fn reads_as(name: &str, bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    match name {
+        "op.json" => serde_json::from_str::<crate::oplog::Op>(text).is_ok(),
+        "event.json" => serde_json::from_str::<crate::journal::Event>(text).is_ok(),
+        "mark.toml" => toml::from_str::<crate::marks::Mark>(text).is_ok(),
+        "branch.toml" => toml::from_str::<crate::meta::BranchMeta>(text).is_ok(),
+        // (an empty table has its key too)
+        "locks.toml" => {
+            toml::from_str::<crate::locks::Table>(text).is_ok()
+                && toml::from_str::<toml::Table>(text).is_ok_and(|t| t.keys().all(|k| k == "lock") && !t.is_empty())
+        }
+        _ => false,
+    }
 }
 
 /// The files (path, blob) of a snapshot's index, whose objects are in the store of `odb` (or in the project's).
@@ -231,12 +304,17 @@ pub(crate) fn placed(
     list: impl Iterator<Item = (Vec<u8>, String)>,
     batch: &mut Batch<'_>,
 ) -> Result<()> {
+    placed_files(git, odb, list.map(|(path, id)| Placed { path, id, rev: None }).collect(), batch)
+}
+
+/// [`files`] of a snapshot whose objects are in the store of `odb` (or in the project's, or where the batch looks).
+pub(crate) fn placed_files(git: &Git, odb: &Odb, list: Vec<Placed>, batch: &mut Batch<'_>) -> Result<()> {
     batch.also_in(odb);
     let git = match odb.target() {
         Target::Journal { dir, plain: false } => reading(git, &[&View::of(dir)]),
         _ => git.clone(),
     };
-    files(&plain(&git), list.map(|(path, id)| Placed { path, id, rev: None }).collect(), batch)
+    files(&plain(&git), list, batch)
 }
 
 /// Files of an earlier record that go into the next one by their ids (name, id): checked as the new ones are.
@@ -369,7 +447,8 @@ pub(crate) fn walk(git: &Git, sources: &[(String, String)], bases: &[String], ba
         return Ok(());
     }
     // `<commit> NUL (:<mode> <mode> <id> <id> <status> NUL <path> NUL)*`
-    let (mut rev, mut placed, mut seen) = (String::new(), vec![], HashSet::new());
+    let (mut rev, mut placed) = (String::new(), vec![]);
+    let (mut seen, mut apart) = (HashSet::new(), HashMap::new());
     let mut parts = out.stdout.split(|&b| b == 0).filter(|p| !p.is_empty());
     while let Some(p) = parts.next() {
         let Some(head) = p.strip_prefix(b":") else {
@@ -382,7 +461,12 @@ pub(crate) fn walk(git: &Git, sources: &[(String, String)], bases: &[String], ba
             batch.failed(b"history", "git diff-tree answered something else");
             return Ok(());
         };
-        if *mode == "000000" || !seen.insert((path.to_vec(), id.to_string())) {
+        if *mode == "000000" {
+            continue;
+        }
+        // each content once under each name; twice when it matters whether it is a record or a file of the project
+        let apart = *apart.entry(path).or_insert_with(|| batch.record_or_file(path));
+        if !seen.insert((path, id.to_string(), apart.then(|| rev.clone()))) {
             continue;
         }
         if *mode == GITLINK {
@@ -392,7 +476,17 @@ pub(crate) fn walk(git: &Git, sources: &[(String, String)], bases: &[String], ba
             placed.push(Placed { path: path.to_vec(), id: id.to_string(), rev: Some(rev.clone()) });
         }
     }
-    files(&git, placed, batch)
+    let is_apart = |f: &Placed| apart.get(f.path.as_slice()) == Some(&true);
+    let mut records = Records { git: &git, known: HashMap::new() };
+    records.look(placed.iter().filter(|f| is_apart(f)).filter_map(|f| f.rev.clone()).collect())?;
+    let mut seen = HashSet::new();
+    let mut once = vec![];
+    for f in placed {
+        if !is_apart(&f) || seen.insert((f.path.clone(), f.id.clone(), records.has(&f)?)) {
+            once.push(f);
+        }
+    }
+    files(&git, once, batch)
 }
 
 /// The refs `updates` would create or move are clean, all of them, before any of them is touched: on the remote

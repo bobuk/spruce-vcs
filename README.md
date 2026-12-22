@@ -343,6 +343,9 @@ with its files. The cache can be deleted at any time.
 | `spruce journal diff N [--session ID] [--stat]` | What step N changed in the working tree. |
 | `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Re-import prompts and replies the journal lacks from the agent transcript and recount token usage. |
 | `spruce journal prune [--older-than 30d] [--dry-run] [--remote] [--journal-source ID]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. |
+| `spruce journal export --session ID... \| --prefix TEXT [--have FILE\|-] [--journal-source ID]` | Write sessions as one stream to stdout, whatever source they are in; `--have`: only what the receiver lacks. See [Bringing journals to another computer](#bringing-journals-to-another-computer). |
+| `spruce journal have --session ID... \| --prefix TEXT [--journal-source ID]` | Write what this clone has, for `export --have` in the other one. |
+| `spruce journal import [--journal-source ID]` | Store the sessions of a stream from stdin. |
 | `spruce journal stats` | Number of sessions and events, and the size of journal objects. |
 | `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|pr\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal and of PR discussions kept by `spruce pr sync` (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
 | `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. |
@@ -623,6 +626,40 @@ one; the output says which. `spruce journal prune --remote` deletes in the activ
 - A snapshot in a journal repository names the project commit it was taken on (the id, no contents). Snapshots there
   are complete, so in a partial clone recording may fetch files the clone does not have yet.
 
+### Bringing journals to another computer
+
+When no git remote carries the journals (`mode = "local"`, or a journal repository that cannot be reached), a stream
+does. Both sides are clones of the project:
+
+```sh
+ssh machine 'cd app && spruce journal export --prefix ticket-12-' | spruce journal import
+```
+
+A repeated transfer is small when the receiver says first what it has:
+
+```sh
+spruce journal have --prefix ticket-12- |
+  ssh machine 'cd app && spruce journal export --prefix ticket-12- --have -' | spruce journal import
+```
+
+- **Where a session goes**: to the source it comes from (`local` to `local`, `remote-<hash>` to the same one, also when
+  this clone has not heard of it), or to the one `--journal-source` names (tell `have` too, then). `import` pushes
+  nothing, and nothing of a `local` or `remote` session gets into the project's git objects or refs. A session in
+  `normal` is one like any other there: the next `spruce push` sends it as `journal.push` says.
+- **What comes**: events, attachments and snapshots with all their files. `spruce journal`, `restore`, `why` and the
+  viewer read them as if they had been recorded here. A snapshot the sender does not have whole is left out, and both
+  sides say so.
+- **Cut, repeated, different**: a step is stored last, after everything it needs, so a cut stream leaves whole steps;
+  the next one goes on from there, and nothing is added twice. A session that has other steps here stays as it is and is
+  reported as diverged; the others of the stream come in.
+- **A stream is data from outside.** Every id is computed again, no name in it can be a path, and contents (1 GiB), steps,
+  folders and the whole stream (256 GiB) have limits. With [safe mode](#safe-mode) on at the receiver, each step is
+  looked at before any of it is stored; a refusal ends the import, and the steps before it stay. It is not signed: take
+  streams only from computers you trust with the session's history.
+- A snapshot of a `normal` session names the project commit it was taken on. When `normal` receives it and that commit
+  is not here, the session stops before that step (`missing_base`): fetch the project first, or import into `local`.
+- A session of `local` or `remote` imported into `normal` has no diff for its first snapshot.
+
 ### Who may land: `.spruce/people.toml`
 
 `spruce verify` reads the file as main has it (a branch's copy is a proposal, not policy). An entry matches a lander
@@ -856,6 +893,10 @@ id = "codename"
 pattern = "(?i)project[ -]zebra"  # a regular expression
 ```
 
+Rules for paths, and the size limit, are for the files of the project. What spruce keeps in its own refs (`event.json`,
+`branch.toml`, a transcript, ...) is looked at for secrets, `[[safe_rules.contents]]` and binary formats, whatever its
+name: `pattern = "*.json"` does not stop a journal.
+
 An exception lets one finding through: this rule, in this file, with exactly this content. When the file changes, the
 exception no longer holds. `sha256` is that of the content as git stores it (`git show :PATH | shasum -a 256` for a
 staged file; `shasum -a 256 PATH` when git converts nothing, such as line ends).
@@ -868,10 +909,16 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 reason = "a made-up token the parser tests need"
 ```
 
+A text in a record is named by its place there, as `locks.toml#lock[0].reason` or `review.toml#comment[2].text`, and its
+`sha256` is that of the text alone (`printf %s "$TEXT" | shasum -a 256`). JSON and TOML files are also read as a program
+reads them: a secret that only shows when escapes such as `\/` or `\n` are resolved is a finding of its own, without a
+line, beside those the text shows.
+
 What could not be inspected (an unreadable file, a missing object, a shallow clone) is refused too, and no exception
-covers it. So is a new or changed file with a `filter` in `.gitattributes` that has a program, such as git-lfs: the
-program may keep a copy of what it is given, so safe mode does not run it. A git-lfs pointer in the place of its file
-is stored as it is.
+covers it; nor does one cover `format/unreadable-image-text`, a picture whose compressed text cannot be read. A new or
+changed file with a `filter` in `.gitattributes` that has a program, such as git-lfs, is refused the same way: the
+program may keep a copy of what it is given, so safe mode does not run it. A git-lfs pointer in the place of its file is
+stored as it is.
 
 ### `spruce safe check`
 
@@ -1156,7 +1203,7 @@ The typed methods on `Repo` are the API for programs:
 | Area | Methods |
 |---|---|
 | Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`; typed `Merged` / `MergeError`), `branch_merged(name, merged_as, merged_by)` |
-| Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push`, `journal_sources`, `journal_source(session)`, `journal_sessions_in(source)`, `take_journal_warnings` |
+| Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push`, `journal_sources`, `journal_source(session)`, `journal_sessions_in(source)`, `take_journal_warnings`, `journal_export(&Select, have, &mut writer)`, `journal_import(&mut reader, &ImportOpts)`, `journal_have(&Select, into, &mut writer)` (`spruce_vcs_core::journal_stream`: one content at a time in memory) |
 | History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
 | Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |
 | Worktrees | `prepare_worktree(dir, rules)` (dependencies cloned or installed per language) |

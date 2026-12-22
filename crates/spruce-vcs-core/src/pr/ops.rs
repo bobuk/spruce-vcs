@@ -264,25 +264,24 @@ pub(crate) fn reply(repo: &Repo, gh: &Gh, branch: &str, to: Option<u64>, body: &
     if body.trim().is_empty() {
         return Err(Error::new(USAGE, "empty_comment", "the reply is empty"));
     }
-    repo.safe_texts("reply", &[("pr.toml#comments.body", body)])?;
     let pr = repo.pr_of(branch)?.ok_or_else(|| no_pr(branch))?;
     // (the sync after it asks again: it brings the reply too)
-    news_first(repo, gh, &pr, Some(branch))?;
+    let news = news_first(repo, gh, &pr, Some(branch))?;
     let d = repo.pr_discussion(branch)?.unwrap_or_default();
     let (base, n) = (format!("repos/{}", pr.repo), pr.number);
-    let created = match to {
-        None => gh.api_post(&repo.root, &pr.host, &format!("{base}/issues/{n}/comments"), &[("body", body)])?,
+    // where it goes, what is sent, and the list of the record that will have it
+    let comments = || format!("{base}/issues/{n}/comments");
+    let (path, text, list) = match to {
+        None => (comments(), body.to_string(), "comment"),
         Some(id) => match (d.line_comments.iter().find(|c| c.id == id), d.comments.iter().find(|c| c.id == id)) {
             (Some(c), _) => {
                 let root = c.thread(&d.line_comments);
-                let path = format!("{base}/pulls/{n}/comments/{root}/replies");
-                gh.api_post(&repo.root, &pr.host, &path, &[("body", body)])?
+                (format!("{base}/pulls/{n}/comments/{root}/replies"), body.to_string(), "line_comment")
             }
             // conversation comments have no threads: quote the one answered
             (None, Some(c)) => {
                 let quote: String = c.body.trim().lines().take(3).map(|l| format!("> {l}\n")).collect();
-                let text = format!("{quote}\n@{} {}", c.author, body.trim());
-                gh.api_post(&repo.root, &pr.host, &format!("{base}/issues/{n}/comments"), &[("body", &text)])?
+                (comments(), format!("{quote}\n@{} {}", c.author, body.trim()), "comment")
             }
             (None, None) => {
                 return Err(Error::new(USAGE, "unknown_comment", format!("no comment {id} in the PR of {branch}"))
@@ -291,6 +290,12 @@ pub(crate) fn reply(repo: &Repo, gh: &Gh, branch: &str, to: Option<u64>, body: &
             }
         },
     };
+    repo.safe_values("reply", &[&text], || {
+        let known = news.as_ref().map_or(&d, |n| n.discussion());
+        let at = if list == "comment" { known.comments.len() } else { known.line_comments.len() };
+        Ok(vec![format!("{}#{list}[{at}].body", super::FILE)])
+    })?;
+    let created = gh.api_post(&repo.root, &pr.host, &path, &[("body", &text)])?;
     let url = created["html_url"].as_str().unwrap_or_default().to_string();
     sync::sync(repo, gh, branch)?;
     Ok(url)

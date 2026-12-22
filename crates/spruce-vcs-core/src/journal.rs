@@ -585,7 +585,7 @@ fn check_step(repo: &Repo, session: &str, agent: &str, r: &Rec) -> Result<()> {
     let mut batch = g.batch();
     batch.record("event.json", serde_json::to_string_pretty(&ev)?.as_bytes());
     for (name, bytes) in &r.attach {
-        batch.text("event.json#attachment", name);
+        batch.record_name(name.as_bytes());
         batch.record(name, bytes);
     }
     batch.done("journal step")

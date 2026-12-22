@@ -15,6 +15,9 @@ use std::sync::OnceLock;
 /// that contents checked by an older detector are checked again.
 pub const DETECTOR_VERSION: u32 = 2;
 
+/// The rule of a picture whose compressed text cannot be read: nobody knows what it holds, so no exception covers it.
+pub(super) const UNREADABLE: &str = "format/unreadable-image-text";
+
 /// A forbidden thing in a content.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Found {
@@ -181,7 +184,7 @@ pub(super) fn scan(bytes: &[u8], blocked: &BTreeSet<Format>, extra: &[(String, R
                     }
                 }
                 None => {
-                    found.insert(whole("format/unreadable-image-text"));
+                    found.insert(whole(UNREADABLE));
                 }
             }
         }

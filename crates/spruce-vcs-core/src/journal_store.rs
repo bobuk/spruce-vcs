@@ -275,6 +275,27 @@ pub(crate) fn by_id(repo: &Repo, id: &str) -> Result<Store> {
     }
 }
 
+/// The store of the source `id` for sessions that come from another clone, also when nothing of it is here yet.
+/// `destination`: the key of its journal repository, as the other clone has it.
+pub(crate) fn receiving(repo: &Repo, id: &str, destination: Option<&str>) -> Result<Store> {
+    match id {
+        NORMAL => return Ok(Store::Project),
+        LOCAL => return Ok(Store::Local(LocalStore::of(repo))),
+        _ => {}
+    }
+    let unknown = match by_id(repo, id) {
+        Ok(s) => return Ok(s),
+        Err(e) => e,
+    };
+    match destination {
+        Some(key) if source_id(key) == id && !key.chars().any(char::is_control) && dest::scrub(key) == key => {
+            let dir = base(repo).join("journal-remotes").join(id);
+            Ok(Store::Remote(Arc::new(RemoteStore::new(repo, id.into(), dir, key.into(), None))))
+        }
+        _ => Err(unknown),
+    }
+}
+
 /// The store that holds the session `id` (`[<source>:]<session>`) and its bare name. A session nowhere to be found
 /// is looked for in the project (which then has none).
 pub(crate) fn locate(repo: &Repo, id: &str) -> Result<(Store, String)> {
@@ -444,6 +465,14 @@ impl Store {
             Store::Project => Mode::Normal,
             Store::Local(_) => Mode::Local,
             Store::Remote(_) => Mode::Remote,
+        }
+    }
+
+    /// The key of its journal repository, as it is (what [`receiving`] makes the store from).
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            Store::Remote(r) => Some(&r.key),
+            _ => None,
         }
     }
 
@@ -691,7 +720,7 @@ pub(crate) fn reading(git: &Git, views: &[&View]) -> Git {
 const ALTERNATES: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
 
 /// The clone gets contents from its server when they are first needed (`git clone --filter`).
-fn is_partial(repo: &Repo) -> bool {
+pub(crate) fn is_partial(repo: &Repo) -> bool {
     let list = repo.git.config_cached().unwrap_or_default();
     list.iter().any(|(k, v)| {
         let k = k.to_ascii_lowercase();
@@ -779,7 +808,7 @@ impl LocalStore {
             .then(|| self.dir.join("sessions").join(session))
     }
 
-    fn steps(&self, session: &str) -> Vec<u64> {
+    pub fn steps(&self, session: &str) -> Vec<u64> {
         let Some(rd) = self.session_dir(session).and_then(|d| std::fs::read_dir(d).ok()) else { return vec![] };
         let mut v: Vec<u64> = rd.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
         v.sort_unstable();
@@ -790,7 +819,7 @@ impl LocalStore {
         self.steps(session).last().copied()
     }
 
-    fn step_dir(&self, session: &str, seq: u64) -> PathBuf {
+    pub fn step_dir(&self, session: &str, seq: u64) -> PathBuf {
         self.dir.join("sessions").join(session).join(format!("{seq:08}"))
     }
 
@@ -873,6 +902,38 @@ impl LocalStore {
         }
     }
 
+    /// Add a step that is ready in the folder `made` (inside this store), after step `last`; `false`: the session is
+    /// not where it was, or has that step already.
+    pub fn add_made(&self, session: &str, seq: u64, last: Option<u64>, made: &TmpDir) -> Result<bool> {
+        if self.last(session) != last {
+            return Ok(false);
+        }
+        if last.is_none() {
+            std::fs::create_dir_all(self.dir.join("sessions").join(session))?;
+        }
+        match std::fs::rename(&made.0, self.step_dir(session, seq)) {
+            Ok(()) => Ok(true),
+            Err(_) if self.last(session) != last => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The names of the contents and folders of its snapshots, in parts.
+    pub fn each_content(&self, folders: bool, f: &mut dyn FnMut(String) -> Result<()>) -> Result<()> {
+        for kind in if folders { &["files", "trees"][..] } else { &["files"] } {
+            for sub in std::fs::read_dir(self.dir.join(kind)).into_iter().flatten().flatten() {
+                let head = sub.file_name().to_string_lossy().into_owned();
+                for file in std::fs::read_dir(sub.path()).into_iter().flatten().flatten() {
+                    let id = format!("{head}{}", file.file_name().to_string_lossy());
+                    if matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        f(id)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The tree and the parents of a snapshot.
     pub fn snapshot(&self, id: &str) -> Option<(String, Vec<String>)> {
         let text = String::from_utf8(self.odb.read_plain("commit", id)?).ok()?;
@@ -951,23 +1012,30 @@ impl LocalStore {
     }
 
     fn copy_tree(&self, id: &str, to: &Odb, have: &Odb, done: &mut HashSet<String>) -> Result<bool> {
-        if !done.insert(id.to_string()) {
-            return Ok(true);
-        }
-        let Some(data) = self.odb.read_plain("tree", id) else { return Ok(false) };
-        let Some(entries) = parse_tree(&data, id.len() / 2) else { return Ok(false) };
-        to.write("tree", &data)?;
         let mut whole = true;
-        for e in entries {
-            whole &= match e.mode.as_str() {
-                "40000" => self.copy_tree(&e.id, to, have, done)?,
-                GITLINK => true,
-                _ if !done.insert(e.id.clone()) || have.has("blob", &e.id) => true,
-                _ => match self.odb.read_plain("blob", &e.id) {
-                    Some(b) => to.write("blob", &b).map(|_| true)?,
-                    None => false,
-                },
+        // (not by recursion: how deep the folders go is not ours to say)
+        let mut todo = vec![id.to_string()];
+        while let Some(id) = todo.pop() {
+            if !done.insert(id.clone()) {
+                continue;
+            }
+            let data = self.odb.read_plain("tree", &id);
+            let Some((data, entries)) = data.and_then(|d| parse_tree(&d, id.len() / 2).map(|e| (d, e))) else {
+                whole = false;
+                continue;
             };
+            to.write("tree", &data)?;
+            for e in entries {
+                match e.mode.as_str() {
+                    "40000" => todo.push(e.id),
+                    GITLINK => {}
+                    _ if !done.insert(e.id.clone()) || have.has("blob", &e.id) => {}
+                    _ => match self.odb.read_plain("blob", &e.id) {
+                        Some(b) => to.write("blob", &b).map(|_| ())?,
+                        None => whole = false,
+                    },
+                }
+            }
         }
         Ok(whole)
     }

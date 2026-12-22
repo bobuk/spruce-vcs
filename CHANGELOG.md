@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Bringing journals to another computer** (README «Bringing journals to another computer»): `spruce journal export
+  --session ID... | --prefix TEXT [--have FILE|-]` writes sessions of any source (`normal`, `local`, `remote`) as one
+  stream with events, attachments and snapshots, `spruce journal import` stores them, and `spruce journal have` says what a
+  clone has, so that a repeated transfer carries only what is missing. A session keeps its id and its source unless
+  `--journal-source` names another; nothing is pushed. A cut stream leaves whole steps, a repeat adds nothing twice, a
+  diverged session stays as it is and is reported. Ids, names and sizes are checked, and safe mode at the receiver looks
+  at every step before it is stored.
+  - Library: new module `journal_stream` (`export`, `import`, `have`, `Have::read`; `Select`, `ImportOpts`, `Limits`,
+    `State`), and `Repo::journal_export`, `journal_import`, `journal_have`. They work on a `Write` and a `Read`, one
+    content at a time.
+  - **CM has nothing to change**: no public item changed. To bring a Run's journal home, pipe `have` (home) → `export --have
+    -` (Machine) → `import` (home), or call the three functions.
+- **Safe mode: what git stages is staged by git itself**, outside the object store, and checked there. Programs of
+  `filter=...` (`.gitattributes`: git-lfs and others) are not run in safe mode any more, since they may keep a copy of
+  what they are given: a new or changed file with such a filter is refused (`safe_not_inspected`), also when the program
+  would change nothing in it, but for a git-lfs pointer standing in the place of its file. **CM has nothing to change.**
+
+## 0.9.0
+
+Released 2026-12-22.
+
 - **Safe mode** (README «Safe mode»): `--safe`, `SPRUCE_SAFE=1`, or `safe = true` in `.spruce/config.toml` or
   `<git common dir>/spruce/config.toml`; any of them turns it on, none turns it off, `--no-verify` does not skip it.
   Secrets, unknown binary files, archives, executables and files over 10 MiB are refused before the first object is
@@ -18,10 +39,12 @@
     project's would, a push to the journal repository is checked like one to the project's, and
     `spruce safe check --history` reads every store of this clone, the active one and the others; a finding there has
     the `source`.
-  - What git stages is staged by git itself, outside the object store, and checked there. Programs of `filter=...`
-    (`.gitattributes`: git-lfs and others) are not run in safe mode, since they may keep a copy of what they are given:
-    a new or changed file with such a filter is refused (`safe_not_inspected`), but for a git-lfs pointer standing in
-    the place of its file.
+  - A secret behind JSON or TOML escapes is found beside another finding of the file too, so an exception for the one
+    does not let the other through; rules for paths (`[[safe_rules.paths]]`, `local` of `[paths]`)
+    are for the files of the project, not for spruce's own records in a push or `--history`; the refusal of a lock's
+    reason, a review or a reply to a pull request names the record as the whole-record check does
+    (`locks.toml#lock[0].reason`, `review.toml#comment[2].text`, `pr.toml#comment[3].body`), so one exception is enough;
+    `format/unreadable-image-text` takes no exception (it is a mistake of the policy). CM has nothing to change.
   - JSON of `merge`: a worktree in `auto_pull.updated` whose push safe mode refused has a `reason` (the slug) beside
     `note`.
 - In safe mode agent hooks end with an error (exit 1) when a snapshot, a checkpoint or a journal event was refused (after
@@ -52,11 +75,13 @@
 
 **What CM changes for this release:**
 
-1. `config::Config` has a new public field `safe: bool`; code that builds it as a literal needs it. `Options`, `Identity`
-   and `Adopt` did not change, nor did any function CM calls: safe mode comes from the config files, or from
-   `Options { .. }.safe()`, which carries it in `git_env` (`SPRUCE_SAFE=1`).
+1. `config::Config` has a new public field `safe: bool`, and `config::Journal` has `mode`, `remote` and `remote_ignored`;
+   code that builds them as literals needs these (or `..Default::default()`). The same goes for the other structs whose
+   new fields are named above. `Options`, `Identity` and `Adopt` did not change, nor did any function CM calls: safe
+   mode comes from the config files, or from `Options { .. }.safe()`, which carries it in `git_env` (`SPRUCE_SAFE=1`).
 2. With safe mode on, every call that writes or publishes may return an error with the slug `safe_blocked` (code 1) or
-   `safe_not_inspected` (code 8), its details in `data.safe`; opening a repository may return `bad_safe_policy` (code 2).
+   `safe_not_inspected` (code 8), its details in `data.safe`. Opening a repository whose config has a malformed `safe`,
+   `[safe_rules]` or `[[safe_exceptions]]` returns `bad_safe_policy` (code 2), with safe mode off too.
    Retrying does not help: show the message. `safe::is_refusal(&e)` tells the first two from other failures.
    `slot::reuse` checks the description and the start commit before it touches the slot. The merge drivers follow the
    config of the repository.
