@@ -168,6 +168,8 @@ fn sigterm_goes_to_the_command_and_the_worktree_goes_away() {
     env.ok(&a, &["worktree", "prune", "--auto"]);
     assert!(dir.exists());
 
+    // (`wait` closes the stdin it still has, and cat would end by that when it is faster than the signal)
+    let _stdin = child.stdin.take();
     kill(child.id(), "-TERM");
     // cat ends by the forwarded SIGTERM (stdin is still open): 128 + 15
     let status = child.wait().unwrap();
