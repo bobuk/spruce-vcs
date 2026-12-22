@@ -115,7 +115,7 @@ fn tracking_refspecs(repo: &Repo) -> Vec<String> {
 
 /// Journals come with every fetch of `repo` (a project whose journals are its own, or a journal store).
 fn fetched(repo: &Repo) -> bool {
-    repo.config.journal.fetch == "all" && store::in_project(repo)
+    repo.config.journal.fetch == "all" && store::in_project(repo) && !repo.records.kept_here()
 }
 
 /// Refspecs to add to every fetch (and to `remote.<name>.fetch` on clone/init) when `journal.fetch = "all"` and
@@ -124,10 +124,10 @@ pub fn fetch_refspecs(repo: &Repo) -> Vec<String> {
     if fetched(repo) { tracking_refspecs(repo) } else { vec![] }
 }
 
-/// With journals kept outside the project: take the journal refspecs an earlier `spruce init` or `clone` wrote out of
+/// With journals kept outside the project, or `records = "local"`: take the journal refspecs an earlier `spruce init` or `clone` wrote out of
 /// `remote.<name>.fetch`, so that a plain `git fetch` brings none either. Every other value stays as it is.
 pub(crate) fn drop_refspecs(repo: &Repo) {
-    if !matches!(store::mode(repo), Ok(Mode::Local | Mode::Remote)) {
+    if !repo.records.kept_here() && !matches!(store::mode(repo), Ok(Mode::Local | Mode::Remote)) {
         return;
     }
     let key = format!("remote.{}.fetch", repo.remote);
@@ -278,7 +278,7 @@ pub(crate) fn check(repo: &Repo) -> Result<()> {
         return Ok(());
     }
     let asked = match store::active(repo) {
-        Ok(Store::Project) if repo.has_remote() => check_from(repo, &repo.remote),
+        Ok(Store::Project) if repo.has_remote() && !repo.local_records() => check_from(repo, &repo.remote),
         Ok(Store::Remote(r)) if r.exists() && repo.config.journal.push != "none" => {
             let asked = address(repo, &r).and_then(|to| check_from(&r.repo, &to));
             // nothing of a journal kept elsewhere waits for the project's operation to end
@@ -343,6 +343,7 @@ pub(crate) fn try_push(repo: &Repo) -> Result<Value> {
         }
         Ok(Store::Local(_)) => return Ok(json!({ "pushed": false, "mode": mode, "source": store::LOCAL })),
         Ok(Store::Remote(r)) => {
+            // (a repository of its own, chosen in the personal config: `records = "local"` is not about it)
             let idle = mode == "none" || repo.opts.local_records || !r.exists();
             let mut res = match if idle { Ok(String::new()) } else { address(repo, &r) } {
                 Ok(to) => push_to(&r.repo, &to, !idle).inspect_err(|e| {
@@ -443,7 +444,7 @@ fn prepare(repo: &Repo, address: &str, reachable: bool) -> Result<Outgoing> {
                                    "error": format!("unknown journal.push '{mode}' (all | metadata | none)") }));
         }
     };
-    if !reachable || repo.opts.local_records {
+    if !reachable || repo.local_records() {
         return nothing(json!({ "pushed": false, "mode": mode }));
     }
     let failed = |e: Error| not_pushed(&mode, e).map(Outgoing::Nothing);

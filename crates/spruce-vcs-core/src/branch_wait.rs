@@ -124,7 +124,10 @@ pub fn observe(repo: &Repo, name: &str) -> Result<(State, Option<BranchMeta>)> {
 
 /// Remote refs worth asking about, with where this clone keeps each.
 fn watched(repo: &Repo, name: &str) -> Vec<(String, String)> {
-    let mut refs = vec![format!("refs/heads/{name}"), meta_ref(name)];
+    let mut refs = vec![format!("refs/heads/{name}")];
+    if !repo.local_records() {
+        refs.push(meta_ref(name));
+    }
     if !repo.is_local_main() {
         refs.push(format!("refs/heads/{}", repo.main));
     }

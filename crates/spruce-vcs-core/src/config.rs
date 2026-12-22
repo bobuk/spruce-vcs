@@ -5,6 +5,7 @@ use std::path::Path;
 pub const DEFAULT_CONFIG: &str = r#"# spruce configuration. Personal overrides go to .git/spruce/config.toml (not committed).
 
 main = "remote"             # remote: main lives only on the remote, merges push it | local: main is a local branch
+records = "remote"          # tasks, reviews, marks and locks: remote: shared through the remote | local: only in this clone
 # safe = true               # refuse secrets, unknown binaries and oversized files before anything is written, pushed or
                             # merged; also --safe. Rules: [safe_rules], [[safe_exceptions]] (README, "Safe mode")
 

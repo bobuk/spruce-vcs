@@ -5,21 +5,22 @@ use crate::repo::{Options, RefUpdate, Repo};
 use serde_json::json;
 use std::path::PathBuf;
 
-const REFSPECS: [&str; 3] = [
+pub(crate) const REFSPECS: [&str; 3] = [
     "+refs/spruce/branches/*:refs/spruce/branches/*",
     "+refs/spruce/marks/*:refs/spruce/marks/*",
     "+refs/marks/*:refs/marks/*",
 ];
 
 /// Spruce refspecs for plain `git fetch` too; journals only with `journal.fetch = "all"`.
-fn configure_refspecs(repo: &Repo, journals: &[String]) -> Result<()> {
+pub(crate) fn configure_refspecs(repo: &Repo, journals: &[String]) -> Result<()> {
     let (g, remote) = (&repo.git, &repo.remote);
     let key = format!("remote.{remote}.fetch");
     if journals.is_empty() {
         crate::journal_sync::drop_refspecs(repo);
     }
     let existing = g.run(&["config", "--get-all", &key]).unwrap_or_default();
-    for spec in REFSPECS.iter().copied().chain(journals.iter().map(String::as_str)) {
+    let records: &[&str] = if repo.records.kept_here() { &[] } else { &REFSPECS };
+    for spec in records.iter().copied().chain(journals.iter().map(String::as_str)) {
         if !existing.lines().any(|l| l == spec) {
             g.run(&["config", "--add", &key, spec])?;
         }
@@ -125,6 +126,9 @@ pub fn init(
         (None, _) => "local main, no remote".to_string(),
     };
     let mut human = format!("spruce ready in {} ({place}){}", dir.display(), if seeded { ", main seeded" } else { "" });
+    if let Some(line) = crate::records::line(&repo) {
+        human.push_str(&format!("\n{line}"));
+    }
     let mut data =
         json!({ "root": dir, "remote": url, "main": repo.main, "main_mode": repo.config.main, "seeded_main": seeded });
     tell_warnings(&repo, &mut human, &mut data);

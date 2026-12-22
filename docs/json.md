@@ -45,7 +45,7 @@ On a task branch:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `branch` | string or null | The current task branch; `null` when detached (then only `branch`, `head`, `at_main`, `changes` and `sparse` are given). |
+| `branch` | string or null | The current task branch; `null` when detached (then only `branch`, `head`, `at_main`, `changes`, `sparse` and `records` are given). |
 | `head` | string or null | HEAD commit. |
 | `at_main` | bool | Detached only: HEAD is the head of main. |
 | `published` | bool | The branch is on the remote (or main is local and there is nothing to publish). |
@@ -64,6 +64,7 @@ On a task branch:
 | `changes_requested` | array of object | Open review requests: `time`, `author`, `verdict`, `head`, `text`. |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
 | `sparse` | object or null | The worktree's sparse checkout: `cone` (bool: directories; `false`: hand-written patterns) and `paths`; `null` when it has every file. |
+| `records` | object | Where task records are kept: `mode` (`remote` or `local`) and, when local, `reason`: `config` (`records = "local"`), `remote_emptied` (a fetch found that the remote lost them, and kept the ones here), `not_published` (local before, `records` is `"remote"` now), `options` (the program asked for it); `null` with `remote`. |
 
 ## `spruce branch list [--all] [--ready]`
 
@@ -366,6 +367,24 @@ both). On timeout: `timeout` (exit 3) with `mark`. An unknown mark is `unknown_m
 
 A refused checkpoint, `finish`, `ready` or `merge` exits 5 with `error.kind` `locked` (data: `path`, `lock`) or
 `lock_required` (data: `path`).
+
+## `spruce records` (`publish`, `discard`)
+
+`lock`, `locks` and `review` add `records` (as in `status`) when records are local; `doctor` always has it.
+
+`spruce records`: `records` (as in `status`) and `count` (number: records in this clone).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `publish` | array of object | `publish`: the records that go (or would go) to the remote: `ref`, `state` (`only_here`, `newer_here`, `newer_on_remote`, `diverged`), `status` and `title` (of a task, else empty). |
+| `commits` | number | Commits the remote gets with them. |
+| `diverged` | array of object | Records changed on both sides, still to be decided (`--diverged ours\|theirs`); as in `publish`. |
+| `remote` | string or null | The remote's URL, without a password. |
+| `published` | bool | It was done (`--yes`); records go to the remote from then on. |
+| `discard`, `discarded` | array of object, bool | `discard`: the same for records deleted or replaced here. |
+
+Errors: `records_local` (exit 2: `records = "local"` is set), `records_diverged` (exit 5: `--yes` without
+`--diverged`), `busy` (exit 3: a record changed meanwhile; nothing is lost, run it again).
 
 ## `spruce split NAME --paths P...`
 

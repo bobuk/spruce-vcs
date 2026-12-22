@@ -249,6 +249,9 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce lock PATH... [--reason R]` | Lock files or directories for the current branch (for what a merge cannot combine: images, binaries, generated files). Until the branch is merged or closed, a checkpoint, `finish` or `merge` of another branch that changes a locked path is refused with exit 5 (`locked`, naming the branch, owner and reason). The table lives in `refs/spruce/locks/table` (`locks.toml`), updated with compare-and-swap pushes and fetched with every fetch. With `[locks] required = ["*.png", "assets/**"]` (gitignore-like globs) a branch must hold the lock to change such paths (`lock_required`). `spruce status` lists the locks the branch holds and the locked files it changes; the viewer has `/locks` and a card on the branch page. |
 | `spruce unlock [PATH...] [--force]` | Release locks of the current branch (all of them without paths); `--force` breaks another branch's lock. Locks are released by themselves when their branch is merged or closed. |
 | `spruce locks` | List the locks (and `[locks] required`). |
+| `spruce records` | Where task records are kept (`records = "remote" \| "local"`), and what to do when this clone holds some back. |
+| `spruce records publish [--yes] [--diverged ours\|theirs]` | After a switch back from `records = "local"`: show the records (and how many commits) that would go to the remote; with `--yes`, publish them and share records from then on. Records changed on both sides need `--diverged`. |
+| `spruce records discard [--yes]` | The other way: show the records the remote does not have as they are here; with `--yes`, delete them here and take the remote's. |
 | `spruce split NAME --paths P... [--name NEW] "<summary>"` | Move the changes a task makes under some paths (files, directories, pathspecs; relative to the current directory) into a new task: NEW gets exactly those changes on NAME's base (a stacked NAME's NEW is stacked on the same parent), NAME gets a checkpoint that puts those paths back as they are on its base (its worktree moves with it; refused when it has uncommitted changes to them). Both stay open and are published; NEW's metadata has `split_from`, and its viewer page shows the source's agent steps from before the split. |
 | `spruce resolve [PATH...]` | Mark conflicted files resolved: named files must have no markers left (binary or deleted-on-one-side files are resolved by naming them); without paths, every file whose markers are gone. Checkpoints the resolution. A plain `spruce commit` also clears files whose markers are gone. |
 | `spruce conflict status` | List conflicted paths. |
@@ -416,6 +419,7 @@ the personal file is merged over the repository one key by key.
 ```toml
 safe = false                # refuse secrets, unknown binary files and oversized files: see "Safe mode"
 main = "remote"             # remote: main lives only on the remote, merges push it | local: main is a local branch
+records = "remote"          # tasks, reviews, marks, locks: remote: shared through the remote | local: only in this clone
 
 [checkpoint]
 message = ""                # message of checkpoint commits; empty = no message, like Oak
@@ -476,6 +480,7 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | Key | Default | Meaning |
 |---|---|---|
 | `safe` | `false` | [Safe mode](#safe-mode). On when either file says `true`, or with `--safe`. `[safe_rules]` and `[[safe_exceptions]]` are described there. |
+| `records` | `"remote"` | Where task records (tasks with reviews and `pr.toml`, marks, locks) are kept: `remote` (shared through the project's remote) or `local` (only this clone; code is pushed as before). See [Nothing of spruce leaves my computer](#nothing-of-spruce-leaves-my-computer). |
 | `checkpoint.message` | `""` | Message of checkpoint commits. |
 | `journal.enabled` | `true` | Record agent steps at all. |
 | `journal.mode` | `"normal"` | Where journals are kept: `normal` (this repository's git objects), `local` (ordinary files, never sent) or `remote` (a repository of their own). See [Where journals are kept](#where-journals-are-kept). |
@@ -627,6 +632,36 @@ one; the output says which. `spruce journal prune --remote` deletes in the activ
   every mode, but no mask is complete. With [safe mode](#safe-mode) on, a step that has one is refused in every mode.
 - A snapshot in a journal repository names the project commit it was taken on (the id, no contents). Snapshots there
   are complete, so in a partial clone recording may fetch files the clone does not have yet.
+
+### Nothing of spruce leaves my computer
+
+For a public repository, or any remote that should get code and nothing else, set both in the personal config:
+
+```toml
+# .git/spruce/config.toml
+records = "local"           # tasks, reviews, pr.toml, marks and locks stay in this clone
+
+[journal]
+mode = "local"              # prompts, replies and tool output: ordinary files, never sent
+```
+
+The two are independent: `records` is about task records, `journal.mode` about journals. (With `records = "local"` the
+project's remote gets no journal either, in any mode; a journal repository of your own, `mode = "remote"`, still does.)
+Branches and `main` are pushed as before, with the same commit messages and [trailers](#core-concepts) as before: a
+landing still names its task, author and who merged it. In `.spruce/config.toml` the settings hold for everyone who
+clones the project; the personal file wins.
+
+- **Records do not travel.** Another clone, another computer or a CM Machine does not see the tasks, reviews, marks and
+  locks of this one, and `spruce verify` there (also in CI) reports `no_meta` for its landings. Worktrees of one clone
+  share them. A lock or a review binds nobody else; `lock`, `locks` and `review` say so, `status` and `doctor` say that
+  records are local. Back up `.git` if you need them.
+- **What was published stays on the remote** until you delete it there: `git push origin --delete <ref>` for each ref
+  `git ls-remote origin 'refs/spruce/*' 'refs/marks/*'` lists. Set `records = "local"` in every clone first.
+- **Switching back** to `"remote"` publishes nothing by itself. The clone stays local until `spruce records publish`
+  has shown you what would go and you repeat it with `--yes` (or take the remote's with `spruce records discard`).
+- **A remote that lost its records** (with `records = "remote"`): a fetch that finds all of them, or many at once, gone
+  keeps the ones of this clone, says so and leaves records local until you choose. One record deleted elsewhere is
+  deleted here too, as always. A plain `git fetch --prune` is git's own and deletes them unless `records` is `"local"`.
 
 ### Bringing journals to another computer
 

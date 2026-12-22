@@ -73,6 +73,7 @@ pub fn review(
         json!({ "branch": name, "verdict": verdict.as_str(), "comments": r.comments.len(),
                 "changes_requested": verdict == Verdict::RequestChanges, "status": m.status.as_str() }),
     );
+    let out = crate::records::tell(repo, out, "only this clone and its worktrees have the review");
     Ok(match verdict {
         Verdict::Approve => out.next(format!("spruce merge {name}   # usually done by a human")),
         _ => out.next(format!("spruce review {name}")),
@@ -105,6 +106,7 @@ fn list(repo: &Repo, name: &str) -> Result<Out> {
                 "open": status_json(open), "comments": r.comments.iter().map(comment_json).collect::<Vec<_>>(),
                 "fetched_secs_ago": crate::fetched::secs_ago(repo, None) }),
     );
+    let out = crate::records::tell(repo, out, "reviews made in other clones are not seen here");
     Ok(if !open.is_empty() && repo.current_branch().as_deref() == Some(name) {
         out.next("spruce commit").next("spruce finish")
     } else {

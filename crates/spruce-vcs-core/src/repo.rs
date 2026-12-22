@@ -60,6 +60,8 @@ pub struct Repo {
     journal_warnings: std::sync::Mutex<Vec<String>>,
     /// See [`Repo::completing`].
     completing: bool,
+    /// Whether this clone keeps its records to itself (see [`crate::records`]).
+    pub(crate) records: crate::records::State,
 }
 
 /// Who acts: written as author and committer of every commit spruce makes.
@@ -127,7 +129,8 @@ pub struct Options {
     pub agent: Option<String>,
     /// Keep spruce's records local: only code (`refs/heads/*`) goes to the remote. Task metadata (with `review.toml`,
     /// `pr.toml`), marks, locks and journals are written to local refs and never pushed, and fetches do not
-    /// mirror (or prune) them. For a program that keeps its own records (CM) or a clone of someone else's
+    /// mirror (or prune) them. `records = "local"` in the config does the same whatever is said here (see
+    /// [`crate::records`]). For a program that keeps its own records (CM) or a clone of someone else's
     /// repository.
     pub local_records: bool,
 }
@@ -288,6 +291,7 @@ impl Repo {
         if let Some(p) = opts.journal_push {
             config.journal.push = p.as_str().into();
         }
+        let records = crate::records::State::read(&config, &common_dir)?;
         let cwd = opts.cwd.clone().unwrap_or_else(|| root.clone());
         let mut git = git.with_timeout(config.git.timeout());
         let (mut odb, mut guard) = (odb, None);
@@ -322,6 +326,7 @@ impl Repo {
             guard,
             journal_warnings: std::sync::Mutex::new(vec![]),
             completing: false,
+            records,
         })
     }
 
@@ -363,6 +368,7 @@ impl Repo {
             guard: self.guard.clone(),
             journal_warnings: std::sync::Mutex::new(vec![]),
             completing: self.completing,
+            records: Default::default(),
         }
     }
 
@@ -408,10 +414,16 @@ impl Repo {
         }
     }
 
-    /// Exchanges with the journal repository (`journal.mode = "remote"`) that failed since the last call, without
-    /// secrets. What was not sent is kept and sent with the next exchange.
+    /// What a person should be told of the exchanges since the last call: those with the journal repository
+    /// (`journal.mode = "remote"`) that failed, without secrets, and records a fetch kept (see [`crate::records`]). What was not sent is kept and sent with the next exchange.
     pub fn take_journal_warnings(&self) -> Vec<String> {
         self.journal_warnings.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default()
+    }
+
+    /// Only code goes to the remote and no fetch touches a record: asked by the program ([`Options::local_records`]) or
+    /// by this clone (`records = "local"`, or what [`crate::records`] keeps back until a person decides).
+    pub fn local_records(&self) -> bool {
+        self.opts.local_records || self.records.kept_here()
     }
 
     /// The same options for another worktree of this repository (or another repository).
@@ -586,6 +598,7 @@ impl Repo {
     /// Set up with `spruce init`/`clone`: has `.spruce/` or fetches spruce refs.
     pub fn is_spruce(&self) -> bool {
         self.root.join(".spruce").is_dir()
+            || self.records.kept_here()
             || self
                 .git
                 .run(&["config", "--get-all", &format!("remote.{}.fetch", self.remote)])
@@ -623,7 +636,14 @@ impl Repo {
 
     fn fetch_everything(&self) -> Result<()> {
         let heads = format!("+refs/heads/*:refs/remotes/{}/*", self.remote);
-        if self.opts.local_records {
+        if self.local_records() {
+            if self.records.kept_here() {
+                crate::records::stop_mirroring(self);
+            }
+            if !self.opts.local_records {
+                // (only those of a journal repository of its own)
+                crate::journal_sync::fetch_active(self);
+            }
             return self.fetch_specs(vec![heads], false);
         }
         crate::journal_sync::fetch_active(self);
@@ -649,7 +669,7 @@ impl Repo {
             format!("+refs/spruce/branches/{name}*:refs/spruce/branches/{name}*"),
             format!("+refs/heads/{name}*:refs/remotes/{r}/{name}*"),
         ];
-        if self.opts.local_records {
+        if self.local_records() {
             specs.remove(0);
         }
         if !self.is_local_main() {
@@ -671,6 +691,9 @@ impl Repo {
         if journals {
             args.extend(crate::journal_sync::fetch_refspecs(self));
         }
+        // (every record, or one branch's; none with local records)
+        let whole = journals;
+        let records = (!self.local_records()).then(|| crate::records::Before::take(self)).flatten();
         let journals = journals.then(|| crate::journal_sync::before_fetch(self));
         // agents in parallel worktrees (and parallel commands in one clone) fetch at the same time and collide on
         // local refs: a held ref lock, or a ref another fetch moved between reading it and locking it (`fetching
@@ -678,21 +701,25 @@ impl Repo {
         // settles it
         let start = std::time::Instant::now();
         let mut pause = std::time::Duration::from_millis(25);
-        loop {
+        let done = loop {
             match self.git.run_owned(&args) {
-                Ok(_) => {
-                    if let Some(j) = journals {
-                        crate::journal_sync::after_fetch(self, j);
-                    }
-                    return Ok(());
-                }
+                Ok(_) => break Ok(()),
                 Err(e) if local_ref_race(&e.message) && start.elapsed() < FETCH_PATIENCE => {
                     std::thread::sleep(pause.min(FETCH_PATIENCE.saturating_sub(start.elapsed())));
                     pause = (pause * 2).min(std::time::Duration::from_secs(1));
                 }
-                Err(e) => return Err(e),
+                Err(e) => break Err(e),
             }
+        };
+        // also after a failure: git prunes before it asks for the objects
+        let kept = records.is_some_and(|r| r.settle(self, whole));
+        if done.is_ok()
+            && !kept
+            && let Some(j) = journals
+        {
+            crate::journal_sync::after_fetch(self, j);
         }
+        done
     }
 
     /// Fetch, but tolerate being offline.
@@ -880,7 +907,7 @@ impl Repo {
     fn push_with(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
         // the whole set before any member of it, wherever each goes
         self.check_publish(updates)?;
-        if self.opts.local_records && self.has_remote() {
+        if self.local_records() && self.has_remote() {
             // code to the remote, records here
             let (code, records): (Vec<RefUpdate>, Vec<RefUpdate>) =
                 updates.iter().map(RefUpdate::copy).partition(|u| u.dst.starts_with("refs/heads/"));
@@ -893,7 +920,7 @@ impl Repo {
     /// `push` sends this update to the remote (else it only moves a ref here).
     fn goes_to_remote(&self, u: &RefUpdate) -> bool {
         let is_main = self.is_local_main() && u.dst == format!("refs/heads/{}", self.main);
-        let is_record = self.opts.local_records && !u.dst.starts_with("refs/heads/");
+        let is_record = self.local_records() && !u.dst.starts_with("refs/heads/");
         self.has_remote() && !is_main && !is_record
     }
 
@@ -938,6 +965,14 @@ impl Repo {
         self.push_remote(updates, &[], new)?;
         self.record(updates, crate::oplog::Scope::Remote);
         Ok(())
+    }
+
+    /// `spruce records publish`: records this clone kept to itself go to the remote, each only if it still has there
+    /// what `expect` says. All of them are checked before the first goes.
+    pub(crate) fn push_records(&self, updates: &[RefUpdate]) -> Result<()> {
+        crate::safe::history::publish(self, Some(&self.remote), updates, "push")?;
+        // (a command line has a limit)
+        updates.chunks(400).try_for_each(|some| self.push_remote(some, &[], false))
     }
 
     fn push_remote(&self, updates: &[RefUpdate], journals: &[(String, String)], new: bool) -> Result<()> {

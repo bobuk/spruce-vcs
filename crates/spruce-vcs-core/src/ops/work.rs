@@ -609,10 +609,13 @@ pub fn status(repo: &Repo) -> Result<Out> {
         if let Some(s) = &sparse {
             human.push_str(&format!("\n  {}", crate::sparse::describe(s)));
         }
+        if let Some(l) = crate::records::line(repo) {
+            human.push_str(&format!("\n  {l}"));
+        }
         return Ok(Out::new(
             human,
             json!({ "branch": null, "head": head, "at_main": at_main, "changes": files,
-                    "sparse": crate::sparse::to_json(&sparse),
+                    "sparse": crate::sparse::to_json(&sparse), "records": crate::records::to_json(repo),
                     "fetched_secs_ago": crate::fetched::secs_ago(repo, None) }),
         )
         .next("spruce start \"<summary>\""));
@@ -733,6 +736,9 @@ pub fn status(repo: &Repo) -> Result<Out> {
     if let Some(s) = &sparse {
         human.push_str(&format!("  {}\n", crate::sparse::describe(s)));
     }
+    if let Some(l) = crate::records::line(repo) {
+        human.push_str(&format!("  {l}\n"));
+    }
     if !held.is_empty() {
         let paths: Vec<&str> = held.iter().map(|l| l.path.as_str()).collect();
         human.push_str(&format!("  holds lock(s): {}\n", paths.join(", ")));
@@ -797,6 +803,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
             "overlaps": crate::overlap::to_json(&overlaps),
             "fetched_secs_ago": crate::fetched::secs_ago(repo, Some(&b)),
             "sparse": crate::sparse::to_json(&sparse),
+            "records": crate::records::to_json(repo),
         }),
         next,
     })

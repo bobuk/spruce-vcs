@@ -177,11 +177,12 @@ pub fn lock_cmd(repo: &Repo, paths: Vec<String>, reason: Option<String>) -> Resu
         crate::ops::work::push_in(repo, false)?;
     }
     let added = mutate(repo, &msg, add)?;
-    Ok(Out::new(
+    let out = Out::new(
         format!("{branch} holds {} (released when it is merged or closed)", paths.join(", ")),
         json!({ "branch": branch, "locked": paths, "added": added }),
-    )
-    .next("spruce locks"))
+    );
+    Ok(crate::records::tell(repo, out, "the lock holds in this clone and its worktrees only, not for other people")
+        .next("spruce locks"))
 }
 
 fn covers_path(dir: &str, file: &str) -> bool {
@@ -243,7 +244,8 @@ pub fn list_cmd(repo: &Repo) -> Result<Out> {
     }
     let data = json!({ "locks": t.locks, "required": repo.config.locks.required,
                        "fetched_secs_ago": crate::fetched::secs_ago(repo, None) });
-    Ok(Out::new(human, data))
+    let out = Out::new(human, data);
+    Ok(crate::records::tell(repo, out, "locks of other clones are not seen here, nor these there"))
 }
 
 /// gitignore-like glob: `*` (no `/`), `**` (anything), `?`; a pattern without `/` matches the file name or a
