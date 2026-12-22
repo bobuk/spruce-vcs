@@ -868,8 +868,10 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 reason = "a made-up token the parser tests need"
 ```
 
-What could not be inspected (an unreadable file, a missing object, a shallow clone, the output of a filter such as
-git-lfs) is refused too, and no exception covers it.
+What could not be inspected (an unreadable file, a missing object, a shallow clone) is refused too, and no exception
+covers it. So is a new or changed file with a `filter` in `.gitattributes` that has a program, such as git-lfs: the
+program may keep a copy of what it is given, so safe mode does not run it. A git-lfs pointer in the place of its file
+is stored as it is.
 
 ### `spruce safe check`
 
