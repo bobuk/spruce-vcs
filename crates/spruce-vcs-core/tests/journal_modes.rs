@@ -401,7 +401,7 @@ fn a_store_costs_the_normal_mode_nothing() {
         let repo = Repo::open(&w.app, opts).unwrap();
         repo.journal_record(snap(&w, "s", "warm")).unwrap();
         std::fs::write(w.app.join("n.txt"), "n\n").unwrap();
-        let started = || std::fs::read_to_string(&trace).unwrap().matches("\"event\":\"start\"").count();
+        let started = || std::fs::read_to_string(&trace).unwrap_or_default().matches("\"event\":\"start\"").count();
         let before = started();
         repo.journal_record(snap(&w, "s", "x")).unwrap();
         started() - before

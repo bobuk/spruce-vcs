@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Where journals are kept: `journal.mode = "normal" | "local" | "remote"`** (README «Where journals are kept», SPEC
+  6). `normal` is what it was, byte for byte. `local` keeps events, attachments and snapshots in ordinary files under
+  `.git/spruce/journal-local/`; `remote` in a git database of its own under `.git/spruce/journal-remotes/`, exchanged
+  only with the private repository `journal.remote` (personal config only). In both, nothing of a journal gets into the
+  project's git objects, refs, merge trailers or remote, also with an explicit `Options::journal_push`.
+  - Every store is a *source* (`normal`, `local`, `remote-<hash>`). Sessions stay readable and restorable where they were
+    recorded; one that began in another source is not continued (`session_source`). New: `spruce journal sources`,
+    `--journal-source ID`, `<source>:<session>` wherever a session is given. JSON gains `source` (and `undo_session` in
+    `restore` and `undo`, `sources` in `journal stats`, `journal` in `spruce run`).
+  - Library: new module `journal_store`; new `Repo::journal_sources`, `journal_source`, `journal_sessions_in`,
+    `take_journal_warnings`, `journal::bind_session`, `journal::sanitize_id`, `journal::sessions_of_cmd`,
+    `journal_prune::prune_source_cmd`, `journal_history::Reader::source_of`. New fields: `journal::State::source`,
+    `journal::StepDiff::source`, `journal::Restored::{source, undo_session}`, `search::Hit::source`,
+    `config::Journal::{mode, remote, remote_ignored}`. Python: `source=` / `journal_source=` arguments.
+  - **CM needs no change**: `Options`, `Identity`, `Adopt` and every public function are as they were, and without the
+    setting so is the behaviour. On a Machine whose clone sets `journal.mode`, `journal_history::Reader` shows the
+    sessions of every source; a name may then start with `<source>:`, when two sources have the same id.
+- Fixed: `spruce restore --step N PATH` failed for a file that only the snapshot has (neither on disk nor in the index).
+
 ## 0.8.2
 
 - **Local `people.toml` and `verify.toml`** (for CM's «no tool files in the repository» option). When main's tree

@@ -83,11 +83,30 @@ On a task branch:
 
 ## `spruce journal`
 
+A session is `ID`, a beginning of it, or `SOURCE:ID`; `--journal-source SOURCE` says the same. In output a session
+that several sources have is always `SOURCE:ID`.
+
+`spruce journal sources`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `sources` | array of object | The places journals are kept; the project's own first. |
+| `sources[].id` | string | `normal`, `local` or `remote-<12 hex>` (a hash of the destination): the same as long as the journals are there. |
+| `sources[].mode` | string | `normal`, `local` or `remote`. |
+| `sources[].active` | bool | New sessions are recorded here. None is active while the configuration is not valid. |
+| `sources[].destination` | string or null | The journal repository of a `remote` source, one spelling for all its addresses (`github.com/me/journal`). |
+| `sources[].sessions` | number | Sessions it has here. |
+| `sources[].pending` | number or null | Active `remote` source: sessions with steps its repository does not have yet, as far as this clone knows. |
+| `sources[].sync_error` | string or null | Why the last exchange with the journal repository failed, without secrets. |
+| `mode` | string | `journal.mode` as configured. |
+| `error` | string or null | Why nothing is recorded now. |
+
 `spruce journal list [--session S]` (also plain `spruce journal`):
 
 | Field | Type | Meaning |
 |---|---|---|
 | `session` | string | Session id. |
+| `source` | string | The journal source it is in. |
 | `events` | array of object | Steps, oldest first. |
 | `events[].seq` | number | Step number in the session, from 1. |
 | `events[].time` | string | When. |
@@ -105,6 +124,7 @@ On a task branch:
 |---|---|---|
 | `sessions` | array of object | Sessions, most recent first. |
 | `sessions[].session` | string | Session id. |
+| `sessions[].source` | string | The journal source it is in. |
 | `sessions[].branch` | string | Branch of its last step. |
 | `sessions[].steps` | number | Number of steps. |
 | `sessions[].last` | string | Time of the last step. |
@@ -115,7 +135,8 @@ On a task branch:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `commit` | string | The journal commit of the step. |
+| `commit` | string | The journal commit of the step (source `local`: the id of its event). |
+| `source` | string | The journal source the session is in. |
 | `event` | object | The step. |
 | `event.format` | number | Event format version (1). |
 | `event.seq`, `event.time`, `event.type`, `event.summary`, `event.branch` | | As in `list`. |
@@ -126,7 +147,20 @@ On a task branch:
 | `event.tree` | string | Snapshot tree, when taken. |
 | `event.changed` | bool | The working tree changed. |
 
-`spruce journal record [--session S] STEP|-` reads one step as JSON and reports `event` (as in `list`). The step's
+`spruce journal diff N` reports `source`, `diff`, and `from` and `to` (the snapshots) when there are two.
+`spruce restore --step N` reports `session`, `source`, `step`, `snapshot`, `paths`, and `undo_step` in `undo_session`: the
+tree as it was. `undo_session` is `session`, or a new one when that is not in the active source; `spruce undo` has
+`source` and `undo_session` too. `spruce journal prune` has `source`: what was pruned. `spruce journal stats` counts
+every source; `sources[]` has `id`, `active`, `sessions`, `events`, `size_bytes`, `prunable` of each. `spruce journal
+resync` has `source` (`sessions[].source` with `--all`, where a session of another source is `skipped`). Hits of `spruce
+search` have `source` (null for a PR).
+
+`spruce push` (and `spruce commit --push`) report the journal exchange in `journal`: `pushed`, `mode` (the push policy),
+`source` (null when the configuration is not valid), and when it failed `error` and `pending` (`true`: the steps are kept
+and go with the next exchange). It does not fail the command; the same text is a warning on stderr. `spruce init` and
+`spruce clone` have `warnings` (array of string) when journals could not be fetched.
+
+`spruce journal record [--session S] STEP|-` reads one step as JSON and reports `event` (as in `list`) and `source`. The step's
 fields (all but `session` and `kind` may be left out):
 
 | Field | Type | Meaning |
@@ -144,7 +178,12 @@ fields (all but `session` and `kind` may be left out):
 | `keep` | bool | Mark the session kept. |
 
 Errors: `no_session`, `no_kind`, `bad_data`, `tree_and_worktree`, `tree_and_exclude` (exit 2, usage);
-`unknown_tree` (exit 2: `tree` names nothing, or a blob). The journal is unchanged after an error.
+`unknown_tree` (exit 2: `tree` names nothing, or a blob); `session_source` (the session began in another source: start a
+new one), `journal_mode` (unknown `journal.mode`), `journal_remote` (no or no valid `journal.remote`),
+`journal_remote_is_project`, `journal_remote_substituted` (all exit 2). The journal is unchanged after an error, and
+nothing is written elsewhere. Commands that read a session: `ambiguous_session` (several match; `sessions` next to
+`error` lists them when one id is in several sources), `unknown_source`, `no_snapshot`, `missing_snapshot` (exit 8: the
+snapshot is not in this clone).
 
 ## `spruce log [-n N]`
 
@@ -401,7 +440,7 @@ For a file:
 | `tasks[].branch_from` | string or null | How the branch was found; the values are the same as `branch_from` for a line. |
 | `tasks[].merge_commit` | string or null | Full sha of the merge commit that landed it on main, or null. |
 | `tasks[].time` | string | When it landed. |
-| `tasks[].prompts` | array of object | Prompts of the task's journal: `session`, `seq`, `time`, `text`. |
+| `tasks[].prompts` | array of object | Prompts of the task's journal: `session`, `source`, `seq`, `time`, `text`. |
 | `tasks[].pr` | object or null | The task's GitHub PR (the `pr` object of [`spruce pr`](#spruce-pr)). |
 | `prs` | array of object | The PRs of those tasks, each once. |
 
@@ -417,7 +456,7 @@ For a line:
 | `branch` | string | Its task branch. |
 | `branch_from` | string or null | How `branch` was found: `commit` (the commit's own `Spruce-Branch` trailer, as a `spruce merge` squash writes it), `merge` (the trailers of the merge commit that brought the commit onto main: `git merge --no-ff`, a Merge button, a merge train), `metadata` (branch metadata: the branch recorded as landed by that merge or commit, or a branch whose base..head holds the commit), `current_branch` (the current branch: an uncommitted line, or a checkpoint no branch holds). Null when there is no branch. |
 | `merge_commit` | string or null | Full sha of the merge commit on main's first-parent chain that brought the commit in, or null when the commit sits on that chain itself (a squash landing or a direct commit). |
-| `step` | object | The journal step that wrote the line: `session`, `seq`, `time`, `type`, `summary`, and `prompt` (`seq`, `time`, `text`: the prompt it answered). |
+| `step` | object | The journal step that wrote the line: `session`, `source`, `seq`, `time`, `type`, `summary`, and `prompt` (`seq`, `time`, `text`: the prompt it answered). |
 | `pr` | object or null | The task's GitHub PR (the `pr` object of [`spruce pr`](#spruce-pr)). |
 | `pr_comments` | array of object | The PR's line comments on this line (by the PR's diff numbering, then or now): the `line_comment` entries of `pr.toml` (`id`, `author`, `time`, `body`, `path`, `line`, `original_line`, `side`, `commit`, `reply_to`, `url`, ...). |
 
@@ -538,8 +577,9 @@ One line after CMD's own output (CMD writes to the same stdout); the exit code i
 | `seconds` | number | From the start of `spruce run` to the end of CMD. |
 | `kept` | bool | `--keep`: the worktree is still there. |
 | `command` | array of string | CMD and its arguments. |
+| `journal` | object | Where the run was recorded: `source`, `session`, `step`; or null each, with `error`: why it was not (the exit code is still CMD's). |
 
-The journal event `run` carries the same object as its `data`. Errors before CMD starts (nothing is left behind):
+The journal event `run` carries the same object, without `journal`, as its `data`. Errors before CMD starts (nothing is left behind):
 `unknown_commit` (exit 2: a revision that names no commit), `bad_take` (exit 2: not `REV:PATH`, or PATH is not in
 REV).
 
