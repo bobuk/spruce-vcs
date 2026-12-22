@@ -2,6 +2,8 @@
 //! were, and says nothing of what it found. Every repository is temporary, every credential is made up here (and put
 //! together at run time: this file itself passes a check).
 
+mod template;
+
 use serde_json::json;
 use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::journal::{self, Rec};
@@ -17,8 +19,9 @@ use spruce_vcs_core::{lockmerge, locks, marks, meta, stack};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use template::{Folder, Template};
 
 /// `~` left out: a credential that is not written in this file as one.
 fn s(text: &str) -> String {
@@ -92,6 +95,8 @@ fn copy(from: &Path, to: &Path) {
 
 struct World {
     _tmp: Option<tempfile::TempDir>,
+    /// Held while a test that copied it runs.
+    _template: Option<Arc<Folder>>,
     tmp: PathBuf,
     dir: PathBuf,
     remote: PathBuf,
@@ -110,34 +115,32 @@ fn objects(dir: &Path) -> BTreeSet<String> {
 impl World {
     /// A repository with a remote, on task `t1`.
     fn new() -> World {
-        static MADE: OnceLock<World> = OnceLock::new();
-        let made = MADE.get_or_init(|| {
-            // (a static is never dropped: a folder of the build, made anew by each run; by its real name, as git
-            // writes it down, for `copy` to find)
-            let build = Path::new(env!("CARGO_TARGET_TMPDIR"));
-            std::fs::create_dir_all(build).unwrap();
-            let tmp = build.canonicalize().unwrap().join("safe-world");
-            let _ = std::fs::remove_dir_all(&tmp);
-            let (dir, remote) = (tmp.join("work"), tmp.join("remote.git"));
+        static TEMPLATE: Template = Template::new();
+        let made = TEMPLATE.get(|tmp| {
+            let (tmp, dir, remote) = (tmp.to_path_buf(), tmp.join("work"), tmp.join("remote.git"));
             write(&dir, "a.txt", "a\n");
             setup::init(dir.clone(), None, Some(remote.clone()), DEFAULT_CONFIG, opts()).unwrap();
-            let w = World { _tmp: None, tmp, dir, remote };
+            let w = World { _tmp: None, _template: None, tmp, dir, remote };
             branch::start(&w.off(), vec!["Do things".into()], Some("t1".into()), false, None).unwrap();
-            w
         });
         // a copy of one made once: each git process costs more than the files
-        made.copy()
+        let copy = World::copy_of(&made.path);
+        World { _template: Some(made), ..copy }
     }
 
     fn copy(&self) -> World {
+        World::copy_of(&self.tmp)
+    }
+
+    fn copy_of(made: &Path) -> World {
         let t = tempfile::tempdir().unwrap();
         let tmp = t.path().canonicalize().unwrap();
-        copy(&self.tmp, &tmp);
+        copy(made, &tmp);
         let (dir, remote) = (tmp.join("work"), tmp.join("remote.git"));
         let config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-        let config = config.replace(self.remote.to_str().unwrap(), remote.to_str().unwrap());
+        let config = config.replace(made.join("remote.git").to_str().unwrap(), remote.to_str().unwrap());
         std::fs::write(dir.join(".git/config"), config).unwrap();
-        World { _tmp: Some(t), tmp, dir, remote }
+        World { _tmp: Some(t), _template: None, tmp, dir, remote }
     }
 
     /// Without safe mode, as someone who does not use it.
@@ -2282,7 +2285,7 @@ fn a_repository_with_sha256_ids() {
     git(&dir, &["commit", "-q", "-m", "start"]);
     git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
     git(&dir, &["push", "-q", "origin", "main"]);
-    let w = World { _tmp: Some(t), tmp, dir, remote };
+    let w = World { _tmp: Some(t), _template: None, tmp, dir, remote };
     for (i, mode) in ["normal", "local", "remote"].iter().enumerate() {
         w.private(mode, "");
         let r = w.with_journal(JournalPush::All);
