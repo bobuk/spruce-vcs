@@ -3,9 +3,11 @@ name = "cm/prunerest-01"
 author = "CM"
 created = "2026-12-22T07:59:10Z"
 base = "0c1f90d704ad9a29c9f95b5a8ea5ca148e1e3487"
-status = "open"
-head = "4b6bd4bdd762c130b49851f69996994374e7d445"
+status = "merged"
+head = "d8f96528c2fbdece2f79585180cb2c0322e1fcbc"
 ready_head = "4b6bd4bdd762c130b49851f69996994374e7d445"
+merged_as = "6d9deb84e54ec71694cc761c951cc67b74f49d01"
+merged_by = "CM <cm@localhost>"
 external_id = "prunerest#01"
 
 [[revisions]]
