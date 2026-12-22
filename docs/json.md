@@ -152,7 +152,9 @@ that several sources have is always `SOURCE:ID`.
 `spruce journal diff N` reports `source`, `diff`, and `from` and `to` (the snapshots) when there are two.
 `spruce restore --step N` reports `session`, `source`, `step`, `snapshot`, `paths`, and `undo_step` in `undo_session`: the
 tree as it was. `undo_session` is `session`, or a new one when that is not in the active source; `spruce undo` has
-`source` and `undo_session` too. `spruce journal prune` has `source`: what was pruned. `spruce journal stats` counts
+`source` and `undo_session` too. `spruce journal prune` has `source`: what was pruned; its
+error `prune_incomplete` has `left[]` next to `error`: `path` and `reason` of each file or folder that is still on disk
+(the first 1000). `spruce journal stats` counts
 every source; `sources[]` has `id`, `active`, `sessions`, `events`, `size_bytes`, `prunable` of each. `spruce journal
 resync` has `source` (`sessions[].source` with `--all`, where a session of another source is `skipped`). Hits of `spruce
 search` have `source` (null for a PR).
@@ -165,10 +167,10 @@ search` have `source` (null for a PR).
 | `sessions[].session` | string | Session id. |
 | `sessions[].from` | string | The source it comes from. |
 | `sessions[].source` | string | The source it is in here. |
-| `sessions[].state` | string | `imported` (steps were added), `up_to_date`, `diverged` (the session here has other steps and stays as it is), `gap` (the steps before the ones sent are not here: export again with a new `have`), `missing_base` (a snapshot's project commit is not here; the steps before it are stored). |
+| `sessions[].state` | string | `imported` (steps were added), `up_to_date`, `diverged` (the session here has other steps and keeps them; `added` can be over 0: they were seen after steps had been added, someone else wrote meanwhile), `gap` (the steps before the ones sent are not here: export again with a new `have`), `missing_base` (a snapshot's project commit is not here; the steps before it are stored). |
 | `sessions[].added` | number | Steps added now. |
 | `sessions[].step` | number | Its last step here; 0: none. |
-| `sessions[].without_snapshot` | number | Steps that came without their snapshot: the sender does not have it whole. |
+| `sessions[].without_snapshot` | number | Steps that came without their snapshot: the sender cannot read it whole. |
 | `bytes` | number | Bytes read. |
 
 The exit code is 0 also when a session diverged, has a gap or a missing base. Errors: `journal_stream_cut`,
@@ -182,15 +184,18 @@ too):
 |---|---|---|
 | `sessions[].session`, `sessions[].source` | string | The session and where it is here. |
 | `sessions[].after` | number | The receiver has the steps up to this one (0 without `--have`). |
-| `sessions[].step` | number | Its last step here. |
+| `sessions[].step` | number | Its last step here (0: not known, see `unreadable`). |
 | `sessions[].sent` | number | Steps sent. |
 | `sessions[].differs` | bool | The receiver's session is not a beginning of this one (diverged, or further along): no step was sent. |
-| `sessions[].without_snapshot` | number | Steps sent without their snapshot. |
+| `sessions[].without_snapshot` | number | Steps sent without their snapshot: it cannot be read whole, or holds what a receiver would not take. |
+| `sessions[].unreadable` | string or null | Why the session was not sent, or not to its end: a step cannot be read, or is one a receiver would not take. The steps before it were sent (`sent`). |
 | `contents` | number | Files and folders of snapshots sent. |
 | `bytes` | number | Bytes written. |
 
-Errors: `unknown_session`, `ambiguous_session`, `terminal` (exit 2), `journal_have` (the list cannot be read, exit 2 or 8).
-`spruce journal have` writes its list to stdout, with and without `--json`. The formats of the list and of the stream
+The exit code is 0 also when a session is `unreadable`, `differs` or lacks snapshots: the others were sent. Errors:
+`unknown_session`, `ambiguous_session`, `terminal` (exit 2), `journal_have` (the list cannot be read, exit 2 or 8).
+`spruce journal have` writes its list to stdout, with and without `--json`: the last step of each session asked for, and the
+ids of the contents of the whole store, not of these sessions only. The formats of the list and of the stream
 have a version (1); a newer one is refused (`newer_format`). The stream is described in `spruce_vcs_core::journal_stream`.
 
 `spruce push` (and `spruce commit --push`) report the journal exchange in `journal`: `pushed`, `mode` (the push policy),

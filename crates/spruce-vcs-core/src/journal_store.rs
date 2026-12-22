@@ -22,7 +22,7 @@ use crate::journal_sync::META_PREFIX;
 use crate::repo::Repo;
 use crate::safe::hold::Target;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -363,6 +363,30 @@ pub(crate) fn for_append(repo: &Repo, session: &str) -> Result<(Store, String)> 
 /// The session may get more steps with the configuration as it is now; an error says why not.
 pub fn appendable(repo: &Repo, session: &str) -> Result<()> {
     for_append(repo, session).map(|_| ())
+}
+
+/// What there is of a session in this worktree (see [`presence`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// It has steps.
+    Recorded,
+    /// An agent's hook met it, and nothing of it was recorded yet (safe mode refused its steps).
+    Expected,
+    /// Nothing: it was pruned, or never seen here.
+    Gone,
+}
+
+/// Whether what comes late for a session (the rest of its transcript) still has a session to go to. Of a
+/// [`Presence::Recorded`] one a prune may be next: see [`Repo::completing`].
+pub fn presence(repo: &Repo, session: &str) -> Result<Presence> {
+    let (store, bare) = for_append(repo, session)?;
+    if store.has(repo, &bare) {
+        return Ok(Presence::Recorded);
+    }
+    // a prune makes its note first, then deletes the steps, the state file and the note: looked at in this order,
+    // a session it takes is never taken for one that has no steps yet
+    let taken = store.unfinished(repo).is_some_and(|all| all.contains(&bare));
+    Ok(if !taken && journal::has_state(repo, &bare) { Presence::Expected } else { Presence::Gone })
 }
 
 pub(crate) fn not_continued(session: &str, from: &str, now: &str) -> Error {
@@ -1040,26 +1064,47 @@ impl LocalStore {
         Ok(whole)
     }
 
-    /// Remove sessions whose last step is still the one judged; then every file no session left needs.
-    pub fn remove(&self, repo: &Repo, sessions: &[(String, u64)]) -> Result<()> {
+    /// Remove sessions whose last step is still the one judged, and what an earlier prune left; then every file no
+    /// session left needs.
+    pub fn remove(&self, repo: &Repo, sessions: &[(String, u64)]) -> Result<Removed> {
         let _alone = Pruning::begin(&self.dir)?;
-        let mut moved = false;
+        let mut out = Removed::default();
+        let mut go = vec![];
         for (s, seq) in sessions {
-            if self.last(s) != Some(*seq) {
-                moved = true;
-                continue;
-            }
-            let trash = TmpDir::new(&self.dir.join("tmp"), "pruned")?;
-            if let Some(d) = self.session_dir(s) {
-                std::fs::rename(d, trash.0.join("session"))?;
+            match self.session_dir(s).filter(|_| self.last(s) == Some(*seq)) {
+                Some(d) => go.push(d),
+                None => out.moved = true,
             }
         }
-        forget_indexes(repo, LOCAL);
-        self.sweep()?;
-        if moved { Err(Error::new(LOCKED, "locked", "some journals changed while pruning")) } else { Ok(()) }
+        if !go.is_empty() {
+            // out of sight at once, each as a whole; the files go after that
+            let trash = new_tmp(&self.dir.join("tmp"), PRUNED)?;
+            out.left.extend(patiently(go.into_iter().enumerate().collect(), |(i, d), left| {
+                match std::fs::rename(d, trash.join(i.to_string())) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => left.push(Left::new(d, e)),
+                    _ => {}
+                }
+            }));
+        }
+        out.left.extend(erase(abandoned(&self.dir.join("tmp"), true)));
+        out.left.extend(erase(abandoned(&base(repo).join("tmp"), false)));
+        let indexes = forget_indexes(repo, LOCAL);
+        if !indexes.is_empty() {
+            // the next snapshot trusts an index that stays: what it names has to stay too
+            out.left.extend(indexes);
+            out.left.push(Left::new(&self.dir, "contents not looked through while a snapshot index names them"));
+            return Ok(out);
+        }
+        match self.sweep() {
+            Ok(left) => out.left.extend(left),
+            Err(e) if out.left.is_empty() => return Err(e),
+            Err(e) => out.left.push(Left::new(&self.dir, e)),
+        }
+        Ok(out)
     }
 
-    fn sweep(&self) -> Result<()> {
+    /// Delete the contents no session needs; returns what could not be deleted.
+    fn sweep(&self) -> Result<Vec<Left>> {
         let mut used: HashSet<String> = HashSet::new();
         let mut todo: Vec<String> = vec![];
         for (s, _) in self.sessions()? {
@@ -1085,18 +1130,21 @@ impl LocalStore {
                 }
             }
         }
+        let (mut left, mut subs, mut unused) = (vec![], vec![], vec![]);
         for kind in ["files", "trees", "snapshots"] {
-            for sub in std::fs::read_dir(self.dir.join(kind)).into_iter().flatten().flatten() {
-                let head = sub.file_name().to_string_lossy().into_owned();
-                for f in std::fs::read_dir(sub.path()).into_iter().flatten().flatten() {
-                    if !used.contains(&format!("{head}{}", f.file_name().to_string_lossy())) {
-                        let _ = std::fs::remove_file(f.path());
-                    }
-                }
-                let _ = std::fs::remove_dir(sub.path()); // when empty
-            }
+            subs.extend(entries_of(&self.dir.join(kind), &mut left).into_iter().filter(|p| p.is_dir()));
         }
-        Ok(())
+        let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        for sub in &subs {
+            let head = name(sub);
+            let files = entries_of(sub, &mut left).into_iter();
+            unused.extend(files.filter(|f| !used.contains(&format!("{head}{}", name(f)))));
+        }
+        left.extend(erase(unused));
+        for sub in subs {
+            let _ = std::fs::remove_dir(sub); // when empty
+        }
+        Ok(left)
     }
 
     /// Bytes on disk.
@@ -1251,24 +1299,199 @@ impl RemoteStore {
         }
     }
 
-    /// Drop the objects no journal needs any more, after a prune.
-    pub fn sweep(&self, repo: &Repo) -> Result<()> {
+    /// Drop the objects no journal needs any more, after a prune; returns what could not be deleted.
+    pub fn sweep(&self, repo: &Repo) -> Result<Vec<Left>> {
         let _alone = Pruning::begin(&self.dir)?;
-        forget_indexes(repo, &self.id);
-        // (it only drops objects)
-        self.repo.git.vetted().run(&["-c", "gc.pruneExpire=now", "gc", "--quiet", "--prune=now"]).map(|_| ())
+        let mut left = erase(abandoned(&base(repo).join("tmp"), false));
+        let indexes = forget_indexes(repo, &self.id);
+        if !indexes.is_empty() {
+            left.extend(indexes);
+            left.push(Left::new(&self.dir, "contents not looked through while a snapshot index names them"));
+            return Ok(left);
+        }
+        let start = Instant::now();
+        loop {
+            // (it only drops objects); a pack the user's configuration would keep whole may hold a pruned journal
+            let gc = ["-c", "gc.pruneExpire=now", "-c", "gc.bigPackThreshold=0", "gc", "--quiet", "--prune=now"];
+            let done = self.repo.git.vetted().run(&gc);
+            // git only warns about a file it cannot delete, and says it succeeded
+            let still = self.unneeded()?;
+            if still.is_empty() {
+                return done.map(|_| left);
+            }
+            if start.elapsed() > ERASE_PATIENCE {
+                let why = done.err().map_or("git gc could not delete it".to_string(), |e| e.message.clone());
+                left.extend(still.iter().map(|p| Left::new(p, &why)));
+                return Ok(left);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The files with objects no ref needs: loose ones, and the folder of the packs when a pack has some.
+    fn unneeded(&self) -> Result<Vec<PathBuf>> {
+        let git = &self.repo.git;
+        let needed = git.run(&["rev-list", "--objects", "--no-object-names", "--all", "--reflog"])?;
+        let needed: HashSet<&str> = needed.lines().collect();
+        let all = git.run(&["cat-file", "--batch-all-objects", "--unordered", "--batch-check=%(objectname)"])?;
+        let objects = self.dir.join("objects");
+        let files = all.lines().filter(|id| !needed.contains(id)).map(|id| {
+            let loose = objects.join(&id[..2]).join(&id[2..]);
+            if loose.exists() { loose } else { objects.join("pack") }
+        });
+        Ok(files.collect::<BTreeSet<_>>().into_iter().collect())
     }
 }
 
 /// The private snapshot indexes of a source, in every worktree: their entries say "this content is in the store".
-fn forget_indexes(repo: &Repo, source: &str) {
+/// Returns the ones that could not be deleted.
+fn forget_indexes(repo: &Repo, source: &str) -> Vec<Left> {
     let mut dirs = vec![repo.common_dir.clone()];
     dirs.extend(std::fs::read_dir(repo.common_dir.join("worktrees")).into_iter().flatten().flatten().map(|e| e.path()));
     let start = format!("snapshot-{source}-");
-    for f in dirs.iter().filter_map(|d| std::fs::read_dir(d.join("spruce")).ok()).flatten().flatten() {
-        if f.file_name().to_string_lossy().starts_with(&start) {
-            let _ = std::fs::remove_file(f.path());
+    let all = dirs.iter().filter_map(|d| std::fs::read_dir(d.join("spruce")).ok()).flatten().flatten();
+    erase(all.filter(|f| f.file_name().to_string_lossy().starts_with(&start)).map(|f| f.path()).collect())
+}
+
+// ---- deleting for good ----
+
+/// How long a prune tries again to delete what does not go (a file added to a folder or held meanwhile).
+const ERASE_PATIENCE: Duration = Duration::from_secs(2);
+
+/// A file or folder a prune had to delete and could not.
+#[derive(Clone, Debug)]
+pub(crate) struct Left {
+    pub path: PathBuf,
+    pub why: String,
+}
+
+impl Left {
+    fn new(path: &Path, why: impl ToString) -> Left {
+        Left { path: path.to_path_buf(), why: why.to_string() }
+    }
+}
+
+/// What [`LocalStore::remove`] did not do.
+#[derive(Default)]
+pub(crate) struct Removed {
+    /// Some sessions were not as judged any more: they stay.
+    pub moved: bool,
+    pub left: Vec<Left>,
+}
+
+/// Do `f` for each of `todo`, and again for those it could not do, for [`ERASE_PATIENCE`]; returns what `f` said of
+/// them the last time.
+fn patiently<T>(mut todo: Vec<T>, mut f: impl FnMut(&T, &mut Vec<Left>)) -> Vec<Left> {
+    let start = Instant::now();
+    let mut pause = Duration::from_millis(5);
+    loop {
+        let mut left = vec![];
+        todo.retain(|t| {
+            let before = left.len();
+            f(t, &mut left);
+            left.len() > before
+        });
+        if left.is_empty() || start.elapsed() > ERASE_PATIENCE {
+            return left;
         }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(200));
+    }
+}
+
+/// Delete these files and folders with all they hold; returns what is still there.
+pub(crate) fn erase(paths: Vec<PathBuf>) -> Vec<Left> {
+    patiently(paths, |p, left| erase_once(p, left))
+}
+
+fn erase_once(path: &Path, left: &mut Vec<Left>) {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let done = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => {
+            let before = left.len();
+            // as much as goes, also when one file does not
+            for e in entries_of(path, left) {
+                erase_once(&e, left);
+            }
+            if left.len() > before {
+                return;
+            }
+            std::fs::remove_dir(path)
+        }
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = done.or_else(|e| if gone(&e) { Ok(()) } else { Err(e) }) {
+        left.push(Left::new(path, e));
+    }
+}
+
+/// The paths in a folder (none when it is not there); a folder that cannot be read is `left`.
+fn entries_of(dir: &Path, left: &mut Vec<Left>) -> Vec<PathBuf> {
+    match std::fs::read_dir(dir).and_then(|rd| rd.map(|e| e.map(|e| e.path())).collect()) {
+        Ok(all) => all,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => {
+            left.push(Left::new(dir, e));
+            vec![]
+        }
+    }
+}
+
+/// The start of the name of a folder with sessions a prune took out of a store.
+const PRUNED: &str = "pruned";
+
+/// Folders in `tmp` nobody works with: those of earlier prunes (`alone`: this process has the lock every prune takes),
+/// and old ones whose process is gone.
+fn abandoned(tmp: &Path, alone: bool) -> Vec<PathBuf> {
+    let all = std::fs::read_dir(tmp).into_iter().flatten().flatten();
+    all.filter(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let old = || e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        (alone && name.starts_with(&format!("{PRUNED}-")))
+            || (old().is_some_and(|a| a > STALE) && maker(&name).is_some_and(|pid| !crate::ops::throwaway::alive(pid)))
+    })
+    .map(|e| e.path())
+    .collect()
+}
+
+/// The process that made a folder of [`new_tmp`].
+fn maker(name: &str) -> Option<u32> {
+    name.split('-').nth(1)?.parse().ok()
+}
+
+/// `<common git dir>/spruce/prune-unfinished-<source>`: a prune of the source began and did not finish (it was stopped,
+/// or could not delete something). Its lines are the sessions it took.
+fn unfinished_file(repo: &Repo, source: &str) -> PathBuf {
+    base(repo).join(format!("prune-unfinished-{source}"))
+}
+
+impl Store {
+    /// The sessions of an earlier prune that did not finish (`None`: there is none).
+    pub fn unfinished(&self, repo: &Repo) -> Option<Vec<String>> {
+        if let Ok(text) = std::fs::read_to_string(unfinished_file(repo, self.id())) {
+            return Some(text.lines().map(String::from).collect());
+        }
+        // left by a version that made no note
+        let Store::Local(l) = self else { return None };
+        let start = format!("{PRUNED}-");
+        let mut tmp = std::fs::read_dir(l.dir.join("tmp")).into_iter().flatten().flatten();
+        tmp.any(|e| e.file_name().to_string_lossy().starts_with(&start)).then(Vec::new)
+    }
+
+    /// Before the first deletion of a prune: what a next one has to finish if this one does not.
+    pub fn prune_begins(&self, repo: &Repo, sessions: &[&str]) -> Result<()> {
+        use std::io::Write;
+        let file = unfinished_file(repo, self.id());
+        std::fs::create_dir_all(base(repo))?;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+        Ok(f.write_all(sessions.iter().map(|s| format!("{s}\n")).collect::<String>().as_bytes())?)
+    }
+
+    /// Everything is deleted.
+    pub fn prune_ends(&self, repo: &Repo) {
+        // (when the note stays, the next prune looks again and finds nothing)
+        let _ = std::fs::remove_file(unfinished_file(repo, self.id()));
     }
 }
 
@@ -1360,19 +1583,26 @@ pub(crate) struct TmpDir(pub PathBuf);
 
 impl TmpDir {
     pub fn new(parent: &Path, what: &str) -> Result<TmpDir> {
-        private_dir(parent)?;
-        // what a killed process left
-        for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
-            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-            if old.is_some_and(|a| a > Duration::from_secs(24 * 3600)) {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let d = parent.join(format!("{what}-{}-{n}-{}", std::process::id(), crate::util::rand_hex(6)));
-        std::fs::create_dir(&d)?;
-        Ok(TmpDir(d))
+        new_tmp(parent, what).map(TmpDir)
     }
+}
+
+/// A new folder `<what>-<pid>-...` in `parent`; it stays until someone deletes it.
+fn new_tmp(parent: &Path, what: &str) -> Result<PathBuf> {
+    private_dir(parent)?;
+    // what a killed process left
+    for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if old.is_some_and(|a| a > Duration::from_secs(24 * 3600))
+            && maker(&e.file_name().to_string_lossy()).is_none_or(|pid| !crate::ops::throwaway::alive(pid))
+        {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let d = parent.join(format!("{what}-{}-{n}-{}", std::process::id(), crate::util::rand_hex(6)));
+    std::fs::create_dir(&d)?;
+    Ok(d)
 }
 
 impl Drop for TmpDir {
@@ -1495,6 +1725,80 @@ impl Drop for Pruning {
 mod tests {
     use super::*;
     use crate::repo::Options;
+
+    /// A repository whose journals go where `journal` (the lines of `[journal]`) says.
+    fn repo_at(root: &Path, journal: &str) -> Repo {
+        let env = [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")];
+        let git_env: Vec<(String, String)> = env.map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+        Git::with_envs(root, git_env.clone()).run(&["init", "-q", "-b", "main"]).unwrap();
+        std::fs::create_dir_all(root.join(".git/spruce")).unwrap();
+        std::fs::write(root.join(".git/spruce/config.toml"), format!("[journal]\n{journal}\n")).unwrap();
+        let identity =
+            Some(crate::repo::Identity { name: "T".into(), email: "t@example.com".into(), signing_key: None });
+        Repo::open(root, Options { git_env, identity, ..Options::default() }).unwrap()
+    }
+
+    /// The last look before a step is added: the session was there when the late flush began, and is pruned now.
+    #[test]
+    fn a_completing_handle_begins_no_session() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let elsewhere = root.join("j.git");
+        for (i, journal) in [
+            "mode = \"normal\"",
+            "mode = \"local\"",
+            &format!("mode = \"remote\"\nremote = \"{}\"", elsewhere.display()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let dir = root.join(format!("r{i}"));
+            std::fs::create_dir(&dir).unwrap();
+            let add = |repo: &Repo, s: &str| {
+                journal::record(repo, s, "a", journal::Rec::new("message", "m", serde_json::json!({ "text": "m" })))
+            };
+            add(&repo_at(&dir, journal), "known").unwrap();
+            let late = repo_at(&dir, journal).completing();
+            assert_eq!(add(&late, "known").unwrap().seq, 2, "{journal}");
+            assert_eq!(add(&late, "pruned").unwrap_err().slug, "unknown_session", "{journal}");
+            let is = |s: &str| presence(&late, s).unwrap();
+            assert_eq!((is("known"), is("pruned")), (Presence::Recorded, Presence::Gone), "{journal}");
+            // a hook met it, and nothing was recorded
+            journal::bind_session(&late, "refused").unwrap();
+            assert_eq!(is("refused"), Presence::Expected, "{journal}");
+            // a prune is at it: its steps are gone, its state is not yet
+            active(&late).unwrap().prune_begins(&late, &["refused"]).unwrap();
+            assert_eq!(is("refused"), Presence::Gone, "{journal}");
+        }
+    }
+
+    /// What does not go at first and goes soon is no failure; what stays is named, and everything else goes.
+    #[test]
+    #[cfg(unix)]
+    fn deleting_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let (dir, held) = (t.path().join("d"), t.path().join("d/held"));
+        std::fs::create_dir_all(&held).unwrap();
+        std::fs::write(held.join("f"), "x").unwrap();
+        std::fs::write(dir.join("free"), "x").unwrap();
+        let mode = |m| std::fs::set_permissions(&held, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        if std::fs::write(held.join("root"), "").is_ok() {
+            return; // permissions do not hold root back
+        }
+        let left = erase(vec![dir.clone(), t.path().join("never there")]);
+        assert_eq!(left.iter().map(|l| l.path.clone()).collect::<Vec<_>>(), [held.join("f")], "{left:?}");
+        assert!(!dir.join("free").exists());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                mode(0o700);
+            });
+            assert!(erase(vec![dir.clone()]).is_empty());
+        });
+        assert!(!dir.exists());
+    }
 
     /// What safe mode holds back for a store ends with the mark of its writer: a prune may then take what it builds on.
     #[test]

@@ -822,7 +822,8 @@ enum JournalCmd {
         #[arg(long, value_name = "ID")]
         journal_source: Option<String>,
     },
-    /// Write what this clone has of these sessions to stdout, for `spruce journal export --have` in another clone
+    /// Write what this clone has of these sessions to stdout, for `spruce journal export --have` in another clone. The
+    /// list has the ids of all contents in the store, not of these sessions only
     Have {
         /// A session as the other clone names it; may be given again
         #[arg(long, value_name = "ID", num_args = 1.., required_unless_present = "prefix")]
@@ -1297,7 +1298,8 @@ fn journal_stream_out(cmd: JournalCmd, json: bool) -> Result<()> {
                 }
                 None => None,
             };
-            let what = journal_stream::Select { sessions: session, prefix, source: journal_source };
+            let mut what = journal_stream::Select::default();
+            (what.sessions, what.prefix, what.source) = (session, prefix, journal_source);
             let sent = repo.journal_export(&what, have.as_ref(), &mut to)?;
             if json {
                 eprintln!("{}", spruce_vcs_core::output::ok_json(&Out::new("", serde_json::to_value(&sent)?)));
@@ -1307,7 +1309,8 @@ fn journal_stream_out(cmd: JournalCmd, json: bool) -> Result<()> {
             Ok(())
         }
         JournalCmd::Have { session, prefix, journal_source } => {
-            let what = journal_stream::Select { sessions: session, prefix, source: None };
+            let mut what = journal_stream::Select::default();
+            (what.sessions, what.prefix) = (session, prefix);
             repo.journal_have(&what, journal_source.as_deref(), &mut to)
         }
         _ => unreachable!("only these two"),
@@ -1507,7 +1510,8 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                     unreachable!("handled in main")
                 }
                 JournalCmd::Import { journal_source } => {
-                    let opts = journal_stream::ImportOpts { source: journal_source, ..Default::default() };
+                    let mut opts = journal_stream::ImportOpts::default();
+                    opts.source = journal_source;
                     journal_stream::import_cmd(repo, &mut std::io::stdin().lock(), &opts)
                 }
                 JournalCmd::Stats { days, now } => match now {

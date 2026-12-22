@@ -115,6 +115,11 @@ fn state_path(repo: &Repo, session: &str) -> Result<PathBuf> {
     Ok(repo.spruce_dir()?.join(format!("journal-{}.json", store::split(session).1)))
 }
 
+/// This worktree has a state file of the session.
+pub(crate) fn has_state(repo: &Repo, session: &str) -> bool {
+    state_path(repo, session).is_ok_and(|p| p.exists())
+}
+
 /// The session's state in this worktree. For `<source>:<session>`, only when it is that source's.
 pub fn load_state(repo: &Repo, session: &str) -> State {
     let st: State = state_path(repo, session)
@@ -717,6 +722,7 @@ fn append_held(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<Sna
     let branch = if ready.is_some() { r.branch.clone() } else { r.branch.clone().or_else(|| head_branch(&git_dir)) };
     let time = r.time.unwrap_or_else(now);
     for attempt in 0..200u64 {
+        repo.check_completing(session, tip.is_some())?;
         let ev = Event {
             format: FORMAT,
             seq: tip_ev.as_ref().map_or(1, |e| e.seq + 1),

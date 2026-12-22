@@ -8,10 +8,13 @@
   clone has, so that a repeated transfer carries only what is missing. A session keeps its id and its source unless
   `--journal-source` names another; nothing is pushed. A cut stream leaves whole steps, a repeat adds nothing twice, a
   diverged session stays as it is and is reported. Ids, names and sizes are checked, and safe mode at the receiver looks
-  at every step before it is stored.
+  at every step before it is stored. What the sender cannot read costs a snapshot or the rest of its session, never the
+  other sessions, and is reported (`without_snapshot`, `unreadable`). An import into a partial clone asks the project's
+  server for nothing: a snapshot on a commit that was not fetched is `missing_base`, as in any clone.
   - Library: new module `journal_stream` (`export`, `import`, `have`, `Have::read`; `Select`, `ImportOpts`, `Limits`,
     `State`), and `Repo::journal_export`, `journal_import`, `journal_have`. They work on a `Write` and a `Read`, one
-    content at a time.
+    content at a time. The structs and `State` of the module are `#[non_exhaustive]`: make `Select` and `ImportOpts` (with
+    its `Limits`) with `default()` and set their fields, and give a `match` on `State` a `_` arm.
   - **CM has nothing to change**: no public item changed. To bring a Run's journal home, pipe `have` (home) → `export --have
     -` (Machine) → `import` (home), or call the three functions.
 - **Safe mode: what git stages is staged by git itself**, outside the object store, and checked there. Programs of
@@ -30,6 +33,18 @@
   - A pull that only deletes a file in a repository with no folders no longer ends with `not a valid object`.
   - Line ends are stored as git stores them: a file committed with CRLF keeps them under `core.autocrlf=input` or
     `* text=auto`, and a `.gitattributes` or `.gitignore` that only the index has counts.
+- **`spruce journal prune` succeeds only when nothing of the pruned sessions is left** (`journal.mode` `local` and
+  `remote`). An error while deleting was dropped, and the files stayed for a day or for good. Now the prune tries again
+  for about two seconds and then fails with `prune_incomplete` (exit 1), which names what is left (JSON: `left[]` with
+  `path` and `reason`); everything else is deleted. That covers sessions, contents of snapshots, state files and snapshot
+  indexes, and for `remote` the objects `git gc` could not delete, about which git only warns. The next prune finishes
+  the work, also when it has no session to prune and when the one before was killed. It never touches a temporary folder
+  of a process that lives; the clean-up of folders older than a day does not either now.
+- **A pruned session does not come back by itself**, in every `journal.mode`: the `spruce agent flush` that the end of a
+  turn leaves behind for some seconds made the session anew from the whole transcript when a prune was faster. It now
+  leaves a session alone that has neither steps nor a state file here (called by hand for such a session, too).
+  - Library: new `Repo::completing` (a handle that adds steps to existing sessions only, else `unknown_session`) and
+    `journal_store::presence`. **CM has nothing to change**: no public item changed.
 
 ## 0.9.0
 

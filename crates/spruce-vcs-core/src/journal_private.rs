@@ -81,6 +81,8 @@ pub(crate) fn append(
     let branch = if ready.is_some() { r.branch } else { r.branch.or_else(|| journal::head_branch(&git_dir)) };
     let time = r.time.unwrap_or_else(now);
     for attempt in 0..200u64 {
+        // (no prune runs while `_writing` lives)
+        repo.check_completing(session, tip.is_some())?;
         let last = tip.as_ref().map(|(_, e)| e);
         let ev = Event {
             format: FORMAT,

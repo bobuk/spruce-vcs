@@ -4,10 +4,10 @@
 //! `--remote` it is always the active one, on its own remote: the project's with `journal.mode = "normal"`, the
 //! journal repository with `remote`.
 
-use crate::error::{Error, Result, USAGE};
+use crate::error::{Error, GENERAL, LOCKED, Result, USAGE};
 use crate::journal::{self, PREFIX};
 use crate::journal_dest as dest;
-use crate::journal_store::{self as store, LocalStore, Store};
+use crate::journal_store::{self as store, Left, LocalStore, Removed, Store};
 use crate::journal_sync::{self as sync, BOTH, META_PREFIX};
 use crate::meta::{self, Status};
 use crate::output::Out;
@@ -164,8 +164,9 @@ fn git_dirs(repo: &Repo) -> Vec<PathBuf> {
     dirs
 }
 
-/// The state files of a session of the journal source `source` (another source may have a session of that name).
-fn remove_state(dirs: &[PathBuf], source: &str, session: &str) -> usize {
+/// The state files there are of a session of the journal source `source` (another source may have a session of that
+/// name).
+fn state_files(dirs: &[PathBuf], source: &str, session: &str) -> Vec<PathBuf> {
     let names = [format!("journal-{session}.json"), format!("journal-{session}.index")];
     let ours = |d: &&PathBuf| {
         let text = std::fs::read_to_string(d.join("spruce").join(&names[0])).unwrap_or_default();
@@ -175,8 +176,21 @@ fn remove_state(dirs: &[PathBuf], source: &str, session: &str) -> usize {
     dirs.iter()
         .filter(ours)
         .flat_map(|d| names.iter().map(move |n| d.join("spruce").join(n)))
-        .filter(|p| std::fs::remove_file(p).is_ok())
-        .count()
+        .filter(|p| p.symlink_metadata().is_ok())
+        .collect()
+}
+
+/// The error of a prune that could not delete everything: it names what is left (all of it in `data`, within reason).
+fn incomplete(left: &[Left]) -> Error {
+    let few: Vec<String> = left.iter().take(5).map(|l| format!("{} ({})", l.path.display(), l.why)).collect();
+    let more = if left.len() > few.len() { format!("; and {} more", left.len() - few.len()) } else { String::new() };
+    let all: Vec<Value> = left.iter().take(1000).map(|l| json!({ "path": l.path, "reason": l.why })).collect();
+    Error::new(
+        GENERAL,
+        "prune_incomplete",
+        format!("the prune did not finish; still on disk, maybe with parts of a journal: {}{more}", few.join("; ")),
+    )
+    .data(json!({ "left": all }))
 }
 
 /// `spruce journal prune` of the active journal source.
@@ -244,14 +258,23 @@ pub fn prune_source_cmd(
     };
     let verdicts = evaluate(repo, &from, remote, limit);
     let (prune, kept): (Vec<&Verdict>, Vec<&Verdict>) = verdicts.iter().partition(|v| v.keep.is_none());
-    let mut state_files = 0;
+    let mut state_removed = 0;
+    // an earlier prune may have left something, also when there is nothing to prune now
+    let unfinished = if dry_run { None } else { from.unfinished(repo) };
+    let work = !dry_run && (!prune.is_empty() || unfinished.is_some());
+    // the sessions whose other files go too: never of one that has a journal
+    let mut taken: BTreeSet<String> = unfinished.into_iter().flatten().collect();
+    taken.extend(prune.iter().map(|v| v.session.clone()));
+    let begin = || from.prune_begins(repo, &prune.iter().map(|v| v.session.as_str()).collect::<Vec<_>>());
+    // what is left is told after everything else was tried
+    let mut cleared = Ok(Removed::default());
     if let Store::Local(l) = &from
-        && !dry_run
-        && !prune.is_empty()
+        && work
     {
-        l.remove(repo, &prune.iter().map(|v| (v.session.clone(), v.events as u64)).collect::<Vec<_>>())?;
+        begin()?;
+        cleared = l.remove(repo, &prune.iter().map(|v| (v.session.clone(), v.events as u64)).collect::<Vec<_>>());
     }
-    if let Some(j) = refs_of(repo, &from).filter(|_| !dry_run && !prune.is_empty()) {
+    if let Some(j) = refs_of(repo, &from).filter(|_| work) {
         if remote {
             // one atomic push deletes them all, each only if the remote still has what we judged
             let mut args: Vec<String> = ["push", "--atomic", "--quiet"].map(String::from).to_vec();
@@ -283,6 +306,7 @@ pub fn prune_source_cmd(
                 })?;
             }
         }
+        begin()?;
         // local journals only if nobody wrote to them meanwhile; tracking refs are mirrors (the push may have
         // dropped them already)
         let mut cmds: Vec<String> =
@@ -291,19 +315,34 @@ pub fn prune_source_cmd(
             cmds.extend(prune.iter().flat_map(|v| &v.tracking).map(|(r, _)| format!("delete {r}")));
         }
         if !sync::apply_ref_cmds(j, &cmds) {
-            return Err(Error::new(crate::error::LOCKED, "locked", "some journal refs changed while pruning")
+            return Err(Error::new(LOCKED, "locked", "some journal refs changed while pruning")
                 .next(format!("spruce journal prune{name}")));
         }
         if let Store::Remote(r) = &from {
-            for v in &prune {
-                crate::search::forget(j, &v.session);
-            }
-            r.sweep(repo)?;
+            cleared = r.sweep(repo).map(|left| Removed { moved: false, left });
         }
     }
-    if !dry_run && !prune.is_empty() {
+    if work {
+        taken.retain(|s| !from.has(repo, s));
         let dirs = git_dirs(repo);
-        state_files = prune.iter().map(|v| remove_state(&dirs, from.id(), &v.session)).sum();
+        let mut files: Vec<PathBuf> = taken.iter().flat_map(|s| state_files(&dirs, from.id(), s)).collect();
+        state_removed = files.len();
+        if let Store::Remote(r) = &from
+            && r.exists()
+        {
+            files.extend(taken.iter().filter_map(|s| crate::search::cache_file(&r.repo, s)));
+        }
+        let rest = store::erase(files);
+        let mut cleared = cleared?;
+        cleared.left.extend(rest);
+        if !cleared.left.is_empty() {
+            return Err(incomplete(&cleared.left).next(format!("spruce journal prune{name}")));
+        }
+        from.prune_ends(repo);
+        if cleared.moved {
+            return Err(Error::new(LOCKED, "locked", "some journals changed while pruning")
+                .next(format!("spruce journal prune{name}")));
+        }
     }
     let still_on_remote = if remote { 0 } else { prune.iter().filter(|v| !v.tracking.is_empty()).count() };
     let verb = if dry_run { "would prune" } else { "pruned" };
@@ -331,7 +370,7 @@ pub fn prune_source_cmd(
         json!({ "source": from.id(), "dry_run": dry_run, "remote": remote, "older_than": age,
                 "pruned": prune.iter().map(|v| v.json()).collect::<Vec<_>>(),
                 "kept": kept.iter().map(|v| v.json()).collect::<Vec<_>>(),
-                "state_files_removed": state_files, "still_on_remote": still_on_remote }),
+                "state_files_removed": state_removed, "still_on_remote": still_on_remote }),
     );
     if dry_run && !prune.is_empty() {
         out =

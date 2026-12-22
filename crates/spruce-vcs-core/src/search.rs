@@ -188,11 +188,9 @@ fn cached_docs(repo: &Repo, dir: Option<&PathBuf>, session: &str, tip: &str) -> 
     Ok(docs)
 }
 
-/// Drop the cached text of a pruned session.
-pub(crate) fn forget(repo: &Repo, session: &str) {
-    if let Some(d) = cache_dir(repo) {
-        let _ = std::fs::remove_file(d.join(format!("{session}.json")));
-    }
+/// The cached text of a session, which has to go with it.
+pub(crate) fn cache_file(repo: &Repo, session: &str) -> Option<PathBuf> {
+    cache_dir(repo).map(|d| d.join(format!("{session}.json")))
 }
 
 /// (session, its source, docs) of every journal session of every source (or those `session` names by prefix, with
