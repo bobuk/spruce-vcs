@@ -43,7 +43,7 @@ pub(super) fn read_objects(git: &Git, ids: &[String]) -> Result<Vec<(String, Str
 }
 
 /// (type, size) of each object; `None`: missing.
-fn sizes(git: &Git, ids: &[String]) -> Result<Vec<Option<(String, u64)>>> {
+pub(super) fn sizes(git: &Git, ids: &[String]) -> Result<Vec<Option<(String, u64)>>> {
     if ids.is_empty() {
         return Ok(vec![]);
     }

@@ -766,11 +766,8 @@ pub fn conflict_take(repo: &Repo, path: String, ours: bool, theirs: bool) -> Res
     let side = if ours { "--ours" } else { "--theirs" };
     let g = repo.cwd_git();
     g.run(&["checkout", side, "--", &path])?;
-    if let Some(guard) = &repo.guard {
-        let mut batch = guard.batch();
-        let staged = stage::Stage::collect(&repo.git, &repo.root, &g, std::slice::from_ref(&path), &mut batch)?;
-        batch.done("resolution")?;
-        repo.holding(|| staged.add())?;
+    if repo.is_safe() {
+        stage::resolve(repo, path.clone())?;
     } else {
         g.run(&["add", "--sparse", "--", &path])?;
     }

@@ -2316,6 +2316,334 @@ fn a_repository_with_sha256_ids() {
     }
 }
 
+// ---- staging by git itself, aside --------------------------------------------------------------------------------
+
+impl World {
+    /// Safe mode through a git that runs `before` and `after` (shell, in the worktree) around its own `git add`.
+    #[cfg(unix)]
+    fn around_add(&self, before: &str, after: &str) -> Repo {
+        use std::os::unix::fs::PermissionsExt;
+        let (real, wrapper) = (spruce_vcs_core::git::program(), self.tmp.join("git-around-add"));
+        let real = real.to_str().unwrap();
+        let script = format!(
+            "#!/bin/sh\ncase \" $* \" in *\" add -A \"*) ;; *) exec '{real}' \"$@\";; esac\n\
+             (cd '{dir}' && {before})\n'{real}' \"$@\"; code=$?\n(cd '{dir}' && {after})\nexit $code\n",
+            dir = self.dir.display()
+        );
+        std::fs::write(&wrapper, script).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut r = self.on();
+        r.git = r.git.clone().with_program(wrapper);
+        r
+    }
+
+    /// Every file of the project, its worktree, its remote and its journals with bytes and times, but for spruce's own
+    /// notes (what was found clean, which folders have no tracked file).
+    fn every_file(&self) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+        let notes = self.dir.join(".git/spruce");
+        let note = |p: &Path| {
+            p.strip_prefix(&notes).is_ok_and(|p| {
+                let first = p.iter().next().unwrap().to_str().unwrap();
+                matches!(first, "safe" | "untracked-caches.json" | "path-rules-tracked.json")
+                    || p.file_name().is_some_and(|n| ["made", "writers", "config", "HEAD"].iter().any(|x| n == *x))
+            })
+        };
+        files(&self.tmp).into_iter().filter(|(p, _)| !note(p)).collect()
+    }
+
+    /// `f` is refused and not one file differs after it, but for `edited` (by someone else, meanwhile).
+    fn untouched<T>(&self, slug: &str, edited: &[&str], f: impl FnOnce() -> Result<T, Error>) -> Error {
+        self.same_after(slug, edited, |_| true, f)
+    }
+
+    /// [`World::untouched`]; `timed`: the files whose times count too.
+    fn same_after<T>(
+        &self,
+        slug: &str,
+        edited: &[&str],
+        timed: impl Fn(&Path) -> bool,
+        f: impl FnOnce() -> Result<T, Error>,
+    ) -> Error {
+        let before = self.every_file();
+        let Err(e) = f() else { panic!("not refused") };
+        assert_eq!(e.slug, slug, "{}", e.message);
+        silent(&e, &token());
+        let after = self.every_file();
+        let paths: BTreeSet<&PathBuf> = before.keys().chain(after.keys()).collect();
+        let same = |p: &Path| match (before.get(p), after.get(p)) {
+            (Some(a), Some(b)) => a.0 == b.0 && (a.1 == b.1 || !timed(p)),
+            _ => false,
+        };
+        let changed: Vec<&PathBuf> = paths.into_iter().filter(|p| !same(p)).collect();
+        let edited: Vec<PathBuf> = edited.iter().map(|p| self.dir.join(p)).collect();
+        assert_eq!(changed, edited.iter().collect::<Vec<_>>(), "{}", e.message);
+        e
+    }
+
+    /// The blob at `path` of `rev`, byte for byte.
+    fn stored_at(&self, rev: &str, path: &str) -> Vec<u8> {
+        let args = ["cat-file", "blob", &format!("{rev}:{path}")];
+        let out = Command::new("git").current_dir(&self.dir).args(args).envs(isolated()).output().unwrap();
+        assert!(out.status.success(), "{rev}:{path}");
+        out.stdout
+    }
+}
+
+/// The same work with safe mode on and off gives the same trees.
+#[test]
+fn what_is_staged_aside_is_what_git_stages() {
+    let (a, b) = (World::new(), World::new());
+    let both = |what: &str, specs: &[&str], from: &str| {
+        let specs: Vec<String> = specs.iter().map(|s| s.to_string()).collect();
+        let trees = [(&a, opts().safe()), (&b, opts())].map(|(w, o)| {
+            let r = Repo::open(&w.dir, Options { cwd: Some(w.dir.join(from)), ..o }).unwrap();
+            work::commit_in(&r, &specs, false).unwrap().unwrap_or_else(|| panic!("{what}: nothing"));
+            w.git(&["rev-parse", "HEAD^{tree}"])
+        });
+        assert_eq!(trees[0], trees[1], "{what}");
+        assert_eq!(a.git(&["status", "--porcelain"]), b.git(&["status", "--porcelain"]), "{what}");
+        assert_eq!(a.git(&["ls-files", "-s"]), b.git(&["ls-files", "-s"]), "{what}");
+    };
+    for w in [&a, &b] {
+        w.write(".gitignore", "*.log\n");
+        w.write(".gitattributes", "*.txt text\n*.id ident\n*.w working-tree-encoding=UTF-16LE-BOM\n*.n filter=none\n");
+        for p in ["kept.log", "sub/one.txt", "sub/two.txt", "gone/x.txt", "staged.txt"] {
+            w.write(p, "1\n");
+        }
+        w.git(&["add", "-f", "kept.log"]);
+    }
+    both("everything", &[], "");
+    for w in [&a, &b] {
+        w.write("kept.log", "tracked, and ignored\n");
+        w.write("new.log", "ignored\n");
+        w.write("staged.txt", "staged\n");
+        w.git(&["add", "staged.txt"]);
+        w.write("staged.txt", "changed since\n");
+        w.write("sub/one.txt", "one\r\ntwo\r\n");
+        w.write("sub/two.txt", "left alone\n");
+        std::fs::remove_dir_all(w.dir.join("gone")).unwrap();
+    }
+    both("one file, as a folder names it, with what was staged", &["one.txt"], "sub");
+    assert_eq!(a.stored_at("HEAD", "sub/one.txt"), b"one\ntwo\n");
+    assert_eq!(a.stored_at("HEAD", "staged.txt"), b"staged\n");
+    assert_eq!(a.stored_at("HEAD", "sub/two.txt"), b"1\n");
+    both("a tracked file that is ignored", &["kept.log"], "");
+    both("a folder that is gone", &["gone"], "");
+    for w in [&a, &b] {
+        w.write("v.id", "$Id: 0123 $\n");
+        w.write("wide.w", utf16("text\n"));
+        // a filter with no program is none
+        w.write("x.n", "as it is\n");
+    }
+    both("the rest", &[], "");
+    assert_eq!(a.stored_at("HEAD", "v.id"), b"$Id$\n");
+    assert_eq!(a.stored_at("HEAD", "wide.w"), b"text\n");
+    assert_eq!(a.stored_at("HEAD", "x.n"), b"as it is\n");
+    // paths git does not take are git's to explain
+    for spec in ["nowhere", "new.log"] {
+        let (on, off) = (a.on(), b.off());
+        let said = |r: &Repo| {
+            let e = work::commit_in(r, &[spec.into()], false).unwrap_err();
+            (e.slug.clone(), e.message.split_once(" -- ").unwrap().1.to_string())
+        };
+        assert_eq!(said(&on), said(&off));
+    }
+}
+
+/// Files outside the cone are behind folders of the index, which git reads from the store.
+#[test]
+fn a_sparse_index_loses_nothing() {
+    let w = World::new();
+    for p in ["in/a.txt", "out/deep/b.txt", "out/c.txt"] {
+        w.write(p, "1\n");
+    }
+    commit(&w.off()).unwrap().unwrap();
+    w.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "in"]);
+    assert!(w.git(&["ls-files", "--sparse"]).lines().any(|l| l == "out/"));
+    w.write("in/a.txt", "2, and longer\n");
+    w.write("out/deep/new.txt", "outside\n");
+    journal::force_git_reads(true);
+    let step = w.on().journal_record(snapshot(&w)).unwrap();
+    journal::force_git_reads(false);
+    commit(&w.on()).unwrap().unwrap();
+    let names = w.git(&["ls-tree", "-r", "--name-only", "HEAD"]);
+    for p in ["in/a.txt", "out/deep/b.txt", "out/c.txt", "out/deep/new.txt"] {
+        assert!(names.lines().any(|l| l == p), "{p}: {names}");
+    }
+    assert_eq!(w.git(&["rev-parse", "HEAD^{tree}"]), step.tree.unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_changed_while_git_stages_it() {
+    let (t, plain) = (token(), "x".repeat(token().len()));
+    let to = |text: &str| format!("printf '%s' {text} > late.txt");
+    type Do = fn(&World, &Repo) -> Result<String, Error>;
+    let commits: Do = |w, r| commit(r).map(|_| w.git(&["rev-parse", "HEAD"]));
+    let snapshots: Do = |w, r| r.journal_record(snapshot(w)).map(|e| e.tree.unwrap());
+    journal::force_git_reads(true);
+    for run in [commits, snapshots] {
+        // after git read it (the same size): the checked bytes are stored, and the edit stays
+        let w = World::new();
+        w.write("late.txt", &plain);
+        let made = run(&w, &w.around_add("true", &to(&t))).unwrap();
+        assert_eq!(w.stored_at(&made, "late.txt"), plain.as_bytes());
+        assert_eq!(std::fs::read_to_string(w.dir.join("late.txt")).unwrap(), t);
+        w.holds_nowhere(&t);
+        // the next one sees it
+        w.untouched(safe::BLOCKED, &[], || run(&w, &w.on()));
+        // before git read it: what git read is what is looked at
+        let w = World::new();
+        w.write("late.txt", &plain);
+        let r = w.around_add(&to(&t), "true");
+        let e = w.untouched(safe::BLOCKED, &["late.txt"], || run(&w, &r));
+        assert_eq!(found(&e), [("late.txt".to_string(), "secret/github-token".to_string())]);
+        w.holds_nowhere(&t);
+        // gone in between
+        let w = World::new();
+        w.write("late.txt", &plain);
+        w.write("more.txt", "x\n");
+        let made = run(&w, &w.around_add("rm late.txt", "true")).unwrap();
+        assert!(!w.git(&["ls-tree", "-r", "--name-only", &made]).contains("late.txt"));
+    }
+    journal::force_git_reads(false);
+}
+
+/// Not one file differs, times included: no object looks newer than it is, nothing stays of what was staged aside.
+#[cfg(unix)]
+#[test]
+fn a_refusal_leaves_every_file_as_it_was() {
+    let w = World::new();
+    w.write("dir/clean.txt", "clean\n");
+    w.write("staged.txt", "staged\n");
+    w.git(&["add", "staged.txt"]);
+    // the store has these contents already, and one of them is forbidden
+    w.write("c.txt", token());
+    w.git(&["hash-object", "-w", "dir/clean.txt", "c.txt"]);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(1_000_000);
+    for (p, _) in files(&w.dir.join(".git/objects")) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+    }
+    let edit = || w.around_add("true", "echo mine >> dir/clean.txt; echo new > mine.txt");
+    let own = ["dir/clean.txt", "mine.txt"];
+    let r = edit();
+    w.untouched(safe::BLOCKED, &own, || commit(&r));
+    let r = w.on();
+    w.untouched(safe::BLOCKED, &[], || commit(&r));
+    w.untouched(safe::BLOCKED, &[], || work::commit_in(&r, &["c.txt".into()], true));
+    // it would take the changes along
+    let e = w.refused(|| revert::revert(&r, "origin/main".into(), None));
+    assert_eq!(found(&e)[0].0, "c.txt");
+    for through_git in [false, true] {
+        journal::force_git_reads(through_git);
+        w.untouched(safe::BLOCKED, &[], || r.journal_record(snapshot(&w)));
+        assert_eq!(r.safe_check(false).unwrap().report.status(), Status::Findings);
+        w.untouched(safe::BLOCKED, &[], || r.journal_record(snapshot(&w)));
+    }
+    journal::force_git_reads(false);
+}
+
+/// The snapshot is made and clean, the event of the step is not: in the project's store and in those beside it.
+#[cfg(unix)]
+#[test]
+fn a_step_refused_after_its_snapshot_leaves_every_file_as_it_was() {
+    journal::force_git_reads(true);
+    for mode in ["normal", "local", "remote"] {
+        let w = World::new();
+        if mode != "normal" {
+            w.private(mode, "");
+        }
+        w.write("new.txt", "clean\n");
+        let r = w.around_add("true", "true");
+        r.journal_record(snapshot(&w)).unwrap();
+        w.write("new.txt", "clean, and changed\n");
+        let edit = w.around_add("true", "echo mine > new.txt");
+        // the event names the branch, which the caller did not give: it is looked at last
+        w.git(&["branch", "-m", "t1", &token()]);
+        // `git write-tree` gives a tree that the store has a new time; everything in it is checked by then
+        let timed = |p: &Path| !p.iter().any(|c| c == "objects");
+        let e = w.same_after(safe::BLOCKED, &["new.txt"], timed, || edit.journal_record(snapshot(&w)));
+        assert_eq!(found(&e), [("event.json#branch".to_string(), "secret/github-token".to_string())]);
+        w.same_after(safe::BLOCKED, &[], timed, || w.on().journal_record(snapshot(&w)));
+        w.git(&["branch", "-m", &token(), "t1"]);
+        let done = r.journal_record(snapshot(&w)).unwrap();
+        assert!(r.journal_diff("s1", done.seq).unwrap().diff.contains("+mine"), "{mode}");
+    }
+    journal::force_git_reads(false);
+}
+
+/// A filter's program may keep what it is given: it is never started, whatever it is and whatever it is given.
+#[cfg(unix)]
+#[test]
+fn programs_of_filters_are_never_run() {
+    let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n", sha256(b"payload"));
+    for (name, key) in [("up", "clean"), ("lfs", "clean"), ("lfs", "process"), ("a b.C", "clean"), ("a=b", "clean")] {
+        let w = World::new();
+        w.write(".gitattributes", "*.up filter=up\n*.bin filter=lfs\n");
+        let ext = if name == "lfs" { "bin" } else { "up" };
+        // it keeps a copy, as git-lfs does, and says something else; without its payloads git-lfs would be a `tr` too
+        let program = w.tmp.join("program");
+        let kept = w.dir.join(".git/lfs/objects");
+        let text = format!("#!/bin/sh\nmkdir -p '{0}'\ntee '{0}'/$$ | tr a-z A-Z\n", kept.display());
+        std::fs::write(&program, text).unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        w.git(&["config", &format!("filter.{name}.{key}"), &format!("'{}'", program.display())]);
+        w.git(&["config", &format!("filter.{name}.required"), "true"]);
+        if name.starts_with('a') {
+            w.write("x.up", "that filter is for no file\n");
+            let done = commit(&w.on());
+            // git takes no option that would turn this one off
+            assert_eq!(
+                done.map(|c| c.is_some()).map_err(|e| e.slug.clone()),
+                match name {
+                    "a=b" => Err(safe::NOT_INSPECTED.to_string()),
+                    _ => Ok(true),
+                }
+            );
+            assert!(!kept.exists());
+            continue;
+        }
+        let r = w.on();
+        commit(&r).unwrap().unwrap();
+        let file = format!("x.{ext}");
+        for text in ["clean\n".to_string(), token(), format!("{pointer}more\n")] {
+            w.write(&file, &text);
+            let e = w.untouched(safe::NOT_INSPECTED, &[], || commit(&r));
+            assert_eq!(e.data["safe"]["failures"][0]["what"], file.as_str());
+            for through_git in [false, true] {
+                journal::force_git_reads(through_git);
+                w.untouched(safe::NOT_INSPECTED, &[], || r.journal_record(snapshot(&w)));
+            }
+            journal::force_git_reads(false);
+            let a = r.safe_check(false).unwrap();
+            assert_eq!(a.report.status(), Status::InspectionFailed);
+            // a file that git cannot take makes git list what is left, which compares contents
+            w.write("closed.txt", "x\n");
+            std::fs::set_permissions(w.dir.join("closed.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o0))
+                .unwrap();
+            w.refused_as(safe::NOT_INSPECTED, &token(), || commit(&r));
+            std::fs::remove_file(w.dir.join("closed.txt")).unwrap();
+            assert!(!kept.exists(), "the program was run");
+        }
+        // the other files go on
+        w.write("other.txt", "x\n");
+        work::commit_in(&r, &["other.txt".into()], false).unwrap().unwrap();
+        // a pointer where the file would be is what git-lfs stores: nothing has to be run for it
+        w.write(&file, &pointer);
+        if name == "lfs" {
+            commit(&r).unwrap().unwrap();
+            assert_eq!(w.stored_at("HEAD", &file), pointer.as_bytes());
+            let step = r.journal_record(snapshot(&w)).unwrap();
+            assert_eq!(w.stored_at(&step.tree.unwrap(), &file), pointer.as_bytes());
+        } else {
+            w.untouched(safe::NOT_INSPECTED, &[], || commit(&r));
+        }
+        assert!(!kept.exists(), "the program was run");
+    }
+}
+
 // ---- audits ------------------------------------------------------------------------------------------------------
 
 /// Every file of a folder with its bytes and times.

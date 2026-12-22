@@ -1,10 +1,9 @@
-//! Objects only git can compute (merge results) are written to a temporary object directory first: git runs with
-//! `GIT_OBJECT_DIRECTORY` there and the repository's own objects as its alternate, so nothing reaches the store, no
-//! ref can name what is in it, and the folder is gone when the work ends. What is needed is checked there and the
-//! checked bytes are then written to the store.
+//! Objects only git can compute (what it stages, merge results) are written to a temporary object directory first: git
+//! runs with `GIT_OBJECT_DIRECTORY` there and the repository's own objects as its alternate, so nothing reaches the
+//! store, no ref can name what is in it, and the folder is gone when the work ends. What is needed is checked there and
+//! the checked bytes are then written to the store.
 
 use super::hold::Place;
-pub(super) use super::hold::unique;
 use super::{cannot, history};
 use crate::error::{Error, GENERAL, Result};
 use crate::git::Git;
@@ -27,8 +26,11 @@ pub(crate) struct Quarantine {
 
 impl Quarantine {
     pub(crate) fn new(git: &Git) -> Result<Quarantine> {
-        let objects = PathBuf::from(git.run(&["rev-parse", "--path-format=absolute", "--git-path", "objects"])?);
-        let place = Place::new(&scratch_dir(git)?, objects)?;
+        let args = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-path", "objects"];
+        let found = git.run(&args)?;
+        // (a line break in a path: no such object store can be named, see `Place`)
+        let (dir, objects) = found.split_once('\n').unwrap_or_default();
+        let place = Place::new(&Path::new(dir).join("spruce"), objects.into())?;
         let real = git.vetted();
         let git = real.with_env("GIT_OBJECT_DIRECTORY", &place.dir.to_string_lossy());
         Ok(Quarantine { place, git, real })
@@ -39,6 +41,22 @@ impl Quarantine {
         &self.git
     }
 
+    /// `f` with a git that sees only what is in quarantine, not the store: an object git would write and finds there
+    /// gets a new time from it, and the store is to stay as it is.
+    pub(super) fn alone<T>(&self, git: &Git, f: impl FnOnce(&Git) -> Result<T>) -> Result<T> {
+        let (on, off) = (self.place.dir.join("info/alternates"), self.place.dir.join("info/off"));
+        std::fs::rename(&on, &off)?;
+        let git = git.with_env("GIT_ALTERNATE_OBJECT_DIRECTORIES", "").with_env("GIT_NO_LAZY_FETCH", "1");
+        let done = f(&git);
+        std::fs::rename(&off, &on)?;
+        done
+    }
+
+    /// The folder this one is in: for other files of the operation.
+    pub(super) fn scratch(&self) -> &Path {
+        self.place.dir.parent().unwrap_or(&self.place.dir)
+    }
+
     /// The objects written here.
     fn written(&self) -> Result<HashSet<String>> {
         let mut found = HashSet::new();
@@ -46,7 +64,7 @@ impl Quarantine {
             let e = e?;
             let fan = e.file_name().to_string_lossy().into_owned();
             if fan == "pack" && std::fs::read_dir(e.path())?.next().is_some() {
-                return Err(cannot("write", "merge", "git packed the merged objects"));
+                return Err(cannot("write", "objects", "git packed them"));
             }
             if fan.len() == 2 && fan.bytes().all(|b| b.is_ascii_hexdigit()) {
                 for o in std::fs::read_dir(e.path())? {

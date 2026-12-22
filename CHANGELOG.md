@@ -18,6 +18,10 @@
     project's would, a push to the journal repository is checked like one to the project's, and
     `spruce safe check --history` reads every store of this clone, the active one and the others; a finding there has
     the `source`.
+  - What git stages is staged by git itself, outside the object store, and checked there. Programs of `filter=...`
+    (`.gitattributes`: git-lfs and others) are not run in safe mode, since they may keep a copy of what they are given:
+    a new or changed file with such a filter is refused (`safe_not_inspected`), but for a git-lfs pointer standing in
+    the place of its file.
   - JSON of `merge`: a worktree in `auto_pull.updated` whose push safe mode refused has a `reason` (the slug) beside
     `note`.
 - In safe mode agent hooks end with an error (exit 1) when a snapshot, a checkpoint or a journal event was refused (after

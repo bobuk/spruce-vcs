@@ -318,8 +318,8 @@ pub(crate) enum Needs {
 pub(crate) fn needs(args: &[&str]) -> Needs {
     let has = |list: &[&str]| args.iter().any(|a| list.contains(a));
     match crate::fsmonitor::subcommand(args) {
-        "" | "check-ref-format" | "clone" | "config" | "count-objects" | "fetch" | "fsmonitor--daemon" | "init"
-        | "ls-remote" | "merge-file" | "remote" | "stripspace" | "var" | "version" => Needs::Nothing,
+        "" | "add" | "check-ref-format" | "clone" | "config" | "count-objects" | "fetch" | "fsmonitor--daemon"
+        | "init" | "ls-remote" | "merge-file" | "remote" | "stripspace" | "var" | "version" => Needs::Nothing,
         "commit-tree" | "mktree" | "write-tree" => Needs::Writes,
         "hash-object" if has(&["-w"]) => Needs::Writes,
         "archive" | "blame" | "cat-file" | "check-attr" | "check-ignore" | "describe" | "diff" | "diff-files"

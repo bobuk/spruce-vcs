@@ -1015,10 +1015,14 @@ pub(crate) fn classify(args: &[&str], out: &Output) -> Error {
             return Error::new(NETWORK, "network", msg);
         }
     }
+    let mut said = args;
+    while let ["-c", _, rest @ ..] = said {
+        said = rest;
+    }
     Error::of(
         ErrorKind::Git { status: out.status.code().unwrap_or(-1), stderr },
         "git",
-        format!("git {}: {}", args.join(" "), msg),
+        format!("git {}: {}", said.join(" "), msg),
     )
 }
 
