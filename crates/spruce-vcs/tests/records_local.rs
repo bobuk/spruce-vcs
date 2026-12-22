@@ -176,18 +176,42 @@ fn a_fetch_leaves_local_records_alone() {
     assert_eq!(w.there(), "", "nothing was put back");
 }
 
-/// The README's order: the setting, one look at it, the refs deleted on the remote; then git's own fetch.
-#[test]
-fn whatever_says_records_are_local_also_stops_a_plain_fetch() {
+/// The README's order: the setting, one look at it (`command`: the only one after the switch), the refs deleted on the
+/// remote; then git's own fetch.
+fn the_first_command_stops_a_plain_fetch(command: &str) {
     let w = world();
     w.land("one");
     w.task("two");
+    let before = w.here();
+    assert!(w.fetch_refspecs().contains("refs/spruce") && w.fetch_refspecs().contains("refs/marks"));
+    w.local();
+    w.ok(&[command]);
+    assert_eq!(w.fetch_refspecs(), "+refs/heads/*:refs/remotes/origin/*");
+    w.empty_remote();
+    w.env.git(&w.app, &["fetch", "--prune"]);
+    assert_eq!(w.here(), before);
+}
+
+#[test]
+fn records_as_the_first_command_stops_a_plain_fetch() {
+    the_first_command_stops_a_plain_fetch("records");
+}
+
+#[test]
+fn doctor_as_the_first_command_stops_a_plain_fetch() {
+    the_first_command_stops_a_plain_fetch("doctor");
+}
+
+/// Refspecs that come back (an init by an older spruce) go with the next command, those of journals too; others stay.
+#[test]
+fn every_command_takes_the_refspecs_out_and_no_others() {
+    let w = world();
+    w.ok(&["start", "--name", "one", "First"]);
     let add = |spec: &str| w.env.git(&w.app, &["config", "--add", "remote.origin.fetch", spec]);
     add("+refs/notes/*:refs/notes/*");
     let own = "+refs/heads/*:refs/remotes/origin/*\n+refs/notes/*:refs/notes/*";
-    let before = w.here();
     w.local();
-    for args in [&["records"][..], &["doctor"], &["status"], &["commit"]] {
+    for args in [&["status"][..], &["commit"]] {
         // as an init of a project whose journals are fetched leaves it
         for kind in ["branches", "marks"] {
             let spec = format!("+refs/spruce/{kind}/*:refs/spruce/{kind}/*");
@@ -202,10 +226,6 @@ fn whatever_says_records_are_local_also_stops_a_plain_fetch() {
         w.ok(args);
         assert_eq!(w.fetch_refspecs(), own, "{args:?}");
     }
-    w.empty_remote();
-    w.env.git(&w.app, &["fetch", "--prune"]);
-    let kept = w.here();
-    assert_eq!(kept.lines().count(), before.lines().count(), "{kept}");
 }
 
 #[test]
