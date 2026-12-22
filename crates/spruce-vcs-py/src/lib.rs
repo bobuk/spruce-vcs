@@ -130,11 +130,19 @@ fn switch(on: bool) -> Option<String> {
     on.then(String::new)
 }
 
+/// `opts` in safe mode when the caller asks for it, or when this process was started in it (`SPRUCE_SAFE`, as the CLI
+/// and `spruce agent run` set it).
+fn safely(opts: Options, safe: bool) -> Options {
+    let env = std::env::var(spruce_vcs_core::safe::ENV).is_ok_and(|v| spruce_vcs_core::safe::truthy(&v));
+    if safe || env { opts.safe() } else { opts }
+}
+
 /// Set up spruce in `path` (created and `git init`ed when needed), like `spruce init`. `local_main`: main is a
 /// local branch, no remote needed. The lock-file merge driver is not configured: it runs the `spruce` binary
-/// (`spruce merge-driver install` sets it up). Returns the `--json` document of `spruce init`.
+/// (`spruce merge-driver install` sets it up). `safe`: safe mode, as `spruce --safe init`. Returns the `--json` document
+/// of `spruce init`.
 #[pyfunction]
-#[pyo3(signature = (path, remote=None, create_remote=None, local_main=false, name=None, email=None, signing_key=None))]
+#[pyo3(signature = (path, remote=None, create_remote=None, local_main=false, name=None, email=None, signing_key=None, safe=false))]
 #[allow(clippy::too_many_arguments)]
 fn init<'py>(
     py: Python<'py>,
@@ -145,10 +153,11 @@ fn init<'py>(
     name: Option<String>,
     email: Option<String>,
     signing_key: Option<String>,
+    safe: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let identity = identity(name, email, signing_key)?;
     let main = local_main.then(|| Main::Local("main".into()));
-    let opts = Options { identity, main, ..Options::from_config() };
+    let opts = safely(Options { identity, main, ..Options::from_config() }, safe);
     run_out(py, || setup::init(path, remote, create_remote, spruce_vcs_core::config::DEFAULT_CONFIG, opts))
 }
 
@@ -158,14 +167,37 @@ struct Repo {
     inner: spruce_vcs_core::Repo,
 }
 
+impl Repo {
+    /// [`call`]; with safe mode on, nothing an error says looks like a secret.
+    fn call<'py, T: Serialize + Send>(
+        &self,
+        py: Python<'py>,
+        f: impl FnOnce() -> spruce_vcs_core::Result<T> + Send,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let safe = self.inner.is_safe();
+        call(py, || f().map_err(|e| if safe { spruce_vcs_core::safe::scrub_error(e) } else { e }))
+    }
+
+    /// [`run_out`], likewise.
+    fn run_out<'py>(
+        &self,
+        py: Python<'py>,
+        f: impl FnOnce() -> spruce_vcs_core::Result<Out> + Send,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.call(py, || f().map(|o| ok_json(&o)))
+    }
+}
+
 #[pymethods]
 impl Repo {
     /// Open the repository containing `path`. `name` + `email` (+ `signing_key`) set the author of what spruce
     /// writes; otherwise git's `user.name` / `user.email`. `journal_push`: "none" | "metadata" | "all"; default:
     /// `journal.push` from `.spruce/config.toml`. `agent`: who the journal events that commands record themselves
     /// (a restore) are attributed to; default `user`. Relative paths given to methods are relative to the root.
+    /// `safe`: safe mode, also when the config does not ask for it (`False` does not turn it off).
     #[new]
-    #[pyo3(signature = (path, name=None, email=None, signing_key=None, journal_push=None, agent=None))]
+    #[pyo3(signature = (path, name=None, email=None, signing_key=None, journal_push=None, agent=None, safe=false))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         path: PathBuf,
@@ -174,6 +206,7 @@ impl Repo {
         signing_key: Option<String>,
         journal_push: Option<&str>,
         agent: Option<String>,
+        safe: bool,
     ) -> PyResult<Self> {
         let identity = identity(name, email, signing_key)?;
         let journal_push = match journal_push {
@@ -183,7 +216,7 @@ impl Repo {
             Some("all") => Some(JournalPush::All),
             Some(other) => return Err(PyValueError::new_err(format!("journal_push: unknown policy {other:?}"))),
         };
-        let opts = Options { identity, journal_push, agent, ..Options::from_config() };
+        let opts = safely(Options { identity, journal_push, agent, ..Options::from_config() }, safe);
         match py.detach(|| spruce_vcs_core::Repo::open(&path, opts)) {
             Ok(inner) => Ok(Repo { inner }),
             Err(e) => Err(err(py, e)),
@@ -202,18 +235,35 @@ impl Repo {
         self.inner.main.clone()
     }
 
+    /// Safe mode is on: by `safe=True`, by the config or by `SPRUCE_SAFE`.
+    #[getter]
+    fn safe(&self) -> bool {
+        self.inner.is_safe()
+    }
+
+    /// Look for what safe mode forbids, like `spruce safe check`: in what a commit or a snapshot would take now, or
+    /// (`history`) in everything the refs here reach. Works with safe mode off and changes nothing. Returns `status`
+    /// ("clean", "findings" or "inspection_failed"), `findings`, `failures` and counters; it does not raise for them.
+    #[pyo3(signature = (history=false))]
+    fn safe_check<'py>(&self, py: Python<'py>, history: bool) -> PyResult<Bound<'py, PyAny>> {
+        call(py, || {
+            let audit = self.inner.safe_check(history).map_err(spruce_vcs_core::safe::scrub_error)?;
+            Ok(audit.json()["safe"].take())
+        })
+    }
+
     fn __repr__(&self) -> String {
         format!("spruce.Repo({:?})", self.inner.root)
     }
 
     /// Every task branch's metadata.
     fn branches<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || Ok(self.inner.branch_list()?.into_iter().map(branch).collect::<Vec<_>>()))
+        self.call(py, || Ok(self.inner.branch_list()?.into_iter().map(branch).collect::<Vec<_>>()))
     }
 
     /// One task branch's metadata.
     fn branch<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.branch(name).map(branch))
+        self.call(py, || self.inner.branch(name).map(branch))
     }
 
     /// Mark a branch ready to merge at `head` (default: its current head), optionally with a new description.
@@ -225,7 +275,7 @@ impl Repo {
         head: Option<&str>,
         description: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.branch_ready(name, head, description).map(branch))
+        self.call(py, || self.inner.branch_ready(name, head, description).map(branch))
     }
 
     /// Record that another program landed the branch on main as commit `merged_as`.
@@ -237,7 +287,7 @@ impl Repo {
         merged_as: &str,
         merged_by: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.branch_merged(name, merged_as, merged_by).map(branch))
+        self.call(py, || self.inner.branch_merged(name, merged_as, merged_by).map(branch))
     }
 
     /// Track a branch another program made.
@@ -253,17 +303,19 @@ impl Repo {
         push: bool,
         parent: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.branch_adopt(Adopt { name, base, description, external_id, push, parent }).map(branch))
+        self.call(py, || {
+            self.inner.branch_adopt(Adopt { name, base, description, external_id, push, parent }).map(branch)
+        })
     }
 
     /// Ids of all journal sessions.
     fn journal_sessions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.journal_sessions())
+        self.call(py, || self.inner.journal_sessions())
     }
 
     /// A session's events, oldest first.
     fn journal<'py>(&self, py: Python<'py>, session: &str) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.journal(session))
+        self.call(py, || self.inner.journal(session))
     }
 
     /// Append a step to a session's journal; with `worktree`, snapshot its files (minus `exclude`); with `tree` (a
@@ -292,12 +344,12 @@ impl Repo {
         };
         let exclude = exclude.unwrap_or_default();
         let step = Step { session, kind, summary, agent, data, worktree, exclude, tree, branch, time, keep };
-        call(py, || self.inner.journal_record(step))
+        self.call(py, || self.inner.journal_record(step))
     }
 
     /// What step `step` of a session changed: the snapshots and the patch.
     fn journal_diff<'py>(&self, py: Python<'py>, session: &str, step: u64) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.journal_diff(session, step))
+        self.call(py, || self.inner.journal_diff(session, step))
     }
 
     /// Roll the working tree (or only `paths`, exactly) back to a step's snapshot; recorded as a step itself, so it
@@ -311,24 +363,24 @@ impl Repo {
         paths: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let paths = paths.unwrap_or_default();
-        call(py, || self.inner.restore_step_paths(session, step, &paths))
+        self.call(py, || self.inner.restore_step_paths(session, step, &paths))
     }
 
     /// Where line `line` of `path` came from: commit, task branch, the agent step and its prompt.
     #[pyo3(signature = (path, line, rev=None))]
     fn why<'py>(&self, py: Python<'py>, path: &str, line: usize, rev: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.why(path, line, rev))
+        self.call(py, || self.inner.why(path, line, rev))
     }
 
     /// First-parent commits of main, newest first, with who landed each.
     #[pyo3(signature = (limit=None))]
     fn log<'py>(&self, py: Python<'py>, limit: Option<usize>) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.log(limit))
+        self.call(py, || self.inner.log(limit))
     }
 
     /// File locks of open branches: path, branch, owner, time, reason.
     fn locks<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.locks())
+        self.call(py, || self.inner.locks())
     }
 
     /// Move the changes a task makes under `paths` into a new task; both stay open.
@@ -341,12 +393,12 @@ impl Repo {
         summary: String,
         new: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.branch_split(&name, &paths, new.as_deref(), &summary))
+        self.call(py, || self.inner.branch_split(&name, &paths, new.as_deref(), &summary))
     }
 
     /// Revisions of a task: the heads it was marked ready at.
     fn branch_revisions<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.branch_revisions(&name))
+        self.call(py, || self.inner.branch_revisions(&name))
     }
 
     /// What changed between two revisions of a task (main's changes left out).
@@ -358,24 +410,24 @@ impl Repo {
         from_: Option<String>,
         to: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.branch_interdiff(&name, from_.as_deref(), to.as_deref()))
+        self.call(py, || self.inner.branch_interdiff(&name, from_.as_deref(), to.as_deref()))
     }
 
     /// The operation log, newest first: spruce operations of this clone that moved refs.
     #[pyo3(signature = (limit=None))]
     fn op_log<'py>(&self, py: Python<'py>, limit: Option<usize>) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.op_log(limit))
+        self.call(py, || self.inner.op_log(limit))
     }
 
     /// Undo operation `n` (default: the newest one not undone yet).
     #[pyo3(signature = (n=None, force=false))]
     fn op_undo<'py>(&self, py: Python<'py>, n: Option<u64>, force: bool) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.op_undo(n, force))
+        self.call(py, || self.inner.op_undo(n, force))
     }
 
     /// Check the landings on main against branch metadata and `.spruce/people.toml`.
     fn verify<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || self.inner.verify())
+        self.call(py, || self.inner.verify())
     }
 
     /// Make a worktree ready to build and test; `rules` like ["uv", "node", "cargo"], default: detected.
@@ -395,12 +447,12 @@ impl Repo {
                     .collect::<PyResult<_>>()?,
             ),
         };
-        call(py, || Ok(self.inner.prepare_worktree(&path, rules.as_deref())))
+        self.call(py, || Ok(self.inner.prepare_worktree(&path, rules.as_deref())))
     }
 
-    /// Push journals as the push policy says; returns what happened.
+    /// Push journals as the push policy says; returns what happened. A refusal of safe mode is raised.
     fn journal_push<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        call(py, || Ok(self.inner.journal_push()))
+        self.call(py, || spruce_vcs_core::journal::try_push_journals(&self.inner))
     }
 
     // ---------- commands: what the CLI does, returning its `--json` document ----------
@@ -442,7 +494,7 @@ impl Repo {
         };
         let dir = dir.map(|d| if d.is_absolute() { d } else { self.inner.cwd.join(d) });
         let place = if worktree { br::Place::Worktree(dir) } else { br::Place::Here };
-        run_out(py, || self.inner.op("start", &args, || br::start_from(&self.inner, summary, name, place, origin)))
+        self.run_out(py, || self.inner.op("start", &args, || br::start_from(&self.inner, summary, name, place, origin)))
     }
 
     /// Checkpoint every change (or only `paths`) on the current branch, like `spruce commit`; `push` it too.
@@ -456,14 +508,14 @@ impl Repo {
     ) -> PyResult<Bound<'py, PyAny>> {
         let paths = paths.unwrap_or_default();
         let args = op_args("commit", &[("push", switch(push)), ("no-verify", switch(no_verify))], &paths);
-        run_out(py, || self.inner.op("commit", &args, || work::commit(&self.inner, paths, push, no_verify)))
+        self.run_out(py, || self.inner.op("commit", &args, || work::commit(&self.inner, paths, push, no_verify)))
     }
 
     /// Push the current branch and its metadata, like `spruce push`.
     #[pyo3(signature = (force=false))]
     fn push<'py>(&self, py: Python<'py>, force: bool) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("push", &[("force", switch(force))], &[]);
-        run_out(py, || self.inner.op("push", &args, || work::push(&self.inner, force)))
+        self.run_out(py, || self.inner.op("push", &args, || work::push(&self.inner, force)))
     }
 
     /// Merge main into the current branch, like `spruce pull`. Conflicted files are committed with markers and
@@ -472,7 +524,7 @@ impl Repo {
     #[pyo3(signature = (continue_=false, abort=false))]
     fn pull<'py>(&self, py: Python<'py>, continue_: bool, abort: bool) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("pull", &[("continue", switch(continue_)), ("abort", switch(abort))], &[]);
-        run_out(py, || self.inner.op("pull", &args, || work::pull(&self.inner, continue_, abort)))
+        self.run_out(py, || self.inner.op("pull", &args, || work::pull(&self.inner, continue_, abort)))
     }
 
     /// Mark conflicted files as resolved after their markers are gone (default: every such file), like
@@ -481,36 +533,36 @@ impl Repo {
     fn resolve<'py>(&self, py: Python<'py>, paths: Option<Vec<String>>) -> PyResult<Bound<'py, PyAny>> {
         let paths = paths.unwrap_or_default();
         let args = op_args("resolve", &[], &paths);
-        run_out(py, || self.inner.op("resolve", &args, || work::resolve(&self.inner, paths)))
+        self.run_out(py, || self.inner.op("resolve", &args, || work::resolve(&self.inner, paths)))
     }
 
     /// Where the worktree stands, like `spruce status`.
     fn status<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        run_out(py, || work::status(&self.inner))
+        self.run_out(py, || work::status(&self.inner))
     }
 
     /// The current branch's description; with `text`, set it (`append`: add a paragraph), like `spruce desc`.
     #[pyo3(signature = (text=None, append=false))]
     fn desc<'py>(&self, py: Python<'py>, text: Option<String>, append: bool) -> PyResult<Bound<'py, PyAny>> {
         let Some(text) = text else {
-            return run_out(py, || br::desc(&self.inner, vec![], None, false));
+            return self.run_out(py, || br::desc(&self.inner, vec![], None, false));
         };
         let args = op_args("desc", &[("append", switch(append))], std::slice::from_ref(&text));
-        run_out(py, || self.inner.op("desc", &args, || br::desc(&self.inner, vec![], Some(text), append)))
+        self.run_out(py, || self.inner.op("desc", &args, || br::desc(&self.inner, vec![], Some(text), append)))
     }
 
     /// Mark the current branch ready at its head (`off`: not ready), like `spruce ready`.
     #[pyo3(signature = (off=false))]
     fn ready<'py>(&self, py: Python<'py>, off: bool) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("ready", &[("off", switch(off))], &[]);
-        run_out(py, || self.inner.op("ready", &args, || br::ready(&self.inner, off)))
+        self.run_out(py, || self.inner.op("ready", &args, || br::ready(&self.inner, off)))
     }
 
     /// Commit, push, set the description (if given) and mark ready, like `spruce finish`.
     #[pyo3(signature = (description=None))]
     fn finish<'py>(&self, py: Python<'py>, description: Option<String>) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("finish", &[("desc", description.clone())], &[]);
-        run_out(py, || self.inner.op("finish", &args, || br::finish(&self.inner, description)))
+        self.run_out(py, || self.inner.op("finish", &args, || br::finish(&self.inner, description)))
     }
 
     /// Squash-merge a branch (default: the current one) into main, like `spruce merge`. `stack`: land the open
@@ -541,7 +593,7 @@ impl Repo {
                 mg::merge(repo, branch, dry_run, offline)
             }
         };
-        if dry_run && !stack { run_out(py, go) } else { run_out(py, || repo.op("merge", &args, go)) }
+        if dry_run && !stack { self.run_out(py, go) } else { self.run_out(py, || repo.op("merge", &args, go)) }
     }
 
     /// Close branches (default: the current one) without merging, like `spruce close`.
@@ -554,20 +606,20 @@ impl Repo {
     ) -> PyResult<Bound<'py, PyAny>> {
         let names = names.unwrap_or_default();
         let args = op_args("close", &[("reason", reason.clone())], &names);
-        run_out(py, || self.inner.op("close", &args, || br::close(&self.inner, names, reason)))
+        self.run_out(py, || self.inner.op("close", &args, || br::close(&self.inner, names, reason)))
     }
 
     /// Reopen a closed branch, like `spruce branch reopen`.
     fn reopen<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("branch reopen", &[], std::slice::from_ref(&name));
-        run_out(py, || self.inner.op("reopen", &args, || br::reopen(&self.inner, name)))
+        self.run_out(py, || self.inner.op("reopen", &args, || br::reopen(&self.inner, name)))
     }
 
     /// Switch the worktree to a branch, or `detach` to look at main, like `spruce switch`.
     #[pyo3(signature = (name=None, detach=false))]
     fn switch<'py>(&self, py: Python<'py>, name: Option<String>, detach: bool) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("switch", &[("detach", switch(detach))], name.as_slice());
-        run_out(py, || self.inner.op("switch", &args, || br::switch(&self.inner, name, detach)))
+        self.run_out(py, || self.inner.op("switch", &args, || br::switch(&self.inner, name, detach)))
     }
 
     /// Like `spruce restore`: put `paths` back as they are in `source` (default: the branch head); or, with
@@ -587,8 +639,8 @@ impl Repo {
             return Err(PyValueError::new_err("give source or step, not both"));
         }
         match step {
-            Some(n) => run_out(py, || spruce_vcs_core::journal::restore_step(&self.inner, n, session, &paths)),
-            None => run_out(py, || work::restore_paths(&self.inner, paths, source)),
+            Some(n) => self.run_out(py, || spruce_vcs_core::journal::restore_step(&self.inner, n, session, &paths)),
+            None => self.run_out(py, || work::restore_paths(&self.inner, paths, source)),
         }
     }
 
@@ -596,12 +648,12 @@ impl Repo {
 
     /// Every mark: target, the target's title, how far behind main, paused; like `spruce mark list`.
     fn mark_list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        run_out(py, || marks::list_cmd(&self.inner))
+        self.run_out(py, || marks::list_cmd(&self.inner))
     }
 
     /// One mark and its events, newest first, like `spruce mark show`.
     fn mark_show<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
-        run_out(py, || marks::show_cmd(&self.inner, &name))
+        self.run_out(py, || marks::show_cmd(&self.inner, &name))
     }
 
     /// Create a mark at `at` (default: the head of main), which must be on main, like `spruce mark create`.
@@ -620,7 +672,7 @@ impl Repo {
             args.push("--paths".into());
             args.extend(paths.iter().cloned());
         }
-        run_out(py, || {
+        self.run_out(py, || {
             self.inner.op("mark create", &args, || marks::create_cmd(&self.inner, &name, at.as_deref(), &paths))
         })
     }
@@ -630,7 +682,9 @@ impl Repo {
     fn mark_move<'py>(&self, py: Python<'py>, name: String, commit: Option<String>) -> PyResult<Bound<'py, PyAny>> {
         let pos: Vec<String> = std::iter::once(name.clone()).chain(commit.clone()).collect();
         let args = op_args("mark move", &[], &pos);
-        run_out(py, || self.inner.op("mark move", &args, || marks::move_cmd(&self.inner, &name, commit.as_deref())))
+        self.run_out(py, || {
+            self.inner.op("mark move", &args, || marks::move_cmd(&self.inner, &name, commit.as_deref()))
+        })
     }
 
     /// Move a mark back to `commit`, a strict ancestor of its target, like `spruce mark rollback`.
@@ -643,7 +697,7 @@ impl Repo {
         reason: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("mark rollback", &[("reason", reason.clone())], &[name.clone(), commit.clone()]);
-        run_out(py, || {
+        self.run_out(py, || {
             self.inner
                 .op("mark rollback", &args, || marks::rollback_cmd(&self.inner, &name, &commit, reason.as_deref()))
         })
@@ -653,25 +707,27 @@ impl Repo {
     #[pyo3(signature = (name, reason=None))]
     fn mark_pause<'py>(&self, py: Python<'py>, name: String, reason: Option<String>) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("mark pause", &[("reason", reason.clone())], std::slice::from_ref(&name));
-        run_out(py, || self.inner.op("mark pause", &args, || marks::pause_cmd(&self.inner, &name, reason.as_deref())))
+        self.run_out(py, || {
+            self.inner.op("mark pause", &args, || marks::pause_cmd(&self.inner, &name, reason.as_deref()))
+        })
     }
 
     /// Let a paused mark move again, like `spruce mark resume`.
     fn mark_resume<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("mark resume", &[], std::slice::from_ref(&name));
-        run_out(py, || self.inner.op("mark resume", &args, || marks::resume_cmd(&self.inner, &name)))
+        self.run_out(py, || self.inner.op("mark resume", &args, || marks::resume_cmd(&self.inner, &name)))
     }
 
     /// Add an entry to a mark's log at its current target, like `spruce mark log`.
     fn mark_log<'py>(&self, py: Python<'py>, name: String, text: String) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("mark log", &[], &[name.clone(), text.clone()]);
-        run_out(py, || self.inner.op("mark log", &args, || marks::log_cmd(&self.inner, &name, &text)))
+        self.run_out(py, || self.inner.op("mark log", &args, || marks::log_cmd(&self.inner, &name, &text)))
     }
 
     /// Delete a mark (both refs), like `spruce mark delete`.
     fn mark_delete<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
         let args = op_args("mark delete", &[], std::slice::from_ref(&name));
-        run_out(py, || self.inner.op("mark delete", &args, || marks::delete_cmd(&self.inner, &name)))
+        self.run_out(py, || self.inner.op("mark delete", &args, || marks::delete_cmd(&self.inner, &name)))
     }
 }
 

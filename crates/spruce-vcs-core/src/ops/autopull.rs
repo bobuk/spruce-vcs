@@ -139,7 +139,16 @@ pub fn pull_into(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main:
         .map(|s| s.lines().map(String::from).collect())
         .unwrap_or_default();
     let msg = format!("merge {}", w.main);
-    if !w.git.ok(&["merge", "-q", "--no-edit", "--no-verify", "-m", &msg, main]) {
+    if w.is_safe() {
+        if let Err(e) = crate::safe::stage::merge(w, main, &msg, None, false, |_, _| Ok(())) {
+            let reason = match e.slug.as_str() {
+                crate::safe::BLOCKED => crate::safe::BLOCKED,
+                crate::safe::NOT_INSPECTED => crate::safe::NOT_INSPECTED,
+                _ => return skipped("merge_failed", "git merge failed; left as it was"),
+            };
+            return Pulled::Skipped { reason, message: e.message.clone(), extra: e.data.clone() };
+        }
+    } else if !w.git.ok(&["merge", "-q", "--no-edit", "--no-verify", "-m", &msg, main]) {
         if w.merge_in_progress() {
             let _ = w.git.run(&["merge", "--abort"]);
         }
@@ -181,6 +190,19 @@ fn push_if_published(
     new_head: &str,
     m: Option<(meta::BranchMeta, String)>,
 ) -> (bool, Option<String>) {
+    match w.holding(|| Ok(push_now(w, b, old_head, new_head, m))) {
+        Ok(done) => done,
+        Err(e) => (false, Some(format!("not pushed: {}", e.message))),
+    }
+}
+
+fn push_now(
+    w: &Repo,
+    b: &str,
+    old_head: &str,
+    new_head: &str,
+    m: Option<(meta::BranchMeta, String)>,
+) -> (bool, Option<String>) {
     let Some(remote) = w.remote_head(b) else { return (false, None) };
     if remote != old_head {
         return (false, Some("not pushed: the branch had unpushed or unpulled commits".into()));
@@ -194,8 +216,10 @@ fn push_if_published(
         m.ready_head = Some(new_head.to_string());
         m.head = new_head.to_string();
         let parents = [old.clone(), new_head.to_string()];
-        if let Ok(c) = meta::write(&w.git, &m, &parents, &format!("pull {} (auto) {}", w.main, short(new_head))) {
-            ups.push(RefUpdate { src: Some(c), dst: meta_ref(b), expect: Some(old) });
+        match meta::write(&w.git, &m, &parents, &format!("pull {} (auto) {}", w.main, short(new_head))) {
+            Ok(c) => ups.push(RefUpdate { src: Some(c), dst: meta_ref(b), expect: Some(old) }),
+            Err(e) if crate::safe::is_refusal(&e) => return (false, Some(format!("not pushed: {}", e.message))),
+            Err(_) => {}
         }
     }
     match w.push(&ups) {

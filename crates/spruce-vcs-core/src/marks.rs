@@ -148,7 +148,9 @@ pub fn list(repo: &Repo) -> Result<Vec<(Mark, String)>> {
 
 fn write(repo: &Repo, m: &Mark, parents: &[String], event: &str) -> Result<String> {
     let m = Mark { format: FORMAT, ..m.clone() };
-    let blob = repo.write_blob(toml::to_string(&m)?.as_bytes())?;
+    let text = toml::to_string(&m)?;
+    repo.check_record(FILE, text.as_bytes(), event)?;
+    let blob = repo.write_blob(text.as_bytes())?;
     let tree = repo.write_tree(&[(FILE.to_string(), blob)])?;
     repo.write_commit(&tree, parents, event)
 }

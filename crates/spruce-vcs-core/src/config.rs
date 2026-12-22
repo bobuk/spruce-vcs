@@ -5,6 +5,8 @@ use std::path::Path;
 pub const DEFAULT_CONFIG: &str = r#"# spruce configuration. Personal overrides go to .git/spruce/config.toml (not committed).
 
 main = "remote"             # remote: main lives only on the remote, merges push it | local: main is a local branch
+# safe = true               # refuse secrets, unknown binaries and oversized files before anything is written, pushed or
+                            # merged; also --safe. Rules: [safe_rules], [[safe_exceptions]] (README, "Safe mode")
 
 [checkpoint]
 message = ""                # message of checkpoint commits; empty = no message, like Oak
@@ -61,6 +63,8 @@ required = []               # paths that need `spruce lock` before a branch may 
 pub struct Config {
     /// `"remote"` (default): main lives on the remote; `"local"`: main is a local branch (no remote needed).
     pub main: String,
+    /// Safe mode (see `safe.rs`): on when the caller, the repository's or the personal config turns it on.
+    pub safe: bool,
     pub checkpoint: Checkpoint,
     pub journal: Journal,
     pub worktree: Worktree,
@@ -199,16 +203,90 @@ impl Config {
     /// Repo config (`.spruce/config.toml` in the worktree) overlaid with personal config
     /// (`<common git dir>/spruce/config.toml`).
     pub fn load(root: &Path, common_dir: &Path) -> Result<Config> {
+        Config::load_with(root, common_dir, false)
+    }
+
+    /// [`Config::load`] with safe mode turned on by the caller (`safe`): on when the caller or either file says so,
+    /// whatever the other says. The lists of `[safe_rules]` and `[[safe_exceptions]]` of both files are joined; every
+    /// other key follows the usual overlay. A policy that cannot be read is an error, never "off".
+    pub fn load_with(root: &Path, common_dir: &Path, safe: bool) -> Result<Config> {
         let mut merged = toml::Value::Table(Default::default());
-        for p in [root.join(".spruce/config.toml"), common_dir.join("spruce/config.toml")] {
-            if p.exists() {
-                let v: toml::Value = toml::from_str(&std::fs::read_to_string(&p)?)?;
-                merge(&mut merged, v);
+        let mut safe = safe;
+        let mut joined: Vec<(&str, Option<&str>, Vec<toml::Value>)> = vec![
+            ("safe_exceptions", None, vec![]),
+            ("safe_rules", Some("paths"), vec![]),
+            ("safe_rules", Some("contents"), vec![]),
+            ("safe_rules", Some("blocked_formats"), vec![]),
+        ];
+        let names = [".spruce/config.toml", "the personal spruce/config.toml in the git directory"];
+        for (p, name) in [root.join(".spruce/config.toml"), common_dir.join("spruce/config.toml")].iter().zip(names) {
+            use std::io::ErrorKind::{NotADirectory, NotFound};
+            let text = match std::fs::read_to_string(p) {
+                Ok(t) => t,
+                Err(e) if matches!(e.kind(), NotFound | NotADirectory) => continue,
+                Err(e) => {
+                    return Err(crate::error::Error::new(
+                        crate::error::GENERAL,
+                        "config",
+                        format!("cannot read {name}: {}", e.kind()),
+                    ));
+                }
+            };
+            let v: toml::Value = match toml::from_str(&text) {
+                Ok(v) => v,
+                Err(e) if safe || text.contains("safe") => return Err(unreadable(name, &text, &e)),
+                Err(e) => return Err(e.into()),
+            };
+            match v.get("safe") {
+                None => {}
+                Some(toml::Value::Boolean(on)) => safe |= on,
+                Some(_) => {
+                    return Err(crate::error::Error::new(
+                        crate::error::USAGE,
+                        "bad_safe_policy",
+                        format!("safe mode policy: safe in {name} is neither true nor false"),
+                    ));
+                }
+            }
+            for (section, key, list) in &mut joined {
+                let part = v.get(*section).and_then(|s| key.map_or(Some(s), |k| s.get(k)));
+                list.extend(part.and_then(|l| l.as_array()).into_iter().flatten().cloned());
+            }
+            merge(&mut merged, v);
+        }
+        for (section, key, list) in joined.into_iter().filter(|(_, _, l)| !l.is_empty()) {
+            // a value of another type stays as it is: the policy refuses it
+            let at = match (merged.get_mut(section), key) {
+                (Some(s), Some(k)) => s.get_mut(k),
+                (s, _) => s,
+            };
+            if let Some(toml::Value::Array(a)) = at {
+                *a = list;
             }
         }
-        let mut c: Config = merged.clone().try_into()?;
+        if let toml::Value::Table(t) = &mut merged
+            && (safe || t.contains_key("safe"))
+        {
+            t.insert("safe".into(), toml::Value::Boolean(safe));
+        }
+        let mut c: Config = merged.clone().try_into().map_err(|e: toml::de::Error| {
+            if safe {
+                // serde quotes the value it did not expect
+                crate::error::Error::new(
+                    crate::error::GENERAL,
+                    "config",
+                    "a value in the spruce config has a wrong type",
+                )
+            } else {
+                e.into()
+            }
+        })?;
         if let toml::Value::Table(t) = merged {
             c.raw = t;
+        }
+        // a malformed policy stops everything, also while safe mode is off: turning it on must not be a surprise
+        if c.safe || c.raw.contains_key("safe_rules") || c.raw.contains_key("safe_exceptions") {
+            crate::safe::Policy::from_config(&c)?;
         }
         Ok(c)
     }
@@ -220,6 +298,13 @@ impl Config {
             None => Ok(T::default()),
         }
     }
+}
+
+/// A config that is no TOML, said without the line toml quotes.
+fn unreadable(name: &str, text: &str, e: &toml::de::Error) -> crate::error::Error {
+    let line = e.span().and_then(|s| text.get(..s.start)).map(|t| t.matches('\n').count() + 1);
+    let at = line.map(|l| format!(" (line {l})")).unwrap_or_default();
+    crate::error::Error::new(crate::error::GENERAL, "config", format!("{name} is not valid TOML{at}"))
 }
 
 fn merge(a: &mut toml::Value, b: toml::Value) {

@@ -317,6 +317,12 @@ fn regenerate(
     lock: &[u8],
     cmd: &[&str],
 ) -> std::result::Result<(Vec<u8>, String), String> {
+    // with safe mode on the merged tree is not checked here, so it must not reach the store: it is only read
+    let scratch = match git.guard() {
+        Some(_) => Some(crate::safe::quarantine::Quarantine::new(git).map_err(|e| e.message.clone())?),
+        None => None,
+    };
+    let git = scratch.as_ref().map_or(git, |q| q.git());
     let g = git.with_env(INNER, "1");
     let out = g
         .output(

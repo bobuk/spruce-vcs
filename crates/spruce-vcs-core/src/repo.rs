@@ -52,6 +52,8 @@ pub struct Repo {
     pub(crate) recorder: std::sync::Mutex<Option<Vec<crate::oplog::RefChange>>>,
     /// The remote found configured during the operation running now (`has_remote` asks git once per operation).
     pub(crate) remote_seen: std::sync::Mutex<Option<String>>,
+    /// Safe mode (see `safe.rs`): what checks everything written or published; `None`: off.
+    pub(crate) guard: Option<std::sync::Arc<crate::safe::Guard>>,
 }
 
 /// Who acts: written as author and committer of every commit spruce makes.
@@ -144,6 +146,17 @@ impl Options {
     pub fn from_config() -> Self {
         Options { journal_push: None, ..Options::default() }
     }
+
+    /// Turn safe mode on, whatever the config says (see `safe.rs`). It is an entry of `git_env` ([`safe::ENV`]), so
+    /// it reaches every repository opened with these options and the processes git and spruce start.
+    ///
+    /// [`safe::ENV`]: crate::safe::ENV
+    pub fn safe(mut self) -> Self {
+        if !crate::safe::asked(&self.git_env) {
+            self.git_env.push((crate::safe::ENV.into(), "1".into()));
+        }
+        self
+    }
 }
 
 /// One ref change in an atomic push. `src: None` deletes; `expect: None` requires the ref to be absent.
@@ -151,6 +164,12 @@ pub struct RefUpdate {
     pub src: Option<String>,
     pub dst: String,
     pub expect: Option<String>,
+}
+
+impl RefUpdate {
+    fn copy(&self) -> RefUpdate {
+        RefUpdate { src: self.src.clone(), dst: self.dst.clone(), expect: self.expect.clone() }
+    }
 }
 
 impl Repo {
@@ -161,7 +180,11 @@ impl Repo {
     /// path with the same git environment starts no git process. The config is read again
     /// when one of its files changes (size, times or inode: the repository's, the worktree's, the global and the
     /// system one), and never kept when it includes other files. `.spruce/config.toml` is read every time.
+    ///
+    /// Safe mode is on when the options ([`Options::safe`]) or either config file turn it on; a policy that cannot be
+    /// read is an error.
     pub fn open(path: &Path, opts: Options) -> Result<Repo> {
+        let mut opts = opts;
         let env = base_env(&opts);
         let key = open_key(path, &env);
         let forced = crate::journal::git_reads_forced();
@@ -228,7 +251,7 @@ impl Repo {
         }
         // with a fast handle the whole config is read once (it also tells `meta::write` about signing)
         let cfg = |k: &str, d: &str| git.config_get(k).filter(|s| !s.is_empty()).unwrap_or_else(|| d.into());
-        let mut config = Config::load(&root, &common_dir)?;
+        let mut config = Config::load_with(&root, &common_dir, crate::safe::asked(&opts.git_env))?;
         let (remote, main, main_mode) = match &opts.main {
             Some(Main::Remote(rm)) => {
                 let (r, m) = rm.split_once('/').ok_or_else(|| {
@@ -260,7 +283,20 @@ impl Repo {
             config.journal.push = p.as_str().into();
         }
         let cwd = opts.cwd.clone().unwrap_or_else(|| root.clone());
-        let git = git.with_timeout(config.git.timeout());
+        let mut git = git.with_timeout(config.git.timeout());
+        let (mut odb, mut guard) = (odb, None);
+        if config.safe {
+            let policy = crate::safe::Policy::from_config(&config)?;
+            let g = std::sync::Arc::new(crate::safe::Guard::new(policy, &common_dir, true));
+            // processes started from here (merge drivers, agents, hooks) and repositories opened like this one follow
+            if !crate::safe::asked(&opts.git_env) {
+                opts = opts.safe();
+                git = git.with_same_env(crate::safe::ENV, "1");
+            }
+            git = git.with_guard(g.clone());
+            odb = odb.map(|o| o.with_guard(g.clone()));
+            guard = Some(g);
+        }
         Ok(Repo {
             git,
             root,
@@ -276,6 +312,7 @@ impl Repo {
             ident: std::sync::OnceLock::new(),
             recorder: std::sync::Mutex::new(None),
             remote_seen: std::sync::Mutex::new(None),
+            guard,
         })
     }
 
@@ -286,7 +323,67 @@ impl Repo {
 
     /// Git runner in the caller's directory (for path arguments).
     pub fn cwd_git(&self) -> Git {
-        Git::with_envs(&self.cwd, self.git.envs().to_vec())
+        self.git.at(&self.cwd)
+    }
+
+    /// Safe mode is on: secrets, unknown binary files and oversized files are refused before anything is written.
+    pub fn is_safe(&self) -> bool {
+        self.guard.is_some()
+    }
+
+    /// What the checks of this handle read and reused (all zero with safe mode off).
+    pub fn safe_stats(&self) -> crate::safe::Stats {
+        self.guard.as_ref().map(|g| g.stats()).unwrap_or_default()
+    }
+
+    /// Check texts a caller gave (`(record, text)`) before the operation they belong to writes anything. Nothing with
+    /// safe mode off.
+    pub(crate) fn safe_texts(&self, what: &str, texts: &[(&str, &str)]) -> Result<()> {
+        let Some(g) = &self.guard else { return Ok(()) };
+        let mut batch = g.batch();
+        for (record, text) in texts {
+            batch.text(record, text);
+        }
+        batch.done(what)
+    }
+
+    /// Run an operation whose objects reach the store only when a ref is about to name them, or when it succeeds: with
+    /// safe mode on, one refused at a later step leaves none behind. Operations inside it are part of it.
+    pub(crate) fn holding<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let hold = crate::safe::hold::Hold::begin(self.guard.as_ref());
+        let done = f()?;
+        hold.keep()?;
+        Ok(done)
+    }
+
+    /// Safe mode: this set of refs could be pushed now ([`Repo::push`] looks again), asked before an operation does
+    /// what comes before its push. The network being away is not the answer to that question.
+    pub(crate) fn check_push(&self, updates: &[RefUpdate]) -> Result<()> {
+        crate::safe::only_refusal(self.check_publish(updates)).map(|_| ())
+    }
+
+    fn check_publish(&self, updates: &[RefUpdate]) -> Result<()> {
+        let (to_remote, here): (Vec<RefUpdate>, Vec<RefUpdate>) =
+            updates.iter().map(RefUpdate::copy).partition(|u| self.goes_to_remote(u));
+        crate::safe::history::publish(self, None, &here, "ref update")?;
+        crate::safe::history::publish(self, Some(&self.remote), &to_remote, "push")
+    }
+
+    /// Safe mode: a tree someone else made may go into a commit.
+    pub(crate) fn check_tree(&self, tree: &str, what: &str) -> Result<()> {
+        let Some(g) = &self.guard else { return Ok(()) };
+        let mut batch = g.batch();
+        crate::safe::history::tree(&self.git, tree, &mut batch)?;
+        batch.done(what)
+    }
+
+    /// Safe mode: a record (`name`: its file) and the message of its commit may be written.
+    pub(crate) fn check_record(&self, name: &str, bytes: &[u8], msg: &str) -> Result<()> {
+        let Some(g) = &self.guard else { return Ok(()) };
+        let mut batch = g.batch();
+        batch.record(name, bytes);
+        batch.text("commit-message", msg);
+        batch.done("record")
     }
 
     pub fn is_local_main(&self) -> bool {
@@ -544,6 +641,11 @@ impl Repo {
 
     /// Compare-and-swap update of local refs in one transaction (`expect: None`: the ref must not exist).
     pub fn update_local(&self, updates: &[RefUpdate]) -> Result<()> {
+        crate::safe::history::publish(self, None, updates, "ref update")?;
+        self.update_local_checked(updates)
+    }
+
+    fn update_local_checked(&self, updates: &[RefUpdate]) -> Result<()> {
         self.update_local_raw(updates)?;
         self.record(updates, crate::oplog::Scope::Local);
         Ok(())
@@ -611,15 +713,23 @@ impl Repo {
     }
 
     fn push_with(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
+        // the whole set before any member of it, wherever each goes
+        self.check_publish(updates)?;
         if self.opts.local_records && self.has_remote() {
             // code to the remote, records here
-            let copy = |u: &RefUpdate| RefUpdate { src: u.src.clone(), dst: u.dst.clone(), expect: u.expect.clone() };
             let (code, records): (Vec<RefUpdate>, Vec<RefUpdate>) =
-                updates.iter().map(copy).partition(|u| u.dst.starts_with("refs/heads/"));
+                updates.iter().map(RefUpdate::copy).partition(|u| u.dst.starts_with("refs/heads/"));
             self.push_all(&code, new)?;
-            return self.update_local(&records);
+            return self.update_local_checked(&records);
         }
         self.push_all(updates, new)
+    }
+
+    /// `push` sends this update to the remote (else it only moves a ref here).
+    fn goes_to_remote(&self, u: &RefUpdate) -> bool {
+        let is_main = self.is_local_main() && u.dst == format!("refs/heads/{}", self.main);
+        let is_record = self.opts.local_records && !u.dst.starts_with("refs/heads/");
+        self.has_remote() && !is_main && !is_record
     }
 
     fn push_all(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
@@ -634,9 +744,9 @@ impl Repo {
                 let todo: Vec<RefUpdate> = updates
                     .iter()
                     .filter(|u| u.dst == main || !u.dst.starts_with("refs/heads/"))
-                    .map(|u| RefUpdate { src: u.src.clone(), dst: u.dst.clone(), expect: u.expect.clone() })
+                    .map(RefUpdate::copy)
                     .collect();
-                return self.update_local(&todo);
+                return self.update_local_checked(&todo);
             }
             let (local, remote): (Vec<&RefUpdate>, Vec<&RefUpdate>) = updates.iter().partition(|u| u.dst == main);
             let local: Vec<RefUpdate> = local
@@ -684,7 +794,7 @@ impl Repo {
                 None => format!(":{}", u.dst),
             });
         }
-        let out = self.git.run_owned(&args).map_err(|mut e| {
+        let out = self.git.vetted().run_owned(&args).map_err(|mut e| {
             if let ErrorKind::RefMoved { name, expected, actual } = &mut e.kind
                 && let Some(u) = updates.first()
             {

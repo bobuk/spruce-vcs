@@ -8,6 +8,7 @@ mod merge_cache;
 mod pricing;
 mod print;
 mod run;
+mod safe;
 mod throwaway;
 mod transcripts;
 
@@ -29,15 +30,16 @@ fn cwd() -> PathBuf {
 /// from the current directory; steps it records itself attributed to the agent that runs it, if any.
 pub fn options() -> Options {
     let agent = std::env::var_os("CLAUDECODE").is_some().then(|| "claude-code".to_string());
-    Options { cwd: Some(cwd()), agent, ..Options::from_config() }
+    let o = Options { cwd: Some(cwd()), agent, ..Options::from_config() };
+    if safe::asked() { o.safe() } else { o }
 }
 
 pub fn open_repo() -> Result<Repo> {
-    Repo::open(&cwd(), options())
+    safe::seen(Repo::open(&cwd(), options()))
 }
 
 pub fn open_at(dir: &Path) -> Result<Repo> {
-    Repo::open(dir, Options { cwd: Some(dir.to_path_buf()), ..options() })
+    safe::seen(Repo::open(dir, Options { cwd: Some(dir.to_path_buf()), ..options() }))
 }
 
 /// Text of a file, or of stdin for `-`.
@@ -65,12 +67,21 @@ struct Cli {
     /// Colour the human output: auto (in a terminal, unless NO_COLOR is set), always, never
     #[arg(long, global = true, value_enum, default_value_t = color::When::Auto)]
     color: color::When,
+    /// Safe mode: refuse to store or publish secrets, unknown binary files and oversized files (also: safe = true in
+    /// .spruce/config.toml or <git dir>/spruce/config.toml, SPRUCE_SAFE=1)
+    #[arg(long, global = true)]
+    safe: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Look for what safe mode forbids
+    Safe {
+        #[command(subcommand)]
+        cmd: safe::SafeCmd,
+    },
     /// Set up spruce in a directory; seeds main on the remote if it is empty
     Init {
         path: Option<PathBuf>,
@@ -1005,6 +1016,7 @@ fn run(cmd: Cmd) -> Result<Out> {
             Ok(Out::new(human, serde_json::json!({ "configured": true, "attributes_added": added, "bare": false })))
         }
         Cmd::Completions { shell } => Ok(completions(shell)),
+        Cmd::Safe { cmd } => safe::cmd(open_repo(), &cmd),
         Cmd::Doctor { fix } => {
             let mut out = spruce_vcs_core::fsmonitor::doctor_cmd(fix)?;
             // in a repository: its tracked secrets too
@@ -1156,6 +1168,18 @@ fn op_name(cmd: &Cmd) -> Option<&'static str> {
     })
 }
 
+/// The command prints what files hold, as asked: everything else is masked while safe mode is on.
+fn prints_contents(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Cat { .. }
+            | Cmd::Diff { .. }
+            | Cmd::Completions { .. }
+            | Cmd::Branch { cmd: Some(BranchCmd::Interdiff { .. }) }
+            | Cmd::Journal { cmd: Some(JournalCmd::Diff { .. }), .. }
+    )
+}
+
 fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
     // these look for finished worktrees to remove, in the background (d-0017)
     let prune = matches!(cmd, Cmd::Status | Cmd::Start { .. } | Cmd::Commit { .. });
@@ -1178,6 +1202,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         Cmd::Init { .. }
         | Cmd::Clone { .. }
         | Cmd::Completions { .. }
+        | Cmd::Safe { .. }
         | Cmd::Doctor { .. }
         | Cmd::MergeDriver { .. }
         | Cmd::Ls { .. }
@@ -1474,6 +1499,18 @@ fn pr_cmd(repo: &Repo, cmd: PrCmd) -> Result<Out> {
     }
 }
 
+/// A command line clap does not take. It quotes the arguments: masked in safe mode, also when only the config here
+/// turns it on.
+fn usage_error(e: clap::Error, args: &[std::ffi::OsString]) -> ! {
+    let asked = args.iter().any(|a| a == "--safe") || safe::on();
+    if !e.use_stderr() || !(asked || open_repo().is_err_and(|e| safe::is_policy(&e)) || safe::on()) {
+        e.exit()
+    }
+    let text = spruce_vcs_core::safe::scrub(&e.render().to_string());
+    eprint!("{text}");
+    std::process::exit(e.exit_code());
+}
+
 fn completions(shell: clap_complete::Shell) -> Out {
     let mut buf = vec![];
     clap_complete::generate(shell, &mut Cli::command(), "spruce", &mut buf);
@@ -1593,6 +1630,7 @@ static JSON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 static COLOR: std::sync::OnceLock<color::When> = std::sync::OnceLock::new();
 
 fn main() {
+    safe::from_env();
     // git runs the merge drivers once per file: their plain shape skips parsing the whole command line
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if let [_, cmd, kind, files @ ..] = &args[..]
@@ -1609,7 +1647,10 @@ fn main() {
             std::process::exit(lock_driver(base, ours, theirs, path));
         }
     }
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|e| usage_error(e, &args));
+    if cli.safe {
+        safe::ask();
+    }
     JSON.store(cli.json, std::sync::atomic::Ordering::Relaxed);
     let _ = COLOR.set(cli.color);
     if let Cmd::MergeDriver { cmd: MergeDriverCmd::Lock { base, ours, theirs, path } } = &cli.cmd {
@@ -1619,12 +1660,23 @@ fn main() {
         std::process::exit(code_driver(base, ours, theirs, path));
     }
     if let Cmd::Agent { cmd: AgentCmd::Hook { agent } } = &cli.cmd {
-        let _ = agent::hook(agent);
-        std::process::exit(0);
+        // never fails the agent, but in safe mode what was refused is said (not with 2: agents take that as "block")
+        std::process::exit(match agent::hook(agent) {
+            Err(e) if safe::on() => {
+                print::print_err(&e, false, cli.color);
+                if e.code() == 2 { 1 } else { e.code() }
+            }
+            _ => 0,
+        });
     }
     if let Cmd::Agent { cmd: AgentCmd::Flush { session, transcript, delay } } = &cli.cmd {
-        let _ = agent::flush_cmd(session.clone(), transcript.clone(), *delay);
-        std::process::exit(0);
+        std::process::exit(match agent::flush_cmd(session.clone(), transcript.clone(), *delay) {
+            Err(e) if safe::on() => {
+                print::print_err(&e, false, cli.color);
+                e.code()
+            }
+            _ => 0,
+        });
     }
     if let Cmd::Cat { remote, spec } = &cli.cmd
         && !cli.json
@@ -1647,10 +1699,11 @@ fn main() {
     }
     // `mark follow --json` prints one JSON line per event: its result is one line too
     let lines = cli.json && matches!(&cli.cmd, Cmd::Mark { cmd: Some(MarkCmd::Follow { .. }) });
-    let result = run(cli.cmd);
+    let contents = prints_contents(&cli.cmd);
+    let result = run(cli.cmd).map(|out| if contents { out } else { safe::shown_out(out) }).map_err(safe::shown_error);
     // a stuck fsmonitor daemon spruce stopped on the way
     for w in spruce_vcs_core::fsmonitor::take_warnings() {
-        eprintln!("spruce: warning: {w}");
+        eprintln!("spruce: warning: {}", safe::shown(&w));
     }
     match result {
         Ok(out) if lines => println!("{}", spruce_vcs_core::output::ok_json(&out)),

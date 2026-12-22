@@ -119,10 +119,13 @@ pub fn interdiff(repo: &Repo, name: &str, from: Option<&str>, to: Option<&str>) 
         }
     };
     // replay `from`'s own changes onto `to`'s base, so main's changes in between do not show
+    // (with safe mode on the replayed tree stays in quarantine, only to be compared)
+    let quarantine = repo.guard.as_ref().map(|_| crate::safe::quarantine::Quarantine::new(&repo.git)).transpose()?;
+    let git = quarantine.as_ref().map_or(&repo.git, |q| q.git());
     let (old_tree, rebased, approximate) = if from.base == to.base || repo.git.is_ancestor(&to.base, &from.head) {
         (from.head.clone(), false, false)
     } else {
-        let out = repo.git.output(
+        let out = git.output(
             &[
                 "merge-tree",
                 "--write-tree",
@@ -136,10 +139,10 @@ pub fn interdiff(repo: &Repo, name: &str, from: Option<&str>, to: Option<&str>) 
         let tree = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").to_string();
         if tree.is_empty() { (from.head.clone(), false, true) } else { (tree, true, out.status.code() == Some(1)) }
     };
-    let diff = repo.git.run(&["diff", "--no-color", &old_tree, &to.head])?;
-    let stat = repo.git.run(&["diff", "--shortstat", &old_tree, &to.head])?.trim().to_string();
+    let diff = git.run(&["diff", "--no-color", &old_tree, &to.head])?;
+    let stat = git.run(&["diff", "--shortstat", &old_tree, &to.head])?.trim().to_string();
     let files: Vec<String> =
-        repo.git.run(&["diff", "--name-only", &old_tree, &to.head])?.lines().map(String::from).collect();
+        git.run(&["diff", "--name-only", &old_tree, &to.head])?.lines().map(String::from).collect();
     Ok(Interdiff { branch: name.to_string(), from, to, rebased, approximate, stat, files, diff })
 }
 

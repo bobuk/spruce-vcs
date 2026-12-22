@@ -45,9 +45,9 @@ pub fn chain(repo: &Repo, name: &str) -> Result<Vec<String>> {
 /// Replay the changes `since..head` onto `onto`: a three-way merge with `since` as the base. Returns the tree
 /// (conflicted files carry markers) and the conflicts.
 pub fn replay(repo: &Repo, since: &str, onto: &str, head: &str, with: &str) -> Result<(String, Vec<Conflict>)> {
-    let out = repo
-        .git
-        .output(&["merge-tree", "--write-tree", "--no-messages", &format!("--merge-base={since}"), onto, head], None)?;
+    let base = format!("--merge-base={since}");
+    let args = ["merge-tree", "--write-tree", "--no-messages", &base, onto, head];
+    let out = crate::safe::quarantine::merge_tree(&repo.git, &args, "restack")?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let mut lines = text.lines();
     let tree = lines.next().unwrap_or("").to_string();

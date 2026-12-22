@@ -36,12 +36,22 @@ pub fn revert(repo: &Repo, target: String, name: Option<String>) -> Result<Out> 
         let s = slug(task.as_deref().unwrap_or(&title));
         format!("revert-{}", s.chars().take(33).collect::<String>().trim_end_matches('-'))
     });
+    if repo.is_safe() {
+        // what the revert brings back, before the branch for it is made
+        let texts = [("description.md", desc.as_str()), ("ref-name", name.as_str())];
+        repo.safe_texts("revert", &texts)?;
+        let (base, onto) = (format!("--merge-base={sha}"), format!("{sha}^"));
+        if repo.git.rev(&onto).is_some() {
+            let args = ["merge-tree", "--write-tree", "--no-messages", &base, &main_head, &onto];
+            crate::safe::quarantine::merge_check(&repo.git, &args, "revert")?;
+        }
+    }
     branch::start_in(repo, &format!("Revert \"{title}\""), Some(name.clone()), false, None)?;
     meta::mutate(repo, &name, "desc", |m| {
         m.description = desc.clone();
         Ok(())
     })?;
-    if let Err(e) = repo.git.run(&["revert", "--no-commit", &sha]) {
+    if let Err(e) = crate::safe::stage::revert(repo, &sha) {
         let files = repo.conflicts();
         if files.is_empty() {
             return Err(e);

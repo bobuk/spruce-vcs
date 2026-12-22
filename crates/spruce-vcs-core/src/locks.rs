@@ -64,17 +64,22 @@ pub fn read(repo: &Repo) -> Result<(Table, Option<String>)> {
 
 /// Change the table: fetch, apply `f`, CAS-push; retried when someone else changed it meanwhile.
 pub fn mutate<T>(repo: &Repo, msg: &str, mut f: impl FnMut(&mut Table) -> Result<T>) -> Result<T> {
-    for attempt in 0..5 {
+    let mut once = || {
         let _ = repo.fetch_soft();
         let (mut table, old) = read(repo)?;
         let out = f(&mut table)?;
         let text = toml::to_string(&table).map_err(|e| Error::new(GENERAL, "toml", e.to_string()))?;
+        repo.check_record(FILE, text.as_bytes(), msg)?;
         let blob = repo.write_blob(text.as_bytes())?;
         let tree = repo.write_tree(&[(FILE.to_string(), blob)])?;
         let parents: Vec<String> = old.iter().cloned().collect();
         let c = repo.write_commit(&tree, &parents, msg)?;
-        match repo.push(&[RefUpdate { src: Some(c), dst: REF.into(), expect: old }]) {
-            Ok(()) => return Ok(out),
+        repo.push(&[RefUpdate { src: Some(c), dst: REF.into(), expect: old }])?;
+        Ok(out)
+    };
+    for attempt in 0..5 {
+        match repo.holding(&mut once) {
+            Ok(out) => return Ok(out),
             Err(e) if e.slug == "remote_moved" && attempt < 4 => continue,
             Err(e) => return Err(e),
         }

@@ -35,12 +35,15 @@ pub(crate) fn adopt(repo: &Repo, gh: &Gh, number: u64, remote: Option<&str>, nam
     let title = data_s(&v, "title");
     let body = data_s(&v, "body");
     let description = if body.trim().is_empty() { title } else { format!("{title}\n\n{}", body.trim()) };
-    let adopted = repo.branch_adopt(Adopt {
-        name: name.clone(),
-        description: red.redact(&description),
-        external_id: Some(format!("{}#{number}", r.repo)),
-        push: repo.has_remote(),
-        ..Adopt::default()
+    // as GitHub has it, before anything in it is masked
+    let adopted = repo.safe_texts("adoption", &[("description.md", &description)]).and_then(|_| {
+        repo.branch_adopt(Adopt {
+            name: name.clone(),
+            description: red.redact(&description),
+            external_id: Some(format!("{}#{number}", r.repo)),
+            push: repo.has_remote(),
+            ..Adopt::default()
+        })
     });
     if let Err(e) = adopted {
         let _ = repo.git.run(&["branch", "-D", &name]);
@@ -85,13 +88,18 @@ fn can_push(repo: &Repo, gh: &Gh, r: &GhRepo) -> Result<bool> {
 
 fn push_denied(e: &Error) -> bool {
     let m = e.message.to_lowercase();
-    e.code() == NETWORK || m.contains("denied") || m.contains("403") || m.contains("permission")
+    !crate::safe::is_refusal(e)
+        && (e.code() == NETWORK || m.contains("denied") || m.contains("403") || m.contains("permission"))
 }
 
 /// Only the code: `head` to `refs/heads/<branch>` of `remote`, no tags, no other refs.
 fn push_code(repo: &Repo, remote: &str, head: &str, branch: &str) -> Result<()> {
-    let spec = format!("{head}:refs/heads/{branch}");
-    repo.git.run(&["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, &spec]).map(|_| ())
+    let dst = format!("refs/heads/{branch}");
+    let up = RefUpdate { src: Some(head.to_string()), dst: dst.clone(), expect: None };
+    crate::safe::history::publish(repo, Some(remote), &[up], "push")?;
+    let spec = format!("{head}:{dst}");
+    let args = ["push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", remote, &spec];
+    repo.git.vetted().run(&args).map(|_| ())
 }
 
 /// Where to push the task for a PR to `upstream` when the user cannot push there: a remote named `fork` when the
@@ -146,6 +154,8 @@ pub(crate) fn open(repo: &Repo, gh: &Gh, branch: &str, o: &OpenPr) -> Result<PrR
         .local_head(branch)
         .or_else(|| repo.remote_head(branch))
         .ok_or_else(|| Error::new(USAGE, "unpublished", format!("{branch} has no commits")))?;
+    let (title, body) = title_body(&m.description, o);
+    repo.safe_texts("pull request", &[("pull-request#title", &title), ("pull-request#body", &body)])?;
     // the repository the PR goes to: the task remote, or the one asked for
     let up_remote = o.remote.clone().unwrap_or_else(|| repo.remote.clone());
     let up_url = repo.git.run(&["remote", "get-url", &up_remote]).map_err(|_| {
@@ -188,7 +198,6 @@ pub(crate) fn open(repo: &Repo, gh: &Gh, branch: &str, o: &OpenPr) -> Result<PrR
         push_code(repo, &dest, &head, branch)?;
         (dest, Some(owner))
     };
-    let (title, body) = title_body(&m.description, o);
     let base = o.base.clone().unwrap_or_else(|| repo.main.clone());
     let head_arg = match &owner {
         Some(owner) => format!("{owner}:{branch}"),
@@ -227,6 +236,7 @@ pub(crate) fn reply(repo: &Repo, gh: &Gh, branch: &str, to: Option<u64>, body: &
     if body.trim().is_empty() {
         return Err(Error::new(USAGE, "empty_comment", "the reply is empty"));
     }
+    repo.safe_texts("reply", &[("pr.toml#comments.body", body)])?;
     let pr = repo.pr_of(branch)?.ok_or_else(|| no_pr(branch))?;
     let d = repo.pr_discussion(branch)?.unwrap_or_default();
     let (base, n) = (format!("repos/{}", pr.repo), pr.number);

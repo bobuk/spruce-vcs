@@ -10,10 +10,10 @@
 //!   sends only sessions whose local ref differs from them. A session is written in one place only, so a local
 //!   journal that is ahead of the remote one is never moved back.
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::journal::{self, Event, PREFIX};
 use crate::redact::{Redactor, walk_strings};
-use crate::repo::Repo;
+use crate::repo::{RefUpdate, Repo};
 use crate::util::{truncate, ts_ms};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -164,35 +164,85 @@ pub fn fetch_tracking(repo: &Repo) -> Result<()> {
 /// Push journals as `journal.push` says: `all` the full journals, `metadata` the stripped copies, `none` nothing.
 /// Only sessions that changed since the last push or fetch are sent; never forced.
 pub fn push(repo: &Repo) -> Value {
+    let refused = |e: Error| {
+        let mode = &repo.config.journal.push;
+        json!({ "pushed": false, "mode": mode, "error": e.message, "safe": e.data["safe"] })
+    };
+    try_push(repo).unwrap_or_else(refused)
+}
+
+/// Safe mode: the journals the next push would send, all of them, may be published. Asked before the code they
+/// belong to is.
+pub(crate) fn check(repo: &Repo) -> Result<()> {
+    let ns = match repo.config.journal.push.as_str() {
+        "all" => Ns::Full,
+        "metadata" => Ns::Meta,
+        _ => return Ok(()),
+    };
+    if !repo.is_safe() || !repo.has_remote() || repo.opts.local_records {
+        return Ok(());
+    }
+    if ns == Ns::Meta {
+        crate::safe::only_refusal(build_meta(repo))?;
+    }
+    crate::safe::only_refusal(publishable(repo, &outgoing(repo, ns))).map(|_| ())
+}
+
+/// (session, commit) of the journals the remote does not have as they are here.
+fn outgoing(repo: &Repo, ns: Ns) -> Vec<(String, String)> {
+    let (local, tracked) = (list(repo, ns.local()), list(repo, &ns.tracking(repo)));
+    local
+        .into_iter()
+        .filter(|(s, c)| tracked.get(s) != Some(c))
+        .map(|(s, c)| (format!("{}{s}", ns.local()), c))
+        .collect()
+}
+
+fn publishable(repo: &Repo, refs: &[(String, String)]) -> Result<()> {
+    let up = |(r, c): &(String, String)| RefUpdate { src: Some(c.clone()), dst: r.clone(), expect: None };
+    let ups: Vec<RefUpdate> = refs.iter().map(up).collect();
+    crate::safe::history::publish(repo, Some(&repo.remote), &ups, "journal push")
+}
+
+/// [`push`], with a refusal of safe mode as an error (nothing was sent then).
+pub(crate) fn try_push(repo: &Repo) -> Result<Value> {
     let mode = repo.config.journal.push.clone();
     let ns = match mode.as_str() {
         "all" => Ns::Full,
         "metadata" => Ns::Meta,
-        "none" => return json!({ "pushed": false, "mode": mode }),
+        "none" => return Ok(json!({ "pushed": false, "mode": mode })),
         _ => {
-            return json!({ "pushed": false, "mode": mode,
-                           "error": format!("unknown journal.push '{mode}' (all | metadata | none)") });
+            return Ok(json!({ "pushed": false, "mode": mode,
+                              "error": format!("unknown journal.push '{mode}' (all | metadata | none)") }));
         }
     };
     if !repo.has_remote() || repo.opts.local_records {
-        return json!({ "pushed": false, "mode": mode });
+        return Ok(json!({ "pushed": false, "mode": mode }));
     }
+    // a failure is told in the answer, safe mode's refusal is an error
+    let failed = |e: Error| match crate::safe::is_refusal(&e) {
+        true => Err(e),
+        false => Ok(json!({ "pushed": false, "mode": mode, "error": e.message })),
+    };
     if ns == Ns::Meta
         && let Err(e) = build_meta(repo)
     {
-        return json!({ "pushed": false, "mode": mode, "error": e.message });
+        return failed(e);
     }
-    let (local, tracked) = (list(repo, ns.local()), list(repo, &ns.tracking(repo)));
-    let todo: Vec<&String> = local.iter().filter(|(s, c)| tracked.get(*s) != Some(*c)).map(|(s, _)| s).collect();
+    let todo = outgoing(repo, ns);
     if todo.is_empty() {
-        return json!({ "pushed": false, "mode": mode, "sessions": 0 });
+        return Ok(json!({ "pushed": false, "mode": mode, "sessions": 0 }));
+    }
+    if let Err(e) = publishable(repo, &todo) {
+        return failed(e);
     }
     let mut args: Vec<String> = ["push", "--porcelain", &repo.remote].map(String::from).to_vec();
-    args.extend(todo.iter().map(|s| format!("{p}{s}:{p}{s}", p = ns.local())));
+    // by commit: what was checked is what is sent, whatever the ref says by now
+    args.extend(todo.iter().map(|(r, c)| format!("{c}:{r}")));
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = match repo.git.output(&a, None) {
+    let out = match repo.git.vetted().output(&a, None) {
         Ok(o) => o,
-        Err(e) => return json!({ "pushed": false, "mode": mode, "error": e.message }),
+        Err(e) => return failed(e),
     };
     // porcelain lines: "<flag>\t<src>:<dst>\t<summary>"; ' ' '+' '*' '=' mean the remote has our ref now
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -203,7 +253,7 @@ pub fn push(repo: &Repo) -> Value {
         let dst = spec.split(':').nth(1).unwrap_or("");
         if matches!(flag, " " | "+" | "*" | "=")
             && let Some(s) = dst.strip_prefix(ns.local())
-            && let Some(c) = local.get(s)
+            && let Some((_, c)) = todo.iter().find(|(r, _)| r == dst)
         {
             done.push(format!("update {}{s} {c}", ns.tracking(repo)));
         }
@@ -212,9 +262,10 @@ pub fn push(repo: &Repo) -> Value {
     let mut res = json!({ "pushed": !done.is_empty(), "mode": mode, "sessions": done.len() });
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = repo.guard.as_ref().map_or(err.clone(), |g| g.scrub(&err));
         res["error"] = json!(if err.is_empty() { "journal push rejected".to_string() } else { err });
     }
-    res
+    Ok(res)
 }
 
 /// The metadata copy of an event: no thinking, no tool output, short tool input, no snapshot; current redaction
@@ -256,11 +307,33 @@ fn meta_sources(repo: &Repo) -> BTreeMap<String, (String, Option<String>)> {
 /// Extend `refs/spruce/journal-meta/<session>` for every local journal the remote does not already have in full.
 /// One `git fast-import` for all new events. Returns the number of events added.
 pub fn build_meta(repo: &Repo) -> Result<usize> {
+    repo.holding(|| build_copies(repo))
+}
+
+/// Safe mode's part of [`build_meta`]: the commits of one copy written here, as `git fast-import` would make them,
+/// each checked first.
+fn write_copy(repo: &Repo, events: &[(String, String, i64)], mut parent: Option<String>) -> Result<Option<String>> {
+    for (body, msg, when) in events {
+        repo.check_record("event.json", body.as_bytes(), msg)?;
+        let tree = repo.write_tree(&[("event.json".into(), repo.write_blob(body.as_bytes())?)])?;
+        let from = parent.iter().map(|p| format!("parent {p}\n")).collect::<String>();
+        let who = format!("spruce <spruce@journal> {when} +0000");
+        let raw = format!("tree {tree}\n{from}author {who}\ncommitter {who}\n\n{msg}");
+        parent = Some(match &repo.odb {
+            Some(o) => o.write("commit", raw.as_bytes())?,
+            None => repo.git.write_raw("commit", raw.as_bytes())?,
+        });
+    }
+    Ok(parent)
+}
+
+fn build_copies(repo: &Repo) -> Result<usize> {
     let cfg = &repo.config.journal;
     let red = if cfg.redact { Some(Redactor::new(&cfg.redact_patterns)?) } else { None };
     let remote_full = list(repo, &Ns::Full.tracking(repo));
     let metas = meta_sources(repo);
     let mut stream: Vec<u8> = vec![];
+    let mut moved: Vec<RefUpdate> = vec![];
     let mut added = 0;
     for (s, tip) in list(repo, PREFIX) {
         if remote_full.get(&s) == Some(&tip) {
@@ -277,11 +350,17 @@ pub fn build_meta(repo: &Repo) -> Result<usize> {
             Some(src) if repo.git.is_ancestor(&src, &tip) => (parent, format!("{src}..{tip}")),
             _ => (None, tip.clone()), // no copy yet (or an unrelated one): build from the start
         };
+        let mut events = vec![];
         for (c, e) in journal::read_events_at(repo, &range)? {
             let Some(e) = strip(&e, red.as_ref()) else { continue };
             let body = serde_json::to_string_pretty(&e)?;
             let msg = format!("{}: {}\n\n{SOURCE}{c}\n", e.kind, e.summary);
             let when = ts_ms(&e.time).div_euclid(1000).max(0);
+            if repo.is_safe() {
+                events.push((body, msg, when));
+                added += 1;
+                continue;
+            }
             stream.extend_from_slice(
                 format!(
                     "commit {META_PREFIX}{s}\ncommitter spruce <spruce@journal> {when} +0000\ndata {}\n{msg}\n",
@@ -295,7 +374,17 @@ pub fn build_meta(repo: &Repo) -> Result<usize> {
             stream.extend_from_slice(format!("M 100644 inline event.json\ndata {}\n{body}\n\n", body.len()).as_bytes());
             added += 1;
         }
+        if !events.is_empty() {
+            let old = metas.get(&s).map(|(m, _)| m.clone());
+            moved.push(RefUpdate {
+                src: write_copy(repo, &events, parent)?,
+                dst: format!("{META_PREFIX}{s}"),
+                expect: old,
+            });
+        }
     }
+    // all of them, or none
+    repo.update_local(&moved)?;
     if !stream.is_empty() {
         repo.git.run_input(&["fast-import", "--quiet", "--force"], Some(&stream))?;
     }

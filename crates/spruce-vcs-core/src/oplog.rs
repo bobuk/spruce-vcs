@@ -141,9 +141,16 @@ impl Repo {
         if !outer {
             return f();
         }
+        // what the log will say of it, before it does anything
+        if let Err(e) = self.check_op(name, args) {
+            if let Ok(mut r) = self.recorder.lock() {
+                *r = None;
+            }
+            return Err(e);
+        }
         let before = if scan { heads(self) } else { vec![] };
         let branch = if scan { Some(self.current_branch()) } else { None };
-        let res = f();
+        let res = self.holding(f).map_err(|e| if self.is_safe() { crate::safe::scrub_error(e) } else { e });
         let mut changes = self.recorder.lock().ok().and_then(|mut r| r.take()).unwrap_or_default();
         if let Ok(mut s) = self.remote_seen.lock() {
             *s = None;
@@ -174,10 +181,33 @@ impl Repo {
                 refs: changes,
                 undoes,
             };
-            // the operation itself happened; a log that cannot be written must not turn it into a failure
-            let _ = append(self, op);
+            // the operation itself happened; a log that cannot be written must not turn it into a failure (safe
+            // mode refusing the entry is one: nobody should think it was recorded)
+            let logged = crate::safe::only_refusal(self.holding(|| append(self, op)));
+            return res.and_then(|v| logged.map(|_| v));
         }
         res
+    }
+
+    /// Safe mode: the entry of an operation may be written.
+    fn check_op(&self, name: &str, args: &[String]) -> Result<()> {
+        let Some(g) = &self.guard else { return Ok(()) };
+        let op = Op {
+            format: FORMAT,
+            seq: 0,
+            op: name.to_string(),
+            args: args.to_vec(),
+            actor: self.identity_string(),
+            time: now(),
+            branch: checked_out(self),
+            refs: vec![],
+            undoes: None,
+        };
+        let mut batch = g.batch();
+        batch.record("op.json", serde_json::to_string_pretty(&op)?.as_bytes());
+        // `--name=value` or two arguments: what the caller typed, read as one line too
+        batch.text("op.json#args", &args.join(" "));
+        batch.done(name)
     }
 }
 
@@ -193,7 +223,9 @@ fn append(repo: &Repo, mut op: Op) -> Result<Op> {
             }
             None => 1,
         };
-        let blob = repo.write_blob(serde_json::to_string_pretty(&op)?.as_bytes())?;
+        let text = serde_json::to_string_pretty(&op)?;
+        repo.check_record("op.json", text.as_bytes(), "")?;
+        let blob = repo.write_blob(text.as_bytes())?;
         let tree = repo.write_tree(&[("op.json".into(), blob)])?;
         let parents: Vec<String> = tip.iter().cloned().collect();
         let c = repo.write_commit(&tree, &parents, &format!("{} {}", op.seq, op.op))?;
@@ -416,6 +448,14 @@ pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
     let args = vec!["op".to_string(), "undo".into(), target.seq.to_string()];
     let mut notes = vec![];
     repo.op_with("undo", &args, Some(target.seq), true, || {
+        // what it puts back, before it does anything
+        let back = |scope: Scope| -> Vec<RefUpdate> {
+            let refs = target.refs.iter().filter(|c| c.scope == scope && Some(*c) != main_change.as_ref());
+            let up = |c: &RefChange| RefUpdate { src: c.before.clone(), dst: c.name.clone(), expect: c.after.clone() };
+            refs.map(up).collect()
+        };
+        repo.check_push(&back(Scope::Remote))?;
+        crate::safe::history::publish(repo, None, &back(Scope::Local), "undo")?;
         let mut skip_meta: Vec<String> = vec![];
         if let Some(mc) = &main_change {
             let landing = revert_on_main(repo, &target, mc)?;
@@ -481,7 +521,8 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
         return Err(Error::new(USAGE, "cannot_undo", format!("operation {} created or deleted main", op.seq)));
     };
     let main_now = repo.main_head().ok_or_else(|| Error::new(USAGE, "no_main", "no main"))?;
-    let out = repo.git.output(
+    let out = crate::safe::quarantine::merge_tree(
+        &repo.git,
         &[
             "merge-tree",
             "--write-tree",
@@ -491,7 +532,7 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
             &main_now,
             before,
         ],
-        None,
+        "undo",
     )?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let tree = text.lines().next().unwrap_or("").to_string();

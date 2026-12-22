@@ -90,8 +90,15 @@ pub fn init(
             }
             // lock files merge through `spruce merge-driver lock` (git merges them as text where it is not set up)
             crate::lockmerge::write_attributes(&dir)?;
-            g.run(&["add", "-A"])?;
-            g.run(&["commit", "-q", "-m", "Initial import"])?;
+            if repo.is_safe() {
+                use crate::safe::stage;
+                let message = Some("Initial import");
+                let c = stage::Commit { specs: &[], message, no_verify: false, from: None, what: "initial import" };
+                stage::commit(&repo, c, |_| Ok(()))?;
+            } else {
+                g.run(&["add", "-A"])?;
+                g.run(&["commit", "-q", "-m", "Initial import"])?;
+            }
         }
         if repo.main_head().is_none() {
             let head = repo.head().expect("HEAD after commit");

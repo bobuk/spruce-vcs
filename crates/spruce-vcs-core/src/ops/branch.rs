@@ -111,6 +111,17 @@ pub fn start_with(
     origin: Origin,
     checkout: crate::sparse::Checkout,
 ) -> Result<Out> {
+    repo.holding(|| start_now(repo, summary, name, place, origin, checkout))
+}
+
+fn start_now(
+    repo: &Repo,
+    summary: &str,
+    name: Option<String>,
+    place: Place,
+    origin: Origin,
+    checkout: crate::sparse::Checkout,
+) -> Result<Out> {
     let worktree = matches!(place, Place::Worktree(_));
     if !matches!(place, Place::Nowhere) && repo.merge_in_progress() {
         return Err(Error::new(CONFLICT, "merge_in_progress", "finish the pull in progress first")
@@ -131,6 +142,7 @@ pub fn start_with(
         Origin::Step { session, step } => {
             let (base, tree, s, n) = step_origin(repo, session.clone(), *step)?;
             if tree_of(repo, &base).as_deref() != Some(tree.as_str()) {
+                repo.check_tree(&tree, "start")?;
                 first =
                     Some(repo.git.commit_tree(&tree, std::slice::from_ref(&base), &repo.config.checkpoint.message)?);
             }
@@ -170,6 +182,12 @@ pub fn start_with(
         name = format!("{name}-{}", rand_hex(4));
     }
     let head = first.clone().unwrap_or_else(|| base.clone());
+    if repo.is_safe() {
+        // before the branch, its folder and its settings are made
+        repo.safe_texts("start", &[("description.md", summary.trim()), ("ref-name", &name)])?;
+        let dst = format!("refs/heads/{name}");
+        repo.check_push(&[RefUpdate { src: Some(head.clone()), dst, expect: None }])?;
+    }
     let mut prepared = None;
     let mut sparse = None;
     let (work, wdir) = match place {
@@ -313,6 +331,7 @@ pub fn desc(repo: &Repo, text: Vec<String>, file_text: Option<String>, append: b
             return Ok(Out::new(d.clone(), json!({ "branch": b, "description": d })));
         }
     };
+    repo.safe_texts("description", &[("description.md", &new)])?;
     ensure_published(repo, &b)?;
     let m = meta::mutate(repo, &b, "desc", |m| {
         m.description = if append && !m.description.trim().is_empty() {
@@ -390,8 +409,12 @@ pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
     if repo.merge_in_progress() {
         return Err(Error::new(CONFLICT, "merge_in_progress", "a pull is in progress").next("spruce pull --continue"));
     }
+    if let Some(d) = &new_desc {
+        repo.safe_texts("description", &[("description.md", d)])?;
+    }
+    work::check_branch_push(repo)?;
     let committed = work::commit_in(repo, &[], false)?;
-    work::auto_resolve(repo, &b);
+    work::auto_resolved(repo, &b)?;
     work::push_in(repo, false)?;
     let head = repo.head().expect("HEAD");
     let m = mark_ready(repo, &b, &head, new_desc)?;
@@ -403,6 +426,10 @@ pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
 }
 
 fn close_one(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> {
+    repo.holding(|| close_now(repo, name, reason))
+}
+
+fn close_now(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> {
     let mut last = None;
     for _ in 0..3 {
         repo.fetch()?;
@@ -449,6 +476,10 @@ pub fn reopen(repo: &Repo, name: String) -> Result<Out> {
 }
 
 pub fn reopen_in(repo: &Repo, name: String) -> Result<Out> {
+    repo.holding(|| reopen_now(repo, name))
+}
+
+fn reopen_now(repo: &Repo, name: String) -> Result<Out> {
     repo.fetch()?;
     let (mut m, old) = meta::read(&repo.git, &name)?.ok_or_else(|| meta::not_found(&name))?;
     match m.status {

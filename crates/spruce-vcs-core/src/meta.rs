@@ -254,6 +254,15 @@ pub fn list(git: &Git) -> Result<Vec<(BranchMeta, String)>> {
         .collect()
 }
 
+/// Safe mode: this metadata may be written.
+pub(crate) fn check(git: &Git, m: &BranchMeta) -> Result<()> {
+    let Some(g) = git.guard() else { return Ok(()) };
+    let mut batch = g.batch();
+    batch.record("branch.toml", toml::to_string(m)?.as_bytes());
+    batch.record("description.md", m.description.as_bytes());
+    batch.done("record")
+}
+
 pub fn write(git: &Git, m: &BranchMeta, parents: &[String], event: &str) -> Result<String> {
     write_with(git, m, parents, event, &[])
 }
@@ -338,7 +347,7 @@ pub(crate) fn change_files<T>(
     f: impl Fn(&mut BranchMeta, &T, &[(String, String)]) -> Result<Vec<(String, String)>>,
 ) -> Result<BranchMeta> {
     let mut last = None;
-    for _ in 0..3 {
+    let attempt = || {
         repo.fetch_branch(name)?;
         let v = check()?;
         let r = read_with(&repo.git, name, &[&repo.published_ref(name)])?.ok_or_else(|| not_found(name))?;
@@ -350,8 +359,12 @@ pub(crate) fn change_files<T>(
         let head = r.more[0].clone().unwrap_or_else(|| m.head.clone());
         m.head = head.clone();
         let new = write_carried(&repo.git, &m, &[old.clone(), head], &event(&v), &carried)?;
-        match repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }]) {
-            Ok(()) => return Ok(m),
+        repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
+        Ok(m)
+    };
+    for _ in 0..3 {
+        match repo.holding(attempt) {
+            Ok(m) => return Ok(m),
             Err(e) if e.slug == "remote_moved" => last = Some(e),
             Err(e) => return Err(e),
         }

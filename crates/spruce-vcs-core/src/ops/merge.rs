@@ -168,13 +168,17 @@ pub(crate) fn land(
     }
     check_trailers(&opts.trailers)?;
     let name = name.to_string();
+    repo.holding(|| land_now(repo, name, opts))
+}
+
+fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, String, Option<super::autopull::Report>)> {
     let no_fetch = opts.offline || opts.local_only;
     let current = repo.current_branch().as_deref() == Some(name.as_str());
     // the PR's last word goes into the record before it lands; GitHub out of reach changes nothing
     if let Some(gh) = opts.gh.as_ref().filter(|_| !opts.dry_run && !no_fetch)
         && meta::read(&repo.git, &name).ok().flatten().is_some_and(|(m, _)| m.pr.is_some() && m.status == Status::Open)
     {
-        let _ = crate::pr::sync_quietly(repo, gh, &name);
+        crate::safe::only_refusal(crate::pr::sync_quietly(repo, gh, &name))?;
     }
     let mut last = None;
     for _ in 0..3 {
@@ -240,6 +244,7 @@ pub(crate) fn land(
         }
         crate::locks::check(repo, &name, &crate::locks::branch_files(repo, &m, &head))?;
         let main_old = repo.main_head().ok_or_else(|| Error::new(USAGE, "no_main", "no main yet"))?;
+        check_source(repo, &name, &head, &old, &main_old)?;
         let (tree, structural) = merged_tree(repo, &name, &main_old, &head, replay_base.as_deref(), !opts.offline)?;
         let main_tree = repo.git.run(&["rev-parse", &format!("{main_old}^{{tree}}")])?;
         if tree == main_tree {
@@ -272,6 +277,10 @@ pub(crate) fn land(
         if m.description.trim().is_empty() {
             return Err(Error::new(USAGE, "no_description", format!("{name} has no description"))
                 .next("spruce desc \"<what and why>\""));
+        }
+        if !opts.local_only {
+            // the journals go to the remote right after the landing: refused, they stop it
+            crate::journal_sync::check(repo)?;
         }
         let sessions = journal::sessions_for_branch(repo, &name).unwrap_or_default();
         let landed =
@@ -327,7 +336,7 @@ pub(crate) fn land(
                 cleanup_local(repo, &name, &head);
                 if !opts.local_only {
                     crate::locks::release(repo, &name);
-                    journal::push_journals(repo);
+                    journal::try_push_journals(repo)?;
                 }
                 let pulled = if opts.auto_pull {
                     super::autopull::after_merge(repo, &name)
@@ -355,6 +364,17 @@ pub(crate) fn land(
         .expect("retried"))
 }
 
+/// Safe mode: every commit `head` has over `main`, and the records of the branch (their history too), are clean. What
+/// was pushed before is looked at as well: the landing vouches for it, and a secret taken out before the tip is still
+/// one.
+fn check_source(repo: &Repo, name: &str, head: &str, record: &str, main: &str) -> Result<()> {
+    let Some(g) = &repo.guard else { return Ok(()) };
+    let mut batch = g.batch();
+    let sources = [(format!("refs/heads/{name}"), head.to_string()), (meta_ref(name), record.to_string())];
+    crate::safe::history::walk(&repo.git, &sources, &[main.to_string()], &mut batch)?;
+    batch.done("landing")
+}
+
 /// The tree of `head` merged into `main` (`base`: the merge base to use, for a stacked branch) and the files the
 /// structural driver merged; a conflict is an error with its paths and the main it was merged with.
 fn merged_tree(
@@ -375,12 +395,12 @@ fn merged_tree(
     let mt: Vec<&str> = mt.iter().map(String::as_str).collect();
     // the code merge driver lists the files it merged by declarations
     let log = crate::lockmerge::StructuralLog::new(repo);
-    let out = repo
+    let git = repo
         .git
         .with_env(crate::lockmerge::OURS_ENV, main)
         .with_env(crate::lockmerge::THEIRS_ENV, head)
-        .with_env(crate::lockmerge::STRUCTURAL_ENV, &log.path())
-        .output(&mt, None)?;
+        .with_env(crate::lockmerge::STRUCTURAL_ENV, &log.path());
+    let out = crate::safe::quarantine::merge_tree(&git, &mt, "merge")?;
     let structural = log.take();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let mut lines = text.lines();
@@ -404,6 +424,15 @@ fn merged_tree(
 /// `spruce merge --stack NAME`: land the open branches it is stacked on, bottom first, then NAME.
 pub fn merge_stack(repo: &Repo, name: String) -> Result<Out> {
     let chain = crate::stack::chain(repo, &name)?;
+    if repo.is_safe()
+        && let Some(main) = repo.main_head()
+    {
+        // the whole stack before the first of it lands
+        for b in &chain {
+            let (m, old) = meta::read(&repo.git, b)?.ok_or_else(|| meta::not_found(b))?;
+            check_source(repo, b, &crate::stack::head_of(repo, &m), &old, &main)?;
+        }
+    }
     let mut lines = vec![];
     let mut landed = vec![];
     for b in &chain {

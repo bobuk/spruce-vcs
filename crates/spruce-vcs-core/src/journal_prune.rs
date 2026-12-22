@@ -164,7 +164,8 @@ pub fn prune_cmd(repo: &Repo, older_than: Option<String>, dry_run: bool, remote:
             }
             if !dels.is_empty() {
                 args.extend(dels);
-                repo.git.run_owned(&args).map_err(|e| {
+                // only deletes: nothing is published
+                repo.git.vetted().run_owned(&args).map_err(|e| {
                     if e.slug == "remote_moved" {
                         e.next(format!("spruce journal prune --remote --older-than {age}"))
                     } else {

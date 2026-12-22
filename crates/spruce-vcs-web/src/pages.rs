@@ -653,15 +653,14 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
     if m.status == Status::Open
         && let Some(mh) = repo.main_head()
     {
-        let out = repo.git.output(&["merge-tree", "--write-tree", "--name-only", "--no-messages", &mh, &head], None)?;
+        let conflicts = spruce_vcs_core::overlap::try_conflicts(repo, &mh, &head)?;
         if !m.conflicts.is_empty() {
             main_col.push_str(
                 "<div class=\"hint warn\"><span>Conflicted files committed with markers: resolve them before it can \
                  be merged</span><code>spruce resolve</code></div>",
             );
-        } else if out.status.code() == Some(1) {
-            let files: Vec<String> =
-                String::from_utf8_lossy(&out.stdout).lines().skip(1).filter(|l| !l.is_empty()).map(esc).collect();
+        } else if let Some(files) = conflicts {
+            let files: Vec<String> = files.iter().map(|f| esc(f)).collect();
             main_col.push_str(&format!(
                 "<div class=\"hint warn\"><span>Conflicts with {} in {}</span><code>spruce pull</code></div>",
                 esc(&repo.main),
