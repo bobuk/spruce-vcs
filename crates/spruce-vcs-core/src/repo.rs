@@ -45,6 +45,8 @@ pub struct Repo {
     /// Where relative path arguments are resolved from (the caller's directory, or the root).
     pub cwd: PathBuf,
     pub opts: Options,
+    /// The repository's object ids are SHA-256.
+    pub(crate) sha256: bool,
     /// Direct object writer (SHA-1 repositories without object-directory overrides), else `None`.
     pub odb: Option<crate::git::Odb>,
     ident: std::sync::OnceLock<String>,
@@ -54,6 +56,8 @@ pub struct Repo {
     pub(crate) remote_seen: std::sync::Mutex<Option<String>>,
     /// Safe mode (see `safe.rs`): what checks everything written or published; `None`: off.
     pub(crate) guard: Option<std::sync::Arc<crate::safe::Guard>>,
+    /// Failed exchanges with the journal repository, for [`Repo::take_journal_warnings`].
+    journal_warnings: std::sync::Mutex<Vec<String>>,
 }
 
 /// Who acts: written as author and committer of every commit spruce makes.
@@ -308,12 +312,77 @@ impl Repo {
             config,
             cwd,
             opts,
+            sha256: format == "sha256",
             odb,
             ident: std::sync::OnceLock::new(),
             recorder: std::sync::Mutex::new(None),
             remote_seen: std::sync::Mutex::new(None),
             guard,
+            journal_warnings: std::sync::Mutex::new(vec![]),
         })
+    }
+
+    /// The git database `dir` of a journal store (`journal.mode = "remote"`), opened as a repository whose journals
+    /// are in its own refs. No git process, and nothing in the environment can lead its git elsewhere.
+    /// Safe mode on in the project is on there: `odb` (see [`Repo::guarded`]) and its git have the project's guard.
+    pub(crate) fn journal_repo(&self, dir: &Path, odb: &crate::git::Odb) -> Repo {
+        let mut git = Git::with_envs(dir, self.git.envs().to_vec()).only_in(dir);
+        if let Some(g) = &self.guard {
+            git = git.with_guard(g.clone());
+        }
+        if !self.sha256 {
+            // of the project's config, only how the files of a ref are written matters there
+            let keep = ["core.fsync", "core.fsyncobjectfiles", "core.filesreflocktimeout"];
+            let config = self.git.config_cached().unwrap_or_default().iter();
+            let config = config.filter(|(k, _)| keep.contains(&k.to_ascii_lowercase().as_str())).cloned().collect();
+            let fast = crate::git::Fast::with_config(odb.clone(), dir.to_path_buf(), dir.to_path_buf(), config);
+            git = git.with_fast(fast);
+        }
+        let mut config = self.config.clone();
+        config.journal.mode = crate::journal_store::NORMAL.into();
+        config.journal.remote = None;
+        Repo {
+            git: git.with_timeout(self.config.git.timeout()),
+            root: dir.to_path_buf(),
+            git_dir: dir.to_path_buf(),
+            common_dir: dir.to_path_buf(),
+            remote: "journal".into(),
+            main: self.main.clone(),
+            main_mode: MainMode::Local,
+            config,
+            cwd: dir.to_path_buf(),
+            opts: self.opts.clone(),
+            sha256: self.sha256,
+            odb: (!self.sha256).then(|| odb.clone()),
+            ident: std::sync::OnceLock::new(),
+            recorder: std::sync::Mutex::new(None),
+            remote_seen: std::sync::Mutex::new(None),
+            guard: self.guard.clone(),
+            journal_warnings: std::sync::Mutex::new(vec![]),
+        }
+    }
+
+    /// Safe mode: what `odb` writes is checked as the project's objects are.
+    pub(crate) fn guarded(&self, odb: crate::git::Odb) -> crate::git::Odb {
+        match &self.guard {
+            Some(g) => odb.with_guard(g.clone()),
+            None => odb,
+        }
+    }
+
+    /// Note a journal exchange that failed: the operation it was part of goes on.
+    pub(crate) fn journal_warning(&self, text: String) {
+        if let Ok(mut w) = self.journal_warnings.lock()
+            && !w.contains(&text)
+        {
+            w.push(text);
+        }
+    }
+
+    /// Exchanges with the journal repository (`journal.mode = "remote"`) that failed since the last call, without
+    /// secrets. What was not sent is kept and sent with the next exchange.
+    pub fn take_journal_warnings(&self) -> Vec<String> {
+        self.journal_warnings.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default()
     }
 
     /// The same options for another worktree of this repository (or another repository).
@@ -336,11 +405,21 @@ impl Repo {
         self.guard.as_ref().map(|g| g.stats()).unwrap_or_default()
     }
 
+    /// Safe mode: start checking what is about to be written here, or published from here. In a journal's own database
+    /// what is found says so.
+    pub(crate) fn batch(&self) -> Option<crate::safe::Batch<'_>> {
+        let mut batch = self.guard.as_ref()?.batch();
+        if let crate::safe::hold::Target::Journal { dir, .. } = self.git.target() {
+            // `journal-remotes/<source>/objects`
+            batch.within(dir.parent().and_then(Path::file_name).map(|n| n.to_string_lossy()).as_deref());
+        }
+        Some(batch)
+    }
+
     /// Check texts a caller gave (`(record, text)`) before the operation they belong to writes anything. Nothing with
     /// safe mode off.
     pub(crate) fn safe_texts(&self, what: &str, texts: &[(&str, &str)]) -> Result<()> {
-        let Some(g) = &self.guard else { return Ok(()) };
-        let mut batch = g.batch();
+        let Some(mut batch) = self.batch() else { return Ok(()) };
         for (record, text) in texts {
             batch.text(record, text);
         }
@@ -371,16 +450,19 @@ impl Repo {
 
     /// Safe mode: a tree someone else made may go into a commit.
     pub(crate) fn check_tree(&self, tree: &str, what: &str) -> Result<()> {
-        let Some(g) = &self.guard else { return Ok(()) };
-        let mut batch = g.batch();
-        crate::safe::history::tree(&self.git, tree, &mut batch)?;
+        self.check_tree_in(&self.git, tree, what)
+    }
+
+    /// [`Repo::check_tree`] for a tree that `git` can read.
+    pub(crate) fn check_tree_in(&self, git: &Git, tree: &str, what: &str) -> Result<()> {
+        let Some(mut batch) = self.batch() else { return Ok(()) };
+        crate::safe::history::tree(git, tree, &mut batch)?;
         batch.done(what)
     }
 
     /// Safe mode: a record (`name`: its file) and the message of its commit may be written.
     pub(crate) fn check_record(&self, name: &str, bytes: &[u8], msg: &str) -> Result<()> {
-        let Some(g) = &self.guard else { return Ok(()) };
-        let mut batch = g.batch();
+        let Some(mut batch) = self.batch() else { return Ok(()) };
         batch.record(name, bytes);
         batch.text("commit-message", msg);
         batch.done("record")
@@ -483,6 +565,7 @@ impl Repo {
         if self.opts.local_records {
             return self.fetch_specs(vec![heads], false);
         }
+        crate::journal_sync::fetch_active(self);
         let specs = [
             heads.as_str(),
             "+refs/spruce/branches/*:refs/spruce/branches/*",

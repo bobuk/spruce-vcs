@@ -7,7 +7,7 @@
 
 pub mod cmd;
 mod data;
-mod gh;
+pub(crate) mod gh;
 mod ops;
 mod sync;
 

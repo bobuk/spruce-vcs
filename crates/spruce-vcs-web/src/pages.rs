@@ -4,6 +4,7 @@ use super::overlap::{self as ov, Overlaps};
 use serde_json::Value;
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::journal::{self, Event};
+use spruce_vcs_core::journal_store::{self, short_id};
 use spruce_vcs_core::meta::{self, BranchMeta, Status};
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::util::{first_line, one_line, short};
@@ -379,7 +380,7 @@ fn session_row(repo: &Repo, s: &str, e: &Event) -> String {
          <div class=\"side\">{}</div></a>",
         enc(s),
         esc(&title),
-        esc(&s[..s.len().min(8)]),
+        esc(short_id(s)),
         esc(e.branch.as_deref().unwrap_or("-")),
         esc(&e.agent),
         e.seq,
@@ -639,7 +640,7 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
                 enc(&f.session),
                 f.step,
                 f.step,
-                esc(&f.session[..f.session.len().min(8)])
+                esc(short_id(&f.session))
             ))
             .unwrap_or_default()
             + &m.split_from
@@ -805,7 +806,7 @@ fn commit(repo: &Repo, sha: &str) -> Page {
         let val = match k.as_str() {
             "Spruce-Branch" => format!("<a href=\"/branch/{}\">{}</a>", enc(v), esc(v)),
             "Spruce-Journal" => {
-                format!("<a href=\"/journal/{}\"><code>{}</code></a>", enc(v), esc(&v[..v.len().min(8)]))
+                format!("<a href=\"/journal/{}\"><code>{}</code></a>", enc(v), esc(short_id(v)))
             }
             "Spruce-Head" => format!("<a href=\"/commit/{}\"><code>{}</code></a>", esc(v), short(v)),
             _ => esc(v),
@@ -908,14 +909,14 @@ fn session(repo: &Repo, id: &str) -> Page {
         "<div class=\"head\"><div class=\"crumbs\"><a href=\"/journal\">Journal</a> / {}</div><h1>{}</h1>\
          <div class=\"line\"><code>{}</code><span>{}</span><span>{} steps</span><span>started {started}</span>{kept}{blinks}</div></div>\
          {}<section class=\"card\"><div class=\"chat\" style=\"padding-top:16px\">{chat}</div></section>",
-        esc(&s[..s.len().min(8)]),
+        esc(short_id(&s)),
         esc(&first_prompt(repo, &s).unwrap_or_else(|| "Session".into())),
         esc(&s),
         esc(&agent),
         evs.len(),
         super::usage::session_card(&s, &evs)
     );
-    layout(repo, "Journal", &format!("session {}", &s[..s.len().min(8)]), body)
+    layout(repo, "Journal", &format!("session {}", short_id(&s)), body)
 }
 
 fn step(repo: &Repo, id: &str, step: &str, query: &str) -> Page {
@@ -938,7 +939,7 @@ fn step(repo: &Repo, id: &str, step: &str, query: &str) -> Page {
     let mut body = format!(
         "<div class=\"head\"><div class=\"crumbs\"><a href=\"/journal\">Journal</a> / <a href=\"/journal/{sl}\">{}</a> / step {}</div>\
          <h1>{}</h1><div class=\"line\">{}<span>{}</span>{}</div></div><div class=\"pager\">{prev}{next}</div><div class=\"stack\">",
-        esc(&s[..s.len().min(8)]),
+        esc(short_id(&s)),
         e.seq,
         esc(&if matches!(e.kind.as_str(), "prompt" | "message" | "thinking") || e.summary.is_empty() {
             format!("Step {}", e.seq)
@@ -979,27 +980,29 @@ fn step(repo: &Repo, id: &str, step: &str, query: &str) -> Page {
         body.push_str(&card("Output", None, format!("<div class=\"body\">{inner}</div>")));
     }
     if let Some(snap) = &e.snapshot {
-        let prev_snap =
-            evs[..i].iter().rev().find_map(|(_, x)| x.snapshot.clone()).or_else(|| repo.git.rev(&format!("{snap}^")));
+        let changes = e.changed.then(|| journal::step_diff(repo, &s, e.seq, false));
         body.push_str(&format!(
             "<h2>Working tree after this step <a href=\"/tree/{snap}\" style=\"text-transform:none;letter-spacing:0\">browse</a></h2>"
         ));
-        match prev_snap {
-            Some(p) if e.changed => body.push_str(&diff(&repo.git.run(&["diff", "-M", "--no-color", &p, snap])?)),
+        match changes {
+            Some(Ok(d)) if d.from.is_some() => body.push_str(&diff(&d.diff)),
+            Some(Err(e)) => {
+                body.push_str(&format!("<div class=\"card\"><div class=\"note\">{}</div></div>", esc(&e.message)))
+            }
             _ => body.push_str("<div class=\"card\"><div class=\"note\">No file changes in this step.</div></div>"),
         }
         body.push_str(&format!(
             "<div class=\"hint\" style=\"background:var(--surface-2);color:var(--muted)\"><span>Roll the working tree back to this step</span>\
              <code>spruce restore --step {} --session {}</code></div>",
             e.seq,
-            esc(&s[..s.len().min(8)])
+            esc(short_id(&s))
         ));
         if e.changed {
             body.push_str(&format!(
                 "<div class=\"hint\" style=\"background:var(--surface-2);color:var(--muted)\"><span>Undo only this step, keep later changes</span>\
                  <code>spruce undo --step {} --session {}</code></div>",
                 e.seq,
-                esc(&s[..s.len().min(8)])
+                esc(short_id(&s))
             ));
         }
         body.push_str(&super::review::fork_card(&s, e.seq));
@@ -1013,10 +1016,13 @@ fn step(repo: &Repo, id: &str, step: &str, query: &str) -> Page {
 }
 
 fn tree(repo: &Repo, rev: &str, path: &str) -> Page {
-    let Some(sha) = resolve(repo, rev) else { return Ok(None) };
+    // a snapshot kept outside the project's objects (`journal.mode`)
+    let other = resolve(repo, rev).is_none().then(|| journal_store::git_with_snapshot(repo, rev)).flatten();
+    let git = other.as_ref().map_or(&repo.git, |s| &s.git);
+    let Some(sha) = resolve(repo, rev).or_else(|| other.is_some().then(|| rev.to_string())) else { return Ok(None) };
     let path = path.trim_matches('/');
     let spec = format!("{sha}:{path}");
-    let Ok(kind) = repo.git.run(&["cat-file", "-t", &spec]) else { return Ok(None) };
+    let Ok(kind) = git.run(&["cat-file", "-t", &spec]) else { return Ok(None) };
     let rev_label = if resolve(repo, "main").as_deref() == Some(sha.as_str()) && rev == "main" {
         repo.main.clone()
     } else {
@@ -1046,7 +1052,7 @@ fn tree(repo: &Repo, rev: &str, path: &str) -> Page {
         format!("/tree/{rl}/{}", full.split('/').map(enc).collect::<Vec<_>>().join("/"))
     };
     if kind == "tree" {
-        let out = repo.git.run(&["ls-tree", "-l", &spec])?;
+        let out = git.run(&["ls-tree", "-l", &spec])?;
         let mut entries: Vec<(bool, String, String)> = out
             .lines()
             .filter_map(|l| {
@@ -1071,7 +1077,7 @@ fn tree(repo: &Repo, rev: &str, path: &str) -> Page {
         body.push_str(&format!("<section class=\"card\"><table class=\"list\">{rows}</table></section>"));
         if let Some((_, readme, _)) = entries.iter().find(|(d, n, _)| !d && n.to_lowercase().starts_with("readme")) {
             let spec = if path.is_empty() { format!("{sha}:{readme}") } else { format!("{sha}:{path}/{readme}") };
-            if let Ok(t) = repo.git.run(&["cat-file", "-p", &spec]) {
+            if let Ok(t) = git.run(&["cat-file", "-p", &spec]) {
                 body.push_str(&format!(
                     "<div style=\"height:24px\"></div>{}",
                     card(readme, None, format!("<div class=\"body\">{}</div>", text(&t)))
@@ -1079,7 +1085,7 @@ fn tree(repo: &Repo, rev: &str, path: &str) -> Page {
             }
         }
     } else {
-        let out = repo.git.output(&["cat-file", "-p", &spec], None)?;
+        let out = git.output(&["cat-file", "-p", &spec], None)?;
         let bytes = out.stdout;
         let inner = if bytes.contains(&0) {
             format!("<div class=\"note\">Binary file, {} bytes.</div>", bytes.len())
@@ -1167,7 +1173,7 @@ fn why(repo: &Repo, path: Option<String>, query: &str) -> Page {
                     s.event.seq,
                     s.event.seq,
                     esc(&one_line(&spruce_vcs_core::why::step_label(&s.event), 90)),
-                    esc(s.session.get(..8).unwrap_or(&s.session)),
+                    esc(short_id(&s.session)),
                     ago(&s.event.time)
                 ));
                 inner.push_str("</div>");

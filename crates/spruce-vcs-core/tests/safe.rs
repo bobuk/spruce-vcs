@@ -1581,6 +1581,374 @@ fn slot_reuse_is_checked() {
     }
 }
 
+// ---- journals kept beside the project's git database (`journal.mode`) --------------------------------------------
+
+const PRIVATE: [&str; 2] = ["local", "remote"];
+/// A rule of this project, for what no mask of the journal knows.
+const CODENAME: &str = "safe = true\n[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n";
+
+impl World {
+    /// The repository `journal.mode = "remote"` sends to.
+    fn journal_repository(&self) -> PathBuf {
+        let dir = self.tmp.join("journals.git");
+        if !dir.exists() {
+            git(&self.tmp, &["init", "-q", "--bare", dir.to_str().unwrap()]);
+        }
+        dir
+    }
+
+    /// Journals go to a store beside the project's; `more`: what else the personal config says, before that.
+    fn private(&self, mode: &str, more: &str) {
+        let to = match mode {
+            "remote" => format!("remote = \"{}\"\n", self.journal_repository().display()),
+            _ => String::new(),
+        };
+        self.personal(&format!("{more}[journal]\nmode = \"{mode}\"\n{to}"));
+    }
+
+    /// The git database of `journal.mode = "remote"`.
+    fn journal_store(&self) -> PathBuf {
+        let all = std::fs::read_dir(self.dir.join(".git/spruce/journal-remotes")).unwrap();
+        let mut dirs: Vec<PathBuf> = all.flatten().map(|e| e.path()).collect();
+        assert_eq!(dirs.len(), 1, "{dirs:?}");
+        dirs.remove(0)
+    }
+
+    /// Everything those stores and the journal repository hold, what is not finished yet and the snapshot indexes; not
+    /// what a store has when it is new.
+    fn stored(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let base = self.dir.join(".git/spruce");
+        let new = ["made", "writers", "HEAD", "FETCH_HEAD", "config", "destination", "push-error", "fetch-error"];
+        let holds = |p: &Path| {
+            let parts: Vec<&str> = p.iter().map(|c| c.to_str().unwrap()).collect();
+            match parts[..] {
+                ["journal-local", what, ..] | ["journal-remotes", _, what, ..] => !new.contains(&what),
+                [first, ..] => first == "tmp" || first.starts_with("snapshot-") || first.starts_with("quarantine-"),
+                [] => false,
+            }
+        };
+        let here = files(&base).into_iter().filter(|(p, _)| holds(p.strip_prefix(&base).unwrap()));
+        here.chain(files(&self.journal_repository())).map(|(p, (bytes, _))| (p, bytes)).collect()
+    }
+
+    /// [`World::refused_as`], and the journals beside the project are as they were too.
+    fn kept_out_as<T>(&self, hidden: &str, f: impl FnOnce() -> Result<T, Error>) -> Error {
+        let before = self.stored();
+        let e = self.refused_as(safe::BLOCKED, hidden, f);
+        let after = self.stored();
+        let changed = |a: &BTreeMap<_, _>, b: &BTreeMap<PathBuf, Vec<u8>>| -> Vec<PathBuf> {
+            a.iter().filter(|(p, v)| b.get(*p) != Some(*v)).map(|(p, _): (&PathBuf, &Vec<u8>)| p.clone()).collect()
+        };
+        assert_eq!((changed(&after, &before), changed(&before, &after)), (vec![], vec![]), "{}", e.message);
+        e
+    }
+
+    fn kept_out<T>(&self, f: impl FnOnce() -> Result<T, Error>) -> Error {
+        self.kept_out_as(&token(), f)
+    }
+
+    /// Neither the project nor its remote nor any journal holds `text`, in an object or a file of a journal.
+    fn holds_nowhere(&self, text: &str) {
+        let holds = |b: &[u8]| b.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(!self.stored().iter().any(|(p, b)| holds(b) || holds(p.to_str().unwrap().as_bytes())));
+        let mut all = vec![self.dir.clone(), self.remote.clone(), self.journal_repository()];
+        if self.dir.join(".git/spruce/journal-remotes").exists() {
+            all.push(self.journal_store());
+        }
+        for d in all {
+            let args = ["cat-file", "--batch-all-objects", "--batch"];
+            let out = Command::new("git").current_dir(&d).args(args).envs(isolated()).output().unwrap();
+            assert!(out.status.success() && !holds(&out.stdout), "{}", d.display());
+        }
+    }
+}
+
+#[test]
+fn a_store_beside_the_project_takes_no_forbidden_snapshot() {
+    for (mode, through_git) in PRIVATE.iter().flat_map(|m| [(m, false), (m, true)]) {
+        let w = World::new();
+        w.private(mode, "");
+        let r = w.on();
+        journal::force_git_reads(through_git);
+        // the very first step is refused: there is nothing of it
+        w.write("c.txt", token());
+        assert_eq!(found(&w.kept_out(|| r.journal_record(snapshot(&w))))[0].0, "c.txt");
+        std::fs::remove_file(w.dir.join("c.txt")).unwrap();
+        w.write("b.txt", "clean\n");
+        r.journal_record(snapshot(&w)).unwrap();
+        // the next one reuses the index of the one before: only what changed is read
+        w.write("0-first.txt", "clean too\n");
+        w.write("c.txt", token());
+        assert_eq!(found(&w.kept_out(|| r.journal_record(snapshot(&w))))[0].0, "c.txt");
+        std::fs::remove_file(w.dir.join("c.txt")).unwrap();
+        let e = r.journal_record(snapshot(&w)).unwrap();
+        assert!(r.journal_diff("s1", e.seq).unwrap().diff.contains("+clean too"));
+        // same size, same time, other bytes
+        let time = std::fs::metadata(w.dir.join("b.txt")).unwrap().modified().unwrap();
+        w.write("same.txt", "x".repeat(token().len()));
+        r.journal_record(snapshot(&w)).unwrap();
+        w.write("same.txt", token());
+        let f = std::fs::File::options().write(true).open(w.dir.join("same.txt")).unwrap();
+        f.set_modified(time).unwrap();
+        w.kept_out(|| r.journal_record(snapshot(&w)));
+        std::fs::remove_file(w.dir.join("same.txt")).unwrap();
+        r.journal_record(snapshot(&w)).unwrap();
+        w.holds_nowhere(&token());
+        // what someone without safe mode recorded: this store alone has the content, and its index names it
+        w.write("d.txt", token());
+        w.off().journal_record(snapshot(&w)).unwrap();
+        assert_eq!(found(&w.kept_out(|| r.journal_record(snapshot(&w))))[0].0, "d.txt");
+        journal::force_git_reads(false);
+    }
+}
+
+/// Clean files, and then an event that may not be written: the branch here has a name the caller did not give.
+#[test]
+fn a_step_refused_after_its_snapshot_leaves_nothing_of_it_in_any_store() {
+    for (mode, through_git) in PRIVATE.iter().flat_map(|m| [(m, false), (m, true)]) {
+        let w = World::new();
+        w.private(mode, "");
+        w.git(&["branch", "-m", "t1", &token()]);
+        w.write("new.txt", "clean\n");
+        let r = w.on();
+        journal::force_git_reads(through_git);
+        w.kept_out(|| r.journal_record(snapshot(&w)));
+        // the next step has the file, and the one after it finds nothing new
+        w.git(&["branch", "-m", &token(), "t1"]);
+        let one = r.journal_record(snapshot(&w)).unwrap();
+        assert!(r.journal_diff("s1", one.seq).unwrap().diff.contains("+clean"));
+        let two = r.journal_record(snapshot(&w)).unwrap();
+        assert_eq!((two.tree, two.snapshot, two.changed), (one.tree, one.snapshot, false));
+        // and in the middle of a session
+        w.git(&["branch", "-m", "t1", &token()]);
+        w.write("newer.txt", "clean as well\n");
+        w.kept_out(|| r.journal_record(snapshot(&w)));
+        w.git(&["branch", "-m", &token(), "t1"]);
+        let three = r.journal_record(snapshot(&w)).unwrap();
+        assert_eq!((three.seq, three.changed), (3, true));
+        assert!(r.journal_diff("s1", 3).unwrap().diff.contains("+clean as well"));
+        w.holds_nowhere(&token());
+        journal::force_git_reads(false);
+    }
+}
+
+#[test]
+fn a_store_beside_the_project_takes_no_forbidden_record() {
+    for mode in PRIVATE {
+        let w = World::new();
+        w.private(mode, "");
+        let (r, t) = (w.on(), token());
+        let say = format!("about {t} and more");
+        let step = |data| Step { session: "s1".into(), kind: "tool".into(), data, ..Step::default() };
+        r.journal_record(step(json!({ "n": 1 }))).unwrap();
+        for data in [json!({ "input": { "command": say } }), json!({ "a": [{ "b": [t] }] }), json!({ &t: 1 })] {
+            w.kept_out(|| r.journal_record(step(data)));
+        }
+        w.kept_out(|| r.journal_record(Step { summary: say.clone(), ..step(json!({})) }));
+        w.kept_out(|| r.journal_record(Step { agent: Some(t.clone()), ..step(json!({})) }));
+        w.kept_out(|| r.journal_record(Step { branch: Some(t.clone()), ..step(json!({})) }));
+        w.kept_out(|| r.journal_record(Step { session: t.clone(), ..step(json!({})) }));
+        let attach = |name: &str, bytes: &[u8]| {
+            let mut rec = Rec::new("end", "", json!({}));
+            rec.attach.push((name.into(), bytes.to_vec()));
+            journal::record(&r, "s1", "x", rec)
+        };
+        let line = json!({ "message": { "content": say } }).to_string();
+        w.kept_out(|| attach("transcript.jsonl", format!("{{}}\n{line}\n").as_bytes()));
+        w.kept_out(|| attach(&t, b"x"));
+        // a ready tree: copied from the project, which got it without safe mode
+        w.write("c.txt", &t);
+        commit(&w.off()).unwrap().unwrap();
+        let by_tree = |t: &str| Step { tree: Some(t.into()), ..step(json!({})) };
+        assert_eq!(found(&w.kept_out(|| r.journal_record(by_tree("HEAD"))))[0].0, "c.txt");
+        // clean ones pass, one after the other
+        attach("transcript.jsonl", b"{}\n").unwrap();
+        r.journal_record(by_tree("origin/main")).unwrap();
+        let last = r.journal_record(step(json!({ "out": "password=$PASSWORD" }))).unwrap();
+        assert_eq!((last.seq, r.journal("s1").unwrap().len()), (4, 4));
+        assert!(
+            !w.stored()
+                .iter()
+                .any(|(p, b)| p.to_str().unwrap().contains(&t) || b.windows(t.len()).any(|x| x == t.as_bytes()))
+        );
+    }
+}
+
+/// What a journal took before there was safe mode comes back as files, and goes no further.
+#[test]
+fn an_old_journal_beside_the_project_brings_nothing_into_it() {
+    for mode in PRIVATE {
+        let w = World::new();
+        w.private(mode, "");
+        let off = w.off();
+        w.write("c.txt", token());
+        off.journal_record(snapshot(&w)).unwrap();
+        std::fs::remove_file(w.dir.join("c.txt")).unwrap();
+        w.write("fine.txt", "fine\n");
+        off.journal_record(snapshot(&w)).unwrap();
+        let r = w.on();
+        let fork = |name: &str, step| {
+            let from = branch::Origin::Step { session: Some("s1".into()), step };
+            branch::start_from(&r, "Fork", Some(name.into()), branch::Place::Nowhere, from)
+        };
+        assert_eq!(found(&w.kept_out(|| fork("f1", 1)))[0].0, "c.txt");
+        fork("f2", 2).unwrap();
+        assert_eq!(w.git(&["show", "f2:fine.txt"]), "fine");
+        // in the working tree it is a file like any other
+        let before = objects(&w.dir);
+        let back = r.restore_step("s1", 1).unwrap();
+        assert_eq!(std::fs::read_to_string(w.dir.join("c.txt")).unwrap(), token());
+        assert!(!w.dir.join("fine.txt").exists());
+        assert_eq!(objects(&w.dir), before);
+        w.kept_out(|| commit(&r));
+        w.kept_out(|| r.journal_record(snapshot(&w)));
+        std::fs::remove_file(w.dir.join("c.txt")).unwrap();
+        r.restore_step(&back.undo_session, back.undo_step).unwrap();
+        assert_eq!(std::fs::read_to_string(w.dir.join("fine.txt")).unwrap(), "fine\n");
+    }
+}
+
+#[test]
+fn a_journal_repository_gets_only_what_may_be_published() {
+    let old = "about zebra-7 now";
+    let step = |s: &str, text: &str| Step {
+        session: s.into(),
+        kind: "prompt".into(),
+        summary: text.into(),
+        data: json!({ "prompt": text }),
+        ..Step::default()
+    };
+    for push in [JournalPush::All, JournalPush::Metadata] {
+        let w = World::new();
+        w.private("remote", "");
+        let off = w.off();
+        off.journal_record(step("a", "clean")).unwrap();
+        off.journal_record(step("b", old)).unwrap();
+        off.journal_record(step("b", "clean again")).unwrap();
+        w.finished(&[("m.txt", "m\n")]);
+        // the rule came later
+        w.private("remote", CODENAME);
+        let r = w.with_journal(push);
+        let e = w.kept_out_as(old, || journal::try_push_journals(&r));
+        assert!(found(&e).iter().all(|(_, rule)| rule == "custom/codename"), "{e:?}");
+        let store = w.journal_store().file_name().unwrap().to_str().unwrap().to_string();
+        assert!(e.message.contains(&format!(" in {store}:")), "says where: {}", e.message);
+        assert_eq!(e.data["safe"]["findings"][0]["source"], json!(store));
+        // the call that tells of it in its answer
+        let v = r.journal_push();
+        assert_eq!(
+            (&v["pushed"], &v["pending"], &v["safe"]["status"]),
+            (&json!(false), &json!(true), &json!("findings"))
+        );
+        let warned = r.take_journal_warnings();
+        assert!(warned.len() == 1 && !format!("{v} {warned:?}").contains(old), "{warned:?}");
+        assert!(!format!("{:?}", r.journal_sources()).contains(old));
+        // the code waits for the journals that go with it: a landing, a push
+        w.kept_out_as(old, || land(&r, "t1", &MergeOpts::default()));
+        w.write("more.txt", "x\n");
+        commit(&r).unwrap().unwrap();
+        w.kept_out_as(old, || work::push(&r, false));
+        // without that session, all of it goes where it should
+        git(&w.journal_store(), &["update-ref", "-d", "refs/spruce/journal/b"]);
+        assert_eq!(journal::try_push_journals(&r).unwrap()["pushed"], true);
+        let refs = |d: &Path| git(d, &["for-each-ref", "--format=%(refname)"]);
+        let there = refs(&w.journal_repository());
+        assert!(there.ends_with("/a") && there.lines().count() == 1, "{there}");
+        branch::finish(&r, Some("Done".into())).unwrap();
+        land(&r, "t1", &MergeOpts::default()).unwrap();
+        assert!(!refs(&w.remote).contains("journal") && !w.git(&["for-each-ref"]).contains("journal"));
+    }
+    // journals in files go nowhere: what an old one has does not stop the code
+    let w = World::new();
+    w.private("local", "");
+    w.off().journal_record(step("b", old)).unwrap();
+    w.finished(&[("m.txt", "m\n")]);
+    w.private("local", CODENAME);
+    land(&w.with_journal(JournalPush::All), "t1", &MergeOpts::default()).unwrap();
+    assert!(!git(&w.remote, &["for-each-ref"]).contains("journal"));
+}
+
+#[test]
+fn a_prune_beside_the_project_deletes_and_publishes_nothing() {
+    for mode in PRIVATE {
+        let w = World::new();
+        w.private(mode, "");
+        let off = Repo::open(&w.dir, Options { journal_push: Some(JournalPush::All), ..opts() }).unwrap();
+        w.write("c.txt", token());
+        let id = w.git(&["hash-object", "c.txt"]);
+        off.journal_record(Step { time: Some("2020-01-01T00:00:00Z".into()), ..snapshot(&w) }).unwrap();
+        assert_eq!(off.journal_push()["pushed"], mode == "remote");
+        std::fs::remove_file(w.dir.join("c.txt")).unwrap();
+        w.write("fine.txt", "fine\n");
+        off.journal_record(Step { session: "s2".into(), ..snapshot(&w) }).unwrap();
+        branch::close(&off, vec!["t1".into()], None).unwrap();
+        let r = w.with_journal(JournalPush::All);
+        let before = w.state();
+        let prune = |remote| spruce_vcs_core::journal_prune::prune_cmd(&r, Some("30d".into()), false, remote).unwrap();
+        assert_eq!(prune(mode == "remote").data["pruned"].as_array().unwrap().len(), 1);
+        assert_eq!(w.state(), before);
+        // the old one is gone with its contents, the new one is whole
+        w.nowhere(&token());
+        if mode == "remote" {
+            assert!(!objects(&w.journal_store()).iter().any(|o| o.starts_with(&id)));
+            assert_eq!(git(&w.journal_repository(), &["for-each-ref"]), "");
+        }
+        assert!(r.journal_diff("s2", 1).unwrap().diff.contains("+fine"));
+    }
+}
+
+/// Ids of the other kind, in every store.
+#[test]
+fn a_repository_with_sha256_ids() {
+    let t = tempfile::tempdir().unwrap();
+    let tmp = t.path().canonicalize().unwrap();
+    let (dir, remote) = (tmp.join("work"), tmp.join("remote.git"));
+    let init = |d: &Path, more: &[&str]| {
+        let args = [&["init", "-q", "-b", "main", "--object-format=sha256"], more, &[d.to_str().unwrap()]].concat();
+        git(&tmp, &args)
+    };
+    init(&dir, &[]);
+    init(&remote, &["--bare"]);
+    init(&tmp.join("journals.git"), &["--bare"]);
+    write(&dir, "a.txt", "a\n");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "start"]);
+    git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&dir, &["push", "-q", "origin", "main"]);
+    let w = World { _tmp: Some(t), tmp, dir, remote };
+    for (i, mode) in ["normal", "local", "remote"].iter().enumerate() {
+        w.private(mode, "");
+        let r = w.with_journal(JournalPush::All);
+        let step = || Step { session: format!("s{i}"), ..snapshot(&w) };
+        w.write("n.txt", format!("clean {i}\n"));
+        r.journal_record(step()).unwrap();
+        w.write("c.txt", token());
+        assert_eq!(found(&w.kept_out(|| r.journal_record(step())))[0].0, "c.txt");
+        std::fs::remove_file(w.dir.join("c.txt")).unwrap();
+        w.write("m.txt", "clean\n");
+        let e = r.journal_record(step()).unwrap();
+        assert_eq!((e.seq, e.tree.unwrap().len()), (2, 64));
+        assert!(r.journal_diff(&format!("s{i}"), 2).unwrap().diff.contains("+clean"));
+        r.restore_step(&format!("s{i}"), 1).unwrap();
+        assert!(!w.dir.join("m.txt").exists());
+        let pushed = journal::try_push_journals(&r).unwrap();
+        assert_eq!(pushed["pushed"], *mode != "local", "{pushed}");
+    }
+    w.holds_nowhere(&token());
+    let a = w.off().safe_check(true).unwrap();
+    assert_eq!(a.report.lines(), Vec::<String>::new());
+    // an old journal of each store is found
+    for (i, mode) in ["normal", "local", "remote"].iter().enumerate() {
+        w.private(mode, "");
+        w.write("c.txt", token());
+        w.off().journal_record(Step { session: format!("s{i}"), ..snapshot(&w) }).unwrap();
+        std::fs::remove_file(w.dir.join("c.txt")).unwrap();
+        let a = w.off().safe_check(true).unwrap();
+        assert_eq!((a.report.findings.len(), a.report.failures.len()), (i + 1, 0), "{:?}", a.report);
+        w.refused(|| w.on().safe_check(true).and_then(|a| a.out()));
+    }
+}
+
 // ---- audits ------------------------------------------------------------------------------------------------------
 
 /// Every file of a folder with its bytes and times.
@@ -1652,6 +2020,98 @@ fn an_audit_covers_every_ref_and_changes_nothing() {
     // a ref that names nothing here
     w.write(".git/refs/heads/broken", format!("{}\n", "1".repeat(40)));
     assert_eq!(check(true).report.status(), Status::InspectionFailed);
+}
+
+/// The stores beside the project's git database, the active one and the others.
+#[test]
+fn an_audit_reads_every_journal() {
+    let w = World::new();
+    let check = || {
+        let r = w.off();
+        let before = files(&w.tmp);
+        let a = r.safe_check(true).unwrap();
+        let after = files(&w.tmp);
+        let changed: Vec<_> = after.iter().filter(|(p, f)| before.get(*p) != Some(f)).map(|(p, _)| p).collect();
+        assert!(changed.is_empty() && after.len() == before.len(), "changed: {changed:?}");
+        let said = format!("{} {:?}", a.json(), a.out().map(|o| o.human).map_err(|e| e.message.clone()));
+        assert!(!said.contains(&token()) && !said.contains("zebra-7"), "{said}");
+        a
+    };
+    let refs = check().refs;
+    let step = |session: &str| Step { session: session.into(), ..snapshot(&w) };
+    let deep = "dir/deeper/c.txt";
+    for mode in PRIVATE {
+        w.private(mode, "");
+        w.write("dir/fine.txt", format!("fine in {mode}\n"));
+        let session = format!("fine-{mode}");
+        w.off().journal_record(step(&session)).unwrap();
+        let mut rec = Rec::new("end", "", json!({}));
+        rec.attach.push(("transcript.jsonl".into(), b"{}\n".to_vec()));
+        journal::record(&w.off(), &session, "x", rec).unwrap();
+    }
+    // clean: the ids in the messages of the snapshots are no secrets
+    w.personal("");
+    let a = check();
+    assert_eq!((a.report.lines(), a.refs), (vec![], refs + 2));
+    let mut snapshots = BTreeMap::new();
+    for mode in PRIVATE {
+        w.private(mode, "");
+        w.write(deep, token());
+        let e = w.off().journal_record(step(&format!("fine-{mode}"))).unwrap();
+        snapshots.insert(mode, e.snapshot.unwrap());
+        let named = Step { summary: "about zebra-7".into(), ..step(&format!("named-{mode}")) };
+        w.off().journal_record(Step { worktree: None, ..named }).unwrap();
+        std::fs::remove_file(w.dir.join(deep)).unwrap();
+    }
+    // none of them is the active one, and the rule for the name came later
+    w.personal(&CODENAME.replace("safe = true\n", ""));
+    let store = w.journal_store().file_name().unwrap().to_str().unwrap().to_string();
+    let a = check();
+    let file = |source: &str| {
+        let mut of = a.report.findings.iter().filter(|f| f.source.as_deref() == Some(source));
+        let f = of.clone().find(|f| f.path.is_some()).unwrap();
+        assert!(of.any(|f| f.record.as_deref() == Some("event.json#summary") && f.rule == "custom/codename"));
+        (f.path.clone().unwrap(), f.rule.clone(), f.revision.clone().unwrap())
+    };
+    let rule = "secret/github-token".to_string();
+    assert_eq!(file("local"), (deep.into(), rule.clone(), "fine-local:3".into()));
+    let (path, found, rev) = file(&store);
+    assert_eq!((path, found), (deep.into(), rule));
+    assert_eq!(git(&w.journal_store(), &["cat-file", "-t", &rev]), "commit");
+    let lines = a.report.lines();
+    assert!(lines.iter().any(|l| l.starts_with(&format!("{deep}:1 in local:fine-local:3: secret/"))), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with(&format!("{deep}:1 in {store}:{}: secret/", &rev[..10]))), "{lines:?}");
+
+    // what cannot be read is not clean, whatever is missing: a file, a folder, a snapshot, an event, the store itself
+    w.personal("");
+    let base = w.dir.join(".git/spruce/journal-local");
+    let part = |kind: &str, id: &str| base.join(kind).join(&id[..2]).join(&id[2..]);
+    let snap = &snapshots["local"];
+    let text = std::fs::read_to_string(part("snapshots", snap)).unwrap();
+    let tree = text.lines().next().unwrap().strip_prefix("tree ").unwrap().to_string();
+    let content = w.dir.join("content");
+    std::fs::write(&content, "fine in local\n").unwrap();
+    let id = w.git(&["hash-object", content.to_str().unwrap()]);
+    std::fs::remove_file(content).unwrap();
+    for lost in [
+        part("files", &id),
+        part("trees", &tree),
+        part("snapshots", snap),
+        base.join("sessions/fine-local/00000001/event.json"),
+        base.join("made"),
+        w.journal_store().join("destination"),
+    ] {
+        let bytes = std::fs::read(&lost).unwrap();
+        for other in [None, Some(b"else".as_slice())] {
+            match other {
+                None => std::fs::remove_file(&lost).unwrap(),
+                Some(b) => std::fs::write(&lost, b).unwrap(),
+            }
+            assert_eq!(check().report.status(), Status::InspectionFailed, "{} {other:?}", lost.display());
+        }
+        std::fs::write(&lost, bytes).unwrap();
+        assert_eq!(check().report.status(), Status::Findings);
+    }
 }
 
 // ---- the cache ---------------------------------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 use crate::error::{Error, ErrorKind, GENERAL, NETWORK, Result};
+use crate::safe::hold::Target;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -32,11 +33,33 @@ struct RunWith {
     timeout: Option<std::time::Duration>,
     /// Another git binary than [`program`] (tests).
     program: Option<std::ffi::OsString>,
+    /// A git directory of its own (a journal store): every command runs in it, whatever repository the process's
+    /// environment names (a git hook sets `GIT_DIR`, `GIT_INDEX_FILE`, ...).
+    only: Option<PathBuf>,
 }
+
+/// Environment that names another repository, its objects, index or refs; never passed to a git that works in a
+/// journal store.
+pub(crate) const REPO_ENV: [&str; 14] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_QUARANTINE_PATH",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_IMPLICIT_WORK_TREE",
+];
 
 impl Default for RunWith {
     fn default() -> Self {
-        RunWith { timeout: Some(DEFAULT_TIMEOUT), program: None }
+        RunWith { timeout: Some(DEFAULT_TIMEOUT), program: None, only: None }
     }
 }
 
@@ -87,6 +110,28 @@ impl Git {
         self
     }
 
+    /// Work in the git directory `dir` and nowhere else: `GIT_DIR` is it, and what the process's or this runner's
+    /// environment says about another repository is dropped.
+    pub(crate) fn only_in(mut self, dir: &Path) -> Self {
+        self.envs.retain(|(k, _)| !REPO_ENV.contains(&k.as_str()));
+        self.run = Some(Arc::new(RunWith { only: Some(dir.to_path_buf()), ..self.run_with() }));
+        self
+    }
+
+    /// The environment of a git process this runner starts.
+    fn set_env(&self, c: &mut Command) {
+        c.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
+        if let Some(dir) = self.run.as_ref().and_then(|r| r.only.as_ref()) {
+            for k in REPO_ENV {
+                c.env_remove(k);
+            }
+            c.env("GIT_DIR", dir);
+        }
+        for (k, v) in &self.envs {
+            c.env(k, v);
+        }
+    }
+
     /// Run this git binary instead of the one [`program`] finds.
     pub fn with_program(mut self, program: impl Into<std::ffi::OsString>) -> Self {
         self.run = Some(Arc::new(RunWith { program: Some(program.into()), ..self.run_with() }));
@@ -101,6 +146,25 @@ impl Git {
 
     pub(crate) fn guard(&self) -> Option<&Arc<crate::safe::Guard>> {
         self.guard.as_ref()
+    }
+
+    /// The store this runner's commands write to (see `safe::hold`).
+    pub(crate) fn target(&self) -> Target {
+        match self.run.as_ref().and_then(|r| r.only.as_ref()) {
+            Some(dir) => Target::Journal { dir: dir.join("objects"), plain: false },
+            None => Target::Project,
+        }
+    }
+
+    /// Where the objects of this runner's commands go is a folder of its own (`GIT_OBJECT_DIRECTORY`): a scratch
+    /// folder, outside every store.
+    pub(crate) fn scratch(&self) -> bool {
+        self.envs.iter().any(|(k, _)| k == "GIT_OBJECT_DIRECTORY")
+    }
+
+    /// Safe mode: a ref is about to name what this thread holds back for the store of this runner.
+    pub(crate) fn release_held(&self) -> Result<()> {
+        self.guard.as_ref().map_or(Ok(()), |g| g.release_held(&self.target()))
     }
 
     /// This runner for a command whose objects or refs were checked: it is not refused.
@@ -276,18 +340,18 @@ impl Git {
     fn held(&self, args: &[&str]) -> Result<Option<Git>> {
         use crate::safe::hold::Needs;
         let Some(guard) = &self.guard else { return Ok(None) };
-        // told where objects go: a quarantine, which only has to see what is held
-        let own = self.envs.iter().any(|(k, _)| k == "GIT_OBJECT_DIRECTORY");
+        let target = self.target();
         Ok(match crate::safe::hold::needs(args) {
             Needs::Nothing => None,
-            Needs::Writes if !own => {
+            // (a quarantine only has to see what is held)
+            Needs::Writes if !self.scratch() => {
                 let store = std::env::var_os("GIT_OBJECT_DIRECTORY").map(|d| self.dir.join(d));
-                let dir = guard.hold_dir(store)?;
+                let dir = guard.hold_dir(&target, store)?;
                 dir.map(|d| self.clone().with_same_env("GIT_OBJECT_DIRECTORY", &d.to_string_lossy()))
             }
-            Needs::Reads | Needs::Writes => guard.held_dir().map(|d| self.clone().seeing(&d)),
+            Needs::Reads | Needs::Writes => guard.held_dir(&target).map(|d| self.clone().seeing(&d)),
             Needs::Store => {
-                guard.release_held()?;
+                guard.release_held(&target)?;
                 None
             }
         })
@@ -324,16 +388,12 @@ impl Git {
             Some(p) => Command::new(p),
             None => Command::new(program()),
         };
-        c.current_dir(&self.dir)
-            .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("LC_ALL", "C")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-        for (k, v) in &self.envs {
-            c.env(k, v);
-        }
+        c.current_dir(&self.dir).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        self.set_env(&mut c);
         let mut child =
             spawn(&mut c).map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
         let writer = input.map(|data| {
@@ -528,7 +588,7 @@ impl Git {
         if !self.files_refs(fast) || ups.is_empty() {
             return None;
         }
-        if let Some(Err(e)) = self.guard.as_ref().map(|g| g.release_held()) {
+        if let Err(e) = self.release_held() {
             return Some(Err(e));
         }
         let config = crate::gitfiles::config(&fast.git_dir, &fast.common_dir, &self.envs)?;
@@ -794,14 +854,10 @@ impl Git {
         let mut c = Command::new(program());
         c.current_dir(&self.dir)
             .args(["cat-file", "--batch"])
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("LC_ALL", "C")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        for (k, v) in &held.as_ref().unwrap_or(self).envs {
-            c.env(k, v);
-        }
+        held.as_ref().unwrap_or(self).set_env(&mut c);
         let mut child =
             spawn(&mut c).map_err(|e| Error::new(GENERAL, "git_missing", format!("cannot run git: {e}")))?;
         let mut stdin = child.stdin.take().expect("stdin piped");
@@ -979,11 +1035,18 @@ pub(crate) fn object_id(kind: &str, data: &[u8]) -> String {
 pub struct Odb {
     pub(crate) dir: PathBuf,
     guard: Option<Arc<crate::safe::Guard>>,
+    /// Not git objects but ordinary files with the same names: `files/`, `trees/` and `snapshots/` (commits), each
+    /// holding the bare contents (the `local` journal store).
+    plain: bool,
+    /// The ids are SHA-256 (journal stores of a SHA-256 project; the project's own writer is SHA-1 only).
+    sha256: bool,
+    /// Another process may delete objects (a prune of a journal store): what was seen once is looked at again.
+    volatile: bool,
 }
 
 impl Odb {
     pub fn new(objects_dir: PathBuf) -> Odb {
-        Odb { dir: objects_dir, guard: None }
+        Odb { dir: objects_dir, guard: None, plain: false, sha256: false, volatile: false }
     }
 
     /// Every object written is checked by `guard` first.
@@ -992,18 +1055,143 @@ impl Odb {
         self
     }
 
+    /// The object writer of a journal store: loose git objects, or ordinary files when `plain`.
+    pub(crate) fn of_store(dir: PathBuf, plain: bool, sha256: bool) -> Odb {
+        Odb { dir, guard: None, plain, sha256, volatile: true }
+    }
+
+    /// [`Odb::new`] for a project with either kind of ids.
+    pub(crate) fn of_project(objects_dir: PathBuf, sha256: bool) -> Odb {
+        Odb { sha256, ..Odb::new(objects_dir) }
+    }
+
+    /// The store this writes to (see `safe::hold`).
+    pub(crate) fn target(&self) -> Target {
+        // only journal stores are volatile
+        if self.volatile { Target::Journal { dir: self.dir.clone(), plain: self.plain } } else { Target::Project }
+    }
+
+    /// Safe mode: something is about to name what this thread holds back for this store.
+    pub(crate) fn release_held(&self) -> Result<()> {
+        self.guard.as_ref().map_or(Ok(()), |g| g.release_held(&self.target()))
+    }
+
+    /// Safe mode: what this thread holds back for this store is not wanted any more.
+    pub(crate) fn drop_held(&self) {
+        if let Some(g) = &self.guard {
+            g.drop_held(&self.target());
+        }
+    }
+
+    /// Safe mode: `data` may be written, also beside the objects (the steps of the `local` journal store).
+    pub(crate) fn check(&self, kind: &str, data: &[u8]) -> Result<()> {
+        self.guard.as_ref().map_or(Ok(()), |g| g.object(kind, data))
+    }
+
+    /// Where an object is in the folder of the store.
+    fn place_of(&self, kind: &str, id: &str) -> PathBuf {
+        if self.plain {
+            return self.plain_place(kind, id);
+        }
+        PathBuf::from(&id[..2]).join(&id[2..])
+    }
+
+    pub(crate) fn is_volatile(&self) -> bool {
+        self.volatile
+    }
+
+    pub(crate) fn is_plain(&self) -> bool {
+        self.plain
+    }
+
+    /// The id git gives `data` as an object of type `kind`.
+    pub(crate) fn id(&self, kind: &str, data: &[u8]) -> String {
+        let head = format!("{kind} {}\0", data.len());
+        if self.sha256 {
+            use sha2::Digest;
+            let mut h = sha2::Sha256::new();
+            h.update(head.as_bytes());
+            h.update(data);
+            return h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        }
+        let mut h = sha1_smol::Sha1::new();
+        h.update(head.as_bytes());
+        h.update(data);
+        h.digest().to_string()
+    }
+
+    /// Where an object of a plain store is kept.
+    pub(crate) fn plain_path(&self, kind: &str, id: &str) -> PathBuf {
+        self.dir.join(self.plain_place(kind, id))
+    }
+
+    fn plain_place(&self, kind: &str, id: &str) -> PathBuf {
+        let folder = match kind {
+            "blob" => "files",
+            "tree" => "trees",
+            _ => "snapshots",
+        };
+        let cut = id.len().min(2);
+        Path::new(folder).join(&id[..cut]).join(&id[cut..])
+    }
+
+    /// The object is here (`kind` matters only to a plain store).
+    pub(crate) fn has(&self, kind: &str, id: &str) -> bool {
+        if id.len() < 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        if self.plain {
+            return self.plain_path(kind, id).is_file();
+        }
+        if self.dir.join(&id[..2]).join(&id[2..]).is_file() {
+            return true;
+        }
+        hex20(id).is_ok_and(|b| crate::snapshot::in_a_pack(&self.dir, &b))
+    }
+
+    /// An object of a plain store.
+    pub(crate) fn read_plain(&self, kind: &str, id: &str) -> Option<Vec<u8>> {
+        if !self.plain || id.len() < 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        std::fs::read(self.plain_path(kind, id)).ok()
+    }
+
+    /// [`Odb::read_plain`], as long as the file is what its name says.
+    pub(crate) fn read_checked(&self, kind: &str, id: &str) -> Option<Vec<u8>> {
+        self.read_plain(kind, id).filter(|b| self.id(kind, b) == id)
+    }
+
+    fn write_plain(&self, kind: &str, data: &[u8]) -> Result<String> {
+        let id = self.id(kind, data);
+        let path = self.plain_path(kind, &id);
+        if !path.is_file() {
+            write_new(&path, data)?;
+        }
+        Ok(id)
+    }
+
     pub fn write(&self, kind: &str, data: &[u8]) -> Result<String> {
         if let Some(g) = &self.guard {
             g.object(kind, data)?;
-            let have = |id: &str| self.dir.join(&id[..2]).join(&id[2..]).exists();
-            if let Some(dir) = g.hold_dir(Some(self.dir.clone()))? {
-                let id = object_id(kind, data);
-                return if have(&id) { Ok(id) } else { Odb::new(dir).write(kind, data) };
+            let target = self.target();
+            if let Some(dir) = g.hold_dir(&target, Some(self.dir.clone()))? {
+                let id = self.id(kind, data);
+                let file = self.place_of(kind, &id);
+                if !self.dir.join(&file).exists() {
+                    // in the same shape as in the store: a loose object, or an ordinary file
+                    Odb { dir, guard: None, ..self.clone() }.write(kind, data)?;
+                    g.held_file(&target, file);
+                }
+                return Ok(id);
             }
+        }
+        if self.plain {
+            return self.write_plain(kind, data);
         }
         let mut raw = format!("{kind} {}\0", data.len()).into_bytes();
         raw.extend_from_slice(data);
-        let id = sha1_smol::Sha1::from(&raw).digest().to_string();
+        let id = if self.sha256 { self.id(kind, data) } else { sha1_smol::Sha1::from(&raw).digest().to_string() };
         let dir = self.dir.join(&id[..2]);
         let path = dir.join(&id[2..]);
         if path.exists() {
@@ -1042,7 +1230,7 @@ impl Odb {
         let mut data = vec![];
         for (name, id) in sorted {
             data.extend_from_slice(format!("100644 {name}\0").as_bytes());
-            data.extend_from_slice(&hex20(id)?);
+            data.extend_from_slice(&hex_bytes(id)?);
         }
         self.write("tree", &data)
     }
@@ -1079,6 +1267,24 @@ impl Odb {
         s.push_str(&format!("author {author}\ncommitter {committer}\n\n{msg}"));
         self.write("commit", s.as_bytes())
     }
+}
+
+/// A new file with `data`, readable by its owner only, there whole or not at all; its folders are made.
+pub(crate) fn write_new(path: &Path, data: &[u8]) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let done = o.open(&tmp).and_then(|mut f| f.write_all(data)).and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(done?)
 }
 
 /// Objects up to this size (with their header) are written uncompressed (see [`zlib_stored`]).
@@ -1271,6 +1477,17 @@ fn pack_type(pack: &Path, offset: u64) -> Option<u8> {
     let mut b = [0u8; 1];
     f.read_exact(&mut b).ok()?;
     Some((b[0] >> 4) & 7)
+}
+
+/// The bytes of an object id of either format.
+fn hex_bytes(id: &str) -> Result<Vec<u8>> {
+    if id.len() != 64 {
+        return hex20(id).map(|b| b.to_vec());
+    }
+    (0..32)
+        .map(|i| id.get(2 * i..2 * i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect::<Option<Vec<u8>>>()
+        .ok_or_else(|| Error::new(GENERAL, "bad_object_id", format!("not an object id: {id}")))
 }
 
 fn hex20(id: &str) -> Result<[u8; 20]> {

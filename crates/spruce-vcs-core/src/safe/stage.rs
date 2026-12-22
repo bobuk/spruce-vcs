@@ -10,11 +10,11 @@ use super::quarantine::{Quarantine, objects_dir, scratch_dir, store, unique};
 use super::{Batch, cannot, history};
 use crate::error::{Error, GENERAL, Result, USAGE};
 use crate::git::Git;
+use crate::journal_store::GITLINK;
 use crate::repo::Repo;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-const GITLINK: &str = "160000";
 const LINK: &str = "120000";
 
 /// (mode, object id)
@@ -248,14 +248,14 @@ impl Stage {
             .collect())
     }
 
-    /// Write the checked blobs to the store.
-    fn write(&self) -> Result<()> {
+    /// Write the checked blobs where the objects of `git` go.
+    fn write(&self, git: &Git) -> Result<()> {
         if self.blobs.is_empty() {
             return Ok(());
         }
-        let objects = objects_dir(&self.git)?;
+        let objects = objects_dir(git)?;
         for (id, bytes) in &self.blobs {
-            store(&self.git, &objects, "blob", bytes, id)?;
+            store(git, &objects, "blob", bytes, id)?;
         }
         Ok(())
     }
@@ -287,26 +287,31 @@ impl Stage {
         Ok(())
     }
 
-    /// The tree of the index file `index`, whose entries must be the checked ones.
-    fn tree(&self, index: &Path, what: &str) -> Result<String> {
+    /// The tree of the index file `index`, whose entries must be the checked ones. `aside`: git may not see all their
+    /// contents (they were checked where they are).
+    fn tree(&self, index: &Path, aside: bool, what: &str) -> Result<String> {
         let g = self.git.with_env("GIT_INDEX_FILE", &index.to_string_lossy());
         if listed(&g)? != self.entries {
             return Err(cannot(what, "index", "it is not what was checked"));
+        }
+        if aside {
+            return g.with_env("GIT_NO_LAZY_FETCH", "1").run(&["write-tree", "--missing-ok"]);
         }
         g.run(&["write-tree"])
     }
 
     /// `git add` of what was checked.
     pub(crate) fn add(&self) -> Result<()> {
-        self.write()?;
+        self.write(&self.git)?;
         self.apply(Path::new(&self.git.run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?))
     }
 
-    /// Write what was checked as a tree (a snapshot). `index`: a private index file, left with the changes.
-    pub(crate) fn write_tree(&self, index: &Path) -> Result<String> {
-        self.write()?;
+    /// Write what was checked as a tree (a snapshot). `index`: a private index file, left with the changes. `aside`: the
+    /// snapshot is for a journal store, and the index may name contents that only the store has.
+    pub(crate) fn write_tree(&self, index: &Path, aside: bool) -> Result<String> {
+        self.write(&self.git)?;
         self.apply(index)?;
-        self.tree(index, "snapshot")
+        self.tree(index, aside, "snapshot")
     }
 }
 
@@ -493,7 +498,7 @@ fn commit_held(repo: &Repo, c: Commit<'_>, pre: impl FnOnce(&[String]) -> Result
     if let Some(q) = c.from {
         q.import(stage.entries.values().map(|(_, id)| id.clone()))?;
     }
-    stage.write()?;
+    stage.write(&repo.git)?;
     stage.apply(&private)?;
     let hooks = Hooks { git: repo.git.vetted().with_env("GIT_INDEX_FILE", &private.to_string_lossy()) };
     if !c.no_verify {
@@ -519,7 +524,7 @@ fn commit_held(repo: &Repo, c: Commit<'_>, pre: impl FnOnce(&[String]) -> Result
         message = clean_message(&std::fs::read_to_string(&note)?);
     }
     let real = repo.git.vetted();
-    let tree = Stage { git: real.clone(), ..stage }.tree(&private, c.what)?;
+    let tree = Stage { git: real.clone(), ..stage }.tree(&private, false, c.what)?;
     let mut parents: Vec<String> = head.iter().cloned().collect();
     parents.extend(merge_heads.iter().cloned());
     let sign = real.config_get("commit.gpgsign").is_some_and(|v| crate::fsmonitor::truthy(&v));
@@ -711,7 +716,7 @@ mod tests {
                 Some(text) => std::fs::write(&file, text).unwrap(),
                 None => std::fs::remove_file(&file).unwrap(),
             }
-            let tree = stage.write_tree(&root.join(format!(".git/private{n}"))).unwrap();
+            let tree = stage.write_tree(&root.join(format!(".git/private{n}")), false).unwrap();
             assert_eq!(git.run(&["show", &format!("{tree}:a.txt")]).unwrap(), "checked");
         }
         let all = git.run(&["cat-file", "--batch-all-objects", "--batch-check=%(objecttype)"]).unwrap();
@@ -722,6 +727,6 @@ mod tests {
         let index = root.join(".git/private0");
         let g = git.with_env("GIT_INDEX_FILE", &index.to_string_lossy());
         g.run(&["update-index", "--force-remove", "a.txt"]).unwrap();
-        assert!(stage.tree(&index, "test").is_err());
+        assert!(stage.tree(&index, false, "test").is_err());
     }
 }

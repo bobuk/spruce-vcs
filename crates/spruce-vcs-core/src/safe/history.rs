@@ -2,10 +2,11 @@
 //! message, the names and blobs it brought against each of its parents (so also files deleted before the tip), and the
 //! tags on the way. History that is not all here is a failure, never clean.
 
-use super::hold::Place;
+use super::hold::{Place, Target};
 use super::{Batch, cannot};
 use crate::error::Result;
-use crate::git::Git;
+use crate::git::{Git, Odb};
+use crate::journal_store::{GITLINK, View, reading};
 use crate::repo::{RefUpdate, Repo};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -68,7 +69,6 @@ pub(super) struct Placed {
     pub rev: Option<String>,
 }
 
-const GITLINK: &str = "160000";
 /// Where the records of the tasks are (see [`meta_ref`](crate::meta::meta_ref)).
 const BRANCHES: &str = "refs/spruce/branches/";
 
@@ -86,8 +86,21 @@ pub(super) fn files(git: &Git, files: Vec<Placed>, batch: &mut Batch<'_>) -> Res
             todo.entry(f.id.clone()).or_default().push(f);
         }
     }
-    let ids: Vec<String> = todo.keys().cloned().collect();
-    let mut sized = sizes(git, &ids)?;
+    let all: Vec<String> = todo.keys().cloned().collect();
+    let (mut ids, mut sized) = (vec![], vec![]);
+    for (id, size) in all.iter().zip(sizes(git, &all)?) {
+        // git does not have it: a journal store of ordinary files may
+        let Some(data) = size.is_none().then(|| batch.in_files(id)).flatten() else {
+            ids.push(id.clone());
+            sized.push(size);
+            continue;
+        };
+        for f in &todo[id] {
+            batch.at(f.rev.as_deref());
+            batch.file_name(&f.path, Some(&data));
+            batch.file_content(&f.path, &data, Some(id));
+        }
+    }
     // a partial clone has some contents only on the remote: they are looked at outside the store, and dropped
     let missing: Vec<&str> = ids.iter().zip(&sized).filter(|(_, s)| s.is_none()).map(|(i, _)| i.as_str()).collect();
     let borrowed = if missing.is_empty() { None } else { borrow(git, &missing)? };
@@ -192,6 +205,9 @@ fn borrow(git: &Git, ids: &[&str]) -> Result<Option<Place>> {
 /// The tree of a commit of spruce's own refs: a branch's metadata, a journal step, an operation, a mark, the locks.
 /// What it holds are records, not files of the project.
 fn is_record(git: &Git, commit: &str) -> bool {
+    if !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false; // a step of a journal in ordinary files, whose records are looked at apart
+    }
     let list = git.run(&["ls-tree", commit]).unwrap_or_default();
     let names: Option<Vec<&str>> = list
         .lines()
@@ -208,9 +224,19 @@ fn is_record(git: &Git, commit: &str) -> bool {
         || (names.contains(&"branch.toml") && names.iter().all(of_branch))
 }
 
-/// The files (path, blob) of an index or a tree.
-pub(crate) fn placed(git: &Git, list: impl Iterator<Item = (Vec<u8>, String)>, batch: &mut Batch<'_>) -> Result<()> {
-    files(&plain(git), list.map(|(path, id)| Placed { path, id, rev: None }).collect(), batch)
+/// The files (path, blob) of a snapshot's index, whose objects are in the store of `odb` (or in the project's).
+pub(crate) fn placed(
+    git: &Git,
+    odb: &Odb,
+    list: impl Iterator<Item = (Vec<u8>, String)>,
+    batch: &mut Batch<'_>,
+) -> Result<()> {
+    batch.also_in(odb);
+    let git = match odb.target() {
+        Target::Journal { dir, plain: false } => reading(git, &[&View::of(dir)]),
+        _ => git.clone(),
+    };
+    files(&plain(&git), list.map(|(path, id)| Placed { path, id, rev: None }).collect(), batch)
 }
 
 /// Files of an earlier record that go into the next one by their ids (name, id): checked as the new ones are.
@@ -373,8 +399,7 @@ pub(crate) fn walk(git: &Git, sources: &[(String, String)], bases: &[String], ba
 /// `remote` (what it has now is asked from it), or here (`None`).
 pub(crate) fn publish(repo: &Repo, remote: Option<&str>, updates: &[RefUpdate], what: &str) -> Result<()> {
     let sources: Vec<(String, String)> = updates.iter().filter_map(|u| Some((u.dst.clone(), u.src.clone()?))).collect();
-    let Some(guard) = repo.guard.as_deref().filter(|_| !sources.is_empty()) else { return Ok(()) };
-    let mut batch = guard.batch();
+    let Some(mut batch) = repo.batch().filter(|_| !sources.is_empty()) else { return Ok(()) };
     let sources = resolve(&repo.git, sources, &mut batch)?;
     for (dst, _) in &sources {
         // a branch named after a secret: the name is published too

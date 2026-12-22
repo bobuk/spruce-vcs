@@ -5,6 +5,10 @@
 //!
 //! A file that names such objects (the index a snapshot keeps for the next one) waits with them.
 //!
+//! The project's objects and those of a journal kept elsewhere (`journal_store`) wait apart, each in front of its own
+//! store ([`Target`]): what is held for one is never seen, or let in, as the other's. The contents of ordinary files
+//! (`journal.mode = "local"`) wait the same way.
+//!
 //! A hold belongs to the thread that began it: what other threads write with the same repository is theirs.
 
 use super::Guard;
@@ -20,7 +24,17 @@ pub(super) fn unique(what: &str) -> String {
     format!("{what}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed))
 }
 
-/// A folder git takes for an object store, with the repository's own as its alternate. Removed when dropped.
+/// The store something is written for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// The project's objects.
+    Project,
+    /// A journal store: its folder of git objects, or of ordinary files (`plain`; see [`Odb`](crate::git::Odb)).
+    Journal { dir: PathBuf, plain: bool },
+}
+
+/// A folder git takes for an object store, with the repository's own as its alternate (or one of ordinary files, for a
+/// store of these). Removed when dropped.
 #[derive(Debug)]
 pub(super) struct Place {
     pub dir: PathBuf,
@@ -37,45 +51,70 @@ impl Drop for Place {
 impl Place {
     /// `base`: a scratch folder outside the object store.
     pub(super) fn new(base: &Path, objects: PathBuf) -> Result<Place> {
-        std::fs::create_dir_all(base)?;
-        sweep(base);
         let at = objects.to_string_lossy().into_owned();
         if at.contains('\n') || at.starts_with('#') || at.starts_with('"') {
             let why = "the path of the object store cannot be named in an alternates file";
             return Err(super::cannot("write", "objects", why));
         }
+        let place = Place::plain(base, objects)?;
+        std::fs::create_dir_all(place.dir.join("info"))?;
+        std::fs::write(place.dir.join("info/alternates"), format!("{at}\n"))?;
+        Ok(place)
+    }
+
+    /// One in front of a store of ordinary files.
+    fn plain(base: &Path, objects: PathBuf) -> Result<Place> {
+        std::fs::create_dir_all(base)?;
+        sweep(base);
         let dir = base.join(unique("quarantine"));
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
         b.create(&dir)?;
         // made before anything else can fail: the folder goes away with it
-        let place = Place { dir, objects };
-        std::fs::create_dir_all(place.dir.join("info"))?;
-        std::fs::write(place.dir.join("info/alternates"), format!("{at}\n"))?;
-        Ok(place)
+        Ok(Place { dir, objects })
     }
 
-    /// Move everything into the store.
-    fn release(self) -> Result<()> {
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&self.dir)?.map(|e| Ok(e?.path())).collect::<Result<_>>()?;
-        dirs.retain(|d| d.file_name().is_some_and(|n| n != "info") && d.is_dir());
-        for d in dirs {
-            let to = self.objects.join(d.file_name().unwrap_or_default());
-            std::fs::create_dir_all(&to)?;
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&d)?.map(|e| Ok(e?.path())).collect::<Result<_>>()?;
+    /// Move everything into the store: `order` (files of this folder) first and in this order, so that a tree gets
+    /// there after what it holds, then the rest.
+    fn release(self, order: &[PathBuf]) -> Result<()> {
+        for f in order {
+            self.move_in(f)?;
+        }
+        for d in std::fs::read_dir(&self.dir)? {
+            let d = d?;
+            let name = PathBuf::from(d.file_name());
+            if name.as_os_str() == "info" || !d.file_type()?.is_dir() {
+                continue;
+            }
+            let mut files = vec![];
+            for f in std::fs::read_dir(d.path())? {
+                let f = f?;
+                if f.file_type()?.is_file() {
+                    files.push(name.join(f.file_name()));
+                }
+            }
             // a pack is there once its index is
             files.sort_by_key(|f| (f.extension().is_some_and(|e| e == "idx"), f.clone()));
-            for f in files {
-                let name = f.file_name().unwrap_or_default();
-                if name.to_string_lossy().starts_with("tmp_") || to.join(name).exists() {
-                    continue;
-                }
-                std::fs::rename(&f, to.join(name))
-                    .map_err(|e| Error::new(GENERAL, "git", format!("cannot store an object: {}", e.kind())))?;
-            }
+            files.iter().try_for_each(|f| self.move_in(f))?;
         }
         Ok(())
+    }
+
+    /// Move the file `f` of this folder into the store, unless it is there already.
+    fn move_in(&self, f: &Path) -> Result<()> {
+        let (from, to) = (self.dir.join(f), self.objects.join(f));
+        let half = f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmp_"));
+        if half || to.exists() {
+            return Ok(());
+        }
+        let mut done = std::fs::rename(&from, &to);
+        if done.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            // the first one of its folder
+            std::fs::create_dir_all(to.parent().unwrap_or(&self.objects))?;
+            done = std::fs::rename(&from, &to);
+        }
+        done.map_err(|e| Error::new(GENERAL, "git", format!("cannot store an object: {}", e.kind())))
     }
 }
 
@@ -105,19 +144,26 @@ impl Drop for Files {
     }
 }
 
-/// Objects, and the files that name them.
-#[derive(Debug, Default)]
+/// Objects for one store, and the files that name them.
+#[derive(Debug)]
 struct Kept {
+    target: Target,
     place: Option<Place>,
+    /// What was written there, the parts before the whole (what git wrote is not in it).
+    order: Vec<PathBuf>,
     files: Files,
 }
 
 impl Kept {
+    fn new(target: &Target) -> Kept {
+        Kept { target: target.clone(), place: None, order: vec![], files: Files::default() }
+    }
+
     /// The objects into the store, then the files to their places. A file that cannot go there only costs the next
     /// snapshot its speed.
     fn release(mut self) -> Result<()> {
         if let Some(place) = self.place.take() {
-            place.release()?;
+            place.release(&self.order)?;
         }
         for (tmp, to) in std::mem::take(&mut self.files.0) {
             if std::fs::rename(&tmp, &to).is_err() {
@@ -134,7 +180,27 @@ pub(super) struct Held {
     thread: ThreadId,
     /// Operations inside operations: the outermost decides.
     depth: usize,
-    kept: Kept,
+    /// At most one for each store.
+    kept: Vec<Kept>,
+}
+
+impl Held {
+    fn of(&self, target: &Target) -> Option<&Kept> {
+        self.kept.iter().find(|k| k.target == *target)
+    }
+
+    fn of_mut(&mut self, target: &Target) -> &mut Kept {
+        let i = self.kept.iter().position(|k| k.target == *target).unwrap_or_else(|| {
+            self.kept.push(Kept::new(target));
+            self.kept.len() - 1
+        });
+        &mut self.kept[i]
+    }
+
+    fn take(&mut self, target: &Target) -> Option<Kept> {
+        let i = self.kept.iter().position(|k| k.target == *target)?;
+        Some(self.kept.swap_remove(i))
+    }
 }
 
 /// An operation in progress; dropped without [`Hold::keep`], what it wrote is gone.
@@ -147,7 +213,7 @@ impl Hold {
             let mut all = g.held.lock().unwrap_or_else(|e| e.into_inner());
             match all.iter_mut().find(|h| h.thread == me) {
                 Some(h) => h.depth += 1,
-                None => all.push(Held { thread: me, depth: 1, kept: Kept::default() }),
+                None => all.push(Held { thread: me, depth: 1, kept: vec![] }),
             }
         }
         Hold(guard.cloned())
@@ -156,10 +222,7 @@ impl Hold {
     /// The operation succeeded.
     pub(crate) fn keep(mut self) -> Result<()> {
         let Some(g) = self.0.take() else { return Ok(()) };
-        match g.end_hold() {
-            Some(kept) => kept.release(),
-            None => Ok(()),
-        }
+        g.end_hold().into_iter().try_for_each(Kept::release)
     }
 }
 
@@ -172,57 +235,71 @@ impl Drop for Hold {
 }
 
 impl Guard {
-    fn end_hold(&self) -> Option<Kept> {
+    /// What is left to let in when the outermost operation of this thread ends.
+    fn end_hold(&self) -> Vec<Kept> {
         let me = std::thread::current().id();
         let mut all = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        let i = all.iter().position(|h| h.thread == me)?;
+        let Some(i) = all.iter().position(|h| h.thread == me) else { return vec![] };
         all[i].depth -= 1;
-        if all[i].depth > 0 { None } else { Some(all.swap_remove(i).kept) }
+        if all[i].depth > 0 { vec![] } else { all.swap_remove(i).kept }
     }
 
-    /// The folder this thread's objects are held in, when there are any.
-    pub(crate) fn held_dir(&self) -> Option<PathBuf> {
-        let me = std::thread::current().id();
-        let all = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        all.iter().find(|h| h.thread == me)?.kept.place.as_ref().map(|p| p.dir.clone())
-    }
-
-    /// The folder this thread's next object goes to; `None`: no operation holds them back, write to the store.
-    /// `objects`: the store.
-    pub(crate) fn hold_dir(&self, objects: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    /// `f` on what this thread holds back; `None`: no operation of it is in progress.
+    fn with_held<T>(&self, f: impl FnOnce(&mut Held) -> T) -> Option<T> {
         let me = std::thread::current().id();
         let mut all = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(h) = all.iter_mut().find(|h| h.thread == me) else { return Ok(None) };
-        if h.kept.place.is_none() {
-            let objects = objects.unwrap_or_else(|| self.common_dir.join("objects"));
-            h.kept.place = Some(Place::new(&self.common_dir.join("spruce"), objects)?);
-        }
-        Ok(h.kept.place.as_ref().map(|p| p.dir.clone()))
+        all.iter_mut().find(|h| h.thread == me).map(f)
     }
 
-    /// A ref is about to name what is held: into the store with it.
-    pub(crate) fn release_held(&self) -> Result<()> {
-        let me = std::thread::current().id();
-        let kept = {
-            let mut all = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            all.iter_mut().find(|h| h.thread == me).map(|h| std::mem::take(&mut h.kept))
-        };
+    /// The folder this thread's objects for `target` are held in, when there are any.
+    pub(crate) fn held_dir(&self, target: &Target) -> Option<PathBuf> {
+        self.with_held(|h| h.of(target)?.place.as_ref().map(|p| p.dir.clone())).flatten()
+    }
+
+    /// The folder this thread's next object for `target` goes to; `None`: no operation holds them back, write to the
+    /// store. `objects`: where the project's store is, when it is not in the git directory.
+    pub(crate) fn hold_dir(&self, target: &Target, objects: Option<PathBuf>) -> Result<Option<PathBuf>> {
+        let base = self.common_dir.join("spruce");
+        let dir = self.with_held(|h| -> Result<PathBuf> {
+            let kept = h.of_mut(target);
+            if kept.place.is_none() {
+                kept.place = Some(match target {
+                    Target::Project => Place::new(&base, objects.unwrap_or_else(|| self.common_dir.join("objects")))?,
+                    Target::Journal { dir, plain: false } => Place::new(&base, dir.clone())?,
+                    Target::Journal { dir, plain: true } => Place::plain(&base, dir.clone())?,
+                });
+            }
+            Ok(kept.place.as_ref().map(|p| p.dir.clone()).unwrap_or_default())
+        });
+        dir.transpose()
+    }
+
+    /// `file` (inside the folder of [`Guard::hold_dir`]) was written: it goes into the store after those before it.
+    pub(crate) fn held_file(&self, target: &Target, file: PathBuf) {
+        self.with_held(|h| h.of_mut(target).order.push(file));
+    }
+
+    /// A ref (or a step) is about to name what is held for `target`: into the store with it.
+    pub(crate) fn release_held(&self, target: &Target) -> Result<()> {
+        // (the lock is not held while files move)
+        let kept = self.with_held(|h| h.take(target)).flatten();
         kept.map_or(Ok(()), Kept::release)
     }
 
-    /// Put `tmp` in the place of `to` once the objects it names are in the store: now, when none are held back.
-    pub(crate) fn with_objects(&self, tmp: PathBuf, to: PathBuf) -> Result<()> {
-        let me = std::thread::current().id();
-        let file = Files(vec![(tmp, to)]);
-        {
-            let mut all = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(h) = all.iter_mut().find(|h| h.thread == me) {
-                let mut file = file;
-                h.kept.files.0.append(&mut file.0);
-                return Ok(());
-            }
+    /// What is held for `target` is not wanted any more.
+    pub(crate) fn drop_held(&self, target: &Target) {
+        let kept = self.with_held(|h| h.take(target)).flatten();
+        drop(kept);
+    }
+
+    /// Put `tmp` in the place of `to` once the objects it names are in the store of `target`: now, when none are held
+    /// back.
+    pub(crate) fn with_objects(&self, target: &Target, tmp: PathBuf, to: PathBuf) -> Result<()> {
+        let mut file = Files(vec![(tmp, to)]);
+        if self.with_held(|h| h.of_mut(target).files.0.append(&mut file.0)).is_some() {
+            return Ok(());
         }
-        Kept { place: None, files: file }.release()
+        Kept { files: file, ..Kept::new(target) }.release()
     }
 }
 

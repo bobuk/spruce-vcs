@@ -487,7 +487,7 @@ fn breakdown(t: &Tokens) -> String {
 fn table(title: &str, groups: &[Group], limit: usize, short_keys: bool) -> String {
     let mut s = format!("\n{:<34} {:>8} {:>8} {:>10} {:>10}\n", title, "input", "output", "cache", "est. cost");
     for g in groups.iter().take(limit) {
-        let key = if short_keys { &g.key[..g.key.len().min(8)] } else { &g.key };
+        let key = if short_keys { crate::journal_store::short_id(&g.key) } else { &g.key };
         let cost = if g.unpriced > 0 && g.cost == 0.0 { "unpriced".into() } else { fmt_cost(g.cost) };
         s.push_str(&format!(
             "  {:<32} {:>8} {:>8} {:>10} {:>10}\n",
@@ -514,18 +514,13 @@ pub fn cmd(
 ) -> Result<Out> {
     let since_ms = since.as_deref().map(parse_since).transpose()?;
     let only = match &session {
-        Some(g) => {
-            let hits: Vec<String> =
-                journal::sessions(repo)?.into_iter().map(|(s, _)| s).filter(|s| s.starts_with(g.as_str())).collect();
-            match hits.len() {
-                0 => {
-                    return Err(Error::new(USAGE, "unknown_session", format!("no journal session '{g}'"))
-                        .next("spruce journal sessions"));
-                }
-                1 => Some(hits),
-                _ => return Err(Error::new(USAGE, "ambiguous_session", format!("'{g}' matches several sessions"))),
-            }
+        // `<source>:`: every session there
+        Some(g) if g.ends_with(':') && crate::journal_store::split(g).0.is_some() => {
+            let id = crate::journal_store::by_id(repo, g.trim_end_matches(':'))?.id().to_string();
+            let all = crate::journal_store::listed(repo)?;
+            Some(all.into_iter().filter(|l| l.store.id() == id).map(|l| l.name).collect())
         }
+        Some(g) => Some(vec![journal::resolve_session(repo, Some(g.clone()))?]),
         None => None,
     };
     let mut es = entries(repo, only.as_deref(), since_ms)?;
@@ -535,6 +530,10 @@ pub fn cmd(
 
     let rep = report(pricing, &es);
 
+    let one = match only.as_deref() {
+        Some([s]) => Some(s),
+        _ => None,
+    };
     let mut scope = vec![];
     if let Some(s) = &since {
         scope.push(format!("since {s}"));
@@ -542,7 +541,7 @@ pub fn cmd(
     if let Some(b) = &branch {
         scope.push(format!("branch {b}"));
     }
-    if let Some(s) = only.as_ref().and_then(|o| o.first()) {
+    if let Some(s) = one {
         scope.push(format!("session {s}"));
     }
     let t = &rep.total.tokens;
@@ -565,12 +564,12 @@ pub fn cmd(
         if branch.is_none() {
             human.push_str(&table("by branch", &rep.by_branch, 15, false));
         }
-        if only.is_none() {
+        if only.as_ref().is_none_or(|o| o.len() > 1) {
             human.push_str(&table("by session", &rep.by_session, 10, true));
         }
     }
     let data = json!({
-        "filter": { "branch": branch, "session": only.as_ref().and_then(|o| o.first()), "since": since },
+        "filter": { "branch": branch, "session": one, "since": since },
         "cost_is_estimate": true,
         "total": rep.total.json("scope"),
         "by_model": rep.by_model.iter().map(|g| g.json("model")).collect::<Vec<_>>(),

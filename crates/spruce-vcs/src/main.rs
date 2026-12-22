@@ -16,7 +16,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree, worktree_gc};
 use spruce_vcs_core::{
-    Options, Out, Repo, journal, journal_prune, lockmerge, mark_follow, marks, remote_read, search, sparse, usage, why,
+    Options, Out, Repo, journal, journal_prune, journal_store, lockmerge, mark_follow, marks, remote_read, search,
+    sparse, usage, why,
 };
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -127,6 +128,9 @@ enum Cmd {
         /// Journal session of --from-step (default: the current one)
         #[arg(long, requires = "from_step")]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, requires = "from_step", value_name = "ID")]
+        journal_source: Option<String>,
         /// Create a separate worktree for the branch
         #[arg(long)]
         worktree: bool,
@@ -332,6 +336,9 @@ enum Cmd {
         step: Option<u64>,
         #[arg(long)]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, requires = "step", value_name = "ID")]
+        journal_source: Option<String>,
     },
     /// Undo exactly what journal step N (or steps N..M) did, keeping later changes (3-way merge)
     Undo {
@@ -340,6 +347,9 @@ enum Cmd {
         step: String,
         #[arg(long)]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
         /// Show what would change and whether it conflicts; touch nothing
         #[arg(long)]
         dry_run: bool,
@@ -351,6 +361,9 @@ enum Cmd {
         cmd: Option<JournalCmd>,
         #[arg(long)]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
         /// Only the last N steps
         #[arg(short)]
         n: Option<usize>,
@@ -361,6 +374,9 @@ enum Cmd {
         branch: Option<String>,
         #[arg(long)]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
         /// Only usage since: 7d, 12h, 2w, or a date (2026-12-01)
         #[arg(long)]
         since: Option<String>,
@@ -415,6 +431,9 @@ enum Cmd {
         /// Only this session (id or prefix)
         #[arg(long)]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
         /// At most N results
         #[arg(short, default_value_t = 20)]
         n: usize,
@@ -727,19 +746,34 @@ enum JournalCmd {
     List {
         #[arg(long)]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
         #[arg(short)]
         n: Option<usize>,
     },
-    Sessions,
+    /// The places journals are kept (`journal.mode`): which one takes new sessions, what is not sent yet
+    Sources,
+    Sessions {
+        /// Only the sessions of this source: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
+    },
     Show {
         step: u64,
         #[arg(long)]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
     },
     Diff {
         step: u64,
         #[arg(long)]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
         #[arg(long)]
         stat: bool,
     },
@@ -747,6 +781,9 @@ enum JournalCmd {
     Resync {
         #[arg(long, conflicts_with = "all")]
         session: Option<String>,
+        /// Where the session is: normal, local or remote-<hash> (`spruce journal sources`)
+        #[arg(long, conflicts_with = "all", value_name = "ID")]
+        journal_source: Option<String>,
         /// Every session whose transcript is known here
         #[arg(long, conflicts_with = "transcript")]
         all: bool,
@@ -760,9 +797,13 @@ enum JournalCmd {
         older_than: Option<String>,
         #[arg(long)]
         dry_run: bool,
-        /// Also delete them on the remote (one atomic push)
+        /// Also delete them on the remote (one atomic push): the project's, or with journal.mode = "remote" the
+        /// journal repository
         #[arg(long)]
         remote: bool,
+        /// The journal source to prune (default: the active one; `spruce journal sources`)
+        #[arg(long, value_name = "ID")]
+        journal_source: Option<String>,
     },
     /// Number of sessions and events, the size of journal objects, and the trajectory metrics of agent Runs
     Stats {
@@ -1193,7 +1234,15 @@ fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
     if prune {
         autoprune::kick(repo);
     }
+    for w in repo.take_journal_warnings() {
+        safe::say(&format!("warning: {w}"));
+    }
     out
+}
+
+/// `--journal-source ID` with `--session S`: the session as `ID:S` (`ID:` without one: the newest there).
+fn of_source(source: Option<String>, session: Option<String>) -> Option<String> {
+    journal_store::qualify(source.as_deref(), session.as_deref())
 }
 
 fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
@@ -1212,7 +1261,8 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         Cmd::Run { .. } => {
             unreachable!("handled in main")
         }
-        Cmd::Start { summary, name, on, from_step, session, worktree, dir, paths, full } => {
+        Cmd::Start { summary, name, on, from_step, session, journal_source, worktree, dir, paths, full } => {
+            let session = of_source(journal_source, session);
             let origin = match (on, from_step) {
                 (Some(p), _) => branch::Origin::On(p),
                 (None, Some(step)) => branch::Origin::Step { session, step },
@@ -1348,64 +1398,75 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             ConflictCmd::Explain { paths } => explain::cmd(repo, paths),
             ConflictCmd::Take { path, ours, theirs } => work::conflict_take(repo, path, ours, theirs),
         },
-        Cmd::Restore { paths, source, step, session } => match step {
+        Cmd::Restore { paths, source, step, session, journal_source } => match step {
             Some(_) if source.is_some() => Err(spruce_vcs_core::Error::new(
                 spruce_vcs_core::error::USAGE,
                 "usage",
                 "give --source or --step, not both",
             )),
-            Some(n) => journal::restore_step(repo, n, session, &paths),
+            Some(n) => journal::restore_step(repo, n, of_source(journal_source, session), &paths),
             None => work::restore_paths(repo, paths, source),
         },
-        Cmd::Undo { step, session, dry_run } => undo::undo(repo, step, session, dry_run),
-        Cmd::Journal { cmd, session, n } => match cmd.unwrap_or(JournalCmd::List { session, n }) {
-            JournalCmd::List { session, n } => journal::list_cmd(repo, session, n),
-            JournalCmd::Sessions => journal::sessions_cmd(repo),
-            JournalCmd::Show { step, session } => journal::show_cmd(repo, step, session),
-            JournalCmd::Diff { step, session, stat } => journal::diff_cmd(repo, step, session, stat),
-            JournalCmd::Resync { session, transcript, all } => {
-                transcripts::resync_cmd(repo, session, abs(transcript), all)
-            }
-            JournalCmd::Prune { older_than, dry_run, remote } => {
-                journal_prune::prune_cmd(repo, older_than, dry_run, remote)
-            }
-            JournalCmd::Stats { days, now } => match now {
-                None => journal_prune::stats_cmd_at(repo, days, chrono::Utc::now().timestamp_millis()),
-                Some(t) => match chrono::DateTime::parse_from_rfc3339(&t) {
-                    Ok(t) => journal_prune::stats_cmd_at(repo, days, t.timestamp_millis()),
-                    Err(_) => Err(spruce_vcs_core::error::Error::new(
-                        spruce_vcs_core::error::USAGE,
-                        "bad_time",
-                        format!("bad time '{t}' (example: 2026-12-20T10:00:00Z)"),
-                    )),
-                },
-            },
-            JournalCmd::Record { step: Some(f), session, .. } => {
-                let mut step: spruce_vcs_core::Step = serde_json::from_str(&read_text(&f)?)?;
-                if let Some(s) = session.or_else(|| std::env::var("SPRUCE_SESSION").ok()) {
-                    step.session = s;
+        Cmd::Undo { step, session, journal_source, dry_run } => {
+            undo::undo(repo, step, of_source(journal_source, session), dry_run)
+        }
+        Cmd::Journal { cmd, session, journal_source, n } => {
+            match cmd.unwrap_or(JournalCmd::List { session, journal_source, n }) {
+                JournalCmd::List { session, journal_source, n } => {
+                    journal::list_cmd(repo, of_source(journal_source, session), n)
                 }
-                step.worktree = step.worktree.map(|w| cwd().join(w));
-                let e = repo.journal_record(step)?;
-                Ok(Out::new(
-                    format!("recorded step {} in {}", e.seq, e.session),
-                    serde_json::json!({ "event": journal::brief(&e) }),
-                ))
+                JournalCmd::Sources => journal_store::sources_cmd(repo),
+                JournalCmd::Sessions { journal_source } => journal::sessions_of_cmd(repo, journal_source.as_deref()),
+                JournalCmd::Show { step, session, journal_source } => {
+                    journal::show_cmd(repo, step, of_source(journal_source, session))
+                }
+                JournalCmd::Diff { step, session, journal_source, stat } => {
+                    journal::diff_cmd(repo, step, of_source(journal_source, session), stat)
+                }
+                JournalCmd::Resync { session, journal_source, transcript, all } => {
+                    transcripts::resync_cmd(repo, of_source(journal_source, session), abs(transcript), all)
+                }
+                JournalCmd::Prune { older_than, dry_run, remote, journal_source } => {
+                    journal_prune::prune_source_cmd(repo, journal_source.as_deref(), older_than, dry_run, remote)
+                }
+                JournalCmd::Stats { days, now } => match now {
+                    None => journal_prune::stats_cmd_at(repo, days, chrono::Utc::now().timestamp_millis()),
+                    Some(t) => match chrono::DateTime::parse_from_rfc3339(&t) {
+                        Ok(t) => journal_prune::stats_cmd_at(repo, days, t.timestamp_millis()),
+                        Err(_) => Err(spruce_vcs_core::error::Error::new(
+                            spruce_vcs_core::error::USAGE,
+                            "bad_time",
+                            format!("bad time '{t}' (example: 2026-12-20T10:00:00Z)"),
+                        )),
+                    },
+                },
+                JournalCmd::Record { step: Some(f), session, .. } => {
+                    let mut step: spruce_vcs_core::Step = serde_json::from_str(&read_text(&f)?)?;
+                    if let Some(s) = session.or_else(|| std::env::var("SPRUCE_SESSION").ok()) {
+                        step.session = s;
+                    }
+                    step.worktree = step.worktree.map(|w| cwd().join(w));
+                    let e = repo.journal_record(step)?;
+                    Ok(Out::new(
+                        format!("recorded step {} in {}", e.seq, e.session),
+                        serde_json::json!({ "event": journal::brief(&e), "source": journal_store::active_id(repo) }),
+                    ))
+                }
+                JournalCmd::Record { step: None, kind, session, agent, summary, data, no_snapshot, keep } => {
+                    let kind = kind.unwrap_or_default();
+                    let session = session.or_else(|| std::env::var("SPRUCE_SESSION").ok());
+                    let data = match data.as_deref() {
+                        None => serde_json::Value::Null,
+                        Some("-") => serde_json::from_str(&read_text(Path::new("-"))?)?,
+                        Some(s) => serde_json::from_str(s)?,
+                    };
+                    let mut r = journal::Rec::new(&kind, &summary, data);
+                    r.snapshot = !no_snapshot;
+                    r.keep = keep;
+                    journal::record_cmd(repo, session, agent, r)
+                }
             }
-            JournalCmd::Record { step: None, kind, session, agent, summary, data, no_snapshot, keep } => {
-                let kind = kind.unwrap_or_default();
-                let session = session.or_else(|| std::env::var("SPRUCE_SESSION").ok());
-                let data = match data.as_deref() {
-                    None => serde_json::Value::Null,
-                    Some("-") => serde_json::from_str(&read_text(Path::new("-"))?)?,
-                    Some(s) => serde_json::from_str(s)?,
-                };
-                let mut r = journal::Rec::new(&kind, &summary, data);
-                r.snapshot = !no_snapshot;
-                r.keep = keep;
-                journal::record_cmd(repo, session, agent, r)
-            }
-        },
+        }
         Cmd::Op { cmd } => match cmd.unwrap_or(OpCmd::Log { n: None }) {
             OpCmd::Log { n } => spruce_vcs_core::oplog::log_cmd(repo, n),
             OpCmd::Show { n } => spruce_vcs_core::oplog::show_cmd(repo, n),
@@ -1413,8 +1474,11 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         },
         Cmd::Log { n } => spruce_vcs_core::ops::history::log(repo, n),
         Cmd::Verify => spruce_vcs_core::ops::history::verify(repo),
-        Cmd::Usage { branch, session, since } => usage::cmd(repo, &pricing::of(repo), branch, session, since),
-        Cmd::Search { query, kind, branch, session, n, deep } => {
+        Cmd::Usage { branch, session, journal_source, since } => {
+            usage::cmd(repo, &pricing::of(repo), branch, of_source(journal_source, session), since)
+        }
+        Cmd::Search { query, kind, branch, session, journal_source, n, deep } => {
+            let session = of_source(journal_source, session);
             let color = color::stdout(*COLOR.get().unwrap_or(&color::When::Auto));
             let o = search::Opts { kind: search::Kind::parse(&kind)?, branch, session, deep, limit: n };
             search::cmd(repo, query, o, color)

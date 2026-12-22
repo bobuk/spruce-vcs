@@ -12,8 +12,12 @@ const REFSPECS: [&str; 3] = [
 ];
 
 /// Spruce refspecs for plain `git fetch` too; journals only with `journal.fetch = "all"`.
-fn configure_refspecs(g: &Git, remote: &str, journals: &[String]) -> Result<()> {
+fn configure_refspecs(repo: &Repo, journals: &[String]) -> Result<()> {
+    let (g, remote) = (&repo.git, &repo.remote);
     let key = format!("remote.{remote}.fetch");
+    if journals.is_empty() {
+        crate::journal_sync::drop_refspecs(repo);
+    }
     let existing = g.run(&["config", "--get-all", &key]).unwrap_or_default();
     for spec in REFSPECS.iter().copied().chain(journals.iter().map(String::as_str)) {
         if !existing.lines().any(|l| l == spec) {
@@ -70,7 +74,7 @@ pub fn init(
             .next("spruce init --create-remote ../<name>.git"));
     }
     if has_remote {
-        configure_refspecs(&g, &rname, &crate::journal_sync::fetch_refspecs(&pre))?;
+        configure_refspecs(&pre, &crate::journal_sync::fetch_refspecs(&pre))?;
     }
     let repo = Repo::open(&dir, opts)?;
     let g = repo.git.clone();
@@ -113,12 +117,11 @@ pub fn init(
         (Some(u), true) => format!("local main, remote {u}"),
         (None, _) => "local main, no remote".to_string(),
     };
-    Ok(Out::new(
-        format!("spruce ready in {} ({place}){}", dir.display(), if seeded { ", main seeded" } else { "" }),
-        json!({ "root": dir, "remote": url, "main": repo.main, "main_mode": repo.config.main, "seeded_main": seeded }),
-    )
-    .next("spruce start \"<summary>\"")
-    .next("spruce agent install <agent>"))
+    let mut human = format!("spruce ready in {} ({place}){}", dir.display(), if seeded { ", main seeded" } else { "" });
+    let mut data =
+        json!({ "root": dir, "remote": url, "main": repo.main, "main_mode": repo.config.main, "seeded_main": seeded });
+    tell_warnings(&repo, &mut human, &mut data);
+    Ok(Out::new(human, data).next("spruce start \"<summary>\"").next("spruce agent install <agent>"))
 }
 
 /// The directory name `git clone` would pick for `url`.
@@ -157,7 +160,7 @@ pub fn clone_paths(url: String, dest: PathBuf, paths: &[String], opts: Options) 
     };
     let repo = Repo::open(&dir, opts)?;
     let g = repo.git.clone();
-    configure_refspecs(&g, &repo.remote, &crate::journal_sync::fetch_refspecs(&repo))?;
+    configure_refspecs(&repo, &crate::journal_sync::fetch_refspecs(&repo))?;
     repo.fetch()?;
     repo.leave_main()?;
     let sparse = crate::sparse::current(&repo);
@@ -176,7 +179,20 @@ pub fn clone_paths(url: String, dest: PathBuf, paths: &[String], opts: Options) 
         data["partial"] = json!(partial);
         data["missing"] = json!(missing);
     }
+    tell_warnings(&repo, &mut human, &mut data);
     Ok(Out::new(human, data).next(format!("cd {} && spruce start \"<summary>\"", dir.display())))
+}
+
+/// What went wrong with the journals on the way (`journal.mode = "remote"` that is not set up here, or whose repository
+/// did not answer): the project itself is ready.
+fn tell_warnings(repo: &Repo, human: &mut String, data: &mut serde_json::Value) {
+    let warnings = repo.take_journal_warnings();
+    for w in &warnings {
+        human.push_str(&format!("\nwarning: {w}"));
+    }
+    if !warnings.is_empty() {
+        data["warnings"] = json!(warnings);
+    }
 }
 
 /// Set `key = value` (a TOML value) in the personal config `<common git dir>/spruce/config.toml`.

@@ -128,7 +128,8 @@ impl std::error::Error for MergeError {}
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct Step {
-    /// The program's own session id (sanitized into a ref name).
+    /// The program's own session id (sanitized into a ref name). With `<source>:` in front, the step is refused
+    /// unless that is the active journal source.
     pub session: String,
     /// Event kind, e.g. `tool`, `prompt`, `message`, `test`.
     #[serde(alias = "type")]
@@ -158,6 +159,10 @@ impl Repo {
     /// Append a step to the session's journal. Safe with several writers on one session (compare-and-swap on the
     /// journal ref, retried); the snapshot is built in spruce's own index and never touches the user's index or
     /// branch; secrets are masked as configured. Nothing is pushed: see [`Repo::journal_push`].
+    ///
+    /// The step goes to the active journal source (`journal.mode`, see [`crate::journal_store`]). A session that
+    /// began in another one is refused (`session_source`), as is everything while the configuration is not valid
+    /// (`journal_mode`, `journal_remote`, ...): nothing is written elsewhere instead.
     pub fn journal_record(&self, step: Step) -> Result<Event> {
         if step.session.trim().is_empty() {
             return Err(Error::new(USAGE, "no_session", "a step needs a session id"));
@@ -174,7 +179,7 @@ impl Repo {
         if step.tree.is_some() && !step.exclude.is_empty() {
             return Err(Error::new(USAGE, "tree_and_exclude", "exclude applies to a worktree, not to a tree"));
         }
-        let session = journal::sanitize_session(&step.session);
+        let session = journal::sanitize_id(&step.session);
         let mut r = journal::Rec::new(&step.kind, &step.summary, step.data);
         r.branch = step.branch;
         r.time = step.time;
@@ -319,7 +324,8 @@ impl Repo {
     }
 
     /// Push journals as the push policy says (`Options::journal_push`, else `journal.push`): `none` pushes nothing,
-    /// `metadata` stripped copies, `all` everything. Returns what happened, as JSON.
+    /// `metadata` stripped copies, `all` everything. Returns what happened, as JSON. With `journal.mode = "remote"`
+    /// they go to the journal repository only, with `local` nowhere, whatever the policy.
     pub fn journal_push(&self) -> serde_json::Value {
         journal::push_journals(self)
     }
@@ -490,17 +496,39 @@ impl Repo {
         crate::ops::branch::mark_ready_known(self, name, &head, description, Some(r.meta))
     }
 
-    /// Journal sessions, most recent first.
+    /// The places journals are read from: `normal`, `local`, `remote-<hash>`; the active one takes new sessions.
+    pub fn journal_sources(&self) -> Vec<crate::journal_store::Source> {
+        crate::journal_store::sources(self)
+    }
+
+    /// The journal source of a session as [`Repo::journal_sessions`] names it.
+    pub fn journal_source(&self, session: &str) -> Result<String> {
+        let (store, bare) = crate::journal_store::locate(self, session)?;
+        if !store.has(self, &bare) {
+            return Err(Error::not_found("session", format!("no journal session '{session}'")));
+        }
+        Ok(store.id().to_string())
+    }
+
+    /// Sessions of one journal source, most recent first, each as `<source>:<session>`.
+    pub fn journal_sessions_in(&self, source: &str) -> Result<Vec<String>> {
+        let store = crate::journal_store::by_id(self, source)?;
+        Ok(store.sessions(self)?.into_iter().map(|(s, _)| format!("{}:{s}", store.id())).collect())
+    }
+
+    /// Journal sessions of every source, most recent first. One that several sources have is `<source>:<session>`;
+    /// every method that takes a session takes that form.
     pub fn journal_sessions(&self) -> Result<Vec<String>> {
         Ok(journal::sessions(self)?.into_iter().map(|(s, _)| s).collect())
     }
 
     /// Every step of a session, oldest first.
     pub fn journal(&self, session: &str) -> Result<Vec<Event>> {
-        if self.git.rev(&journal::jref(session)).is_none() {
+        let (store, bare) = crate::journal_store::locate(self, session)?;
+        if !store.has(self, &bare) {
             return Err(Error::not_found("session", format!("no journal session '{session}'")));
         }
-        Ok(journal::read_events(self, session)?.into_iter().map(|(_, e)| e).collect())
+        Ok(journal::read_events(self, &format!("{}:{bare}", store.id()))?.into_iter().map(|(_, e)| e).collect())
     }
 
     /// What step `step` of `session` changed.
@@ -508,7 +536,8 @@ impl Repo {
         journal::step_diff(self, session, step, false)
     }
 
-    /// Roll the working tree back to step `step`; the tree as it was is recorded as a new step first.
+    /// Roll the working tree back to step `step`; the tree as it was is recorded as a new step first (in a new
+    /// session when `session` belongs to a journal source that is not the active one: [`Restored::undo_session`]).
     pub fn restore_step(&self, session: &str, step: u64) -> Result<Restored> {
         journal::restore_to(self, session, step, &[])
     }

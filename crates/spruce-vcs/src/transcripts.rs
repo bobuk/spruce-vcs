@@ -8,7 +8,7 @@ use spruce_vcs_core::journal::{self, is_system_text, load_state as journal_state
 use spruce_vcs_core::usage::{
     MAIN_STREAM, Pricing, Row, Tokens, canon, merge_row, record_rows, stream_of, stream_rows,
 };
-use spruce_vcs_core::{Out, Repo};
+use spruce_vcs_core::{Out, Repo, journal_store};
 use std::path::{Path, PathBuf};
 
 const AGENT: &str = "claude-code";
@@ -27,7 +27,7 @@ struct State {
 }
 
 fn state_path(repo: &Repo, session: &str) -> Result<PathBuf> {
-    Ok(repo.spruce_dir()?.join(format!("usage-{session}.json")))
+    Ok(repo.spruce_dir()?.join(format!("usage-{}.json", journal_store::split(session).1)))
 }
 
 fn load_state(repo: &Repo, session: &str) -> State {
@@ -208,14 +208,24 @@ pub fn resync_cmd(repo: &Repo, session: Option<String>, transcript: Option<PathB
     if all {
         let (mut rows, mut human, mut total) = (vec![], String::new(), 0);
         for (s, _) in sessions(repo)? {
-            let known = journal_state(repo, &s).transcript.is_some_and(|t| std::path::Path::new(&t).exists());
+            // a session of another journal source stays as it is
+            let closed = journal_store::appendable(repo, &s).is_err();
+            let known =
+                !closed && journal_state(repo, &s).transcript.is_some_and(|t| std::path::Path::new(&t).exists());
             let added = if known { resync_one(repo, &s, None)? } else { 0 };
             total += added;
             human.push_str(&format!(
                 "{s}  {}\n",
-                if known { format!("{added} added") } else { "transcript not here".into() }
+                if known {
+                    format!("{added} added")
+                } else if closed {
+                    "not in the active journal source".into()
+                } else {
+                    "transcript not here".into()
+                }
             ));
-            rows.push(json!({ "session": s, "added": added, "skipped": !known }));
+            rows.push(json!({ "session": s, "source": journal_store::source_of(repo, &s), "added": added,
+                              "skipped": !known }));
         }
         let pushed = try_push_journals(repo)?;
         return Ok(Out::new(
@@ -225,13 +235,18 @@ pub fn resync_cmd(repo: &Repo, session: Option<String>, transcript: Option<PathB
         .next("spruce usage"));
     }
     let s = journal::resolve_session(repo, session)?;
+    journal_store::appendable(repo, &s)?;
+    let source = journal_store::source_of(repo, &s);
     if transcript.is_none() && journal_state(repo, &s).transcript.is_none() {
         return Err(Error::new(USAGE, "no_transcript", "this session's transcript path is unknown; pass --transcript"));
     }
     let added = resync_one(repo, &s, transcript.as_deref())?;
     let pushed = try_push_journals(repo)?;
-    Ok(Out::new(format!("added {added} event(s) to {s}"), json!({ "session": s, "added": added, "journal": pushed }))
-        .next(format!("spruce usage --session {s}")))
+    Ok(Out::new(
+        format!("added {added} event(s) to {s}"),
+        json!({ "session": s, "source": source, "added": added, "journal": pushed }),
+    )
+    .next(format!("spruce usage --session {s}")))
 }
 
 fn resync_one(repo: &Repo, s: &str, transcript: Option<&std::path::Path>) -> Result<usize> {

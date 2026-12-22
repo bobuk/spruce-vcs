@@ -44,7 +44,8 @@
     "recommended_next_commands": [
       "string"
     ],
-    "session": "string"
+    "session": "string",
+    "source": "string"
   },
   "journal sessions": {
     "ok": "bool",
@@ -56,6 +57,7 @@
         "keep": "bool",
         "last": "string",
         "session": "string",
+        "source": "string",
         "steps": "number"
       }
     ]
@@ -79,7 +81,8 @@
     "ok": "bool",
     "recommended_next_commands": [
       "string"
-    ]
+    ],
+    "source": "string"
   },
   "log": {
     "commits": [
@@ -268,6 +271,7 @@
           {
             "seq": "number",
             "session": "string",
+            "source": "string",
             "text": "string",
             "time": "string"
           }
@@ -298,6 +302,7 @@
       },
       "seq": "number",
       "session": "string",
+      "source": "string",
       "summary": "string",
       "time": "string",
       "type": "string"

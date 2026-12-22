@@ -6,6 +6,7 @@
 
 use crate::error::{Error, Result, USAGE};
 use crate::journal::{self, Event};
+use crate::journal_store as store;
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::{one_line, short, ts_ms};
@@ -137,7 +138,39 @@ fn task_of(repo: &Repo, commit: &str) -> TaskOf {
 }
 
 fn sessions_of(repo: &Repo, branch: &str, known: Vec<String>) -> Vec<String> {
-    if known.is_empty() { journal::sessions_for_branch(repo, branch).unwrap_or_default() } else { known }
+    if known.is_empty() {
+        return journal::sessions_for_branch(repo, branch).unwrap_or_default();
+    }
+    if store::only_project(repo) {
+        return known;
+    }
+    // trailers name sessions of the project's own journal, and only those: the others that worked on the branch too
+    let mut all: Vec<String> = known
+        .into_iter()
+        .map(|s| if store::locate(repo, &s).is_err() { format!("{}:{s}", store::NORMAL) } else { s })
+        .collect();
+    let more = journal::sessions_for_branch(repo, branch).unwrap_or_default();
+    all.extend(more.into_iter().filter(|s| store::source_of(repo, s) != store::NORMAL));
+    all
+}
+
+/// `path` in the snapshot of each step (empty: not there).
+fn files_of(repo: &Repo, steps: &[(String, Event)], path: &str) -> Vec<String> {
+    let mut out = vec![String::new(); steps.len()];
+    let mut by_source: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    let mut source: std::collections::HashMap<&str, String> = Default::default();
+    for (i, (s, _)) in steps.iter().enumerate() {
+        let src = source.entry(s).or_insert_with(|| store::source_of(repo, s)).clone();
+        by_source.entry(src).or_default().push(i);
+    }
+    for (src, at) in by_source {
+        let snaps: Vec<&str> = at.iter().map(|&i| steps[i].1.snapshot.as_deref().unwrap_or("")).collect();
+        let found = store::by_id(repo, &src).and_then(|s| s.read_path(repo, &snaps, path)).unwrap_or_default();
+        for (i, b) in at.into_iter().zip(found) {
+            out[i] = b.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        }
+    }
+    out
 }
 
 /// Steps with snapshots on `branch` (None: outside any task branch), oldest first.
@@ -223,15 +256,7 @@ pub fn line(repo: &Repo, rev: Option<&str>, path: &str, line: usize) -> Result<L
         None => vec![],
     };
     {
-        let specs: Vec<String> =
-            steps.iter().map(|(_, e)| format!("{}:{orig_path}", e.snapshot.as_deref().unwrap_or(""))).collect();
-        let files: Vec<String> = repo
-            .git
-            .read_many(&specs)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|b| b.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default())
-            .collect();
+        let files = files_of(repo, &steps, &orig_path);
         // the narrowest context that still identifies the line
         let short_line = text.trim().chars().filter(|c| c.is_alphanumeric()).count() < 6;
         let tries: Vec<Vec<String>> = if short_line {
@@ -309,10 +334,6 @@ pub fn step_label(e: &Event) -> String {
     }
 }
 
-fn sid(s: &str) -> &str {
-    s.get(..8).unwrap_or(s)
-}
-
 /// `, via merge abc1234` / `, from branch metadata`: how a task branch was found, when it is not the obvious way.
 pub fn via(branch_from: &Option<String>, merge_commit: &Option<String>) -> String {
     match (branch_from.as_deref(), merge_commit) {
@@ -322,9 +343,9 @@ pub fn via(branch_from: &Option<String>, merge_commit: &Option<String>) -> Strin
     }
 }
 
-fn step_json(s: &Step) -> Value {
+fn step_json(repo: &Repo, s: &Step) -> Value {
     json!({
-        "session": s.session, "seq": s.event.seq, "time": s.event.time, "type": s.event.kind,
+        "session": s.session, "source": store::source_of(repo, &s.session), "seq": s.event.seq, "time": s.event.time, "type": s.event.kind,
         "summary": s.event.summary,
         "prompt": s.prompt.as_ref().map(|p| json!({ "seq": p.seq, "time": p.time, "text": prompt_text(p) })),
     })
@@ -367,7 +388,7 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
                         "  step    #{} {}  (session {}, {})",
                         s.event.seq,
                         one_line(&step_label(&s.event), 70),
-                        sid(&s.session),
+                        store::short_id(&s.session),
                         s.event.time.get(..16).unwrap_or(&s.event.time).replace('T', " ")
                     ));
                     if let Some(p) = &s.prompt {
@@ -395,7 +416,7 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
             }
             let data = json!({
                 "path": o.path, "line": o.line, "text": o.text, "commit": o.commit, "title": o.title,
-                "branch": o.branch, "branch_from": o.branch_from, "merge_commit": o.merge_commit, "step": o.step.as_ref().map(step_json),
+                "branch": o.branch, "branch_from": o.branch_from, "merge_commit": o.merge_commit, "step": o.step.as_ref().map(|s| step_json(repo, s)),
                 "pr": pr.as_ref().map(|(p, _)| p), "pr_comments": pr_comments,
             });
             let mut out = Out::new(h.join("\n"), data);
@@ -430,7 +451,7 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
                 .map(|t| {
                     json!({ "commit": t.commit, "title": t.title, "branch": t.branch, "branch_from": t.branch_from,
                             "merge_commit": t.merge_commit, "time": t.time, "pr": pr_of(t),
-                            "prompts": t.prompts.iter().map(|(s, p)| json!({ "session": s, "seq": p.seq, "time": p.time, "text": prompt_text(p) })).collect::<Vec<_>>() })
+                            "prompts": t.prompts.iter().map(|(s, p)| json!({ "session": s, "source": store::source_of(repo, s), "seq": p.seq, "time": p.time, "text": prompt_text(p) })).collect::<Vec<_>>() })
                 })
                 .collect();
             let listed: Vec<&crate::pr::PrRef> = tasks.iter().filter_map(pr_of).fold(vec![], |mut v, p| {

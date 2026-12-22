@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use spruce_vcs_core::error::{Error, Result, USAGE};
 use spruce_vcs_core::journal::is_system_text;
 use spruce_vcs_core::journal::{self, Rec, record, sanitize_session};
+use spruce_vcs_core::journal_store;
 use spruce_vcs_core::ops::{branch, work};
 use spruce_vcs_core::output::Out;
 use spruce_vcs_core::repo::Repo;
@@ -358,11 +359,15 @@ fn record_hook(agent: &str, h: &Hook, from_cursor: bool) -> Result<Option<String
     if from_cursor && agents::cursor::installed_for(&repo) {
         return Ok(None);
     }
-    if let Err(e) = handle_step(&repo, agent, h) {
+    let done = handle_step(&repo, agent, h);
+    if let Err(e) = &done {
         log(&repo, &format!("{}: {} ({})", h.event, e.message, e.slug));
-        if repo.is_safe() {
-            return Err(e);
-        }
+    }
+    for w in repo.take_journal_warnings() {
+        log(&repo, &w);
+    }
+    if repo.is_safe() {
+        done?;
     }
     Ok(match &h.step {
         Step::Tool { input, writes: true, .. } if repo.config.journal.warn_conflicts => {
@@ -402,7 +407,22 @@ fn claude_hook(v: &Value) -> Hook {
 /// Record one agent step: the journal logic shared by all agents (lazy branch start, snapshots,
 /// checkpoint and push at the end of a turn, transcript import for Claude Code).
 pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
-    let session = h.session.as_str();
+    if matches!(h.step, Step::Ignore) {
+        return Ok(());
+    }
+    let session = match journal::bind_session(repo, &h.session) {
+        Ok(s) => s,
+        Err(e) => {
+            not_recorded(repo, &h.session, &e);
+            // the code of the task is saved and published as ever
+            if matches!(h.step, Step::Stop { .. }) && repo.config.journal.checkpoint_on_stop {
+                checkpoint_and_push(repo)?;
+                pull_main(repo, &h.session)?;
+            }
+            return Err(e);
+        }
+    };
+    let session = session.as_str();
     let transcript = h.transcript.as_deref();
     let cfg = repo.config.journal.clone();
     let rec = |r: Rec| record(repo, session, agent, r).map(|_| ());
@@ -482,15 +502,35 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
                 r.attach.push((name, text.into_bytes()));
             }
             rec(r)?;
-            let res = journal::try_push_journals(repo)?;
-            if let Some(e) = res["error"].as_str() {
-                log(repo, &format!("journal push: {e}"));
-            }
+            push_journals(repo)?;
         }
         Step::Other { kind, data } => {
             rec(Rec::new(kind, "", data.clone()))?;
         }
         Step::Ignore => {}
+    }
+    Ok(())
+}
+
+/// Tell the agent, once for each reason, that its steps are not recorded (with its next prompt).
+fn not_recorded(repo: &Repo, session: &str, e: &Error) {
+    let key = format!("journal\t{}\t{}", e.slug, journal_store::active_id(repo).unwrap_or_default());
+    let mut st = journal::load_state(repo, session);
+    if st.warned.contains(&key) {
+        return;
+    }
+    st.warned.push(key);
+    st.note = Some(format!("spruce: the steps of this session are not recorded: {}", e.message));
+    let _ = journal::save_state(repo, session, &st);
+}
+
+/// Push the journals as configured; a failure goes to the hook log, and the next push tries again. An error: safe mode
+/// refused what would have been sent.
+fn push_journals(repo: &Repo) -> Result<()> {
+    let res = journal::try_push_journals(repo)?;
+    let _ = repo.take_journal_warnings(); // the same error
+    if let Some(e) = res["error"].as_str() {
+        log(repo, &format!("journal push: {e}"));
     }
     Ok(())
 }
@@ -570,8 +610,11 @@ fn start_if_changed(repo: &Repo, session: &str, end_of_turn: bool) -> Result<()>
     let Some(summary) = st.pending_start.clone() else { return Ok(()) };
     // compare with the tree snapshotted at the prompt, so files left over from before don't count
     let changed = !on_work_branch(repo) && !repo.merge_in_progress() && st.last_tree.is_some() && {
-        let now = journal::working_tree(repo, session);
-        if repo.is_safe() { Some(now?) != st.last_tree } else { now.ok() != st.last_tree }
+        match journal::working_tree(repo, session) {
+            Ok(now) => Some(now) != st.last_tree,
+            Err(e) if repo.is_safe() => return Err(e),
+            Err(_) => journal_store::in_project(repo),
+        }
     };
     if changed && let Err(e) = branch::start_in(repo, &summary, None, false, None) {
         if repo.is_safe() {
@@ -624,24 +667,21 @@ fn spawn_late_flush(repo: &Repo, session: &str, transcript: Option<&Path>) {
 pub fn flush_cmd(session: String, transcript: Option<PathBuf>, delay: u64) -> Result<()> {
     std::thread::sleep(std::time::Duration::from_secs(delay));
     let repo = crate::open_repo()?;
-    let session = sanitize_session(&session);
+    let session = journal::sanitize_id(&session);
     let done = (|| {
         if flush_transcript(&repo, &session, transcript.as_deref(), None)? > 0 {
-            let res = journal::try_push_journals(&repo)?;
-            if let Some(e) = res["error"].as_str() {
-                log(&repo, &format!("journal push: {e}"));
-            }
+            push_journals(&repo)?;
         }
         Ok(())
     })();
-    if let Err(e) = &done
-        && repo.is_safe()
-    {
+    if let Err(e) = &done {
         let e: &Error = e;
         log(&repo, &format!("late flush: {} ({})", e.message, e.slug));
-        let mut st = journal::load_state(&repo, &session);
-        st.note = Some(format!("spruce: after your last turn, the journal was not completed: {}", e.message));
-        let _ = journal::save_state(&repo, &session, &st);
+        if repo.is_safe() {
+            let mut st = journal::load_state(&repo, &session);
+            st.note = Some(format!("spruce: after your last turn, the journal was not completed: {}", e.message));
+            let _ = journal::save_state(&repo, &session, &st);
+        }
     }
     done
 }
@@ -650,11 +690,7 @@ pub fn flush_cmd(session: String, transcript: Option<PathBuf>, delay: u64) -> Re
 /// is only logged).
 fn checkpoint_and_push(repo: &Repo) -> Result<()> {
     if repo.current_branch().is_none_or(|b| b == repo.main) || repo.merge_in_progress() {
-        let res = journal::try_push_journals(repo)?;
-        if let Some(e) = res["error"].as_str() {
-            log(repo, &format!("journal push: {e}"));
-        }
-        return Ok(());
+        return push_journals(repo);
     }
     if let Err(e) = work::commit_in(repo, &[], false) {
         if repo.is_safe() {
@@ -696,7 +732,11 @@ pub(crate) fn user_text(j: &Value) -> Option<String> {
 /// is returned.
 pub fn flush_transcript(repo: &Repo, session: &str, path: Option<&Path>, skip: Option<&str>) -> Result<usize> {
     let cfg = repo.config.journal.clone();
-    let _flushing = Lock::acquire(repo.spruce_dir()?.join(format!("journal-{session}.flush.lock")))?;
+    // a late flush may come after the configuration changed: what is left of the transcript belongs to the
+    // session's own journal source or nowhere
+    let session = &journal::bind_session(repo, session)?;
+    let lock = format!("journal-{}.flush.lock", journal_store::split(session).1);
+    let _flushing = Lock::acquire(repo.spruce_dir()?.join(lock))?;
     let mut st = journal::load_state(repo, session);
     let Some(path) = path.map(Path::to_path_buf).or_else(|| st.transcript.clone().map(PathBuf::from)) else {
         return Ok(0);

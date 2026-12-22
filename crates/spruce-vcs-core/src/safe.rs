@@ -445,9 +445,12 @@ pub struct Finding {
     pub line: Option<usize>,
     /// The stable id of the rule, as exceptions name it.
     pub rule: String,
-    /// The commit (or tag) of the history that has it.
+    /// The commit (or tag) of the history that has it; `<session>:<step>` in the journal source `local`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// The journal source that has it (`local`, `remote-<hash>`), when it is not in the project's git database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub remediation: String,
 }
 
@@ -459,6 +462,9 @@ pub struct Failure {
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// As in [`Finding::source`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -502,15 +508,19 @@ impl Report {
 
     /// One line for each finding and failure.
     pub fn lines(&self) -> Vec<String> {
-        let at =
-            |rev: &Option<String>| rev.as_ref().map(|r| format!(" in {}", crate::util::short(r))).unwrap_or_default();
+        let at = |source: &Option<String>, rev: &Option<String>| {
+            let id = |r: &str| r.bytes().all(|b| b.is_ascii_hexdigit());
+            let rev = rev.as_deref().map(|r| if id(r) { crate::util::short(r) } else { r });
+            let at: Vec<&str> = source.as_deref().into_iter().chain(rev).collect();
+            if at.is_empty() { String::new() } else { format!(" in {}", at.join(":")) }
+        };
         let found = self.findings.iter().map(|f| {
             let name = f.path.as_deref().or(f.record.as_deref()).unwrap_or("?");
             let line = f.line.map(|l| format!(":{l}")).unwrap_or_default();
-            format!("{name}{line}{}: {}; {}", at(&f.revision), f.rule, f.remediation)
+            format!("{name}{line}{}: {}; {}", at(&f.source, &f.revision), f.rule, f.remediation)
         });
-        let failed =
-            self.failures.iter().map(|f| format!("{}{}: not inspected: {}", f.what, at(&f.revision), f.reason));
+        let failed = self.failures.iter();
+        let failed = failed.map(|f| format!("{}{}: not inspected: {}", f.what, at(&f.source, &f.revision), f.reason));
         found.chain(failed).collect()
     }
 
@@ -551,7 +561,7 @@ fn remediation(rule: &str, history: bool) -> String {
 
 /// A refusal for a reason that is no finding: git or a file did not let the exact bytes be checked first.
 pub(crate) fn cannot(what: &str, label: &str, reason: impl Into<String>) -> Error {
-    let failure = Failure { what: label.into(), reason: reason.into(), revision: None };
+    let failure = Failure { what: label.into(), reason: reason.into(), revision: None, source: None };
     let r = Report { findings: vec![], failures: vec![failure] };
     r.refuse(what).expect_err("a failure is a refusal")
 }
@@ -769,7 +779,7 @@ impl Guard {
 
     /// Start checking what one operation is about to write.
     pub(crate) fn batch(&self) -> Batch<'_> {
-        Batch { guard: self, report: Report::default(), revision: None }
+        Batch { guard: self, report: Report::default(), revision: None, source: None, files: None }
     }
 
     /// A name for a finding: control characters escaped, the parts that hold a secret hidden.
@@ -850,11 +860,25 @@ pub(crate) struct Batch<'a> {
     report: Report,
     /// The commit being looked at, in a walk of history.
     revision: Option<String>,
+    /// The journal source being looked at, when it is not the project's git database.
+    source: Option<String>,
+    /// A journal store of ordinary files, which has contents that git does not see.
+    files: Option<crate::git::Odb>,
 }
 
 impl Batch<'_> {
     pub(crate) fn guard(&self) -> &Guard {
         self.guard
+    }
+
+    /// Contents git does not have may be in the journal store `odb` (one of ordinary files; for others, git is told).
+    pub(crate) fn also_in(&mut self, odb: &crate::git::Odb) {
+        self.files = odb.is_plain().then(|| odb.clone());
+    }
+
+    /// A content of the store [`Batch::also_in`] named, as long as it is what its name says.
+    fn in_files(&self, id: &str) -> Option<Vec<u8>> {
+        self.files.as_ref()?.read_checked("blob", id)
     }
 
     /// How many findings and failures there are.
@@ -864,6 +888,12 @@ impl Batch<'_> {
 
     pub(crate) fn at(&mut self, revision: Option<&str>) {
         self.revision = revision.map(String::from);
+    }
+
+    /// What follows is in this journal source.
+    pub(crate) fn within(&mut self, source: Option<&str>) {
+        self.source = source.map(String::from);
+        self.revision = None;
     }
 
     /// Add findings that no exception covers. `true`: something passed only by an exception.
@@ -882,8 +912,8 @@ impl Batch<'_> {
             let label = label.get_or_insert_with(|| self.guard.label(name.as_bytes())).clone();
             let (path, rec) = if record { (None, Some(label)) } else { (Some(label), None) };
             let remediation = remediation(&f.rule, self.revision.is_some());
-            let (line, rule, revision) = (f.line, f.rule, self.revision.clone());
-            self.report.findings.push(Finding { path, record: rec, line, rule, revision, remediation });
+            let (line, rule, revision, source) = (f.line, f.rule, self.revision.clone(), self.source.clone());
+            self.report.findings.push(Finding { path, record: rec, line, rule, revision, source, remediation });
         }
         excepted
     }
@@ -1031,7 +1061,8 @@ impl Batch<'_> {
     /// Something could not be read: the operation is refused, no exception helps.
     pub(crate) fn failed(&mut self, what: &[u8], reason: impl Into<String>) {
         let (what, reason) = (self.guard.label(what), self.guard.scrub(&reason.into()));
-        self.report.failures.push(Failure { what, reason, revision: self.revision.clone() });
+        let (revision, source) = (self.revision.clone(), self.source.clone());
+        self.report.failures.push(Failure { what, reason, revision, source });
     }
 
     pub(crate) fn report(self) -> Report {

@@ -82,14 +82,19 @@ impl Quarantine {
     }
 }
 
-/// Write checked bytes as an object; it must get the id they were checked under.
+/// Write checked bytes as an object to `objects`, where the objects of `git` go; it must get the id they were checked
+/// under.
 pub(super) fn store(git: &Git, objects: &Path, kind: &str, data: &[u8], id: &str) -> Result<()> {
-    let got = if id.len() == 40 {
+    let odb = crate::git::Odb::of_project(objects.to_path_buf(), id.len() == 64);
+    let got = match git.guard() {
+        // a folder outside every store: nothing has to wait before it goes there
+        Some(g) if git.scratch() => {
+            g.object(kind, data)?;
+            odb.write(kind, data)?
+        }
         // checked once more there, and held back with the rest of the operation
-        let odb = crate::git::Odb::new(objects.to_path_buf());
-        git.guard().map_or(odb.clone(), |g| odb.with_guard(g.clone())).write(kind, data)?
-    } else {
-        git.vetted().run_input(&["hash-object", "-w", "-t", kind, "--stdin"], Some(data))?
+        Some(g) => odb.with_guard(g.clone()).write(kind, data)?,
+        None => odb.write(kind, data)?,
     };
     if got != id {
         return Err(Error::new(GENERAL, "git", format!("an object got the id {got}, not {id}")));

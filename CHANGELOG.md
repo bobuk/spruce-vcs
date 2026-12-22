@@ -10,10 +10,31 @@
   `spruce safe check [--history]` (exit 0 clean, 1 found, 8 not inspected; works with safe mode off, only reads). Python:
   `Repo(..., safe=False)`, `init(..., safe=False)`, `Repo.safe`, `Repo.safe_check(history=False)`. Off by default: nothing
   changes for those who do not turn it on. `cargo run --release -p spruce-vcs --example safe_bench` measures its cost.
+  - It covers journals in every `journal.mode` (below): a store outside the project's git database takes no more than the
+    project's would, a push to the journal repository is checked like one to the project's, and
+    `spruce safe check --history` reads every store of this clone, the active one and the others.
 - In safe mode agent hooks end with an error (exit 1) when a snapshot, a checkpoint or a journal event was refused; with it
   off they never fail, as before. One exception: a config file spruce cannot read, or a broken one that mentions `safe`,
   is an error of the hook too, since nobody can tell what it asked for.
 - `spruce pr adopt` looks up the pull request's texts before it fetches the head.
+- **Where journals are kept: `journal.mode = "normal" | "local" | "remote"`** (README «Where journals are kept», SPEC
+  6). `normal` is what it was, byte for byte. `local` keeps events, attachments and snapshots in ordinary files under
+  `.git/spruce/journal-local/`; `remote` in a git database of its own under `.git/spruce/journal-remotes/`, exchanged
+  only with the private repository `journal.remote` (personal config only). In both, nothing of a journal gets into the
+  project's git objects, refs, merge trailers or remote, also with an explicit `Options::journal_push`.
+  - Every store is a *source* (`normal`, `local`, `remote-<hash>`). Sessions stay readable and restorable where they were
+    recorded; one that began in another source is not continued (`session_source`). New: `spruce journal sources`,
+    `--journal-source ID`, `<source>:<session>` wherever a session is given. JSON gains `source` (and `undo_session` in
+    `restore` and `undo`, `sources` in `journal stats`, `journal` in `spruce run`).
+  - Library: new module `journal_store`; new `Repo::journal_sources`, `journal_source`, `journal_sessions_in`,
+    `take_journal_warnings`, `journal::bind_session`, `journal::sanitize_id`, `journal::sessions_of_cmd`,
+    `journal_prune::prune_source_cmd`, `journal_history::Reader::source_of`. New fields: `journal::State::source`,
+    `journal::StepDiff::source`, `journal::Restored::{source, undo_session}`, `search::Hit::source`,
+    `config::Journal::{mode, remote, remote_ignored}`. Python: `source=` / `journal_source=` arguments.
+  - **CM needs no change for it**: `Options`, `Identity`, `Adopt` and every public function are as they were, and without
+    the setting so is the behaviour. On a Machine whose clone sets `journal.mode`, `journal_history::Reader` shows the
+    sessions of every source; a name may then start with `<source>:`, when two sources have the same id.
+- Fixed: `spruce restore --step N PATH` failed for a file that only the snapshot has (neither on disk nor in the index).
 
 **What CM changes for this release:**
 

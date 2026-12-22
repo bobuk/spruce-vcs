@@ -172,7 +172,9 @@ include `session.start`, `prompt`, `tool.call`, `tool`, `message`, `subagent.sto
 the session transcript at the end. When an agent changes a file outside of a task branch, a branch named after the
 prompt is started for it (`journal.auto_start`); at the end of every turn the branch is checkpointed and pushed
 together with the journal (`journal.checkpoint_on_stop`). Outputs are truncated and secret-looking strings masked
-(`journal.redact`). Agents without hooks can write events with `spruce journal record`.
+(`journal.redact`). Agents without hooks can write events with `spruce journal record`. All this is in the project's
+repository and goes to its remote; `journal.mode` keeps journals out of both ([Where journals are
+kept](#where-journals-are-kept)).
 
 **Conflicts seen before they happen.** Right after an agent edits a file (Claude Code's `PostToolUse`), spruce merges
 the file in the working tree with the version of every other open task that changed it, as `spruce merge` would
@@ -335,11 +337,12 @@ with its files. The cache can be deleted at any time.
 | `spruce explain PATH` | The [path class](#path-classes) of PATH (relative to the current directory; a trailing `/` names a folder that is not there): `cache`, `local`, `hidden` or `source`, the rule that decided it (on PATH or on one of its folders) and where the rule comes from (`.spruce/config.toml` and its line, the personal config, an old key, built-in); whether git tracks or ignores it, whether a new worktree gets it and whether snapshots keep it. A rule that does not parse is an error (`bad_path_rule`). |
 | `spruce journal [-n N] [--session ID]` | Steps of the latest session of this branch (same as `spruce journal list`). |
 | `spruce journal list [-n N] [--session ID]` | Steps of a session. |
-| `spruce journal sessions` | All recorded sessions with their branch and first prompt. |
+| `spruce journal sessions [--journal-source ID]` | All recorded sessions with their branch and first prompt; of every source, or of one. |
+| `spruce journal sources` | The places journals are kept (`journal.mode`): which one takes new sessions, what is not sent yet and why. A session of one of them is `--session <source>:<id>`, or `--session <id> --journal-source <source>`, in every command that takes a session. |
 | `spruce journal show N [--session ID]` | One step in full. |
 | `spruce journal diff N [--session ID] [--stat]` | What step N changed in the working tree. |
 | `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Re-import prompts and replies the journal lacks from the agent transcript and recount token usage. |
-| `spruce journal prune [--older-than 30d] [--dry-run] [--remote]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. |
+| `spruce journal prune [--older-than 30d] [--dry-run] [--remote] [--journal-source ID]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. |
 | `spruce journal stats` | Number of sessions and events, and the size of journal objects. |
 | `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|pr\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal and of PR discussions kept by `spruce pr sync` (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
 | `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. |
@@ -415,7 +418,9 @@ main = "remote"             # remote: main lives only on the remote, merges push
 message = ""                # message of checkpoint commits; empty = no message, like Oak
 
 [journal]
-enabled = true              # record every agent step into refs/spruce/journal/<session>
+enabled = true              # record every agent step
+mode = "normal"             # normal: refs/spruce/journal/<session> here | local: files in .git/spruce | remote: a git
+                            # database of its own, exchanged with the private repository `remote` names
 push = "all"                # all | metadata (no tool output, thinking, transcripts, snapshots) | none
 fetch = "all"               # all | none: fetch teammates' journals on every fetch and clone
 snapshots = true            # snapshot the working tree after each step (enables `spruce restore --step N`)
@@ -469,7 +474,9 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `safe` | `false` | [Safe mode](#safe-mode). On when either file says `true`, or with `--safe`. `[safe_rules]` and `[[safe_exceptions]]` are described there. |
 | `checkpoint.message` | `""` | Message of checkpoint commits. |
 | `journal.enabled` | `true` | Record agent steps at all. |
-| `journal.push` | `"all"` | `all`: push journals with the branch; `metadata`: push a stripped copy (events without tool output, thinking, transcripts and snapshots); `none`: keep them local. |
+| `journal.mode` | `"normal"` | Where journals are kept: `normal` (this repository's git objects), `local` (ordinary files, never sent) or `remote` (a repository of their own). See [Where journals are kept](#where-journals-are-kept). |
+| `journal.remote` | none | With `mode = "remote"`: the journal repository, an absolute path, SSH or HTTPS address. Read from the personal config only. |
+| `journal.push` | `"all"` | `all`: push journals with the branch; `metadata`: push a stripped copy (events without tool output, thinking, transcripts and snapshots); `none`: do not push them (with `mode = "normal"` they still are git objects of this clone). |
 | `journal.fetch` | `"all"` | `all`: fetch the journals others pushed; `none`: never. |
 | `journal.snapshots` | `true` | Working-tree snapshot after each writing step. |
 | `journal.record_messages` | `true` | Store agent replies. |
@@ -495,8 +502,9 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `agent.headless` | `["claude", "-p", "--permission-mode", "auto"]` | Command for `spruce agent run --detach`. |
 | `pricing."<model>"` | built in | Per-million-token prices (`input`, `output`, `cache_write`, `cache_write_1h`, `cache_read`) used by `spruce usage`; costs are estimates, tokens are exact. |
 
-Example personal override — keep journals local and use another agent for background runs:
+Example personal override — do not push journals and use another agent for background runs:
 
+<!-- journal-example: normal, not pushed -->
 ```toml
 # .git/spruce/config.toml
 [journal]
@@ -505,6 +513,115 @@ push = "none"
 [agent]
 headless = ["my-agent", "--yes"]
 ```
+
+### Where journals are kept
+
+`journal.mode` says where new agent sessions are recorded. Put it in the personal config, `.git/spruce/config.toml`:
+it wins over `.spruce/config.toml` and is shared by all worktrees of the clone.
+
+| `mode` | Kept in | Sent to |
+|---|---|---|
+| `normal` (default) | `refs/spruce/journal/*`, git objects of this repository | the project's remote, as `journal.push` says |
+| `local` | ordinary files in `.git/spruce/journal-local/` | nowhere, whatever `journal.push` says |
+| `remote` | a git database of its own in `.git/spruce/journal-remotes/` | the journal repository, as `journal.push` says; never the project's remote |
+
+Only on this machine:
+
+<!-- journal-example: local files -->
+```toml
+# .git/spruce/config.toml
+[journal]
+mode = "local"
+```
+
+In a private repository of yours:
+
+<!-- journal-example: a private repository over ssh -->
+```toml
+# .git/spruce/config.toml
+[journal]
+mode = "remote"
+remote = "git@github.com:you/private-journal.git"
+push = "all"                # all | metadata | none: what goes to the journal repository
+fetch = "all"               # all | none: bring what your other clones sent there
+```
+
+or over HTTPS, where git asks its credential helper (for GitHub: `gh auth setup-git`, once):
+
+<!-- journal-example: a private repository over https -->
+```toml
+[journal]
+mode = "remote"
+remote = "https://github.com/you/private-journal.git"
+```
+
+**Setting up a private GitHub repository.** spruce makes no repository, asks for no token and stores none.
+
+1. Create an empty **private** repository yourself (GitHub: New repository → Private, no README).
+2. Look at who can read it: *Settings → Collaborators*, and for an organization its owners, base permissions and
+   teams. Everybody there reads every prompt, tool output and uncommitted file of the sessions you push.
+3. Check that git gets in without a question: `git ls-remote git@github.com:you/private-journal.git`.
+4. Write the config above, then `spruce journal sources`: the active source is `remote-<hash>` with your address.
+5. Do the same in each clone that should share the journals. A teammate who has no access keeps working: the code is
+   pushed as ever, and spruce warns that the journals were not.
+
+The address is an absolute path, `git@host:path`, `ssh://` or `https://` without credentials in it. It counts only in
+the personal config: whoever can change the project's files must not choose where your journals go. spruce refuses the
+project's own repository under any name (another spelling, ssh for https, a symlink, an ssh host alias) and an address
+that git's `url.<base>.insteadOf` leads to another repository. git runs outside the project for these exchanges:
+`core.sshCommand` and credential helpers in the project's `.git/config` do not apply there; set them in your global
+git config, or use `GIT_SSH_COMMAND`.
+
+**When something is wrong, nothing is recorded elsewhere.** With an unknown mode, or `remote` without a valid address,
+new steps are refused with an explanation (hooks write it to `.git/spruce/hook.log` and tell the agent once); spruce
+never falls back to the project's repository. Code and tasks work as before.
+
+**Offline.** Recording never needs the network. What could not be sent stays, with a warning, and goes with the next
+exchange (`spruce push`, the end of an agent's turn):
+
+```sh
+spruce journal sources      # "1 session(s) with steps not sent yet", and why the last exchange failed
+spruce push                 # sends them once the journal repository answers
+```
+
+Journals are only ever fast-forwarded: when two clones added different steps to one session, the second push is
+refused, not forced, and both keep what they have.
+
+**Changing the mode.** New sessions go to the new place. Old ones stay where they are, readable and restorable; nothing
+is moved, copied or sent again, and only the active source is exchanged. A session that began in another source is not
+continued: start a new agent session. Each place is a *source* with a stable id (`normal`, `local`,
+`remote-<hash of the address>`):
+
+```sh
+spruce journal sources                                   # every source; * takes new sessions
+spruce journal sessions --journal-source local           # one source's sessions
+spruce journal diff 12 --session local:3f2a9c1e          # a session of one source: <source>:<session>
+spruce restore --step 12 --session 3f2a9c1e --journal-source local
+spruce journal prune --journal-source local              # another source than the active one, here only
+```
+
+The source has to be named only when several have a session of that id (`spruce-run`, the session of `spruce run`
+outside a task, is in each). A restore from another source records the tree as it was in a new session of the active
+one; the output says which. `spruce journal prune --remote` deletes in the active source's repository only.
+
+**What the modes do and do not promise.**
+
+- `push = "none"` in `normal` mode sends nothing by itself, but the journal is still git objects and refs of the
+  clone: a mirror push, a copy of the folder's objects or `git push origin 'refs/*'` takes it along. With `local` and
+  `remote`, neither the clone's git objects nor the project's remote ever get events, attachments, transcripts or
+  snapshots, and merge commits have no `Spruce-Journal` line. Journal refspecs that spruce had added to
+  `remote.<name>.fetch` are removed; yours stay.
+- What `normal` mode has already published stays published. Remove it with `spruce journal prune --remote` before the
+  change; forks, clones and the host's caches keep what they have. git history is not rewritten.
+- Code and tasks are published as ever: checkpoints of the task branch (every file git does not ignore), its name and
+  description. A task an agent starts by itself is named after the first words of the prompt: `auto_start = false`
+  stops that.
+- Files you restore from a snapshot and then commit are ordinary files of the project from there on.
+- Who reads a journal repository is up to its owner and its host; spruce does not check that it is private and does
+  not encrypt. `local` files are as safe as the account and the disk they are on; secret-looking strings are masked in
+  every mode, but no mask is complete.
+- A snapshot in a journal repository names the project commit it was taken on (the id, no contents). Snapshots there
+  are complete, so in a partial clone recording may fetch files the clone does not have yet.
 
 ### Who may land: `.spruce/people.toml`
 
@@ -568,7 +685,8 @@ main has none (above), and the merge drivers work from `<git common dir>/info/at
 `spruce merge-driver install` would add to `.gitattributes` and run `spruce merge-driver install --no-attributes`
 for the git config. git reads `info/attributes` in every merge in that repository (`spruce merge`, `pull`, `git
 merge`); a clone does not get it, so a new clone needs the same two steps. `[journal] push = "none"` in the
-personal config keeps the journals local.
+personal config keeps the journals from being pushed; `mode = "local"` keeps them out of git altogether
+([Where journals are kept](#where-journals-are-kept)).
 
 ### Lock files merge without conflicts
 
@@ -1028,7 +1146,7 @@ The typed methods on `Repo` are the API for programs:
 | Area | Methods |
 |---|---|
 | Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`; typed `Merged` / `MergeError`), `branch_merged(name, merged_as, merged_by)` |
-| Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push` |
+| Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push`, `journal_sources`, `journal_source(session)`, `journal_sessions_in(source)`, `take_journal_warnings` |
 | History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
 | Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |
 | Worktrees | `prepare_worktree(dir, rules)` (dependencies cloned or installed per language) |

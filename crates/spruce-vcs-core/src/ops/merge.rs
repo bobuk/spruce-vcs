@@ -279,10 +279,11 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
                 .next("spruce desc \"<what and why>\""));
         }
         if !opts.local_only {
-            // the journals go to the remote right after the landing: refused, they stop it
+            // the journals go to their remote right after the landing: refused, they stop it
             crate::journal_sync::check(repo)?;
         }
-        let sessions = journal::sessions_for_branch(repo, &name).unwrap_or_default();
+        // only sessions of the project's own journal are named in the commit
+        let sessions = crate::journal_store::project_sessions(repo, &name);
         let landed =
             BranchMeta { ready_head: Some(head.clone()), merged_by: Some(repo.identity_string()), ..m.clone() };
         let mut msg = format!("{}\n\n{}", m.description.trim(), meta::trailers(&landed));

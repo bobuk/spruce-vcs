@@ -34,11 +34,13 @@ type Bail = &'static str;
 
 /// The tree of `dir` (a worktree of `repo` whose git directory is `git_dir`) minus `exclude`, the untracked
 /// `snapshot_ignore` folders `caches` and the untracked paths `rules` leave out (see `paths.rs`), kept in the private
-/// index `index`; `None`: git must do it. With safe mode on (the caller holds back what is written) every file it
-/// reads or keeps is checked before the first object is let into the store, and a refusal is an error: git would not
-/// be let to do it either.
+/// index `index`, its objects written to `odb`; `None`: git must do it. With safe mode on (the caller holds back what
+/// is written) every file it reads or keeps is checked before the first object is let into the store, and a refusal
+/// is an error: git would not be let to do it either.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn take(
     repo: &Repo,
+    odb: &Odb,
     dir: &Path,
     git_dir: &Path,
     index: &Path,
@@ -49,12 +51,12 @@ pub(crate) fn take(
     #[cfg(unix)]
     {
         let mut refused = None;
-        let tree = unix::take(repo, dir, git_dir, index, exclude, caches, rules, &mut refused).ok();
+        let tree = unix::take(repo, odb, dir, git_dir, index, exclude, caches, rules, &mut refused).ok();
         refused.map_or(Ok(tree), Err)
     }
     #[cfg(not(unix))]
     {
-        let _ = (repo, dir, git_dir, index, exclude, caches, rules);
+        let _ = (repo, odb, dir, git_dir, index, exclude, caches, rules);
         Ok(None)
     }
 }
@@ -337,6 +339,16 @@ fn pack_indexes() -> &'static std::sync::Mutex<PackIndexes> {
     PACKS.get_or_init(Default::default)
 }
 
+/// The tree `oid` is in `odb`. A journal store is looked at each time (another process may prune it), the project's
+/// objects once per process.
+fn tree_exists(odb: &Odb, oid: &[u8; 20]) -> bool {
+    if odb.is_volatile() {
+        let hex: String = oid.iter().map(|b| format!("{b:02x}")).collect();
+        return odb.has("tree", &hex);
+    }
+    object_exists(&odb.dir, oid)
+}
+
 /// The object is in the repository: a loose file, or listed in a pack index (version 2).
 fn object_exists(objects: &Path, oid: &[u8; 20]) -> bool {
     let key = (objects.to_path_buf(), *oid);
@@ -354,7 +366,7 @@ fn object_exists(objects: &Path, oid: &[u8; 20]) -> bool {
     found
 }
 
-fn in_a_pack(objects: &Path, oid: &[u8; 20]) -> bool {
+pub(crate) fn in_a_pack(objects: &Path, oid: &[u8; 20]) -> bool {
     let Ok(dir) = std::fs::read_dir(objects.join("pack")) else { return false };
     for e in dir.flatten() {
         let path = e.path();
@@ -544,6 +556,7 @@ mod unix {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn take(
         repo: &Repo,
+        odb: &Odb,
         dir: &Path,
         git_dir: &Path,
         index: &Path,
@@ -552,7 +565,9 @@ mod unix {
         rules: &crate::paths::PathRules,
         refused: &mut Option<crate::error::Error>,
     ) -> Result<String, Bail> {
-        let odb = repo.odb.as_ref().ok_or("no object writer (SHA-256 or an object-directory override)")?;
+        if repo.odb.is_none() {
+            return Err("no object writer (SHA-256 or an object-directory override)");
+        }
         let config = repo.git.config_cached().ok_or("no config read")?;
         let get =
             |k: &str| config.iter().rev().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.to_ascii_lowercase());
@@ -758,7 +773,8 @@ mod unix {
         if let Some(mut batch) = batch {
             // the files read now are checked already; the others by the objects the index names
             let kept = entries.iter().filter(|e| e.seen != Seen::Read).map(|e| (e.path.clone(), hex(&e.oid)));
-            let done = crate::safe::history::placed(&repo.git, kept, &mut batch).and_then(|_| batch.done("snapshot"));
+            let done =
+                crate::safe::history::placed(&repo.git, odb, kept, &mut batch).and_then(|_| batch.done("snapshot"));
             if let Err(e) = done {
                 *refused = Some(e);
                 return Err("refused by safe mode");
@@ -801,8 +817,7 @@ mod unix {
             }
         }
         let changed_set = !dirty.is_empty();
-        let objects = &odb.dir;
-        let mut b = Build { entries: &entries, dirty: &dirty, cache: &old.tree, odb, objects, rebuilt: false };
+        let mut b = Build { entries: &entries, dirty: &dirty, cache: &old.tree, odb, rebuilt: false };
         let root = b.build(0, entries.len(), 0, b"")?;
         let rebuilt = b.rebuilt;
         let tree: String = root.oid.iter().map(|x| format!("{x:02x}")).collect();
@@ -810,7 +825,7 @@ mod unix {
         // racy entries read again is written too, so that the next step need not read them once more)
         if old_mtime.is_none() || changed_set || read_any || rebuilt {
             let data = serialize(&entries, &root, now, old_mtime);
-            write_index(repo, index, &data).map_err(|_| "cannot write the index")?;
+            write_index(repo, odb, index, &data).map_err(|_| "cannot write the index")?;
         }
         Ok(tree)
     }
@@ -890,8 +905,8 @@ mod unix {
         Some(dir.join(v))
     }
 
-    /// Write the index whole: a temporary file renamed over it.
-    fn write_index(repo: &Repo, index: &Path, data: &[u8]) -> crate::error::Result<()> {
+    /// Write the index whole: a temporary file renamed over it. `odb`: where what it names is.
+    fn write_index(repo: &Repo, odb: &Odb, index: &Path, data: &[u8]) -> crate::error::Result<()> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let name = index.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -900,7 +915,7 @@ mod unix {
         std::fs::write(&tmp, data)?;
         // the index is kept for the next step: what it names must be in the store by then
         if let Some(g) = &repo.guard {
-            return g.with_objects(tmp, index.to_path_buf());
+            return g.with_objects(&odb.target(), tmp, index.to_path_buf());
         }
         Ok(std::fs::rename(&tmp, index).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
@@ -1349,7 +1364,6 @@ mod unix {
         dirty: &'a HashSet<Vec<u8>>,
         cache: &'a CacheTree,
         odb: &'a Odb,
-        objects: &'a Path,
         /// A tree was written (not taken from the cache-tree).
         rebuilt: bool,
     }
@@ -1407,7 +1421,7 @@ mod unix {
                     .get(dir)
                     .filter(|(n, _)| *n == count as i64)
                     .and_then(|(_, id)| *id)
-                    .filter(|id| object_exists(self.objects, id))
+                    .filter(|id| tree_exists(self.odb, id))
             };
             let oid = match cached {
                 Some(id) => id,
