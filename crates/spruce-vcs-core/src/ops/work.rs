@@ -202,13 +202,15 @@ fn publish_now(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> R
         m.head = head.clone();
         commit = meta::write_carried(&repo.git, &m, &[commit, head.clone()], &c.event, &carried)?;
     }
-    if old.as_ref() != Some(&commit) {
+    // (one the remote has not taken yet goes with its branch, whatever else waits)
+    if old.as_ref() != Some(&commit) || crate::record_sync::waits(repo, &meta_ref(&b)) {
         ups.push(RefUpdate { src: Some(commit), dst: meta_ref(&b), expect: old });
     }
     let pushed = !ups.is_empty();
     check_sent(repo, &ups, m.pr.as_ref(), &b, &head)?;
     let along = if pushed { Some(Along::prepare(repo)?).filter(|a| !a.refs.is_empty()) } else { None };
     let went = repo.push_along(&ups, along.as_ref().map_or(&[], |a| &a.refs))?;
+    let delivered = repo.deliver();
     let journals = match along {
         Some(a) if went => a.sent(repo),
         a => {
@@ -224,6 +226,9 @@ fn publish_now(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> R
     };
     let dirty = repo.is_dirty()?;
     let mut human = if pushed { format!("pushed {b} at {}", short(&head)) } else { format!("{b} is up to date") };
+    if !delivered.is_empty() {
+        human.push_str(&format!("\nsent {} record(s) that waited", delivered.len()));
+    }
     if let Some(p) = &pr_push {
         human.push_str(&match p["error"].as_str() {
             Some(e) => format!("\ncould not update the PR's branch on {}: {e}", p["remote"].as_str().unwrap_or("")),
@@ -233,7 +238,7 @@ fn publish_now(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> R
     let out = Out::new(
         human,
         json!({ "branch": b, "head": head, "pushed": pushed, "uncommitted_changes": dirty, "journal": journals,
-                "pr_push": pr_push }),
+                "pr_push": pr_push, "records_sent": delivered }),
     );
     Ok((if dirty { out.next("spruce commit --push") } else { out.next("spruce finish") }, m))
 }
@@ -609,7 +614,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
         if let Some(s) = &sparse {
             human.push_str(&format!("\n  {}", crate::sparse::describe(s)));
         }
-        if let Some(l) = crate::records::line(repo) {
+        for l in crate::records::lines(repo) {
             human.push_str(&format!("\n  {l}"));
         }
         return Ok(Out::new(
@@ -736,7 +741,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
     if let Some(s) = &sparse {
         human.push_str(&format!("  {}\n", crate::sparse::describe(s)));
     }
-    if let Some(l) = crate::records::line(repo) {
+    for l in crate::records::lines(repo) {
         human.push_str(&format!("  {l}\n"));
     }
     if !held.is_empty() {

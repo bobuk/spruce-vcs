@@ -150,7 +150,8 @@ fn fetch_none_keeps_journals_out() {
     assert_eq!(sessions(&env, &c), Vec::<String>::new());
     env.ok(&c, &["branch", "list"]);
     let all = refs(&env, &c, "refs/spruce/");
-    assert!(all.iter().all(|r| !r.starts_with("journal") && !r.starts_with("remotes/")), "{all:?}");
+    let of_remote = |r: &str| r.starts_with("remotes/") && !r.starts_with("remotes/origin/records/");
+    assert!(all.iter().all(|r| !r.contains("journal/") && !r.contains("journal-meta/") && !of_remote(r)), "{all:?}");
 
     // --remote prune still looks at what the remote has, without copying journals in
     let v = env.ok(&c, &["journal", "prune", "--older-than", "0s", "--remote", "--dry-run"]);

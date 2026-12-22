@@ -9,29 +9,33 @@
 //! `spruce records publish | discard` removes it: until then the clone stays local, whatever the config says by now
 //! and in every worktree. So neither a switch of the setting nor a branch whose `.spruce/config.toml` is older
 //! publishes or deletes anything by itself.
+//!
+//! With shared records, those the remote has not taken yet wait here for the next push, and what both sides changed is
+//! kept until a person decides: see `record_sync.rs`. `status` and `doctor` count both.
 
 use crate::config::Config;
 use crate::error::{CONFLICT, Error, LOCKED, NETWORK, Result, USAGE};
-use crate::meta::{BranchMeta, Status};
+use crate::meta::BranchMeta;
 use crate::output::Out;
+use crate::record_sync::{self, Side, Waiting};
 use crate::repo::{RefUpdate, Repo};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 
-const BRANCHES: &str = "refs/spruce/branches/";
-const MARKS: &str = "refs/spruce/marks/";
-const LOCKS: &str = "refs/spruce/locks/";
+pub(crate) const BRANCHES: &str = "refs/spruce/branches/";
+pub(crate) const MARKS: &str = "refs/spruce/marks/";
+pub(crate) const LOCKS: &str = "refs/spruce/locks/";
 /// Where each mark points: it goes with the mark's record.
-const TARGETS: &str = "refs/marks/";
+pub(crate) const TARGETS: &str = "refs/marks/";
 const KINDS: [&str; 3] = [BRANCHES, MARKS, LOCKS];
-const ALL: [&str; 4] = [BRANCHES, MARKS, LOCKS, TARGETS];
+pub(crate) const ALL: [&str; 4] = [BRANCHES, MARKS, LOCKS, TARGETS];
 
 /// Lost at once, and more than half of all: no ordinary command does that.
 const MANY: usize = 10;
 
-type Refs = BTreeMap<String, String>;
+pub(crate) type Refs = BTreeMap<String, String>;
 
 /// Why this clone keeps its records to itself.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,6 +96,18 @@ impl State {
         }
     }
 
+    /// Another process may have kept the records here, or shared them again, since the repository was opened.
+    pub(crate) fn refresh(&self, common_dir: &Path) {
+        let noted = std::fs::read_to_string(marker(common_dir)).ok();
+        match (self.why(), noted.as_deref().map(str::trim)) {
+            (Why::Config, _) | (Why::Shared, None) => {}
+            (_, None) => self.set(Why::Shared),
+            (Why::Shared, Some("emptied")) => self.set(Why::Emptied),
+            (Why::Shared, Some(_)) => self.set(Why::Switched),
+            _ => {}
+        }
+    }
+
     fn set(&self, why: Why) {
         self.0.store(why as u8, Ordering::Relaxed);
     }
@@ -122,6 +138,73 @@ pub fn line(repo: &Repo) -> Option<String> {
     Some(s.into())
 }
 
+/// The lines of `status` and `doctor`: [`line`], or what the remote does not have as it is here.
+pub fn lines(repo: &Repo) -> Vec<String> {
+    let mut said: Vec<String> = line(repo).into_iter().collect();
+    let left = record_sync::left(repo).unwrap_or_default();
+    if !left.pending.is_empty() {
+        said.push(format!(
+            "{} record(s) not on {} yet: the next push takes them along (spruce push)",
+            left.pending.len(),
+            repo.remote
+        ));
+    }
+    let id = |s: Option<&Side>| s.and_then(Side::oid).map_or("deleted", |i| crate::util::short(i)).to_string();
+    for c in &left.conflicts {
+        said.push(format!(
+            "record conflict: {} is {} here and {} on {}; neither is sent (what to do: spruce records)",
+            called(&c.unit),
+            id(Some(&c.here)),
+            id(c.there.as_ref()),
+            repo.remote
+        ));
+    }
+    if !left.held.is_empty() {
+        let n = left.held.len();
+        said.push(format!("{n} record(s) only in this clone, not sent by themselves (what to do: spruce records)"));
+    }
+    said
+}
+
+/// What [`Repo::records_left`] finds. Each record is named by its ref; a mark and the commit it points to are one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Unsent {
+    /// Accepted here and not on the remote yet: the next push that goes through takes them along.
+    pub pending: Vec<String>,
+    /// Changed here and on the remote: both versions are kept, none is sent before a person decides.
+    pub conflicts: Vec<RecordConflict>,
+    /// Kept in this clone without being sent: adopted without [`Adopt::push`](crate::Adopt), written with
+    /// [`Options::local_records`](crate::Options), or found here by a spruce that cannot tell whether the remote ever
+    /// had them.
+    pub held: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RecordConflict {
+    pub name: String,
+    /// The commit here; `None`: it was deleted here.
+    pub here: Option<String>,
+    /// The commit on the remote; `None`: it was deleted there.
+    pub remote: Option<String>,
+}
+
+pub(crate) fn unsent(repo: &Repo) -> Result<Unsent> {
+    let left = record_sync::left(repo)?;
+    let names = |l: Vec<Waiting>| l.into_iter().map(|w| w.unit).collect();
+    let both = |w: Waiting| RecordConflict {
+        here: w.here.oid().cloned(),
+        remote: w.there.as_ref().and_then(Side::oid).cloned(),
+        name: w.unit,
+    };
+    Ok(Unsent {
+        pending: names(left.pending),
+        conflicts: left.conflicts.into_iter().map(both).collect(),
+        held: names(left.held),
+    })
+}
+
 /// The `records` field of a command's JSON.
 pub fn to_json(repo: &Repo) -> Value {
     let reason = match repo.records.why() {
@@ -131,7 +214,11 @@ pub fn to_json(repo: &Repo) -> Value {
         Why::Emptied => Some("remote_emptied"),
         Why::Switched => Some("not_published"),
     };
-    json!({ "mode": if reason.is_some() { "local" } else { "remote" }, "reason": reason })
+    let left = unsent(repo).unwrap_or_default();
+    let conflicts = left.conflicts.iter().map(|c| json!({ "ref": c.name, "here": c.here, "remote": c.remote }));
+    json!({ "mode": if reason.is_some() { "local" } else { "remote" }, "reason": reason,
+            "pending": left.pending.len(), "conflicts": left.conflicts.len(), "held": left.held.len(),
+            "conflicted": conflicts.collect::<Vec<_>>() })
 }
 
 /// Say in the output of a command about something meant for others that nobody else gets it.
@@ -145,7 +232,7 @@ pub(crate) fn tell(repo: &Repo, mut out: Out, what: &str) -> Out {
 
 /// `spruce doctor`'s part.
 pub fn doctor(repo: &Repo, out: &mut Out) {
-    if let Some(l) = line(repo) {
+    for l in lines(repo) {
         out.human.push_str(&format!("\n{l}"));
     }
     if let Value::Object(m) = &mut out.data {
@@ -155,19 +242,23 @@ pub fn doctor(repo: &Repo, out: &mut Out) {
 
 // ---- fetch ----
 
-/// Take the record and journal refspecs an earlier `spruce init` or `clone` wrote out of `remote.<name>.fetch`: a
-/// plain `git fetch --prune` would overwrite and delete records too. Every other value stays as it is. `Repo::open`
-/// does it, so that whatever says that records are local has also made them safe; with nothing to remove it only looks
-/// at the config read there.
+/// Take the record refspecs that spruce up to 0.9.2 wrote out of `remote.<name>.fetch`: a plain `git fetch --prune`
+/// would overwrite and delete records of this clone, those the remote has not got yet too. With local records the journal
+/// ones go as well. Every other value stays as it is. `Repo::open` does it, before anything else can be done here; with
+/// nothing to remove it only looks at the config read there.
 pub(crate) fn stop_mirroring(repo: &Repo) {
-    let mut ours = crate::ops::setup::REFSPECS.map(String::from).to_vec();
-    ours.extend(crate::journal_sync::tracking_refspecs(repo));
-    crate::journal_sync::unset_refspecs(repo, &ours);
+    let ours = crate::ops::setup::REFSPECS.map(String::from);
+    if crate::journal_sync::unset_refspecs(repo, &ours) {
+        crate::ops::setup::note_set_up(repo);
+    }
+    if repo.records.kept_here() {
+        crate::journal_sync::unset_refspecs(repo, &crate::journal_sync::tracking_refspecs(repo));
+    }
 }
 
 /// Every ref under `prefixes` with its id: from the ref files when they tell, else one git process. `None`: git
 /// failed, which is not "there are none".
-fn refs_under(repo: &Repo, prefixes: &[&str]) -> Option<Refs> {
+pub(crate) fn refs_under(repo: &Repo, prefixes: &[&str]) -> Option<Refs> {
     let from_files = || {
         let files = crate::git::Files::new(&repo.common_dir, &repo.common_dir, repo.git.envs())?;
         let mut found = Refs::new();
@@ -187,14 +278,14 @@ fn refs_under(repo: &Repo, prefixes: &[&str]) -> Option<Refs> {
 }
 
 /// Lines `<id><sep><ref>` of records.
-fn parse(text: &str, sep: char) -> Refs {
+pub(crate) fn parse(text: &str, sep: char) -> Refs {
     let refs = text.lines().filter_map(|l| l.split_once(sep));
     let good = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
     refs.filter(|(id, r)| good(id) && r.starts_with("refs/")).map(|(id, r)| (r.to_string(), id.to_string())).collect()
 }
 
 /// The records the remote has now.
-fn on_remote(repo: &Repo) -> Result<Refs> {
+pub(crate) fn on_remote(repo: &Repo) -> Result<Refs> {
     let patterns = ALL.map(|p| format!("{p}*"));
     let mut args = vec!["ls-remote", "--quiet", &repo.remote];
     args.extend(patterns.iter().map(String::as_str));
@@ -204,81 +295,16 @@ fn on_remote(repo: &Repo) -> Result<Refs> {
     Ok(found)
 }
 
-/// The records of this clone before a fetch that prunes them. They are in a file too while it runs: git deletes them
-/// before it asks for the new objects, and a fetch may be interrupted there. The next one finds the file.
-pub(crate) struct Before {
-    records: Refs,
-}
-
-fn note_file(repo: &Repo) -> PathBuf {
-    repo.common_dir.join("spruce/records-fetching")
-}
-
-impl Before {
-    /// `None`: too few of them for a loss of many.
-    pub(crate) fn take(repo: &Repo) -> Option<Before> {
-        let mut records = refs_under(repo, &ALL)?;
-        for (r, id) in std::fs::read_to_string(note_file(repo)).map(|t| parse(&t, ' ')).unwrap_or_default() {
-            records.entry(r).or_insert(id);
-        }
-        if records.len() < 2 {
-            return None;
-        }
-        let text: String = records.iter().map(|(r, id)| format!("{id} {r}\n")).collect();
-        let _ = crate::journal::write_atomic(&note_file(repo), text.as_bytes());
-        Some(Before { records })
-    }
-
-    /// After the fetch, good or not: when it deleted records because the remote has none any more, put them back, and
-    /// keep this clone's records local until a person decides. `whole`: it asked for every record, not for one
-    /// branch's. Returns whether that happened.
-    pub(crate) fn settle(self, repo: &Repo, whole: bool) -> bool {
-        let kept = self.keep(repo, whole);
-        let _ = std::fs::remove_file(note_file(repo));
-        kept
-    }
-
-    fn keep(&self, repo: &Repo, whole: bool) -> bool {
-        let Some(now) = refs_under(repo, &ALL) else { return false };
-        let lost: Refs = self.records.iter().filter(|(r, _)| !now.contains_key(*r)).map(own).collect();
-        if lost.is_empty() || Self::published(repo, &lost).is_empty() {
-            return false;
-        }
-        // one branch's fetch says nothing of the other records: only then the remote is asked again
-        let there = if whole { now } else { on_remote(repo).unwrap_or(now) };
-        let gone: Refs = self.records.iter().filter(|(r, _)| !there.contains_key(*r)).map(own).collect();
-        let gone = Self::published(repo, &gone);
-        if !emptied(&gone, &there, count(self.records.keys())) {
-            return false;
-        }
-        let back: Vec<String> = lost.iter().map(|(r, id)| format!("create {r} {id}")).collect();
-        crate::journal_sync::apply_ref_cmds(repo, &back);
-        let _ = crate::journal::write_atomic(&marker(&repo.common_dir), b"emptied\n");
-        repo.records.set(Why::Emptied);
-        stop_mirroring(repo);
-        repo.journal_warning(format!(
-            "the remote no longer has {} of the {} records of this clone (tasks, reviews, marks, locks). They were \
-             kept, and records stay local from now on. {CHOICES}",
-            gone.len(),
-            count(self.records.keys()),
-        ));
-        true
-    }
-
-    /// Of `refs`, the records (without the marks' targets) that were on the remote: an open task that was never ready
-    /// and whose branch is not on the remote may be one that was not published, and a fetch drops it as documented (`Adopt::push`).
-    fn published(repo: &Repo, refs: &Refs) -> BTreeSet<String> {
-        let refs: Vec<(&String, &String)> = refs.iter().filter(|(r, _)| !r.starts_with(TARGETS)).collect();
-        let specs: Vec<String> = refs.iter().map(|(_, id)| format!("{id}:branch.toml")).collect();
-        let files = repo.git.read_many(&specs).unwrap_or_default();
-        let was = |i: usize, r: &str| {
-            let Some(name) = r.strip_prefix(BRANCHES) else { return true };
-            let text = files.get(i).cloned().flatten().unwrap_or_default();
-            let m = toml::from_str::<BranchMeta>(&String::from_utf8_lossy(&text));
-            m.map_or(true, |m| m.status != Status::Open || m.ready_head.is_some()) || repo.remote_head(name).is_some()
-        };
-        refs.iter().enumerate().filter(|(i, (r, _))| was(*i, r)).map(|(_, (r, _))| r.to_string()).collect()
-    }
+/// A fetch found that the remote has none of `gone` records (of `had`) any more, which is not a deletion of one or the
+/// other: they stay, and this clone's records are local until a person decides.
+pub(crate) fn keep_here(repo: &Repo, gone: usize, had: usize) {
+    let _ = crate::journal::write_atomic(&marker(&repo.common_dir), b"emptied\n");
+    repo.records.set(Why::Emptied);
+    stop_mirroring(repo);
+    repo.journal_warning(format!(
+        "the remote no longer has {gone} of the {had} records of this clone (tasks, reviews, marks, locks). They were \
+         kept, and records stay local from now on. {CHOICES}"
+    ));
 }
 
 const CHOICES: &str = "Keep it so: records = \"local\" in .git/spruce/config.toml. Put them on the remote again: spruce \
@@ -295,7 +321,7 @@ fn count<'a>(refs: impl Iterator<Item = &'a String>) -> usize {
 
 /// The remote lost its records, rather than one of them: all of a kind or all there were (two or more), or many at
 /// once. One record that went (an undone `start`, a deleted mark) is ordinary.
-fn emptied(gone: &BTreeSet<String>, there: &Refs, had: usize) -> bool {
+pub(crate) fn emptied<T>(gone: &BTreeSet<String>, there: &BTreeMap<String, T>, had: usize) -> bool {
     let of = |kind: &str| gone.iter().filter(|r| r.starts_with(kind)).count();
     let all_of_a_kind = KINDS.iter().any(|k| of(k) >= 2 && !there.keys().any(|r| r.starts_with(k)));
     let all = gone.len() >= 2 && count(there.keys()) == 0;
@@ -333,7 +359,7 @@ impl Differs {
 }
 
 /// `task x`, `mark x`, `the lock table`.
-fn called(r: &str) -> String {
+pub(crate) fn called(r: &str) -> String {
     match (r.strip_prefix(BRANCHES), r.strip_prefix(MARKS)) {
         (Some(b), _) => format!("task {b}"),
         (_, Some(m)) => format!("mark {m}"),
@@ -431,6 +457,7 @@ fn share(repo: &Repo, before: &Refs) -> Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
+    record_sync::give_way(repo)?;
     repo.records.set(Why::Shared);
     crate::ops::setup::configure_refspecs(repo, &crate::journal_sync::fetch_refspecs(repo))?;
     match repo.fetch() {
@@ -444,13 +471,113 @@ pub fn show_cmd(repo: &Repo) -> Result<Out> {
     let n = count(here(repo)?.keys());
     let mut human = line(repo).unwrap_or_else(|| "records go to the remote (records = \"remote\")".into());
     human.push_str(&format!("\n{n} record(s) in this clone"));
+    let left = record_sync::left(repo)?;
+    for (list, what) in [
+        (&left.pending, "not on the remote yet, sent with the next push"),
+        (&left.conflicts, "changed here and on the remote, both versions kept"),
+        (&left.held, "only in this clone, not sent by themselves"),
+    ] {
+        if !list.is_empty() {
+            let (names, _) = list_of(repo, &differing(list).iter().collect::<Vec<_>>());
+            human.push_str(&format!("\n{} record(s) {what}:{names}", list.len()));
+        }
+    }
     let why = repo.records.why();
     let undecided = matches!(why, Why::Emptied | Why::Switched);
     if undecided {
         human.push_str(&format!("\n{CHOICES}"));
     }
     let out = Out::new(human, json!({ "records": to_json(repo), "count": n }));
-    Ok(if undecided { out.next("spruce records publish").next("spruce records discard") } else { out })
+    let decide = undecided || !left.conflicts.is_empty() || !left.held.is_empty();
+    Ok(if decide { out.next("spruce records publish").next("spruce records discard") } else { out })
+}
+
+/// Records that differ, as `publish` and `discard` show them.
+fn differing(list: &[Waiting]) -> Vec<Differs> {
+    let one = |w: &Waiting| Differs {
+        name: w.unit.clone(),
+        here: w.here.oid().cloned(),
+        there: w.there.as_ref().and_then(Side::oid).cloned(),
+        ahead: false,
+        behind: false,
+    };
+    let mut list: Vec<&Waiting> = list.iter().collect();
+    list.sort_by_key(|w| (record_sync::by_kind(&w.unit), &w.unit));
+    list.into_iter().map(one).collect()
+}
+
+/// `publish` with shared records: those kept back here, and with `diverged` those both sides changed.
+fn publish_left(repo: &Repo, yes: bool, diverged: Option<&str>) -> Result<Out> {
+    repo.fetch()?;
+    let left = record_sync::left(repo)?;
+    if left.is_empty() {
+        return Ok(Out::new("records go to the remote already", json!({ "publish": [], "published": false })));
+    }
+    let mut send: Vec<Waiting> = left.pending.iter().chain(&left.held).cloned().collect();
+    if diverged == Some("ours") {
+        send.extend(left.conflicts.iter().cloned());
+    }
+    let (sent, both) = (differing(&send), differing(if diverged.is_none() { &left.conflicts } else { &[] }));
+    let (list, data) = list_of(repo, &sent.iter().collect::<Vec<_>>());
+    let (undecided, undecided_data) = list_of(repo, &both.iter().collect::<Vec<_>>());
+    let ups: Vec<RefUpdate> =
+        sent.iter().map(|d| RefUpdate { src: d.here.clone(), dst: d.name.clone(), expect: d.there.clone() }).collect();
+    let commits = commits_of(repo, &ups);
+    let mut data = json!({ "publish": data, "commits": commits, "diverged": undecided_data, "published": false,
+                           "remote": address(repo) });
+    let what = format!("{} record(s) to {}{list}", send.len(), repo.remote);
+    let choices = |e: Error| {
+        e.next("spruce records publish --yes --diverged ours     # this clone's replace the remote's")
+            .next("spruce records publish --yes --diverged theirs   # the remote's replace this clone's")
+    };
+    if !both.is_empty() {
+        let head = format!("{} record(s) changed here and on the remote:{undecided}", both.len());
+        if yes {
+            return Err(choices(Error::new(CONFLICT, "records_diverged", head).data(data)));
+        }
+        return Ok(Out::new(format!("would publish {what}\n{head}"), data)
+            .next("spruce records publish --yes --diverged ours|theirs"));
+    }
+    if !yes {
+        let with = diverged.map(|d| format!(" --diverged {d}")).unwrap_or_default();
+        return Ok(Out::new(format!("would publish {what}"), data)
+            .next(format!("spruce records publish --yes{with}"))
+            .next("spruce records discard"));
+    }
+    if diverged == Some("theirs") {
+        record_sync::resolve(repo, &left.conflicts.iter().collect::<Vec<_>>(), false)?;
+    }
+    record_sync::resolve(repo, &send.iter().collect::<Vec<_>>(), true)?;
+    if let (_, Some(e)) = record_sync::deliver(repo)? {
+        return Err(e); // (they wait for the next push)
+    }
+    data["published"] = json!(true);
+    Ok(Out::new(format!("published {what}"), data))
+}
+
+/// `discard` with shared records: the remote's versions replace those it does not have.
+fn discard_left(repo: &Repo, yes: bool) -> Result<Out> {
+    repo.fetch()?;
+    let left = record_sync::left(repo)?;
+    if left.is_empty() {
+        let same = "records are the remote's already: a fetch takes over what is deleted there";
+        return Ok(Out::new(same, json!({ "discard": [], "discarded": false })));
+    }
+    let lose: Vec<Waiting> = [left.pending, left.conflicts, left.held].concat();
+    let (list, data) = list_of(repo, &differing(&lose).iter().collect::<Vec<_>>());
+    let mut data = json!({ "discard": data, "discarded": false });
+    if !yes {
+        let what = format!("would delete or replace {} record(s) of this clone{list}", lose.len());
+        return Ok(Out::new(what, data).next("spruce records discard --yes").next("spruce records publish"));
+    }
+    record_sync::resolve(repo, &lose.iter().collect::<Vec<_>>(), false)?;
+    data["discarded"] = json!(true);
+    Ok(Out::new(format!("discarded {} record(s){list}", lose.len()), data))
+}
+
+/// The remote's address, without a password.
+fn address(repo: &Repo) -> Option<String> {
+    repo.git.config_get(&format!("remote.{}.url", repo.remote)).map(|u| crate::journal_dest::scrub(&u))
 }
 
 /// `spruce records publish`: show what this clone's records would put on the remote; with `yes`, do it and share them
@@ -458,7 +585,7 @@ pub fn show_cmd(repo: &Repo) -> Result<Out> {
 pub fn publish_cmd(repo: &Repo, yes: bool, diverged: Option<&str>) -> Result<Out> {
     decidable(repo, "publish")?;
     if !repo.records.kept_here() {
-        return Ok(Out::new("records go to the remote already", json!({ "publish": [], "published": false })));
+        return publish_left(repo, yes, diverged);
     }
     let (mine, there) = (here(repo)?, on_remote(repo)?);
     let all = compare(repo, &mine, &there)?;
@@ -482,7 +609,7 @@ pub fn publish_cmd(repo: &Repo, yes: bool, diverged: Option<&str>) -> Result<Out
     let (undecided, undecided_data) = list_of(repo, if diverged.is_none() { &both } else { &[] });
     let commits = commits_of(repo, &ups);
     let mut data = json!({ "publish": data, "commits": commits, "diverged": undecided_data, "published": false,
-                           "remote": repo.git.config_get(&format!("remote.{}.url", repo.remote)).map(|u| crate::journal_dest::scrub(&u)) });
+                           "remote": address(repo) });
     let what = format!(
         "{} record(s) to {}, with {commits} commit(s) it does not have (the records' events, and the checkpoints of \
          their branches){list}",
@@ -530,8 +657,7 @@ fn commits_of(repo: &Repo, ups: &[RefUpdate]) -> u64 {
 pub fn discard_cmd(repo: &Repo, yes: bool) -> Result<Out> {
     decidable(repo, "discard")?;
     if !repo.records.kept_here() {
-        let same = "records are the remote's already: a fetch takes over what is deleted there";
-        return Ok(Out::new(same, json!({ "discard": [], "discarded": false })));
+        return discard_left(repo, yes);
     }
     let (mine, there) = (here(repo)?, on_remote(repo)?);
     let all = compare(repo, &mine, &there)?;

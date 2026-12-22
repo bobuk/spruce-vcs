@@ -490,7 +490,9 @@ pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
             .filter(|c| c.scope == Scope::Remote)
             .map(|c| RefUpdate { src: c.before.clone(), dst: c.name.clone(), expect: c.after.clone() })
             .collect();
-        repo.push(&remote)?;
+        if !remote.is_empty() {
+            repo.push(&remote)?;
+        }
         // local refs: checked-out branches move with their worktree (reset --keep), others by compare-and-swap
         let mut plain = vec![];
         for c in todo.iter().filter(|c| c.scope == Scope::Local) {

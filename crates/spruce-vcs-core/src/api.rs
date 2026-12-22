@@ -18,8 +18,10 @@ pub struct Adopt {
     pub description: String,
     /// The task's id in the program that made the branch.
     pub external_id: Option<String>,
-    /// Publish the branch and its metadata to the remote. Without it the metadata stays local; with main on the
-    /// remote, a fetch (which mirrors `refs/spruce/branches/*`) drops unpublished metadata.
+    /// Publish the branch and its metadata to the remote. Without it the metadata stays in this clone: fetches keep it,
+    /// and no push of anything else takes it along ([`Repo::records_left`] lists it as `held`). It is published by what
+    /// pushes this very record: `spruce push` or `finish` on the branch, `branch_ready`, a landing, or
+    /// `spruce records publish`.
     pub push: bool,
     /// Stacked on this open branch (as `spruce start --on`): it lands after the parent, with its own changes only.
     /// The default base is then the merge base with the parent's head, not with main.
@@ -400,8 +402,10 @@ impl Repo {
             let branch_up =
                 RefUpdate { src: Some(head), dst: format!("refs/heads/{}", a.name), expect: found[3].clone() };
             self.push(&[branch_up, meta_up])?;
-        } else {
+        } else if a.push {
             self.update_local(&[meta_up])?;
+        } else {
+            self.update_local_held(&[meta_up])?;
         }
         Ok(m)
     }

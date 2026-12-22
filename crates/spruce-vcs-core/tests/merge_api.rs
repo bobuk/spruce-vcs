@@ -155,12 +155,14 @@ fn a_local_landing_of_an_unpushed_branch_needs_no_network() {
     assert!(repo.local_head("task").is_none(), "the branch went in the same transaction");
     assert_eq!(git(&remote, &["rev-parse", "main"]), remote_main, "nothing was pushed");
     assert_eq!(git(&remote, &["for-each-ref", "refs/spruce/"]), "");
-    // verify accepts it with the record here, and after a fetch dropped the record (not published yet)
+    // verify accepts it with the record here, which a fetch keeps (not published yet), and without it
     let report = repo.verify().unwrap();
     assert_eq!(report.violations, 0, "{:?}", report.checked);
     git(&work, &["remote", "set-url", "origin", &remote.to_string_lossy()]);
     repo.fetch().unwrap();
-    assert!(repo.branch("task").is_err(), "the fetch pruned the unpublished record");
+    assert_eq!(repo.branch("task").unwrap().merged_as.as_deref(), Some(commit.as_str()), "kept");
+    assert_eq!(repo.verify().unwrap().violations, 0);
+    git(&work, &["update-ref", "-d", "refs/spruce/branches/task"]);
     let report = repo.verify().unwrap();
     assert_eq!(report.violations, 0, "{:?}", report.checked);
     assert!(report.checked[0].record_pending);

@@ -371,18 +371,43 @@ fn fine_times(dir: &Path) -> Option<u32> {
     use std::io::Write;
     use std::os::unix::fs::MetadataExt;
     let path = dir.join("times");
-    let start = std::time::Instant::now();
-    let mut seen = HashSet::new();
-    let mut file = File::create(&path).ok()?;
-    let mut dev = 0;
-    for _ in 0..8 {
-        file.write_all(b"x").ok()?;
-        let m = file.metadata().ok()?;
-        dev = m.dev() as u32;
-        seen.insert((m.ctime(), m.ctime_nsec()));
+    fine_by(|| {
+        let start = std::time::Instant::now();
+        let mut seen = HashSet::new();
+        let mut file = File::create(&path).ok()?;
+        let mut dev = 0;
+        for _ in 0..WRITES {
+            file.write_all(b"x").ok()?;
+            let m = file.metadata().ok()?;
+            dev = m.dev() as u32;
+            seen.insert((m.ctime(), m.ctime_nsec()));
+        }
+        Some((dev, seen.len(), start.elapsed()))
+    })
+}
+
+/// How many writes [`fine_times`] looks at, and how often at most.
+#[cfg(unix)]
+const WRITES: usize = 8;
+#[cfg(unix)]
+const LOOKS: usize = 5;
+
+/// What `look` says of a file system: its device, how many different times [`WRITES`] writes got, and how long that took.
+/// A look during which this process had to wait for the processor says nothing, and is repeated: on a busy computer that
+/// is no sign of a coarse clock.
+#[cfg(unix)]
+fn fine_by(mut look: impl FnMut() -> Option<(u32, usize, std::time::Duration)>) -> Option<u32> {
+    for _ in 0..LOOKS {
+        let (dev, times, took) = look()?;
+        if times < WRITES {
+            return None;
+        }
+        // (in less than one tick of a coarse clock: it could not have given so many)
+        if took.as_micros() < 4000 {
+            return Some(dev);
+        }
     }
-    // (in less than one tick of a coarse clock: it could not have given eight)
-    (seen.len() == 8 && start.elapsed().as_micros() < 4000).then_some(dev)
+    None
 }
 
 #[cfg(not(unix))]
@@ -524,4 +549,31 @@ fn lend(ask: &Ask<'_>, files: &[Candidate<'_>], batch: &mut Batch<'_>) -> Result
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_look_at_the_clock_that_was_held_up_is_repeated() {
+        let (quick, held_up) = (Duration::from_micros(30), Duration::from_millis(5));
+        let answer = |looks: &[(usize, Duration)]| {
+            let mut asked = 0;
+            let fine = fine_by(|| {
+                let (times, took) = looks[asked];
+                asked += 1;
+                Some((7, times, took))
+            });
+            (fine, asked)
+        };
+        assert_eq!(answer(&[(8, quick)]), (Some(7), 1));
+        assert_eq!(answer(&[(8, held_up), (8, held_up), (8, quick)]), (Some(7), 3));
+        // two writes with one time: a coarse clock, however long it took to see that
+        assert_eq!(answer(&[(3, quick)]), (None, 1));
+        assert_eq!(answer(&[(8, held_up), (7, held_up)]), (None, 2));
+        // never in time: nothing is known of it, and it is not trusted
+        assert_eq!(answer(&[(8, held_up); LOOKS]), (None, LOOKS));
+    }
 }

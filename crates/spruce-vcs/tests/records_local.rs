@@ -183,7 +183,11 @@ fn the_first_command_stops_a_plain_fetch(command: &str) {
     w.land("one");
     w.task("two");
     let before = w.here();
-    assert!(w.fetch_refspecs().contains("refs/spruce") && w.fetch_refspecs().contains("refs/marks"));
+    // as spruce up to 0.9.2 set it up
+    for kind in ["spruce/branches", "spruce/marks", "marks"] {
+        let spec = format!("+refs/{kind}/*:refs/{kind}/*");
+        w.env.git(&w.app, &["config", "--add", "remote.origin.fetch", &spec]);
+    }
     w.local();
     w.ok(&[command]);
     assert_eq!(w.fetch_refspecs(), "+refs/heads/*:refs/remotes/origin/*");
@@ -233,13 +237,14 @@ fn status_and_doctor_say_it_in_one_line() {
     let w = world();
     let quiet = |args: &[&str]| assert!(!w.text(args).0.contains("records are"), "{args:?}");
     quiet(&["status"]);
-    assert_eq!(w.ok(&["status"])["records"], json!({ "mode": "remote", "reason": null }));
+    let nothing_left = |mode: &str, reason: Value| json!({ "mode": mode, "reason": reason, "pending": 0, "conflicts": 0, "held": 0, "conflicted": [] });
+    assert_eq!(w.ok(&["status"])["records"], nothing_left("remote", Value::Null));
     w.local();
     let says = |args: &[&str]| w.text(args).0.lines().filter(|l| l.contains("records are local")).count();
     assert_eq!((says(&["status"]), says(&["doctor"])), (1, 1));
     w.ok(&["start", "--name", "one", "First"]);
     assert_eq!((says(&["status"]), says(&["locks"]), says(&["review"])), (1, 1, 1));
-    assert_eq!(w.ok(&["status"])["records"], json!({ "mode": "local", "reason": "config" }));
+    assert_eq!(w.ok(&["status"])["records"], nothing_left("local", json!("config")));
 }
 
 #[test]
@@ -288,7 +293,7 @@ fn the_switch_back_publishes_only_when_told_to() {
     assert_eq!(v["published"], true);
     assert_eq!((w.there(), w.here()), (kept_then.clone(), kept_then));
     assert_eq!(w.ok(&["status"])["records"]["mode"], "remote");
-    assert!(w.fetch_refspecs().contains("refs/spruce/branches/"));
+    assert!(!w.fetch_refspecs().contains("refs/spruce/branches/"), "a plain fetch still leaves them alone");
     // shared from now on
     w.ok(&["desc", "Task three, shared"]);
     assert_eq!(w.there(), w.here());

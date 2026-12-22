@@ -253,7 +253,11 @@
       "string"
     ],
     "records": {
+      "conflicted": [],
+      "conflicts": "number",
+      "held": "number",
       "mode": "string",
+      "pending": "number",
       "reason": "null"
     },
     "sparse": "null",

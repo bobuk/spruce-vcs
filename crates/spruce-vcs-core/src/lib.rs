@@ -40,6 +40,7 @@ pub mod paths;
 pub mod people;
 pub mod pr;
 pub mod prepare;
+mod record_sync;
 pub mod records;
 pub mod redact;
 pub mod remote_read;

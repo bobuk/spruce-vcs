@@ -64,7 +64,7 @@ On a task branch:
 | `changes_requested` | array of object | Open review requests: `time`, `author`, `verdict`, `head`, `text`. |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
 | `sparse` | object or null | The worktree's sparse checkout: `cone` (bool: directories; `false`: hand-written patterns) and `paths`; `null` when it has every file. |
-| `records` | object | Where task records are kept: `mode` (`remote` or `local`) and, when local, `reason`: `config` (`records = "local"`), `remote_emptied` (a fetch found that the remote lost them, and kept the ones here), `not_published` (local before, `records` is `"remote"` now), `options` (the program asked for it); `null` with `remote`. |
+| `records` | object | Where task records are kept: `mode` (`remote` or `local`) and, when local, `reason`: `config` (`records = "local"`), `remote_emptied` (a fetch found that the remote lost them, and kept the ones here), `not_published` (local before, `records` is `"remote"` now), `options` (the program asked for it); `null` with `remote`. And how many of them the remote does not have as they are here, as of the last fetch: `pending` (number: accepted for the remote, sent with the next push), `conflicts` (number: changed here and on the remote, sent only after a decision with `spruce records`), `held` (number: only in this clone on purpose, or since before spruce noted what was sent; no push of something else takes them along), and `conflicted` (array of object: one for each conflict, with `ref` (string), `here` and `remote` (string or null: the commit of each version, `null` where it was deleted)). Each record counts once, in one of the three: a task with its reviews and `pr.toml`, a mark together with the commit it points to, the lock table as a whole; a deletion that waits counts too. With `mode` `local` all are 0 and `conflicted` is empty. |
 
 ## `spruce branch list [--all] [--ready]`
 
@@ -370,7 +370,8 @@ A refused checkpoint, `finish`, `ready` or `merge` exits 5 with `error.kind` `lo
 
 ## `spruce records` (`publish`, `discard`)
 
-`lock`, `locks` and `review` add `records` (as in `status`) when records are local; `doctor` always has it.
+`lock`, `locks` and `review` add `records` (as in `status`) when records are local. `doctor` always has it, with the
+same fields, types and counting rules: `mode`, `reason`, `pending`, `conflicts`, `held`, `conflicted`.
 
 `spruce records`: `records` (as in `status`) and `count` (number: records in this clone).
 
@@ -383,8 +384,13 @@ A refused checkpoint, `finish`, `ready` or `merge` exits 5 with `error.kind` `lo
 | `published` | bool | It was done (`--yes`); records go to the remote from then on. |
 | `discard`, `discarded` | array of object, bool | `discard`: the same for records deleted or replaced here. |
 
+While records are shared, `publish` and `discard` are about the ones in conflict and the ones held; those that wait go
+with the next push.
+
 Errors: `records_local` (exit 2: `records = "local"` is set), `records_diverged` (exit 5: `--yes` without
 `--diverged`), `busy` (exit 3: a record changed meanwhile; nothing is lost, run it again).
+Any command that would push a record in conflict: `record_conflict` (exit 5; data: `ref`, `here`, `remote` as in
+`conflicted`).
 
 ## `spruce split NAME --paths P...`
 
@@ -577,6 +583,9 @@ and the lists `comment`, `review`, `line_comment`, `event`, `check`, `commit` (`
 
 `spruce search` hits in PR discussions have `type` `pr`, an empty `session`, `step` = the GitHub id (0 for the PR's
 own text), `field` (`body`, `comment`, `review`, `line_comment`), and `pr` (`owner/name#n`), `author`, `url`.
+`spruce push` has `records_sent` (array of string): refs of the records that waited here and that the remote took after
+this push.
+
 `spruce push` gains `pr_push`: null, or `remote`, `pushed`, `error` when the task's PR branch lives on another
 remote.
 

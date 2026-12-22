@@ -103,7 +103,7 @@ pub fn refresh(repo: &Repo, name: &str) {
     let r = meta_ref(name);
     if repo.has_remote() && !repo.local_records() && !crate::fetched::is_fresh(repo, Some(name)) {
         let since = crate::fetched::now_ms();
-        if repo.git.ok(&["fetch", "--quiet", "--no-write-fetch-head", &repo.remote, &format!("+{r}:{r}")]) {
+        if repo.fetch_record(&r) {
             crate::fetched::note(repo, Some(name), since);
         }
     }

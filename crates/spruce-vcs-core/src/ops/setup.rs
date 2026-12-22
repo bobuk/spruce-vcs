@@ -5,22 +5,35 @@ use crate::repo::{Options, RefUpdate, Repo};
 use serde_json::json;
 use std::path::PathBuf;
 
-pub(crate) const REFSPECS: [&str; 3] = [
+/// What spruce up to 0.9.2 wrote into `remote.<name>.fetch`, right over this clone's records. `Repo::open` takes them
+/// out (see [`crate::records::stop_mirroring`]).
+pub(crate) const REFSPECS: [&str; 4] = [
     "+refs/spruce/branches/*:refs/spruce/branches/*",
     "+refs/spruce/marks/*:refs/spruce/marks/*",
+    "+refs/spruce/locks/*:refs/spruce/locks/*",
     "+refs/marks/*:refs/marks/*",
 ];
 
-/// Spruce refspecs for plain `git fetch` too; journals only with `journal.fetch = "all"`.
+/// Says that spruce was set up here, also in a clone whose tree has no `.spruce/` (see `Repo::is_spruce`).
+pub(crate) fn set_up_file(common_dir: &std::path::Path) -> PathBuf {
+    common_dir.join("spruce/set-up")
+}
+
+pub(crate) fn note_set_up(repo: &Repo) {
+    let _ = crate::journal::write_atomic(&set_up_file(&repo.common_dir), b"");
+}
+
+/// The journal refspecs, for a plain `git fetch` too, with `journal.fetch = "all"`. Records come only with spruce's own
+/// fetch, which does not lose what the remote has not got yet.
 pub(crate) fn configure_refspecs(repo: &Repo, journals: &[String]) -> Result<()> {
     let (g, remote) = (&repo.git, &repo.remote);
     let key = format!("remote.{remote}.fetch");
     if journals.is_empty() {
         crate::journal_sync::drop_refspecs(repo);
     }
+    note_set_up(repo);
     let existing = g.run(&["config", "--get-all", &key]).unwrap_or_default();
-    let records: &[&str] = if repo.records.kept_here() { &[] } else { &REFSPECS };
-    for spec in records.iter().copied().chain(journals.iter().map(String::as_str)) {
+    for spec in journals {
         if !existing.lines().any(|l| l == spec) {
             g.run(&["config", "--add", &key, spec])?;
         }

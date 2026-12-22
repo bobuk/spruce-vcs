@@ -1,6 +1,7 @@
 use crate::config::Config;
 use crate::error::{Error, ErrorKind, NETWORK, Result, USAGE};
 use crate::git::Git;
+use crate::record_sync::Scope;
 use std::path::{Path, PathBuf};
 
 /// Environment for git commands from the options: the caller's extras, then the identity.
@@ -128,10 +129,10 @@ pub struct Options {
     /// `None`: `user`.
     pub agent: Option<String>,
     /// Keep spruce's records local: only code (`refs/heads/*`) goes to the remote. Task metadata (with `review.toml`,
-    /// `pr.toml`), marks, locks and journals are written to local refs and never pushed, and fetches do not
-    /// mirror (or prune) them. `records = "local"` in the config does the same whatever is said here (see
-    /// [`crate::records`]). For a program that keeps its own records (CM) or a clone of someone else's
-    /// repository.
+    /// `pr.toml`), marks, locks and journals are written to local refs and never pushed, and fetches do not touch them.
+    /// Another handle or command in this clone that shares its records keeps them too and does not send them by itself.
+    /// `records = "local"` in the config does the same whatever is said here (see [`crate::records`]). For a program that
+    /// keeps its own records (CM) or a clone of someone else's repository.
     pub local_records: bool,
 }
 
@@ -189,8 +190,9 @@ impl Repo {
     /// path with the same git environment starts no git process. The config is read again
     /// when one of its files changes (size, times or inode: the repository's, the worktree's, the global and the
     /// system one), and never kept when it includes other files. `.spruce/config.toml` is read every time.
-    /// With `records = "local"` in either spruce config, refspecs of records and journals that an earlier `spruce init`
-    /// or `clone` wrote are taken out of `remote.<name>.fetch` here.
+    /// Refspecs of records that `spruce init` or `clone` up to 0.9.2 wrote are taken out of `remote.<name>.fetch` here:
+    /// with them a plain `git fetch --prune` deletes records the remote has not got yet. With `records = "local"` in either
+    /// spruce config those of journals too.
     ///
     /// Safe mode is on when the options ([`Options::safe`]) or either config file turn it on; a policy that cannot be
     /// read is an error.
@@ -330,10 +332,8 @@ impl Repo {
             completing: false,
             records,
         };
-        // before anything says that records are local: a plain `git fetch --prune` must not delete them any more
-        if repo.records.kept_here() {
-            crate::records::stop_mirroring(&repo);
-        }
+        // before anything is said or written here: a plain `git fetch --prune` must not delete records any more
+        crate::records::stop_mirroring(&repo);
         Ok(repo)
     }
 
@@ -606,6 +606,7 @@ impl Repo {
     pub fn is_spruce(&self) -> bool {
         self.root.join(".spruce").is_dir()
             || self.records.kept_here()
+            || crate::ops::setup::set_up_file(&self.common_dir).exists()
             || self
                 .git
                 .run(&["config", "--get-all", &format!("remote.{}.fetch", self.remote)])
@@ -642,47 +643,42 @@ impl Repo {
     }
 
     fn fetch_everything(&self) -> Result<()> {
-        let heads = format!("+refs/heads/*:refs/remotes/{}/*", self.remote);
+        self.records.refresh(&self.common_dir);
+        let heads = vec![format!("+refs/heads/*:refs/remotes/{}/*", self.remote)];
         if self.local_records() {
             if !self.opts.local_records {
                 // (only those of a journal repository of its own)
                 crate::journal_sync::fetch_active(self);
             }
-            return self.fetch_specs(vec![heads], false);
+            return self.fetch_specs(heads, None);
         }
         crate::journal_sync::fetch_active(self);
-        let specs = [
-            heads.as_str(),
-            "+refs/spruce/branches/*:refs/spruce/branches/*",
-            "+refs/spruce/marks/*:refs/spruce/marks/*",
-            "+refs/spruce/locks/*:refs/spruce/locks/*",
-            "+refs/marks/*:refs/marks/*",
-        ]
-        .map(String::from)
-        .to_vec();
-        self.fetch_specs(specs, true)
+        self.fetch_specs(heads, Some(Scope::All))
     }
 
     /// The fetch of a change to one branch's metadata (`meta::mutate`): its metadata ref, the branch itself and, with
     /// main on the remote, main; no other branches, marks, locks or journals. The refspecs are patterns (`<name>*`),
-    /// so a ref the remote lacks is no error and is pruned here, as `fetch` does (refs whose names only start with
+    /// so a ref the remote lacks is no error and its deletion is seen, as `fetch` does (refs whose names only start with
     /// these come along).
     pub(crate) fn fetch_branch(&self, name: &str) -> Result<()> {
+        self.records.refresh(&self.common_dir);
         let r = &self.remote;
-        let mut specs = vec![
-            format!("+refs/spruce/branches/{name}*:refs/spruce/branches/{name}*"),
-            format!("+refs/heads/{name}*:refs/remotes/{r}/{name}*"),
-        ];
-        if self.local_records() {
-            specs.remove(0);
-        }
+        let mut specs = vec![format!("+refs/heads/{name}*:refs/remotes/{r}/{name}*")];
         if !self.is_local_main() {
             specs.push(format!("+refs/heads/{0}*:refs/remotes/{r}/{0}*", self.main));
         }
-        self.fetch_specs(specs, false)
+        self.fetch_specs(specs, (!self.local_records()).then(|| Scope::Tasks(name.into())))
     }
 
-    fn fetch_specs(&self, specs: Vec<String>, journals: bool) -> Result<()> {
+    /// One record the remote has, and nothing else. `false`: it has none, or does not answer.
+    pub(crate) fn fetch_record(&self, r: &str) -> bool {
+        let options = ["--no-write-fetch-head", "--quiet"];
+        self.run_fetch(&options, vec![], Some(&Scope::One(r.into())), false).is_ok()
+    }
+
+    /// `heads` go to the remote-tracking branches; the records of `scope` to refs of their own, and are then brought
+    /// together with those of this clone (see `record_sync.rs`). A fetch that failed changes no record here.
+    fn fetch_specs(&self, heads: Vec<String>, scope: Option<Scope>) -> Result<()> {
         if !self.has_remote() && self.is_local_main() {
             return Ok(()); // everything is here
         }
@@ -690,40 +686,57 @@ impl Repo {
             return Err(Error::new(USAGE, "no_remote", format!("remote '{}' is not configured", self.remote))
                 .next("spruce init --remote <git-url>"));
         }
-        let mut args: Vec<String> = ["fetch", "--prune", "--quiet", &self.remote].map(String::from).to_vec();
-        args.extend(specs);
-        if journals {
-            args.extend(crate::journal_sync::fetch_refspecs(self));
-        }
-        // (every record, or one branch's; none with local records)
-        let whole = journals;
-        let records = (!self.local_records()).then(|| crate::records::Before::take(self)).flatten();
-        let journals = journals.then(|| crate::journal_sync::before_fetch(self));
+        // (with every record; none with local records)
+        let journals = matches!(scope, Some(Scope::All));
+        self.run_fetch(&["--prune", "--quiet"], heads, scope.as_ref(), journals)
+    }
+
+    fn run_fetch(&self, options: &[&str], heads: Vec<String>, scope: Option<&Scope>, journals: bool) -> Result<()> {
+        use crate::record_sync as sync;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        /// This git has no `fetch --porcelain` (before 2.41).
+        static OLD_GIT: AtomicBool = AtomicBool::new(false);
+        let journals_before = journals.then(|| crate::journal_sync::before_fetch(self));
+        let began = scope.map(|_| sync::begin(self)).transpose()?;
         // agents in parallel worktrees (and parallel commands in one clone) fetch at the same time and collide on
         // local refs: a held ref lock, or a ref another fetch moved between reading it and locking it (`fetching
         // ref … failed: incorrect old value provided`); the other fetch brought the same refs, so trying again
         // settles it
         let start = std::time::Instant::now();
         let mut pause = std::time::Duration::from_millis(25);
-        let done = loop {
+        let (said, _alone) = loop {
+            // (with `--porcelain` git leaves submodules alone: where there are some, they are fetched as before)
+            let says = scope.is_some() && !OLD_GIT.load(Ordering::Relaxed) && !self.root.join(".gitmodules").exists();
+            let alone = (scope.is_some() && !says).then(|| sync::alone(self)).transpose()?;
+            let mut args: Vec<String> = vec!["fetch".into()];
+            args.extend(options.iter().filter(|o| !says || **o != "--quiet").map(|o| o.to_string()));
+            args.extend(sync::ANSWER.iter().filter(|_| says).map(|o| o.to_string()));
+            args.push(self.remote.clone());
+            args.extend(heads.iter().cloned());
+            args.extend(scope.map(|s| s.specs(self)).unwrap_or_default());
+            if journals {
+                args.extend(crate::journal_sync::fetch_refspecs(self));
+            }
             match self.git.run_owned(&args) {
-                Ok(_) => break Ok(()),
+                Ok(out) => break (says.then_some(out), alone),
+                Err(e) if says && e.message.contains("unknown option") => OLD_GIT.store(true, Ordering::Relaxed),
                 Err(e) if local_ref_race(&e.message) && start.elapsed() < FETCH_PATIENCE => {
                     std::thread::sleep(pause.min(FETCH_PATIENCE.saturating_sub(start.elapsed())));
                     pause = (pause * 2).min(std::time::Duration::from_secs(1));
                 }
-                Err(e) => break Err(e),
+                Err(e) => return Err(e),
             }
         };
-        // also after a failure: git prunes before it asks for the objects
-        let kept = records.is_some_and(|r| r.settle(self, whole));
-        if done.is_ok()
-            && !kept
-            && let Some(j) = journals
-        {
+        if let (Some(scope), Some(began)) = (scope, began) {
+            let found = sync::answer(self, scope, said.as_deref())?;
+            if sync::settle(self, scope, &found, began)? {
+                return Ok(()); // (records are local now, and the project's journals with them)
+            }
+        }
+        if let Some(j) = journals_before {
             crate::journal_sync::after_fetch(self, j);
         }
-        done
+        Ok(())
     }
 
     /// Fetch, but tolerate being offline.
@@ -812,7 +825,8 @@ impl Repo {
         Ok(d)
     }
 
-    /// Where a ref of the remote is mirrored here: `refs/heads/x` → `refs/remotes/<remote>/x`; others as they are.
+    /// Where this clone has a ref of the remote: `refs/heads/x` → `refs/remotes/<remote>/x`; others as they are (of a
+    /// record that is the version here, which the remote may not have yet).
     pub fn local_ref_for(&self, dst: &str) -> String {
         match dst.strip_prefix("refs/heads/") {
             Some(b) => format!("refs/remotes/{}/{b}", self.remote),
@@ -821,13 +835,34 @@ impl Repo {
     }
 
     /// Compare-and-swap update of local refs in one transaction (`expect: None`: the ref must not exist).
+    ///
+    /// Nothing is sent. A record (a task's metadata, a mark, a lock) changed or deleted here is accepted for the remote
+    /// all the same: it is kept through every [`Repo::fetch`], also when a push of it was refused, and goes out with the
+    /// next [`Repo::push`] that succeeds. [`Repo::records_left`] says which ones still wait. With local records
+    /// ([`Repo::local_records`]) they stay here.
     pub fn update_local(&self, updates: &[RefUpdate]) -> Result<()> {
         crate::safe::history::publish(self, None, updates, "ref update")?;
         self.update_local_checked(updates)
     }
 
+    /// [`Repo::update_local`] of records nobody asked to publish: no push takes them along.
+    pub(crate) fn update_local_held(&self, updates: &[RefUpdate]) -> Result<()> {
+        crate::safe::history::publish(self, None, updates, "ref update")?;
+        let held = Some(crate::record_sync::Hold::Adopted);
+        crate::record_sync::accept(self, updates, held, || self.update_local_raw(updates))?;
+        self.record(updates, crate::oplog::Scope::Local);
+        Ok(())
+    }
+
+    /// The records of this clone that the remote does not have as they are here, as this clone knows it (no fetch): those
+    /// waiting for a push, those both sides changed, and those kept here on purpose. Nothing with local records.
+    pub fn records_left(&self) -> Result<crate::records::Unsent> {
+        self.records.refresh(&self.common_dir);
+        crate::records::unsent(self)
+    }
+
     fn update_local_checked(&self, updates: &[RefUpdate]) -> Result<()> {
-        self.update_local_raw(updates)?;
+        crate::record_sync::accept(self, updates, None, || self.update_local_raw(updates))?;
         self.record(updates, crate::oplog::Scope::Local);
         Ok(())
     }
@@ -881,8 +916,31 @@ impl Repo {
     /// Atomic compare-and-swap push of several refs; mirrors the result locally. With a local main, an update of
     /// main is applied locally (first, then the rest is pushed; undone if the push fails), and without a remote
     /// every update is local.
+    ///
+    /// Once it has succeeded, the records that wait here (see [`Repo::update_local`]) are sent too, each only over the
+    /// version the last fetch found there. One the remote does not take goes on waiting: that is a warning
+    /// ([`Repo::take_journal_warnings`]), the push itself succeeded. With no `updates` only the waiting records are sent,
+    /// and one that was not taken is an error. Fetch before: what the remote has must be known.
+    ///
+    /// `updates` of a record that waits replace what waited. One that both sides changed is refused (`record_conflict`).
     pub fn push(&self, updates: &[RefUpdate]) -> Result<()> {
-        self.push_with(updates, false)
+        if updates.is_empty() {
+            self.records.refresh(&self.common_dir);
+            return crate::record_sync::deliver(self)?.1.map_or(Ok(()), Err);
+        }
+        self.push_with(updates, false)?;
+        self.deliver();
+        Ok(())
+    }
+
+    /// Send the records that wait; what is not taken is a warning. The ones that were.
+    pub(crate) fn deliver(&self) -> Vec<String> {
+        let (sent, failed) = crate::record_sync::deliver(self).unwrap_or_else(|e| (vec![], Some(e)));
+        if let Some(e) = failed {
+            let why = e.message.trim().to_string();
+            self.journal_warning(format!("records of this clone were not sent, they wait for the next push: {why}"));
+        }
+        sent
     }
 
     /// Like [`Repo::push`], for creating something new: when the remote already has every ref with exactly the
@@ -890,7 +948,9 @@ impl Repo {
     /// checking their lease, so two writers that made byte-identical commits (same author, content and second, as
     /// two `mark create` of one name) would both win.
     pub(crate) fn push_new(&self, updates: &[RefUpdate]) -> Result<()> {
-        self.push_with(updates, true)
+        self.push_with(updates, true)?;
+        self.deliver();
+        Ok(())
     }
 
     /// [`Repo::push`] with journals (ref, commit) in the same atomic push. They were checked already and are never
@@ -898,8 +958,9 @@ impl Repo {
     /// size limit of its own) is given the updates alone: a journal does not hold up the code.
     pub(crate) fn push_along(&self, updates: &[RefUpdate], journals: &[(String, String)]) -> Result<bool> {
         if journals.is_empty() || updates.is_empty() || !updates.iter().all(|u| self.goes_to_remote(u)) {
-            return self.push(updates).map(|()| false);
+            return self.push_with(updates, false).map(|()| false);
         }
+        crate::record_sync::refuse_conflicts(self, updates)?;
         self.check_publish(updates)?;
         if self.push_remote(updates, journals, false).is_err() {
             return self.push_all(updates, false).map(|()| false);
@@ -909,6 +970,10 @@ impl Repo {
     }
 
     fn push_with(&self, updates: &[RefUpdate], new: bool) -> Result<()> {
+        self.records.refresh(&self.common_dir);
+        if !self.local_records() && self.has_remote() {
+            crate::record_sync::refuse_conflicts(self, updates)?;
+        }
         // the whole set before any member of it, wherever each goes
         self.check_publish(updates)?;
         if self.local_records() && self.has_remote() {
@@ -986,8 +1051,8 @@ impl Repo {
         // `push_new` needs the refs that were already up to date: `--porcelain` lists them (`--quiet` hides them)
         let mode = if new { "--porcelain" } else { "--quiet" };
         let mut args: Vec<String> = vec!["push".into(), "--atomic".into(), mode.into(), self.remote.clone()];
-        for u in updates {
-            args.push(format!("--force-with-lease={}:{}", u.dst, u.expect.clone().unwrap_or_default()));
+        for (u, lease) in updates.iter().zip(crate::record_sync::leases(self, updates)) {
+            args.push(format!("--force-with-lease={}:{}", u.dst, lease.unwrap_or_default()));
         }
         // no `+` on the refspecs: a matching lease alone allows a non-fast-forward update or a delete, while a
         // forced refspec lets two racing pushes that leased the same value both succeed (the later one silently
@@ -1035,6 +1100,12 @@ impl Repo {
         }
         // the remote has the update: that is the result. The local copy can fail to follow when another command
         // in this clone holds the ref's lock (a concurrent fetch); it is a cache, the next fetch fixes it
+        let (records, updates): (Vec<&RefUpdate>, Vec<&RefUpdate>) =
+            updates.iter().partition(|u| crate::record_sync::is_record(&u.dst));
+        let _ = crate::record_sync::confirm(self, &records, false);
+        if updates.is_empty() {
+            return Ok(());
+        }
         let script: String = updates
             .iter()
             .map(|u| match &u.src {
@@ -1044,7 +1115,7 @@ impl Repo {
             .collect();
         if self.git.run_input(&["update-ref", "--stdin"], Some(script.as_bytes())).is_err() {
             // one at a time: a ref another command holds stays behind, the others follow
-            for u in updates {
+            for u in &updates {
                 let local = self.local_ref_for(&u.dst);
                 let _ = match &u.src {
                     Some(s) => self.git.run(&["update-ref", &local, s]),

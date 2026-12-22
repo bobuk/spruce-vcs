@@ -154,8 +154,10 @@ impl World {
                 assert!(!contains(&all, m), "{when}: {m} is in the objects of {}", d.display());
             }
             let refs = self.refs(&d);
-            let bad: Vec<&String> =
-                refs.iter().filter(|r| r.contains("journal") || r.starts_with("refs/spruce/remotes/")).collect();
+            // (the only thing kept of a remote besides journals: the records it has)
+            let records = "refs/spruce/remotes/origin/records/";
+            let of_remote = |r: &str| r.starts_with("refs/spruce/remotes/") && !r.starts_with(records);
+            let bad: Vec<&String> = refs.iter().filter(|r| r.contains("journal") || of_remote(r)).collect();
             assert!(bad.is_empty(), "{when}: {bad:?} in {}", d.display());
             let log = self.env.git(&d, &["log", "--all", "--format=%B"]);
             assert!(!log.contains("Spruce-Journal"), "{when}: {log}");
@@ -485,7 +487,8 @@ fn whole_task(m: M) {
     assert!(log.contains(&format!("Spruce-Branch: {branch}")), "{log}");
     let specs = w.refspecs(app);
     assert!(specs.iter().any(|s| s == CUSTOM), "{specs:?}");
-    assert!(specs.iter().any(|s| s == "+refs/spruce/branches/*:refs/spruce/branches/*"), "{specs:?}");
+    let records = |s: &String| s.contains("refs/spruce/branches") || s.contains("marks") || s.contains("locks");
+    assert!(!specs.iter().any(records), "a plain fetch does not touch records: {specs:?}");
     assert_eq!(OURS.iter().all(|s| specs.iter().any(|x| x == s)), m == M::Normal, "{specs:?}");
 
     // a clone gets the code and the task; the journal only in the normal mode

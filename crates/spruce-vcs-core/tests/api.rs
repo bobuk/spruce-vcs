@@ -447,27 +447,33 @@ impl Mirrored {
 #[test]
 fn opening_with_local_records_stops_mirroring() {
     let m = Mirrored::new();
-    let shared = m.open(false);
     m.records("local");
-    assert_eq!(m.open(false), shared + 3, "one process for each refspec");
+    let first = m.open(false);
+    let shared = m.open(false);
+    assert_eq!(first, shared + 3, "one process for each refspec");
     assert_eq!(m.specs(), HEADS);
     let clean = m.config();
     assert_eq!(m.open(false), shared, "nothing left to remove");
     assert_eq!(m.config(), clean);
 }
 
-/// With shared records, or records only the program keeps local, git's config is the clone's own business.
+/// With shared records too, and with those only the program keeps local: a plain `git fetch --prune` would delete what
+/// the remote has not got yet. Only the refspecs of records go: journals follow their own setting.
 #[test]
-fn opening_without_the_setting_leaves_the_git_config() {
-    let m = Mirrored::new();
-    let before = m.config();
-    m.open(true);
-    assert_eq!(m.config(), before, "Options.local_records alone");
-    m.records("remote");
-    m.open(false);
-    assert_eq!(m.config(), before, "records = \"remote\"");
-    m.open(true);
-    assert_eq!(m.config(), before, "both");
+fn opening_with_shared_records_stops_mirroring_too() {
+    let others = ["+refs/spruce/journal/*:refs/spruce/remotes/origin/journal/*", "+refs/notes/*:refs/notes/*"];
+    for (local_records, setting) in [(false, None), (true, None), (false, Some("remote")), (true, Some("remote"))] {
+        let m = Mirrored::new();
+        setting.iter().for_each(|s| m.records(s));
+        for o in others {
+            plain_git(&m.work, &["config", "--add", "remote.origin.fetch", o]);
+        }
+        let first = m.open(local_records);
+        assert_eq!(m.specs().lines().collect::<Vec<_>>(), [HEADS, others[0], others[1]], "{local_records} {setting:?}");
+        let clean = m.config();
+        assert_eq!(first, m.open(local_records) + 3, "nothing left to remove");
+        assert_eq!(m.config(), clean);
+    }
 }
 
 /// A git config that cannot be written now: the open succeeds and the next one tries again.
@@ -491,4 +497,44 @@ fn opening_works_when_the_git_config_cannot_be_written() {
     }
     m.open(false);
     assert_eq!(m.specs(), HEADS);
+}
+
+#[test]
+fn records_left_names_what_the_remote_lacks() {
+    use spruce_vcs_core::meta::{self, meta_ref};
+    use spruce_vcs_core::{Adopt, repo::RefUpdate};
+    let tmp = tempfile::tempdir().unwrap();
+    let (work, origin, o) = train_world(tmp.path());
+    let r = Repo::open(&work, o.clone()).unwrap();
+    r.fetch().unwrap();
+    let there = |n: &str| plain_git(&origin, &["for-each-ref", "--format=%(objectname)", &meta_ref(n)]);
+    plain_git(&work, &["branch", "kept", "origin/main"]);
+    r.branch_adopt(Adopt { name: "kept".into(), description: "Kept".into(), ..Adopt::default() }).unwrap();
+    let left = r.records_left().unwrap();
+    assert_eq!((left.pending.len(), left.conflicts.len(), left.held), (0, 0, vec![meta_ref("kept")]));
+    // accepted, then sent by a push with nothing else in it; the held one is not
+    let (m, _) = meta::read(&r.git, "kept").unwrap().unwrap();
+    let c = meta::write(&r.git, &meta::BranchMeta { name: "new".into(), ..m }, &[], "start").unwrap();
+    r.update_local(&[RefUpdate { src: Some(c.clone()), dst: meta_ref("new"), expect: None }]).unwrap();
+    assert_eq!(r.records_left().unwrap().pending, [meta_ref("new")]);
+    r.push(&[]).unwrap();
+    assert_eq!((there("new"), there("kept")), (c.clone(), String::new()));
+    let left = r.records_left().unwrap();
+    assert_eq!((left.pending.len(), left.held), (0, vec![meta_ref("kept")]));
+    // a push of its own ref publishes it
+    let kept = r.git.rev(&meta_ref("kept"));
+    r.push(&[RefUpdate { src: kept.clone(), dst: meta_ref("kept"), expect: kept.clone() }]).unwrap();
+    assert_eq!(Some(there("kept")), kept);
+    assert_eq!(r.records_left().unwrap(), Default::default());
+    // both sides changed one
+    let (m, _) = meta::read(&r.git, "new").unwrap().unwrap();
+    let ours = meta::write(&r.git, &m, std::slice::from_ref(&c), "ours").unwrap();
+    let theirs = meta::write(&r.git, &m, std::slice::from_ref(&c), "theirs").unwrap();
+    plain_git(&work, &["push", "-q", "origin", &format!("{theirs}:{}", meta_ref("new"))]);
+    r.update_local(&[RefUpdate { src: Some(ours.clone()), dst: meta_ref("new"), expect: Some(c) }]).unwrap();
+    r.fetch().unwrap();
+    let left = r.records_left().unwrap();
+    assert_eq!((left.pending.len(), left.held.len(), left.conflicts.len()), (0, 0, 1));
+    let both = &left.conflicts[0];
+    assert_eq!((&both.name, &both.here, &both.remote), (&meta_ref("new"), &Some(ours), &Some(theirs)));
 }

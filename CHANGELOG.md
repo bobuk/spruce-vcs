@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: a fetch deleted unsent records, or put the remote's older version over them.** A task record (also a mark or
+  a lock) that was written here and that the remote had not taken, for example because signing the push failed, was
+  deleted by the next successful fetch; an edit of a published one was undone. `spruce verify` then reported `no_meta`
+  for the landing. Now a fetch writes the remote's records to refs of their own (`refs/spruce/remotes/<remote>/records/`)
+  and compares three versions: the last one the remote is known to have had, the one here and the one fetched. What
+  changed only there is taken over, deletions too; what changed only here stays.
+  - **Records that wait are sent by the next `spruce push` that succeeds** (also by `commit --push`, `finish` and every
+    other command that pushes), each only over the version the last fetch found on the remote. One the remote refuses
+    goes on waiting and holds up neither the push nor the others. A mark and its commit go together.
+  - **A record changed on both sides is a conflict**: the version here stays, the remote's is kept in
+    `refs/spruce/remotes/<remote>/conflicts/`, a warning names the record and both versions (or the deletion), and
+    neither is sent until a person decides: `spruce records` shows them, `spruce records publish --yes --diverged
+    ours|theirs` or `spruce records discard --yes` settles them. A command that would change such a record stops with
+    `record_conflict` (exit 5).
+  - **Records kept here on purpose** (`Adopt::push = false`, `Options::local_records`) are no longer deleted by a fetch,
+    and nothing sends them but a push of that very record or `spruce records publish`. In a clone from before this version
+    a record that the remote does not have is kept the same way: nobody can tell whether it was never sent or was
+    deleted there.
+  - `status` and `doctor` count all three, in text and in JSON: `records.pending`, `conflicts`, `held` and the list
+    `conflicted`. A mark and its commit count as one.
+  - `spruce init` and `clone` no longer write refspecs for records into `remote.<name>.fetch`, and the first spruce
+    command (or `Repo::open`) in an existing clone takes them out: a plain `git fetch --prune` does not touch records any
+    more, and does not bring new ones either. Other refspecs, and those of journals, stay.
+  - The safeguard of 0.9.2 against a remote that lost its records counts only records it is known to have had.
+  - Library: new `Repo::records_left()` with `records::Unsent` and `records::RecordConflict`; `Repo::push(&[])` sends the
+    records that wait and fails when one is not taken; `Repo::push` sends them after its own updates and reports one that
+    is not taken in `Repo::take_journal_warnings`. No struct got a field and no public item changed its name.
+
+  **What CM changes.** Nothing has to change to build. The waiting list of unsent records can go once these hold:
+  - Every spruce that fetches in the clone, the library in CM and the installed binary, has this version: 0.9.2 still
+    deletes them.
+  - What is on the list now has been written once more with `Repo::update_local`: this version does not bring back
+    records that an earlier fetch deleted.
+  - From then on a record may be forgotten as soon as `Repo::update_local` has returned `Ok` on a `Repo` whose
+    `local_records()` is `false`; before that it is accepted nowhere. A refused `Repo::push` of an update that was never
+    given to `update_local` leaves nothing here to retry. A record adopted with `push: false` stays held also when it is
+    changed with `update_local`; it goes with a `Repo::push` of its own ref, `branch_ready` or a landing.
+  - To deliver, call `Repo::fetch` and then `Repo::push`, with any updates or with none: `Repo::push(&[])`. A record has
+    arrived when `Repo::records_left` names it neither in `pending` nor in `conflicts` (`held` are those kept here on
+    purpose); one in `conflicts` needs a person, a retry does not help.
+  - **A plain `git push` is not this path.** It sends only the refs it names, not the others that wait; it does not check
+    for conflicts, nor what the remote has unless it is given a lease; and spruce learns of it with the next
+    `Repo::fetch`, until then the record still counts as pending. So a landing that pushes main with `git push` and the
+    record in the same or another `git push` still needs `Repo::fetch` and `Repo::push(&[])` afterwards.
+
+- **Fixed: on a busy computer safe mode now and then refused a commit right after a checkout** because of a file with a
+  filter that nobody had changed («it is as new as the index»). Whether the file system tells two quick writes apart is
+  measured, and a measurement during which spruce had to wait for the processor counted as a no. It is repeated now.
+
 ## 0.9.2
 
 Released 2026-12-22.

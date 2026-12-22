@@ -38,7 +38,7 @@ pub(crate) enum Target {
 /// The kernel's lock on an open file, without waiting: held until the file is closed, so until the process ends in
 /// whatever way. (`File::try_lock` is newer than the Rust this is built with.)
 #[cfg(unix)]
-fn try_lock(f: &File) -> bool {
+pub(crate) fn try_lock(f: &File) -> bool {
     unsafe extern "C" {
         fn flock(fd: i32, operation: i32) -> i32;
     }
@@ -48,7 +48,7 @@ fn try_lock(f: &File) -> bool {
 }
 
 #[cfg(not(unix))]
-fn try_lock(_: &File) -> bool {
+pub(crate) fn try_lock(_: &File) -> bool {
     false
 }
 

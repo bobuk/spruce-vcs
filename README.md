@@ -211,8 +211,12 @@ refs/marks/<mark>                 the commit the mark points to (`git checkout m
 
 Each metadata commit's message is the event (`start`, `push <sha>`, `desc`, `ready`, `close`, `merge <sha>`) and
 its parents are the previous metadata commit and the branch head, so merged and closed branches stay reachable and
-`git log refs/spruce/branches/<branch>` is the audit log of a task. `spruce init` / `spruce clone` add fetch refspecs
-for `refs/spruce/*`, so a plain `git fetch` keeps them up to date.
+`git log refs/spruce/branches/<branch>` is the audit log of a task. They come with
+spruce's own fetches, not with a plain `git fetch`.
+
+A record written here that the remote has not taken (a refused push, no network) stays through every fetch and goes out
+with the next `spruce push` that succeeds; `spruce status` and `spruce doctor` say how many wait. When a record was changed
+here and on the remote, both versions are kept, neither is sent, and `spruce records` shows how to decide.
 
 ## Command reference
 
@@ -222,7 +226,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 
 | Command | What it does |
 |---|---|
-| `spruce init [PATH] [--remote URL \| --create-remote PATH] [--local-main] [--no-lock-driver]` | Set up spruce in a directory (runs `git init` if needed) and add refspecs. If the remote has no `main`, seed it: an empty repository gets a default `.spruce/config.toml` and an initial commit. Ends detached at `main`. `--create-remote` creates a bare repository and uses it as the remote. `--local-main` keeps `main` as a local branch (`main = "local"`): no remote is needed, merges move the local branch with compare-and-swap, fetch never moves it; with a remote, task branches and their metadata still go there, main does not. Also sets up the lock-file merge driver (below) unless `--no-lock-driver`: `.gitattributes` lines (in the initial commit of a new repository, else left for you to commit) and git config. |
+| `spruce init [PATH] [--remote URL \| --create-remote PATH] [--local-main] [--no-lock-driver]` | Set up spruce in a directory (runs `git init` if needed) and add the refspecs of journals. If the remote has no `main`, seed it: an empty repository gets a default `.spruce/config.toml` and an initial commit. Ends detached at `main`. `--create-remote` creates a bare repository and uses it as the remote. `--local-main` keeps `main` as a local branch (`main = "local"`): no remote is needed, merges move the local branch with compare-and-swap, fetch never moves it; with a remote, task branches and their metadata still go there, main does not. Also sets up the lock-file merge driver (below) unless `--no-lock-driver`: `.gitattributes` lines (in the initial commit of a new repository, else left for you to commit) and git config. |
 | `spruce clone URL [DEST] [--path DIR]...` | Clone a spruce repository and leave it detached at `main`; configures the lock-file merge driver when `.gitattributes` asks for it. With `--path`, a partial clone (`--filter=blob:none`) with a sparse checkout of those directories (see [Sparse worktrees](#sparse-worktrees)). |
 | `spruce merge-driver install [--no-attributes]` | Set up the lock-file and structural merge drivers in this repository: git config, and `.gitattributes` lines for every known lock file and source file type (commit them; or, with `--no-attributes`, put the lines in `<git dir>/info/attributes`: see [No spruce files in the tree](#no-spruce-files-in-the-tree)). In a bare repository only the git config (see [Merging through `git merge-tree`](#merging-through-git-merge-tree-programs-such-as-the-cm-train)). |
 | `spruce merge-driver code O A B PATH` | The structural merge driver, run by git (`%O %A %B %P`) for source files: a line merge first, and where that conflicts a merge by declarations (see "Code merges by declarations"); exit 1 on a conflict. |
@@ -249,8 +253,8 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce lock PATH... [--reason R]` | Lock files or directories for the current branch (for what a merge cannot combine: images, binaries, generated files). Until the branch is merged or closed, a checkpoint, `finish` or `merge` of another branch that changes a locked path is refused with exit 5 (`locked`, naming the branch, owner and reason). The table lives in `refs/spruce/locks/table` (`locks.toml`), updated with compare-and-swap pushes and fetched with every fetch. With `[locks] required = ["*.png", "assets/**"]` (gitignore-like globs) a branch must hold the lock to change such paths (`lock_required`). `spruce status` lists the locks the branch holds and the locked files it changes; the viewer has `/locks` and a card on the branch page. |
 | `spruce unlock [PATH...] [--force]` | Release locks of the current branch (all of them without paths); `--force` breaks another branch's lock. Locks are released by themselves when their branch is merged or closed. |
 | `spruce locks` | List the locks (and `[locks] required`). |
-| `spruce records` | Where task records are kept (`records = "remote" \| "local"`), and what to do when this clone holds some back. |
-| `spruce records publish [--yes] [--diverged ours\|theirs]` | After a switch back from `records = "local"`: show the records (and how many commits) that would go to the remote; with `--yes`, publish them and share records from then on. Records changed on both sides need `--diverged`. |
+| `spruce records` | Where task records are kept (`records = "remote" \| "local"`), which ones wait for a push, are in conflict or are held here, and what to do about them. |
+| `spruce records publish [--yes] [--diverged ours\|theirs]` | After a switch back from `records = "local"`, or for records in conflict or held here: show the records (and how many commits) that would go to the remote; with `--yes`, publish them and share records from then on. Records changed on both sides need `--diverged`. |
 | `spruce records discard [--yes]` | The other way: show the records the remote does not have as they are here; with `--yes`, delete them here and take the remote's. |
 | `spruce split NAME --paths P... [--name NEW] "<summary>"` | Move the changes a task makes under some paths (files, directories, pathspecs; relative to the current directory) into a new task: NEW gets exactly those changes on NAME's base (a stacked NAME's NEW is stacked on the same parent), NAME gets a checkpoint that puts those paths back as they are on its base (its worktree moves with it; refused when it has uncommitted changes to them). Both stay open and are published; NEW's metadata has `split_from`, and its viewer page shows the source's agent steps from before the split. |
 | `spruce resolve [PATH...]` | Mark conflicted files resolved: named files must have no markers left (binary or deleted-on-one-side files are resolved by naming them); without paths, every file whose markers are gone. Checkpoints the resolution. A plain `spruce commit` also clears files whose markers are gone. |
@@ -657,14 +661,13 @@ clones the project; the personal file wins.
   records are local. Back up `.git` if you need them.
 - **What was published stays on the remote** until you delete it there: `git push origin --delete <ref>` for each ref
   `git ls-remote origin 'refs/spruce/*' 'refs/marks/*'` lists. First set `records = "local"` in every clone and run
-  `spruce records` there: the first spruce command after the change also stops a plain `git fetch --prune` from deleting
-  the records of that clone.
+  `spruce records` there, so that no fetch of theirs takes the deletions over.
 - **Switching back** to `"remote"` publishes nothing by itself. The clone stays local until `spruce records publish`
   has shown you what would go and you repeat it with `--yes` (or take the remote's with `spruce records discard`).
 - **A remote that lost its records** (with `records = "remote"`): a fetch that finds all of them, or many at once, gone
   keeps the ones of this clone, says so and leaves records local until you choose. One record deleted elsewhere is
-  deleted here too, as always. A plain `git fetch --prune` is git's own and deletes them unless `records` is `"local"`
-  and a spruce command has run since it was set.
+  deleted here too, as always, and records the remote never had do not count. A plain `git fetch --prune` does not touch
+  records once a spruce command has run in the clone (it takes out the refspecs that versions up to 0.9.2 wrote).
 
 ### Bringing journals to another computer
 

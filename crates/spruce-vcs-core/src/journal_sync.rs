@@ -133,8 +133,9 @@ pub(crate) fn drop_refspecs(repo: &Repo) {
     }
 }
 
-/// Remove the values `ours` from `remote.<name>.fetch`. No git process when the config read once has none of them.
-pub(crate) fn unset_refspecs(repo: &Repo, ours: &[String]) {
+/// Remove the values `ours` from `remote.<name>.fetch`; `true`: there were some. No git process when the config read once
+/// has none of them.
+pub(crate) fn unset_refspecs(repo: &Repo, ours: &[String]) -> bool {
     let key = format!("remote.{}.fetch", repo.remote);
     let there: Vec<String> = match repo.git.config_cached() {
         Some(list) => list.iter().filter(|(k, _)| *k == key).map(|(_, v)| v.clone()).collect(),
@@ -143,10 +144,12 @@ pub(crate) fn unset_refspecs(repo: &Repo, ours: &[String]) {
             out.lines().map(String::from).collect()
         }
     };
-    for spec in ours.iter().filter(|o| there.contains(o)) {
+    let found: Vec<&String> = ours.iter().filter(|o| there.contains(o)).collect();
+    for spec in &found {
         // fails when there is no such value (any more): then there is nothing to remove
         let _ = repo.git.run(&["config", "--local", "--fixed-value", "--unset-all", &key, spec]);
     }
+    !found.is_empty()
 }
 
 /// Remote-tracking journal refs before a fetch; `None` when journals are not fetched.

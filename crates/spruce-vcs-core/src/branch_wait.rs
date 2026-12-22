@@ -125,13 +125,16 @@ pub fn observe(repo: &Repo, name: &str) -> Result<(State, Option<BranchMeta>)> {
 /// Remote refs worth asking about, with where this clone keeps each.
 fn watched(repo: &Repo, name: &str) -> Vec<(String, String)> {
     let mut refs = vec![format!("refs/heads/{name}")];
-    if !repo.local_records() {
-        refs.push(meta_ref(name));
-    }
     if !repo.is_local_main() {
         refs.push(format!("refs/heads/{}", repo.main));
     }
-    refs.into_iter().map(|r| (r.clone(), repo.local_ref_for(&r))).collect()
+    let mut pairs: Vec<(String, String)> = refs.into_iter().map(|r| (r.clone(), repo.local_ref_for(&r))).collect();
+    if !repo.local_records() {
+        // (the record here may be one the remote has not got yet)
+        let r = meta_ref(name);
+        pairs.push((r.clone(), crate::record_sync::tracking(repo, &r)));
+    }
+    pairs
 }
 
 /// `ref → commit` for exactly these refs, from `out` lines `<commit> <ref>` (tab or space).
