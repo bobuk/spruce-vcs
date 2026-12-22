@@ -100,16 +100,16 @@ pub(crate) fn collect(
     Ok(staged)
 }
 
-/// `git add -A --sparse [-- specs]` in `dir`; `git` is that of `q` with a private index. What the index then holds is
-/// still to be checked; what could not be staged is a failure in `batch`.
+/// `git add -A --sparse [-- specs]` in `dir`; `git` is that of `q` with a private index, at the root of the worktree:
+/// in a folder git lists only what is there, by other names. What the index then holds is still to be checked; what
+/// could not be staged is a failure in `batch`.
 fn add(q: &Quarantine, git: &Git, dir: &Path, specs: &[String], batch: &mut Batch<'_>) -> Result<Staged> {
-    let git = git.at(dir);
-    let drivers = drivers(&git)?;
-    let before = if drivers.is_empty() { Entries::new() } else { listed(&git)? };
+    let drivers = drivers(git)?;
+    let before = if drivers.is_empty() { Entries::new() } else { listed(git)? };
     let set = |v: String| ["-c".to_string(), v];
     let none = |d| ["clean=", "process=", "required=false"].map(|v| format!("filter.{d}.{v}"));
     let off: Vec<String> = drivers.iter().flat_map(none).flat_map(set).collect();
-    if crate::sparse::is_sparse(&git, q.scratch().parent().unwrap_or(dir)) {
+    if crate::sparse::is_sparse(git, q.scratch().parent().unwrap_or(dir)) {
         // git needs the store to find the files behind the folders of a sparse index, and drops those it cannot find
         let whole = ["-c", "index.sparse=false", "update-index", "--force-write-index"];
         git.run(&off.iter().map(String::as_str).chain(whole).collect::<Vec<_>>())?;
@@ -124,7 +124,7 @@ fn add(q: &Quarantine, git: &Git, dir: &Path, specs: &[String], batch: &mut Batc
             a.push("--");
             a.extend(specs.iter().map(String::as_str));
         }
-        q.alone(&git, |git| git.run_bytes(&a, None))
+        q.alone(&git.at(dir), |git| git.run_bytes(&a, None))
     };
     if let Err(e) = run(&["add", "-A", "--sparse", "--ignore-errors"]) {
         // 1: it went on past what it could not take, which is still to be added
@@ -141,10 +141,10 @@ fn add(q: &Quarantine, git: &Git, dir: &Path, specs: &[String], batch: &mut Batc
             batch.failed(path.strip_suffix(b"/").unwrap_or(path), "git could not read or stage it");
         }
     }
-    let entries = listed(&git)?;
+    let entries = listed(git)?;
     if !drivers.is_empty() {
         let new = entries.iter().filter(|(p, e)| before.get(*p) != Some(*e)).collect();
-        filtered(&git, &drivers, new, batch)?;
+        filtered(git, &drivers, new, batch)?;
     }
     Ok(Staged { entries, off })
 }

@@ -2658,6 +2658,87 @@ fn what_is_staged_aside_is_what_git_stages() {
     }
 }
 
+/// Named from a folder, a commit still takes the whole index, and looks at all of it by its paths from the root.
+#[test]
+fn a_commit_from_a_folder_is_of_the_whole_index() {
+    let at = |w: &World, o: Options| Repo::open(&w.dir, Options { cwd: Some(w.dir.join("sub")), ..o }).unwrap();
+    let (a, b) = (World::new(), World::new());
+    let each = |f: &dyn Fn(&World)| [&a, &b].map(f);
+    each(&|w| {
+        w.write("sub/one.txt", "1\n");
+        w.write("top.txt", "1\n");
+        commit(&w.off()).unwrap().unwrap();
+        // held by another task: files this one leaves alone, and one it does not have yet
+        branch::start(&w.off(), vec!["Second".into()], Some("t2".into()), false, None).unwrap();
+        locks::lock_cmd(&w.off(), vec!["a.txt".into(), "sub/held.txt".into()], None).unwrap();
+        w.git(&["switch", "-q", "t1"]);
+    });
+    for (n, no_verify) in [true, false].into_iter().enumerate() {
+        each(&|w| {
+            w.write("top.txt", format!("staged {n}\n"));
+            w.git(&["add", "top.txt"]);
+            w.write("sub/one.txt", format!("changed {n}\n"));
+            w.write(&format!("beside{n}.txt"), format!("beside {n}\n"));
+        });
+        let specs = ["one.txt".to_string(), format!("../beside{n}.txt")];
+        let trees = [(&a, opts().safe()), (&b, opts())].map(|(w, o)| {
+            work::commit_in(&at(w, o), &specs, no_verify).unwrap().unwrap();
+            w.git(&["rev-parse", "HEAD^{tree}"])
+        });
+        assert_eq!(trees[0], trees[1]);
+        assert_eq!(a.stored_at("HEAD", "top.txt"), format!("staged {n}\n").as_bytes());
+        assert_eq!(a.git(&["status", "--porcelain"]), "");
+        assert_eq!(work::commit_in(&at(&a, opts().safe()), &specs, no_verify).unwrap(), None, "nothing is left");
+    }
+    let r = at(&a, opts().safe());
+    let of = |spec: &str| work::commit_in(&r, &[spec.into()], true);
+    a.write("sub/held.txt", "x\n");
+    a.untouched("locked", &[], || of("held.txt"));
+    std::fs::remove_file(a.dir.join("sub/held.txt")).unwrap();
+    // staged by git itself, outside the folder
+    a.write("top.txt", token());
+    a.git(&["add", "top.txt"]);
+    a.write("sub/one.txt", "clean\n");
+    let e = a.untouched(safe::BLOCKED, &[], || of("one.txt"));
+    assert_eq!(found(&e), [("top.txt".to_string(), "secret/github-token".to_string())]);
+    a.git(&["reset", "-q", "--hard"]);
+    let ran = a.tmp.join("ran");
+    a.git(&["config", "filter.up.clean", &format!("touch '{}'; cat", ran.display())]);
+    a.write(".gitattributes", "/x.up filter=up\n/sub/y.up filter=up\n");
+    for (spec, path) in [("../x.up", "x.up"), ("y.up", "sub/y.up")] {
+        a.write(path, "clean\n");
+        let e = a.untouched(safe::NOT_INSPECTED, &[], || of(spec));
+        assert_eq!(e.data["safe"]["failures"][0]["what"], path);
+    }
+    assert!(!ran.exists(), "the program was run");
+}
+
+/// The side taken of a conflict, named from a folder: what is staged elsewhere is looked at too.
+#[test]
+fn a_side_taken_from_a_folder_leaves_nothing_unchecked() {
+    let w = World::new();
+    w.write("sub/a.txt", "base\n");
+    commit(&w.off()).unwrap().unwrap();
+    w.git(&["branch", "side"]);
+    w.write("sub/a.txt", "ours\n");
+    commit(&w.off()).unwrap().unwrap();
+    w.git(&["switch", "-q", "side"]);
+    w.write("sub/a.txt", "theirs\n");
+    w.git(&["commit", "-qam", "theirs"]);
+    w.git(&["switch", "-q", "t1"]);
+    assert!(!try_git(&w.dir, &["merge", "-q", "side"]).0, "a conflict");
+    w.write("top.txt", token());
+    w.git(&["add", "top.txt"]);
+    let r = Repo::open(&w.dir, Options { cwd: Some(w.dir.join("sub")), ..opts().safe() }).unwrap();
+    let take = || work::conflict_take(&r, "a.txt".into(), false, true);
+    let e = w.refused(take);
+    assert_eq!(found(&e), [("top.txt".to_string(), "secret/github-token".to_string())]);
+    w.git(&["rm", "-q", "--cached", "top.txt"]);
+    take().unwrap();
+    assert_eq!(w.git(&["ls-files", "-u"]), "");
+    assert_eq!(w.git(&["show", ":sub/a.txt"]), "theirs");
+}
+
 /// Its object store cannot be named to git as another's: refused, with nothing made beside it.
 #[cfg(unix)]
 #[test]
