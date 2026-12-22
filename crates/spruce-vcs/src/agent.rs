@@ -426,6 +426,10 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
     let transcript = h.transcript.as_deref();
     let cfg = repo.config.journal.clone();
     let rec = |r: Rec| record(repo, session, agent, r).map(|_| ());
+    // what safe mode refuses of the talk so far is told when the step is done: the prompt, the branch and the checkpoint
+    // do not wait for it
+    let mut refused = None;
+    let mut flush = |skip| put_off(flush_transcript(repo, session, transcript, skip), &mut refused);
     match &h.step {
         Step::SessionStart { source, model } => {
             let src = source.as_str().unwrap_or("");
@@ -433,10 +437,10 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
         }
         Step::Prompt(prompt) => {
             if is_system_text(prompt) {
-                flush_transcript(repo, session, transcript, None)?;
+                flush(None)?;
                 rec(Rec::new("system", prompt, json!({ "text": prompt })))?;
             } else {
-                flush_transcript(repo, session, transcript, Some(prompt))?;
+                flush(Some(prompt))?;
                 plan_start(repo, session, prompt)?;
                 rec(Rec::new("prompt", prompt, json!({ "prompt": prompt })).snap())?;
             }
@@ -469,16 +473,16 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
             }
         }
         Step::Compact { trigger } => {
-            flush_transcript(repo, session, transcript, None)?;
+            flush(None)?;
             rec(Rec::new("compact", trigger.as_str().unwrap_or(""), json!({ "trigger": trigger })))?;
         }
         Step::Notification(m) => {
             rec(Rec::new("notification", m, json!({ "message": m })))?;
         }
         Step::Stop { reply, data } => {
-            flush_transcript(repo, session, transcript, None)?;
+            flush(None)?;
             if let Some(last) = reply {
-                record_reply_once(repo, session, agent, last)?;
+                put_off(record_reply_once(repo, session, agent, last), &mut refused)?;
             }
             start_if_changed(repo, session, true)?;
             rec(Rec::new("stop", "", data.clone()).snap())?;
@@ -492,7 +496,7 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
             }
         }
         Step::SessionEnd { reason } => {
-            flush_transcript(repo, session, transcript, None)?;
+            flush(None)?;
             let mut r = Rec::new("session.end", reason, json!({ "reason": reason })).snap();
             if cfg.attach_transcript
                 && let Some(path) = h.transcript_file.as_deref()
@@ -509,7 +513,18 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
         }
         Step::Ignore => {}
     }
-    Ok(())
+    refused.map_or(Ok(()), Err)
+}
+
+/// `r`, but what safe mode refused is kept in `refused` (the first of it), to be returned when the rest is done.
+fn put_off<T: Default>(r: Result<T>, refused: &mut Option<Error>) -> Result<T> {
+    match r {
+        Err(e) if spruce_vcs_core::safe::is_refusal(&e) => {
+            refused.get_or_insert(e);
+            Ok(T::default())
+        }
+        r => r,
+    }
 }
 
 /// Tell the agent, once for each reason, that its steps are not recorded (with its next prompt).
@@ -757,13 +772,7 @@ pub fn flush_transcript(repo: &Repo, session: &str, path: Option<&Path>, skip: O
     }
     let start = st.transcript_lines;
     let (mut added, mut refused) = (0, None);
-    let mut add = |r: Rec| match record(repo, session, AGENT, r) {
-        Err(e) if spruce_vcs_core::safe::is_refusal(&e) => {
-            refused.get_or_insert(e);
-            Ok(0)
-        }
-        r => r.map(|_| 1),
-    };
+    let mut add = |r: Rec| put_off(record(repo, session, AGENT, r).map(|_| 1), &mut refused);
     for line in &lines[start..] {
         let Ok(j) = serde_json::from_str::<Value>(line) else { continue };
         let time = j["timestamp"].as_str().map(String::from);

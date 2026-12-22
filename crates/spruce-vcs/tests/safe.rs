@@ -417,6 +417,26 @@ fn an_agent_is_told_what_was_refused() {
     let r = w.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Go on" })).silent();
     assert!(r.code == 0 && r.out.contains("journal was not completed"), "{} {}", r.out, r.err);
     assert_eq!(w.run(&flush).code, 0, "not tried again");
+    // what is refused of the talk is told when the step is done: the prompt is recorded, the turn's code is saved
+    let mut talk = std::fs::read_to_string(&transcript).unwrap();
+    let mut says_it_again = |id: &str| {
+        talk += &format!("{}\n", reply(&format!("{id}: {t}"), id));
+        std::fs::write(&transcript, &talk).unwrap();
+    };
+    let told = |payload: Value| {
+        let r = w.hook(payload).silent();
+        assert!(![0, 2].contains(&r.code) && r.err.contains("safe mode"), "{} {}", r.code, r.err);
+    };
+    says_it_again("m3");
+    told(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "And more", "transcript_path": transcript }));
+    assert!(w.ok(&["journal", "list", "--session", "s1"]).out.contains("And more"));
+    says_it_again("m4");
+    w.write("two.txt", "2\n");
+    told(json!({ "hook_event_name": "Stop", "transcript_path": transcript }));
+    assert_eq!(w.env.git(&w.remote, &["show", "t1:two.txt"]), "2", "a line of the transcript");
+    w.write("three.txt", "3\n");
+    told(json!({ "hook_event_name": "Stop", "last_assistant_message": format!("it is {t}") }));
+    assert_eq!(w.env.git(&w.remote, &["show", "t1:three.txt"]), "3", "the last reply");
     w.nowhere();
     // a policy that cannot be read is not silence either
     w.personal(&format!("safe = {t}\n"));

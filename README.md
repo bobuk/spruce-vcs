@@ -830,7 +830,9 @@ same way, and stop the push or the landing they belong to.
 | `custom/...` | Your own patterns |
 
 A refusal names the file or record, the line, the rule and what to do; never the value, also not in `--json`, the
-journal or spruce's logs.
+journal or spruce's logs. An agent hears of it from the hook that records its step, which then ends with an error. The
+journal lacks only what was refused: a secret in the agent's reply does not keep the code of its turn from being
+committed, one in a file does.
 
 ### Rules and exceptions
 

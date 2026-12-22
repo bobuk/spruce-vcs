@@ -12,10 +12,12 @@
   changes for those who do not turn it on. `cargo run --release -p spruce-vcs --example safe_bench` measures its cost.
   - It covers journals in every `journal.mode` (below): a store outside the project's git database takes no more than the
     project's would, a push to the journal repository is checked like one to the project's, and
-    `spruce safe check --history` reads every store of this clone, the active one and the others.
-- In safe mode agent hooks end with an error (exit 1) when a snapshot, a checkpoint or a journal event was refused; with it
-  off they never fail, as before. One exception: a config file spruce cannot read, or a broken one that mentions `safe`,
-  is an error of the hook too, since nobody can tell what it asked for.
+    `spruce safe check --history` reads every store of this clone, the active one and the others; a finding there has
+    the `source`.
+- In safe mode agent hooks end with an error (exit 1) when a snapshot, a checkpoint or a journal event was refused (after
+  the rest of the step, when it was only a line of the transcript or the last reply); with it off they never fail, as
+  before. One exception: a config file spruce cannot read, or a broken one that mentions `safe`, is an error of the hook
+  too, since nobody can tell what it asked for.
 - `spruce pr adopt` looks up the pull request's texts before it fetches the head.
 - **Where journals are kept: `journal.mode = "normal" | "local" | "remote"`** (README «Where journals are kept», SPEC
   6). `normal` is what it was, byte for byte. `local` keeps events, attachments and snapshots in ordinary files under
