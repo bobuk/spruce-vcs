@@ -618,7 +618,7 @@ impl Guard {
         }
         Guard {
             policy,
-            cache: Some(cache).filter(|_| persist),
+            cache: persist.then_some(cache),
             broken: broken.into(),
             common_dir: common_dir.to_path_buf(),
             held: Mutex::new(vec![]),

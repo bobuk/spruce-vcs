@@ -1,11 +1,13 @@
 #!/bin/sh
 # Build the wheel with maturin and run the Python tests in a throwaway environment (needs uv; builds the CLI too).
 #   run-tests.sh [--debug] [pytest arguments or test files]
-# --debug (first): an unoptimized wheel, built faster, for a focused check. Test files given replace the whole suite.
+# --debug (first), or SPRUCE_PY_DEBUG=1: an unoptimized wheel, built faster, for a focused check. Test files given
+# replace the whole suite.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 profile=--release
+case "${SPRUCE_PY_DEBUG:-}" in "" | 0) ;; *) profile= ;; esac
 if [ "${1:-}" = --debug ]; then
   profile=
   shift
