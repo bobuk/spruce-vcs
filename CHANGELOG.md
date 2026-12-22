@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.2
+
+Released 2026-12-22.
 
 - **`records = "remote" | "local"`: task records can stay in the clone.** With `local` (in `.spruce/config.toml`, or in
   the personal `.git/spruce/config.toml`, which wins) no command, hook or merge sends a task, review, `pr.toml`, mark or
@@ -15,21 +17,8 @@
 - **Fixed: a fetch from a remote whose `refs/spruce/*` had been removed deleted all records of the clone without a
   word.** A fetch that finds all records gone, or many at once, now keeps them, says what can be done and leaves records
   local until a person decides. One record deleted elsewhere is still deleted here.
-  - Library: new `Repo::local_records()` and module `records`; `status`, `doctor`, `lock`, `locks` and `review` have
-    `records` in their JSON. No field was added to a public struct.
-
-  **What CM changes:** nothing has to change in its code; the pinned version and the binary on Machines go up together.
-  - `Repo::open` with any options follows `records = "local"` of the repository. `Options.local_records: true` still
-    wins and works as before. Ask `repo.local_records()`, not the option, when it matters where records are.
-  - `Repo::open` can now write the git config of a repository with local records (it removes refspecs from
-    `remote.<name>.fetch`, once). When it cannot, the open succeeds and the next one tries again. CM has nothing to
-    change in its code.
-  - Records do not travel between Machines then: a task adopted on one is `not_found` on another. CM must read and
-    write the records of such a repository in one clone.
-  - After a fetch that found the remote emptied, `branch_ready` and `branch_merged` succeed with the record kept in the
-    clone only. `Repo::take_journal_warnings` has the text for a person; `status --json` says
-    `records.reason = "remote_emptied"`.
-
+  - Library: new `Repo::local_records()` and module `records`. `status` and `doctor` always have `records` in
+    their JSON, `lock`, `locks` and `review` when records are local.
 - **Commands that read the journal no longer start three git processes for each session.** `journal stats`,
   `journal prune`, `usage`, `why FILE:LINE`, `merge` and the viewer read all the sessions they need at once, with a number
   of git processes that does not depend on the number of sessions, and keep what they read in
@@ -41,7 +30,7 @@
   journal with something forbidden in it gets no copy there, and `spruce safe check --history` looks at what only the
   cache still has.
   - Library: the same functions, faster; a program that reads journals (`Repo::journal`, `journal::events`,
-    `journal::all_events`) now writes this cache. CM has nothing to change.
+    `journal::all_events`) now writes this cache.
 - **Fewer round trips to the remote.** With 0.5 s added to each connection, `finish` of one file takes 1.1 s instead of
   2.6 s, and the Stop hook of an agent's turn 1.1 s instead of 2.1 s.
   - `spruce finish`, `spruce commit --push` and the Stop hook fetch once and push once: the branch, its record and the
@@ -57,8 +46,7 @@
   JSON has `fetched_secs_ago`. New `git.fetch_fresh_secs` (default 5; 0: always fetch). `pull`, `merge`, `finish`,
   `verify` and all that change something always fetch.
   - Library: `Repo::fetch` and `Repo::fetch_soft` always fetch, `branch_ready` and `branch_merged` stay at one fetch and
-    one push. New `ops::autopull::publish_turn`; `config::GitSection` has the new field `fetch_fresh_secs`. CM has nothing
-    to change.
+    one push. New `ops::autopull::publish_turn`; `config::GitSection` has the new field `fetch_fresh_secs`.
 - **`spruce why FILE` is several times faster in a repository with many landed branches.** For each commit that names no
   task it read the branch records again and asked git about every landed branch, one process each. Now the records are
   read once and the ancestry comes from one `git rev-list`, whatever the number of branches; the journals of a command
@@ -75,7 +63,24 @@
 - **Fixed: a pruned session could still come back** when a flush that was running during the prune had nothing to add: it
   left a state file, and the next flush took the session for a new one.
   - Library: `journal::save_state` with a `Repo::completing` handle fails with `unknown_session` for a session without
-    steps, and writes the file whole or not at all; new `journal::write_atomic`. CM has nothing to change.
+    steps, and writes the file whole or not at all; new `journal::write_atomic`.
+
+**What CM changes for this release:** nothing has to change in its code; the pinned version and the binary on Machines go
+up together. `Options`, `Identity` and `Adopt` are as they were, and no public item was renamed or removed. The one
+public struct with a new field is `config::GitSection` (`fetch_fresh_secs`), which CM does not build. Good to know:
+
+1. `Repo::open` with any options follows `records = "local"` of the repository. `Options.local_records: true` still wins
+   and works as before. Ask `repo.local_records()`, not the option, when it matters where records are. Any other value of
+   `records` than `"remote"` and `"local"` fails the open with `bad_config`.
+2. `Repo::open` can now write the git config of a repository with local records (it removes refspecs from
+   `remote.<name>.fetch`, once). When it cannot, the open succeeds and the next one tries again.
+3. Records do not travel between Machines then: a task adopted on one is `not_found` on another. CM must read and write
+   the records of such a repository in one clone.
+4. After a fetch that found the remote emptied, `branch_ready` and `branch_merged` succeed with the record kept in the
+   clone only. `Repo::take_journal_warnings` has the text for a person; `status --json` says
+   `records.reason = "remote_emptied"`.
+5. Programs that read journals through the library write `.git/spruce/journal-cache/` too. It holds prompts, only its
+   owner can read it, and it can be deleted at any time.
 
 ## 0.9.1
 
