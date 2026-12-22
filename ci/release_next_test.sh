@@ -21,6 +21,8 @@ V=1.2.3
 HEAD_SHA=1111111111111111111111111111111111111111
 OTHER_SHA=2222222222222222222222222222222222222222
 RUN_URL=https://github.com/bobuk/spruce-vcs/actions/runs/4242
+CI_URL=https://github.com/bobuk/spruce-vcs/actions/runs/5151
+CI_OLD_URL=https://github.com/bobuk/spruce-vcs/actions/runs/5050
 TARGETS="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin"
 ALL_CRATES="spruce-vcs-merge spruce-vcs-core spruce-vcs-web spruce-vcs"
 
@@ -109,6 +111,16 @@ case "$1 $2" in
         sed -n 's/^content=//p' "$S/put" | base64 --decode >"$S/tap_formula"
         echo 3333333333333333333333333333333333333333 >"$S/tap_sha"
         echo 4444444444444444444444444444444444444444 ;;
+    "api repos/bobuk/spruce-vcs/actions/workflows/ci.yml/runs?head_sha="*"&event=push&branch=main")
+        # each look takes the next line of `ci` (the last one stays): `error`, `none`, or the rows, split by `|`
+        [ -s "$S/ci" ] || exit 0
+        look=$(head -n 1 "$S/ci")
+        if [ "$(grep -c '' "$S/ci")" -gt 1 ]; then sed 1d "$S/ci" >"$S/ci.next" && mv "$S/ci.next" "$S/ci"; fi
+        case "$look" in
+            error) echo "gh: Server Error (HTTP 503)" >&2; exit 1 ;;
+            none) exit 0 ;;
+            *) printf '%s\n' "$look" | tr '|' '\n' ;;
+        esac ;;
     "run list")
         # with run_late, the run shows up on the second look, as a just-pushed tag's run may
         if [ -f "$S/run_late" ]; then rm -f "$S/run_late"; exit 0; fi
@@ -131,7 +143,12 @@ cat >"$BIN/cargo" <<'EOF'
 S=$STUB_STATE
 echo "cargo $*" >>"$S/log"
 case "$1" in
-    fmt | clippy | test | package) exit 0 ;;
+    fmt | clippy | test | package)
+        [ "$1" = "$(cat "$S/check_fails" 2>/dev/null)" ] && exit 1
+        exit 0 ;;
+    nextest)
+        [ -f "$S/no_nextest" ] && { echo "error: no such command: \`nextest\`" >&2; exit 101; }
+        exit 0 ;;
     publish)
         [ "$2" = -p ] || exit 98
         echo "$3" >>"$S/pending"   # in the index after one more look
@@ -282,7 +299,8 @@ run_script() {
         TMPDIR="${TMPDIR:-/tmp}" \
         STUB_STATE="$STATE" STUB_VERSION="$V" STUB_HEAD="$HEAD_SHA" \
         GH_TOKEN="$FAKE_GH_TOKEN" CARGO_REGISTRY_TOKEN="$FAKE_REGISTRY_TOKEN" \
-        RELEASE_POLL_SECONDS=1 RELEASE_RUN_APPEAR_TIMEOUT=5 RELEASE_INDEX_TIMEOUT=5 RELEASE_PYPI_TIMEOUT=3 \
+        RELEASE_POLL_SECONDS=1 RELEASE_RUN_APPEAR_TIMEOUT=5 RELEASE_CI_APPEAR_TIMEOUT=3 RELEASE_CI_TIMEOUT=4 \
+        RELEASE_INDEX_TIMEOUT=5 RELEASE_PYPI_TIMEOUT=3 \
         "$@" /bin/bash "$CASE/scripts/${RUN:-release_next.sh}" $RUN_ARGS 2>&1)
     CODE=$?
 }
@@ -297,6 +315,11 @@ expect_code() { [ "$CODE" = "$1" ] || fail "exit $CODE, want $1"; }
 expect_nonzero() { [ "$CODE" != 0 ] || fail "exit 0, want non-0"; }
 expect_out() { echo "$OUT" | grep -Fq -- "$1" || fail "output lacks: $1"; }
 expect_log() { grep -Fq -- "$1" "$STATE/log" || fail "no call: $1"; }
+expect_calls() { # COUNT PREFIX: that many calls start with it
+    local n
+    n=$(grep -c "^$2" "$STATE/log")
+    [ "$n" = "$1" ] || fail "$n calls of '$2', want $1"
+}
 expect_no_log() { ! grep -Fq -- "$1" "$STATE/log" || fail "unexpected call: $1"; }
 no_secrets() {
     local s
@@ -483,7 +506,7 @@ expect_log "gh api repos/bobuk/spruce-vcs/git/refs -f ref=refs/tags/v$V -f sha=$
 expect_log "gh run watch 4242"
 expect_log "sleep"
 for check in "cargo fmt --all --check" "cargo clippy --workspace --all-targets -- -D warnings" \
-    "cargo test --workspace" "cargo package --workspace --exclude spruce-vcs-py"; do
+    "cargo nextest run --workspace" "cargo test --workspace --doc" "cargo package --workspace --exclude spruce-vcs-py"; do
     expect_log "$check"
 done
 expect_formula_written ""
@@ -550,6 +573,159 @@ expect_code 0
 for s in "checks" "tag v$V" "workflow release" "homebrew" "crates.io" "final check"; do
     echo "$OUT" | grep -Eq "^==> \[[0-9][0-9]:[0-9][0-9]\] $s\$" || fail "no '==> [mm:ss] $s' header"
 done
+end_case
+
+# --- stage "checks" and the workflow `ci`
+
+# fmt, clippy and the tests ran here, once
+expect_checked_here() {
+    expect_calls 1 "cargo fmt --all --check"
+    expect_calls 1 "cargo clippy --workspace --all-targets -- -D warnings"
+    expect_calls 1 "cargo nextest run --workspace"
+    expect_calls 1 "cargo test --workspace --doc"
+    expect_calls 1 "cargo package --workspace --exclude spruce-vcs-py"
+}
+# they did not, `cargo package` did
+expect_not_repeated() {
+    expect_calls 0 "cargo fmt"
+    expect_calls 0 "cargo clippy"
+    expect_calls 0 "cargo nextest"
+    expect_calls 0 "cargo test"
+    expect_calls 1 "cargo package --workspace --exclude spruce-vcs-py"
+    [ "$(echo "$OUT" | grep -c "^ci passed on .*$CI_URL\$")" = 1 ] || fail "want one line with the ci run's address"
+}
+# refused before any check: nothing is tagged or published
+expect_refused_by_ci() {
+    expect_code 1
+    [ "$(echo "$OUT" | grep -c "^release_next: ci did not pass on .*$CI_URL\$")" = 1 ] ||
+        fail "want one line of refusal with the ci run's address"
+    expect_calls 0 "cargo"
+    expect_no_log "git/refs"
+    expect_no_log "api -X PUT"
+}
+
+new_case ci_success
+echo "$HEAD_SHA completed success $CI_URL" >"$STATE/ci"
+run_script
+expect_code 0
+expect_out "RELEASED v$V"
+expect_not_repeated
+expect_log "ci.yml/runs?head_sha=$HEAD_SHA&event=push&branch=main"
+end_case
+
+# a second start after the first one released: nothing is checked or published again
+new_case ci_success_twice
+echo "$HEAD_SHA completed success $CI_URL" >"$STATE/ci"
+run_script
+expect_code 0
+: >"$STATE/log"
+run_script
+expect_code 0
+expect_out "NOTHING_TO_RELEASE v$V"
+expect_calls 0 "cargo"
+end_case
+
+# the run shows up late, waits in the queue, runs (one answer is lost), then passes
+new_case ci_running_then_success
+{
+    echo none
+    echo "$HEAD_SHA queued none $CI_URL"
+    echo error
+    echo "$HEAD_SHA in_progress none $CI_URL"
+    echo "$HEAD_SHA completed success $CI_URL"
+} >"$STATE/ci"
+run_script
+expect_code 0
+expect_out "waiting for ci (in_progress): $CI_URL"
+expect_log "sleep 1"
+expect_calls 5 "gh api repos/bobuk/spruce-vcs/actions/workflows/ci.yml/runs"
+expect_not_repeated
+end_case
+
+new_case ci_running_then_failed
+printf '%s\n' "$HEAD_SHA in_progress none $CI_URL" "$HEAD_SHA completed failure $CI_URL" >"$STATE/ci"
+run_script
+expect_refused_by_ci
+end_case
+
+new_case ci_wait_over
+echo "$HEAD_SHA in_progress none $CI_URL" >"$STATE/ci"
+run_script
+expect_code 0
+expect_out "ci is still in_progress after 4s ($CI_URL): checking here"
+expect_calls 4 "gh api repos/bobuk/spruce-vcs/actions/workflows/ci.yml/runs"
+expect_checked_here
+end_case
+
+# the latest run decides, not an older one that passed
+new_case ci_failed
+echo "$HEAD_SHA completed failure $CI_URL|$HEAD_SHA completed success $CI_OLD_URL" >"$STATE/ci"
+run_script
+expect_refused_by_ci
+end_case
+
+new_case ci_cancelled
+echo "$HEAD_SHA completed cancelled $CI_URL" >"$STATE/ci"
+run_script
+expect_refused_by_ci
+end_case
+
+new_case ci_skipped
+echo "$HEAD_SHA completed skipped $CI_URL" >"$STATE/ci"
+run_script
+expect_code 0
+expect_checked_here
+end_case
+
+new_case ci_no_run
+run_script
+expect_code 0
+expect_out "no ci run for $HEAD_SHA after 3s: checking here"
+expect_checked_here
+end_case
+
+new_case ci_no_answer
+echo error >"$STATE/ci"
+run_script
+expect_code 0
+expect_out "GitHub does not answer about the ci run of $HEAD_SHA (gh: Server Error (HTTP 503)): checking here"
+expect_checked_here
+end_case
+
+new_case ci_run_of_another_commit
+echo "$OTHER_SHA completed success $CI_URL" >"$STATE/ci"
+run_script
+expect_code 0
+expect_out "no ci run for $HEAD_SHA"
+expect_checked_here
+end_case
+
+# whatever GitHub says: it is not asked
+new_case full_checks
+echo "$HEAD_SHA completed failure $CI_URL" >"$STATE/ci"
+run_script RELEASE_FULL_CHECKS=1
+expect_code 0
+expect_no_log "ci.yml"
+expect_checked_here
+end_case
+
+new_case no_nextest
+touch "$STATE/no_nextest"
+run_script
+expect_code 0
+expect_no_log "cargo nextest run"
+grep -Fqx "cargo test --workspace" "$STATE/log" || fail "no call: cargo test --workspace"
+expect_no_log "--doc"
+end_case
+
+# `cargo package` still guards the release when ci passed
+new_case package_fails
+echo "$HEAD_SHA completed success $CI_URL" >"$STATE/ci"
+echo package >"$STATE/check_fails"
+run_script
+expect_code 1
+expect_out "check failed: cargo package"
+expect_no_log "git/refs"
 end_case
 
 new_case tag_on_another_commit
