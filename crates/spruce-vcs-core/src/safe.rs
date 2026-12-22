@@ -20,6 +20,14 @@
 //! - Before refs are published or land, the history they would add is walked: every commit, message, tree entry and
 //!   blob ([`history`]).
 //!
+//! What the compiler does not ask of a new write path:
+//!
+//! - A `Git` or an `Odb` made for a store gets the guard (`Git::with_guard`, `Repo::guarded`): without it nothing that
+//!   goes through is checked. A store beside the project's objects is a [`hold::Target`] of its own.
+//! - [`Git::vetted`] is for a command whose bytes went through a [`Batch`], or that neither stores nor publishes.
+//! - An operation of several steps asks before the first one what the last one would be refused for
+//!   (`meta::check_next`, `work::check_rest`, `work::check_pull`): once a ref has moved, its objects are in the store.
+//!
 //! [`Git::vetted`]: crate::git::Git::vetted
 
 pub(crate) mod audit;

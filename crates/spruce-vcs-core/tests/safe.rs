@@ -1228,6 +1228,24 @@ fn a_pull_of_two_merges_is_made_whole_or_not_at_all() {
         assert_eq!(found(&e), [("x.yml".to_string(), "secret/assignment".to_string())]);
         assert_eq!(w.git(&["status", "--porcelain"]), "");
     }
+    // on a stack it is the parent, or main once the parent has landed
+    let stack = World::new();
+    stack.finished(&[("x.yml", HALVES[0])]);
+    branch::start_on(&stack.off(), "Second", Some("t2".into()), false, None, Some("t1".into())).unwrap();
+    stack.finished(&[("x.yml", HALVES[2])]);
+    let more = stack.elsewhere("t2", &[("more.txt", "x\n")]);
+    stack.git(&["push", "-q", "origin", &format!("{more}:refs/heads/t2")]);
+    stack.finished(&[("x.yml", &s(HALVES[1]))]);
+    stack.git(&["switch", "-q", "t2"]);
+    let on = stack.on();
+    for landed in [false, true] {
+        if landed {
+            land(&stack.off(), "t1", &MergeOpts::default()).unwrap();
+        }
+        on.fetch().unwrap();
+        let e = stack.refused_as(safe::BLOCKED, "hunter22x", || work::pull(&on, false, false));
+        assert_eq!(found(&e), [("x.yml".to_string(), "secret/assignment".to_string())], "{landed}");
+    }
     // someone else merged main already: what they published comes in as it is
     let main = w.git(&["rev-parse", "origin/main"]);
     w.git(&["reset", "-q", "--hard", &theirs]);
