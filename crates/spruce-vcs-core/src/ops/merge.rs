@@ -367,7 +367,6 @@ fn check_landings(repo: &Repo, chain: &[String], opts: &MergeOpts) -> Result<()>
         let current = repo.current_branch().as_deref() == Some(name.as_str());
         let Ok(head) = head_to_land(repo, name, opts, current) else { break };
         check_source(repo, name, &head, &record, &before)?;
-        meta::check_next(repo, name, None)?;
         // (its parent has landed by then)
         let base = crate::stack::parent(repo, &m)?.and(m.parent_head.clone());
         let onto = Onto { main: &main, base: base.as_deref(), certified: true };

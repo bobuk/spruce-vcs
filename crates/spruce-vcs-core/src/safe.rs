@@ -762,10 +762,15 @@ impl Guard {
         self.inspected.fetch_add(1, Ordering::Relaxed);
         let mut found = detect::scan(bytes, &self.policy.blocked, &self.policy.contents);
         if found.is_empty() {
-            // strings of a JSON document as a program reads them: `\n` and `\u0070` hide nothing
+            // strings of a JSON or TOML document as a program reads them: `\n` and `\u0070` hide nothing
             let mut rules = BTreeSet::new();
             // (with no escapes the text is what it says, and was read as such)
-            for mut doc in if bytes.contains(&b'\\') { json_documents(bytes) } else { vec![] } {
+            let mut docs = vec![];
+            if bytes.contains(&b'\\') {
+                docs = json_documents(bytes);
+                docs.extend(toml_document(bytes));
+            }
+            for mut doc in docs {
                 walk(&mut doc, &mut String::new(), &mut |_, s| {
                     rules.extend(detect::secrets(s, &self.policy.contents).into_iter().map(|(_, rule)| rule));
                 });
@@ -1090,10 +1095,11 @@ impl Batch<'_> {
 /// The documents of a JSON, JSON Lines or TOML record; none for other texts, or when it does not parse (it is then
 /// checked as plain text only).
 fn documents(name: &str, bytes: &[u8]) -> Vec<serde_json::Value> {
-    match std::str::from_utf8(bytes) {
-        Ok(text) if name.ends_with(".toml") => toml::from_str::<serde_json::Value>(text).into_iter().collect(),
-        _ => json_documents(bytes),
-    }
+    if name.ends_with(".toml") { toml_document(bytes).into_iter().collect() } else { json_documents(bytes) }
+}
+
+fn toml_document(bytes: &[u8]) -> Option<serde_json::Value> {
+    toml::from_str(std::str::from_utf8(bytes).ok()?).ok()
 }
 
 fn json_documents(bytes: &[u8]) -> Vec<serde_json::Value> {

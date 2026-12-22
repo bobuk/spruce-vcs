@@ -1405,32 +1405,57 @@ fn a_lock_is_looked_at_before_the_table() {
     w.refused(|| lock(&format!("dir/{}", token()), None));
 }
 
-/// None of several tasks is closed for what stops a later one: the table without its lock (a third task's old one stays
-/// there), or what someone else has written since the last fetch.
+/// None of several tasks is closed for what stops a later one: here the table without its lock (a third task's old one
+/// stays there).
 #[test]
 fn several_tasks_are_closed_or_none_is() {
     let w = World::new();
-    let (r, say) = (w.on(), format!("about {}", token()));
+    let r = w.on();
     let close = |names: [&str; 2]| branch::close(&r, names.map(String::from).to_vec(), None);
-    for (name, reason) in [("t2", None), ("t3", Some(say.clone()))] {
+    for (name, reason) in [("t2", None), ("t3", Some(format!("about {}", token())))] {
         branch::start(&w.off(), vec![name.into()], Some(name.into()), false, None).unwrap();
         locks::lock_cmd(&w.off(), vec![name.into()], reason).unwrap();
     }
     w.refused(|| close(["t1", "t2"]));
     locks::release(&w.off(), "t3");
+    close(["t1", "t2"]).unwrap();
+}
 
-    let elsewhere = w.tmp.join("elsewhere");
-    std::fs::create_dir(&elsewhere).unwrap();
-    copy(&w.dir, &elsewhere);
-    review::add(&Repo::open(&elsewhere, opts()).unwrap(), "t2", Verdict::Comment, &say).unwrap();
-    // (the fetch brings its objects here: what counts is the remote)
-    let there = || (objects(&w.remote), git(&w.remote, &["for-each-ref"]));
-    let before = there();
-    let e = close(["t1", "t2"]).err().expect("refused");
-    assert_eq!(e.slug, safe::BLOCKED, "{}", e.message);
-    silent(&e, &token());
-    assert!(there() == before, "something was closed");
-    close(["t1", "t3"]).unwrap();
+/// An operation of several steps asks about the remote as it is now: what someone else has written there since the last
+/// fetch stops it before its first step too.
+#[test]
+fn what_others_wrote_since_the_last_fetch_counts() {
+    let say = format!("about {}", token());
+    let made = World::new();
+    made.finished(&[("one.txt", "1\n")]);
+    branch::start_on(&made.off(), "Second", Some("t2".into()), false, None, Some("t1".into())).unwrap();
+    made.finished(&[("two.txt", "2\n")]);
+    for what in ["close", "merge --stack", "lock"] {
+        let w = made.copy();
+        let elsewhere = w.tmp.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        copy(&w.dir, &elsewhere);
+        let theirs = Repo::open(&elsewhere, opts()).unwrap();
+        if what == "lock" {
+            locks::lock_cmd(&theirs, vec!["b.txt".into()], Some(say.clone())).unwrap();
+            // not published yet: that is its first step
+            w.git(&["switch", "-q", "-c", "mine"]);
+        } else {
+            review::add(&theirs, "t2", Verdict::Comment, &say).unwrap();
+        }
+        // (the fetch brings their objects here: what counts is the remote)
+        let there = || (objects(&w.remote), git(&w.remote, &["for-each-ref"]));
+        let (before, r) = (there(), w.on());
+        let done = match what {
+            "close" => branch::close(&r, ["t1", "t2"].map(String::from).to_vec(), None),
+            "lock" => locks::lock_cmd(&r, vec!["a.txt".into()], None),
+            _ => merge::merge_stack(&r, "t2".into()),
+        };
+        let e = done.err().unwrap_or_else(|| panic!("{what}: not refused"));
+        assert_eq!(e.slug, safe::BLOCKED, "{what}: {}", e.message);
+        silent(&e, &token());
+        assert!(there() == before, "{what}: something was done");
+    }
 }
 
 #[test]
@@ -1662,6 +1687,26 @@ fn an_old_record_of_the_task_stops_the_landing() {
     branch::desc(&off, vec!["clean now".into()], None, false).unwrap();
     let e = w.refused(|| land(&w.on(), "t1", &MergeOpts::default()));
     assert!(found(&e)[0].0.starts_with("description.md"), "{e:?}");
+}
+
+/// What an old record says counts, not how TOML writes it down (a tab is `\t` there).
+#[test]
+fn an_old_record_is_published_as_it_reads() {
+    let w = World::new();
+    w.finished(&[("one.txt", "1\n")]);
+    let say = s("machine example.com\tlogin me\tpass~word hunter22x");
+    review::add(&w.off(), "t1", Verdict::Comment, &say).unwrap();
+    let r = w.on();
+    let record = w.git(&["rev-parse", "refs/spruce/branches/t1"]);
+    let copy = [RefUpdate { src: Some(record), dst: "refs/spruce/branches/copy".into(), expect: None }];
+    let hidden = "hunter22x";
+    for e in [
+        w.refused_as(safe::BLOCKED, hidden, || r.push(&copy)),
+        w.refused_as(safe::BLOCKED, hidden, || land(&r, "t1", &MergeOpts::default())),
+    ] {
+        assert_eq!(found(&e), [("review.toml#comment[0].text".to_string(), "secret/assignment".to_string())]);
+    }
+    assert_eq!(r.safe_check(true).unwrap().report.status(), Status::Findings);
 }
 
 /// Main moves while the landing merges (a merge driver of the repository does it): the landing starts again on the
@@ -2470,11 +2515,12 @@ const OLD: &str = "see zebra-7 here";
 
 /// What is wrong, and the operations a later step of which would be refused for it (`STATE: OPERATION`, see
 /// [`stage`]). Those of one step only are tried where their records are.
-const STOPPED: [(&str, &[&str]); 19] = [
+const STOPPED: [(&str, &[&str]); 20] = [
     ("review t1", &["finish", "split", "pull after a landing", "resolved: commit", "resolved: resolve"]),
     ("review t2", &["merge --stack", "on t2: finish", "parent landed: pull"]),
     ("review other", &["close t1 other"]),
     ("lock other", &["merge t1", "merge --stack", "close t1", "close t1 other"]),
+    ("lock other, not t1", &["merge --stack"]),
     ("unpublished, lock other", &["lock"]),
     ("unpublished, summary", &["push", "finish", "ready", "desc", "lock"]),
     ("unpublished, history", &["commit --push", "finish", "ready", "desc", "lock"]),
@@ -2551,6 +2597,12 @@ impl World {
         match what.split(' ').collect::<Vec<_>>()[..] {
             ["review", name] => drop(review::add(&off, name, Verdict::Comment, OLD).unwrap()),
             ["lock", "other"] => lock(),
+            // the task landed first has none to release, the one on top of it has
+            ["lock", "other,", "not", "t1"] => {
+                locks::release(&off, "t1");
+                self.on_task("t2", || drop(locks::lock_cmd(&self.off(), vec!["two.txt".into()], None).unwrap()));
+                lock();
+            }
             ["unpublished,", what, ..] => {
                 if what == "lock" {
                     lock();

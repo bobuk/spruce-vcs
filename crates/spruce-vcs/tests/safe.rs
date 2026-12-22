@@ -869,9 +869,34 @@ fn a_pull_request_is_looked_at_as_github_has_it() {
     gh.refused(&w, &["pr", "reply", "pr-7", "--body", "Fine"]);
     assert_eq!(gh.calls("POST"), 0);
     w.nowhere_but(&bad);
-    // the news of the PR go into the record first when it lands: not for a landing that is refused
+    // the news of the PR go into the record first when it lands: not for a landing that is refused, for a journal
+    // that goes with it
     gh.pr(&good, "Add greeting", "Go", &png("hi"));
     w.git(&["switch", "-q", "pr-7"]);
+    w.personal("[journal]\npush = \"all\"\n");
+    w.ok(&["journal", "record", "--type", "note", "--session", "old", "--summary", "about zebra-7 now"]);
+    let rule = "[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n";
+    w.personal(&format!("{rule}[journal]\npush = \"all\"\n"));
+    gh.refused(&w, &["merge", "pr-7"]);
+    w.personal("");
+    // for what someone else has pushed to the task since the last fetch (which brings it here: the remote counts)
+    let at = w.git(&["rev-parse", "origin/pr-7"]);
+    let theirs = w.env.root.join("theirs");
+    w.env.git(&w.env.root, &["clone", "-q", "-b", "pr-7", w.remote.to_str().unwrap(), theirs.to_str().unwrap()]);
+    std::fs::write(theirs.join("theirs.txt"), &t).unwrap();
+    w.env.git(&theirs, &["add", "-A"]);
+    w.env.git(&theirs, &["commit", "-q", "-m", "theirs"]);
+    w.env.git(&theirs, &["push", "-q", "origin", "pr-7"]);
+    let there = || w.state()[3..5].to_vec();
+    let before = there();
+    w.git(&["switch", "-q", "t1"]);
+    let r = gh.run(&w, &["--json", "--safe", "merge", "pr-7"]).silent();
+    assert_eq!((r.code, r.json()["error"]["kind"].as_str()), (1, Some("safe_blocked")), "{}", r.out);
+    assert!(there() == before, "the news of the PR were written");
+    w.env.git(&theirs, &["push", "-q", "-f", "origin", &format!("{at}:pr-7")]);
+    w.git(&["fetch", "-q", "origin"]);
+    w.git(&["switch", "-q", "pr-7"]);
+    // and for its own history
     for text in [Some(&t), None] {
         match text {
             Some(t) => w.write("old.txt", t),
