@@ -285,6 +285,14 @@ fn read_blob(repo: &Repo, files: &[(String, String)], name: &str) -> Option<Stri
 pub(crate) struct News {
     said: Fetched,
     downloads: Vec<(Attachment, Option<Vec<u8>>)>,
+    /// The record with the news in it, before anything of them is masked; only in safe mode.
+    raw: Discussion,
+}
+
+impl News {
+    pub(crate) fn discussion(&self) -> &Discussion {
+        &self.raw
+    }
 }
 
 /// Ask GitHub for the news of `pr`; `known`: what the task has of it. Nothing is written, and safe mode refuses here
@@ -293,15 +301,20 @@ pub(crate) fn news(repo: &Repo, gh: &Gh, pr: &PrRef, known: Option<&Discussion>)
     let f = fetch(repo, gh, pr)?;
     let red = Redactor::new(&repo.config.journal.redact_patterns)?;
     let downloads = download(repo, gh, &f, known, &red);
+    let mut raw = Discussion::default();
     if let Some(g) = &repo.guard {
-        // what GitHub sent, before anything in it is masked
-        let mut d = Discussion::default();
-        merge(&mut d, &f, pr, &Redactor::off(), &mut PrSynced::default());
-        let mut batch = g.batch();
-        batch.record(FILE, toml::to_string(&d)?.as_bytes());
-        for (url, _) in linked(&f) {
-            batch.text("pr.toml#files.url", key(&url));
+        // what GitHub sent, before anything in it is masked, where the record will have it: after what it has
+        raw = known.cloned().unwrap_or_default();
+        merge(&mut raw, &f, pr, &Redactor::off(), &mut PrSynced::default());
+        for (url, from) in linked(&f) {
+            let url = key(&url).to_string();
+            match raw.files.iter_mut().find(|a| a.url == red.redact(&url)) {
+                Some(a) => a.url = url,
+                None => raw.files.push(Attachment { url, from, ..Attachment::default() }),
+            }
         }
+        let mut batch = g.batch();
+        batch.record(FILE, toml::to_string(&raw)?.as_bytes());
         for (a, bytes) in &downloads {
             if let (Some(p), Some(b)) = (&a.path, bytes) {
                 batch.record(p, b);
@@ -309,7 +322,7 @@ pub(crate) fn news(repo: &Repo, gh: &Gh, pr: &PrRef, known: Option<&Discussion>)
         }
         batch.done("pull request sync")?;
     }
-    Ok(News { said: f, downloads })
+    Ok(News { said: f, downloads, raw })
 }
 
 /// The sync itself (see [`Repo::pr_sync`]).
@@ -322,7 +335,7 @@ pub(crate) fn sync(repo: &Repo, gh: &Gh, branch: &str) -> Result<PrSynced> {
 
 /// Put the news of `pr` in the record of the task `branch`.
 pub(crate) fn keep(repo: &Repo, branch: &str, pr: &PrRef, news: News) -> Result<PrSynced> {
-    let News { said: f, downloads } = news;
+    let News { said: f, downloads, .. } = news;
     let red = Redactor::new(&repo.config.journal.redact_patterns)?;
     let mut blobs = vec![];
     for (a, bytes) in &downloads {

@@ -426,6 +426,24 @@ impl Repo {
         batch.done(what)
     }
 
+    /// [`Repo::safe_texts`] for texts that become values of a record. `names`: what the check of the whole record will
+    /// call them, one for each text, so that an exception named after this refusal holds there too. It is asked only
+    /// when a text is not clean: it has to read the record as it is now.
+    pub(crate) fn safe_values(
+        &self,
+        what: &str,
+        texts: &[&str],
+        names: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<()> {
+        let Some(g) = &self.guard else { return Ok(()) };
+        if texts.iter().all(|t| g.passes(t)) {
+            return Ok(());
+        }
+        let names = names()?;
+        let named: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(texts.iter().copied()).collect();
+        self.safe_texts(what, &named)
+    }
+
     /// Run an operation whose objects reach the store only when a ref is about to name them, or when it succeeds: with
     /// safe mode on, one refused at a later step leaves none behind. Operations inside it are part of it.
     pub(crate) fn holding<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {

@@ -48,6 +48,7 @@ use gix_glob::Pattern;
 use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -375,6 +376,9 @@ impl Policy {
             _ => return Err("it needs either path or record"),
         };
         let rule = get("rule").flatten().ok_or("no rule id")?;
+        if rule == detect::UNREADABLE {
+            return Err("the rule is about what could not be inspected, which no exception covers");
+        }
         let sha = get("sha256").flatten().ok_or("no sha256")?;
         if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("sha256 is not 64 hexadecimal digits");
@@ -559,6 +563,7 @@ impl Report {
 
 fn remediation(rule: &str, history: bool) -> String {
     let now = match rule.split_once('/').map_or(rule, |(g, _)| g) {
+        _ if rule == detect::UNREADABLE => "save the picture again without its compressed text, which cannot be read",
         "path" => "keep the file out of git (.gitignore) and share an example without values instead",
         "format" => "keep binary files out of the repository, or add a [[safe_exceptions]] entry for this content",
         "limit" => "keep the file out of the repository, or raise safe_rules.max_file_bytes",
@@ -762,21 +767,42 @@ impl Guard {
         self.inspected.fetch_add(1, Ordering::Relaxed);
         let mut found = detect::scan(bytes, &self.policy.blocked, &self.policy.contents);
         // (with no escapes the text is what it says, and was read as such)
-        if found.is_empty() && bytes.contains(&b'\\') {
-            // the strings of a JSON or TOML document as a program reads them: `\n` and `\/` hide nothing
-            let mut rules = BTreeSet::new();
-            for doc in json_documents(bytes).iter().chain(&toml_document(bytes)) {
-                strings(doc, &mut |s| {
-                    let found = detect::secrets(&detect::unescaped(s), &self.policy.contents);
-                    rules.extend(found.into_iter().map(|(_, rule)| rule));
-                });
-            }
-            found.extend(rules.into_iter().map(|rule| Found { line: None, rule }));
+        if bytes.contains(&b'\\') {
+            found.extend(self.escaped(bytes).into_iter().map(|rule| Found { line: None, rule }));
         }
         if found.is_empty() {
             self.set_clean(key);
         }
         found
+    }
+
+    /// Nothing is forbidden in this text, by itself.
+    pub(crate) fn passes(&self, text: &str) -> bool {
+        self.content(text.as_bytes()).is_empty()
+    }
+
+    /// The rules broken by the strings of a JSON or TOML document as a program reads them (`\n` and `\/` hide
+    /// nothing), without what the text shows as it stands. An exception for what it shows must not cover them unseen.
+    fn escaped(&self, bytes: &[u8]) -> BTreeSet<String> {
+        let mut read: BTreeSet<(String, String)> = BTreeSet::new();
+        for doc in json_documents(bytes).iter().chain(&toml_document(bytes)) {
+            strings(doc, &mut |s| {
+                let s = detect::unescaped(s);
+                let found = detect::ranges(&s, &self.policy.contents);
+                read.extend(found.into_iter().map(|(at, rule)| (rule, s[at].to_string())));
+            });
+        }
+        if !read.is_empty() {
+            let text = String::from_utf8_lossy(bytes);
+            for shown in [detect::unescaped(&text), Cow::Borrowed(&*text)] {
+                for (at, rule) in detect::ranges(&shown, &self.policy.contents) {
+                    let value = &shown[at];
+                    let value = serde_json::from_str(&format!("\"{value}\"")).unwrap_or_else(|_| value.to_string());
+                    read.remove(&(rule, value));
+                }
+            }
+        }
+        read.into_iter().map(|(rule, _)| rule).collect()
     }
 
     /// An object of the store was checked before as `kind` (`file`, `record`, `commit`) and is clean by itself. An id
@@ -823,7 +849,7 @@ impl Guard {
                 }
             }
             "tree" => {
-                for (name, _) in tree_entries(data).ok_or_else(|| cannot("write", "tree", "not a tree object"))? {
+                for (_, name) in tree_entries(data).ok_or_else(|| cannot("write", "tree", "not a tree object"))? {
                     let ok = self.known.lock().is_ok_and(|k| k.names.contains(&name));
                     if !ok && !detect::secrets(&String::from_utf8_lossy(&name), &self.policy.contents).is_empty() {
                         b.file_name(&name, None);
@@ -846,7 +872,7 @@ pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// (name, id) of a raw SHA-1 or SHA-256 tree object.
+/// (mode, name) of the entries of a raw SHA-1 or SHA-256 tree object.
 fn tree_entries(data: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
     let read = |id_len: usize| -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
         let (mut at, mut out) = (0, vec![]);
@@ -856,8 +882,8 @@ fn tree_entries(data: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
                 return None;
             }
             let nul = space + data[space..].iter().position(|&b| b == 0)?;
-            let id = data.get(nul + 1..nul + 1 + id_len)?;
-            out.push((data[space + 1..nul].to_vec(), id.to_vec()));
+            data.get(nul + 1..nul + 1 + id_len)?;
+            out.push((data[at..space].to_vec(), data[space + 1..nul].to_vec()));
             at = nul + 1 + id_len;
         }
         Some(out)
@@ -948,6 +974,19 @@ impl Batch<'_> {
         }
     }
 
+    /// The name breaks a rule for files.
+    pub(crate) fn name_is_refused(&self, path: &[u8]) -> bool {
+        !self.guard.policy.name_rules(path).is_empty()
+    }
+
+    /// What is said of a file `path` is not what is said of a record with this name: a rule for names forbids it, or an
+    /// exception is for the record.
+    pub(crate) fn record_or_file(&self, path: &[u8]) -> bool {
+        // (records are at the top of their trees)
+        let excepted = |e: &Exception| e.record && e.name.split('#').next().map(str::as_bytes) == Some(path);
+        !path.contains(&b'/') && (self.guard.policy.exceptions.iter().any(excepted) || self.name_is_refused(path))
+    }
+
     /// The name breaks a rule for which an exception on this path exists: the content must be read to tell.
     pub(crate) fn name_needs_content(&self, path: &[u8]) -> bool {
         let policy = &self.guard.policy;
@@ -1009,6 +1048,12 @@ impl Batch<'_> {
             self.approve(b"", Some(text.as_bytes()));
         }
         excepted
+    }
+
+    /// The name of a file in one of spruce's own commits. An event's attachments are named by who records them; the
+    /// other names are spruce's.
+    pub(crate) fn record_name(&mut self, name: &[u8]) {
+        self.text("event.json#attachment", &String::from_utf8_lossy(name));
     }
 
     /// A stored record: the bytes of a file spruce writes. JSON and TOML are checked value by value (an exception

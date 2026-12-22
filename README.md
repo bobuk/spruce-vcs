@@ -856,6 +856,10 @@ id = "codename"
 pattern = "(?i)project[ -]zebra"  # a regular expression
 ```
 
+Rules for paths, and the size limit, are for the files of the project. What spruce keeps in its own refs (`event.json`,
+`branch.toml`, a transcript, ...) is looked at for secrets, `[[safe_rules.contents]]` and binary formats, whatever its
+name: `pattern = "*.json"` does not stop a journal.
+
 An exception lets one finding through: this rule, in this file, with exactly this content. When the file changes, the
 exception no longer holds. `sha256` is that of the content as git stores it (`git show :PATH | shasum -a 256` for a
 staged file; `shasum -a 256 PATH` when git converts nothing, such as line ends).
@@ -868,8 +872,14 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 reason = "a made-up token the parser tests need"
 ```
 
+A text in a record is named by its place there, as `locks.toml#lock[0].reason` or `review.toml#comment[2].text`, and its
+`sha256` is that of the text alone (`printf %s "$TEXT" | shasum -a 256`). JSON and TOML files are also read as a program
+reads them: a secret that only shows when escapes such as `\/` or `\n` are resolved is a finding of its own, without a
+line, beside those the text shows.
+
 What could not be inspected (an unreadable file, a missing object, a shallow clone, the output of a filter such as
-git-lfs) is refused too, and no exception covers it.
+git-lfs) is refused too, and no exception covers it; nor does one cover `format/unreadable-image-text`, a picture whose
+compressed text cannot be read.
 
 ### `spruce safe check`
 

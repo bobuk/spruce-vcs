@@ -2,6 +2,7 @@
 //! bare repositories as remotes.
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::meta::Status;
 use spruce_vcs_core::ops::{branch, setup, work};
@@ -61,6 +62,8 @@ for f in "$d"/routes/*; do
   case "$args" in
     $pat)
       if [ -f "$f.fail" ]; then cat "$f.fail" >&2; exit 1; fi
+      # what GitHub says once something was posted
+      case "$args" in *POST*) [ -f "$d/posted" ] && tail -n +2 "$d/posted" > "$d/routes/$(head -n 1 "$d/posted")";; esac
       tail -n +2 "$f"; exit 0;;
   esac
 done
@@ -331,6 +334,92 @@ fn reply_goes_to_the_thread_root() {
     assert!(quoted.contains("body=> Thanks!") && quoted.contains("~~@lead you are welcome"), "{quoted}");
     let e = repo.pr_reply(&f.gh(), "pr-7", Some(999), "x").unwrap_err();
     assert_eq!(e.slug, "unknown_comment");
+}
+
+/// Safe mode: the exception that the refusal of a reply names is the one its record needs too, wherever the reply goes.
+#[test]
+fn one_exception_for_a_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _, sha) = world(tmp.path());
+    let f = FakeGh::new(tmp.path());
+    serve_pr7(&f, &sha);
+    let comments = |list: &[(u64, &str)]| {
+        let of = |(id, body): &(u64, &str)| json!({ "id": id, "user": user("lead", 1), "created_at": "2026-12-01T11:00:00Z", "body": body });
+        let list: Vec<Value> = list.iter().map(of).collect();
+        f.json("12-comments", "api --paginate repos/o/n/issues/7/comments?per_page=100", json!(list));
+    };
+    comments(&[(100, "Gone later"), (101, "Thanks!")]);
+    repo.pr_adopt(&f.gh(), 7, None, None).unwrap();
+    // one comment is deleted there (the record keeps it), and one is new since the last sync
+    let there = [(101, "Thanks!"), (102, "New")];
+    comments(&there);
+    f.json(
+        "30-reply",
+        "api -X POST repos/o/n/pulls/7/comments/301/replies -f body=*",
+        json!({ "html_url": "https://x/r1" }),
+    );
+    f.json("31-comment", "api -X POST repos/o/n/issues/7/comments -f body=*", json!({ "html_url": "https://x/c1" }));
+    // (a word only the policy knows: what is recorded is not masked)
+    let rule = "safe = true\n[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n";
+    let config = tmp.path().join("work/.git/spruce/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, rule).unwrap();
+    let open = || Repo::open(&tmp.path().join("work"), opts()).unwrap();
+    let say = "about zebra-7";
+    let quoted = "> Thanks!\n\n@lead about zebra-7";
+    let posted = || f.calls().iter().filter(|c| c.contains("POST")).count();
+    for (to, name, sent) in [
+        (None, "pr.toml#comment[3].body", say),
+        (Some(101), "pr.toml#comment[3].body", quoted),
+        (Some(302), "pr.toml#line_comment[2].body", say),
+    ] {
+        let before = posted();
+        let e = open().pr_reply(&f.gh(), "pr-7", to, say).unwrap_err();
+        assert_eq!((e.slug.as_str(), posted()), ("safe_blocked", before), "{}", e.message);
+        let list = e.data["safe"]["findings"].as_array().unwrap();
+        let names: Vec<_> = list.iter().map(|x| x["record"].as_str().unwrap()).collect();
+        assert_eq!(names, [name]);
+        let sum: String = Sha256::digest(sent).iter().map(|b| format!("{b:02x}")).collect();
+        let exception = format!(
+            "[[safe_exceptions]]\nrecord = \"{name}\"\nrule = \"custom/codename\"\nsha256 = \"{sum}\"\nreason = \"x\"\n"
+        );
+        std::fs::write(&config, format!("{rule}{exception}")).unwrap();
+        let meta = git(&tmp.path().join("work"), &["rev-parse", "refs/spruce/branches/pr-7"]);
+        // GitHub has it from then on
+        if to == Some(302) {
+            let v = json!([{ "id": 301, "user": user("rev", 2), "body": "hello -> hi", "path": "greet.txt",
+                             "created_at": "2026-12-01T12:00:00Z" },
+                           { "id": 302, "user": user("contrib", 11), "body": "ok", "path": "greet.txt",
+                             "in_reply_to_id": 301, "created_at": "2026-12-01T12:30:00Z" },
+                           { "id": 303, "user": user("lead", 1), "body": sent, "path": "greet.txt",
+                             "in_reply_to_id": 301, "created_at": "2026-12-01T13:00:00Z" }]);
+            after_post(&f, "14-lines", "api --paginate repos/o/n/pulls/7/comments?per_page=100", &v);
+        } else {
+            let mut list: Vec<Value> = vec![];
+            for (id, body) in there.iter().copied().chain([(103, sent)]) {
+                list.push(
+                    json!({ "id": id, "user": user("lead", 1), "created_at": "2026-12-01T11:00:00Z", "body": body }),
+                );
+            }
+            after_post(&f, "12-comments", "api --paginate repos/o/n/issues/7/comments?per_page=100", &json!(list));
+        }
+        open().pr_reply(&f.gh(), "pr-7", to, say).unwrap_or_else(|e| panic!("{name}: {}", e.message));
+        assert_eq!(posted(), before + 1, "{name}");
+        let d = open().pr_discussion("pr-7").unwrap().unwrap();
+        let bodies = d.comments.iter().map(|c| &c.body).chain(d.line_comments.iter().map(|c| &c.body));
+        assert_eq!(bodies.filter(|b| *b == sent).count(), 1, "{name}: recorded");
+        // the next one starts from the same record
+        git(&tmp.path().join("work"), &["push", "-q", "-f", "origin", &format!("{meta}:refs/spruce/branches/pr-7")]);
+        git(&tmp.path().join("work"), &["update-ref", "refs/spruce/branches/pr-7", &meta]);
+        std::fs::write(&config, rule).unwrap();
+        std::fs::remove_file(f.dir.join("posted")).unwrap();
+        comments(&there);
+    }
+}
+
+/// From the next POST on, the route `name` answers `v`.
+fn after_post(f: &FakeGh, name: &str, pattern: &str, v: &Value) {
+    std::fs::write(f.dir.join("posted"), format!("{name}\n{pattern}\n{v}")).unwrap();
 }
 
 #[test]

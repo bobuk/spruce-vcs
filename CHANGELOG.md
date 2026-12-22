@@ -18,6 +18,12 @@
     project's would, a push to the journal repository is checked like one to the project's, and
     `spruce safe check --history` reads every store of this clone, the active one and the others; a finding there has
     the `source`.
+  - Fixed after its review: a secret behind JSON or TOML escapes is found beside another finding of the file too, so an
+    exception for the one does not let the other through; rules for paths (`[[safe_rules.paths]]`, `local` of `[paths]`)
+    are for the files of the project, not for spruce's own records in a push or `--history`; the refusal of a lock's
+    reason, a review or a reply to a pull request names the record as the whole-record check does
+    (`locks.toml#lock[0].reason`, `review.toml#comment[2].text`, `pr.toml#comment[3].body`), so one exception is enough;
+    `format/unreadable-image-text` takes no exception (it is a mistake of the policy). CM has nothing to change.
   - JSON of `merge`: a worktree in `auto_pull.updated` whose push safe mode refused has a `reason` (the slug) beside
     `note`.
 - In safe mode agent hooks end with an error (exit 1) when a snapshot, a checkpoint or a journal event was refused (after

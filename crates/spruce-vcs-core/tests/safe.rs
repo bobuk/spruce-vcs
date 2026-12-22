@@ -306,6 +306,10 @@ fn a_malformed_policy_stops_everything_and_quotes_nothing() {
         exception(&format!("path = \"a\"\nrule = \"r\"\nsha256 = \"{t}\"\nreason = \"x\"")),
         exception(&format!("path = \"a\"\nrule = \"r\"\nsha256 = \"{sha}\"\nreason = \" \"")),
         exception(&format!("path = \"a\"\nrule = \"r\"\nsha256 = \"{sha}\"\nreason = \"x\"\nmore = \"{t}\"")),
+        // what could not be inspected has no exceptions
+        exception(&format!(
+            "path = \"a.png\"\nrule = \"format/unreadable-image-text\"\nsha256 = \"{sha}\"\nreason = \"x\""
+        )),
         exception(&format!("rule = \"{t}\"\nsha256 = \"{sha}\"\nreason = \"x\"")),
     ];
     let project = std::fs::read_to_string(w.dir.join(".spruce/config.toml")).unwrap();
@@ -684,6 +688,207 @@ fn an_exception_for_a_record() {
     // redaction goes on as before: what is stored is masked all the same
     let all = git(&w.dir, &["show", "refs/spruce/journal/s1:event.json"]);
     assert!(!all.contains(&token()), "{all}");
+}
+
+/// An entry of `[[safe_exceptions]]` for `text`; `key`: `path` or `record`.
+fn except(key: &str, name: &str, rule: &str, text: &str) -> String {
+    let sha = sha256(text.as_bytes());
+    format!("[[safe_exceptions]]\n{key} = \"{name}\"\nrule = \"{rule}\"\nsha256 = \"{sha}\"\nreason = \"x\"\n")
+}
+
+/// What a document shows as it stands does not hide what it holds behind escapes, and an exception for the one is not
+/// an exception for the other.
+#[test]
+fn a_secret_behind_escapes_beside_one_that_is_excepted() {
+    let t = token();
+    let url = s("postgres:\\/\\/app:RealPass~123!@db.internal\\/x");
+    let lines = s("a\\npass~word=hunter22x\\nb");
+    let cases = [
+        ("url.json", format!("{{\"token\": \"{t}\", \"db\": \"{url}\"}}\n"), "secret/url-credentials"),
+        ("lines.json", format!("{{\"token\": \"{t}\",\n \"env\": \"{lines}\"}}\n"), "secret/assignment"),
+        ("lines.toml", format!("token = \"{t}\"\nenv = \"{lines}\"\n"), "secret/assignment"),
+        ("log.jsonl", format!("{{\"token\": \"{t}\"}}\n{{\"db\": \"{url}\"}}\n"), "secret/url-credentials"),
+    ];
+    for (path, text, rule) in &cases {
+        let w = World::new();
+        w.write(path, text);
+        let both = [(path.to_string(), "secret/github-token".to_string()), (path.to_string(), rule.to_string())];
+        let sorted = |e: &Error| found(e).into_iter().collect::<BTreeSet<_>>();
+        assert_eq!(sorted(&w.refused(|| commit(&w.on()))), BTreeSet::from(both.clone()), "{path}");
+        let first = except("path", path, "secret/github-token", text);
+        w.personal(&first);
+        let e = w.refused(|| commit(&w.on()));
+        assert_eq!(found(&e), both[1..], "{path}");
+        let now = w.off().safe_check(false).unwrap();
+        assert_eq!((now.report.status(), now.report.findings.len()), (Status::Findings, 1), "{path}");
+        // in what is stored already too
+        commit(&w.off()).unwrap();
+        assert_eq!(found(&w.refused(|| work::push(&w.on(), false))), both[1..], "{path}");
+        w.personal(&format!("{first}{}", except("path", path, rule, text)));
+        work::push(&w.on(), false).unwrap();
+    }
+}
+
+/// Two values that break one rule: the one behind escapes is told of too, for an exception takes in both. A value that
+/// the text shows is told of once.
+#[test]
+fn a_secret_behind_escapes_of_a_rule_that_is_broken_already() {
+    let w = World::new();
+    let (shown, hidden) = (s("redis://:hun~ter22@cache/0"), s("redis:\\/\\/:other~pass33@cache\\/0"));
+    let key = s("-----BEGIN ~PRIVATE KEY-----\\nMIIEpAIBAAKCAQEAxyz\\n-----END PRIVATE KEY-----\\n");
+    w.write("one.json", format!("{{\"a\": \"{shown}\", \"b\": \"c:\\\\d\", \"key\": \"{key}\"}}\n"));
+    w.write("two.json", format!("{{\"a\": \"{shown}\", \"b\": \"{hidden}\"}}\n"));
+    let e = w.refused_as(safe::BLOCKED, "hunter22", || commit(&w.on()));
+    let list = e.data["safe"]["findings"].as_array().unwrap();
+    let got: Vec<_> =
+        list.iter().map(|f| (f["path"].as_str().unwrap(), f["rule"].as_str().unwrap(), f["line"].as_u64())).collect();
+    let url = "secret/url-credentials";
+    assert_eq!(
+        got,
+        [
+            ("one.json", "secret/private-key", Some(1)),
+            ("one.json", url, Some(1)),
+            ("two.json", url, None),
+            ("two.json", url, Some(1))
+        ]
+    );
+}
+
+/// The exception that a refusal names is the one the record needs: the whole operation goes through with it.
+#[test]
+fn one_exception_for_a_text_that_goes_into_a_list() {
+    let w = World::new();
+    let say = format!("about {}", token());
+    let rule = "secret/github-token";
+    let mut allowed = String::new();
+    // refused for one name, and with an exception for it not refused any more
+    let mut pass = |name: &str, f: &dyn Fn(&Repo) -> Result<(), Error>| {
+        let e = w.refused(|| f(&w.on()));
+        assert_eq!(found(&e), [(name.to_string(), rule.to_string())]);
+        allowed.push_str(&except("record", name, rule, &say));
+        w.personal(&allowed);
+        f(&w.on()).unwrap_or_else(|e| panic!("{name}: {}", e.message));
+    };
+    let lock = |r: &Repo, path: &str, why: &str| locks::lock_cmd(r, vec![path.into()], Some(why.into())).map(|_| ());
+    let review = |r: &Repo, text: &str| review::add(r, "t1", Verdict::Comment, text).map(|_| ());
+    lock(&w.on(), "first", "mine").unwrap();
+    pass("locks.toml#lock[1].reason", &|r| lock(r, "second", &say));
+    pass("review.toml#comment[0].text", &|r| review(r, &say));
+    review(&w.on(), "fine").unwrap();
+    pass("review.toml#comment[2].text", &|r| review(r, &say));
+    // what comes after them carries them along
+    lock(&w.on(), "third", "mine").unwrap();
+    branch::desc(&w.on(), vec!["Go on".into()], None, false).unwrap();
+    // several paths at once, each with the reason
+    let e = w.refused(|| locks::lock_cmd(&w.on(), vec!["x".into(), "y".into()], Some(say.clone())));
+    assert_eq!(
+        found(&e).iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        [3, 4].map(|i| format!("locks.toml#lock[{i}].reason"))
+    );
+}
+
+/// Rules for the names of a project's files are not for the records of spruce, whatever was looked at before.
+#[test]
+fn a_rule_for_names_is_not_for_records() {
+    let paths = |list: &[&str]| -> String {
+        let one = |(i, p): (usize, &&str)| format!("[[safe_rules.paths]]\nid = \"no-{i}\"\npattern = \"{p}\"\n");
+        list.iter().enumerate().map(one).collect()
+    };
+    let own = "\n[paths]\nrules = [\"local *.toml\", \"local *.json\", \"local *.md\", \"local *.jsonl\"]\n";
+    let all = paths(&["*.json", "*.toml", "*.md", "*.jsonl"]);
+    for (rules, rule) in [(all, "custom/no-1"), (own.to_string(), "path/local-rule")] {
+        let w = World::new();
+        // (the project has one file with such a name)
+        let config = std::fs::read_to_string(w.dir.join(".spruce/config.toml")).unwrap();
+        w.personal(&format!("{}{rules}", except("path", ".spruce/config.toml", rule, &config)));
+        let on = || w.with_journal(JournalPush::All);
+        let task = |name: &str| branch::start(&on(), vec!["More".into()], Some(name.into()), false, None);
+        task("t2").unwrap_or_else(|e| panic!("start: {}", e.message));
+        w.write("m.txt", "m\n");
+        let mut rec = Rec::new("end", "", json!({}));
+        rec.attach.push(("transcript.jsonl".into(), b"{}\n".to_vec()));
+        journal::record(&on(), "s1", "x", rec).unwrap();
+        on().journal_record(Step { session: "s1".into(), kind: "note".into(), ..Step::default() }).unwrap();
+        commit(&on()).unwrap().unwrap();
+        locks::lock_cmd(&on(), vec!["m.txt".into()], Some("mine".into())).unwrap();
+        review::add(&on(), "t2", Verdict::Comment, "nice").unwrap();
+        marks::create(&on(), "prod", None, &[]).unwrap();
+        work::push(&on(), false).unwrap_or_else(|e| panic!("push: {}", e.message));
+        journal::try_push_journals(&on()).unwrap();
+        assert!(git(&w.remote, &["for-each-ref"]).contains("refs/spruce/journal/s1"));
+        // clean contents known from before, and new to the check
+        for fresh in [false, true] {
+            if fresh {
+                std::fs::remove_dir_all(w.dir.join(".git/spruce/safe")).unwrap();
+            }
+            let a = on().safe_check(true).unwrap();
+            assert_eq!(a.report.status(), Status::Clean, "fresh: {fresh}: {:?}", a.report);
+        }
+        // a file of the project with the name, and even the content, of a record
+        let step = git(&w.dir, &["show", "refs/spruce/journal/s1:event.json"]);
+        for (name, text) in [("event.json", step.as_str()), ("op.json", "{}"), ("description.md", "More")] {
+            w.write(name, text);
+            assert_eq!(found(&w.refused(|| commit(&on())))[0].0, name);
+            std::fs::remove_file(w.dir.join(name)).unwrap();
+        }
+    }
+}
+
+/// A tree of the project may look like one of spruce's.
+#[test]
+fn a_project_that_looks_like_a_record() {
+    let w = World::new();
+    let rule = "[[safe_rules.paths]]\nid = \"no-json\"\npattern = \"*.json\"\n";
+    w.personal(rule);
+    let tree = |files: &[(&str, &str)]| {
+        let mut list = String::new();
+        for (name, text) in files {
+            w.write("blob.tmp", text);
+            list.push_str(&format!("100644 blob {}\t{name}\n", w.git(&["hash-object", "-w", "blob.tmp"])));
+        }
+        std::fs::remove_file(w.dir.join("blob.tmp")).unwrap();
+        w.write(".git/list", list);
+        let made = Command::new("sh")
+            .args(["-c", "git mktree < .git/list"])
+            .current_dir(&w.dir)
+            .envs(isolated())
+            .output()
+            .unwrap();
+        let tree = String::from_utf8(made.stdout).unwrap();
+        w.git(&["commit-tree", tree.trim(), "-m", "flat"])
+    };
+    for files in [&[("event.json", "{}"), (".env", "X=1\n")][..], &[("op.json", "{\"a\": 1}")]] {
+        let up = [RefUpdate { src: Some(tree(files)), dst: "refs/heads/flat".into(), expect: None }];
+        let e = w.refused(|| w.on().push(&up));
+        let want: BTreeSet<_> = files.iter().map(|(n, _)| n.to_string()).collect();
+        assert_eq!(found(&e).into_iter().map(|(n, _)| n).collect::<BTreeSet<_>>(), want);
+    }
+}
+
+/// The same content under the same name in a record and in a file of the project: each is what it is.
+#[test]
+fn a_file_with_the_name_and_content_of_a_record() {
+    let w = World::new();
+    let off = w.off();
+    branch::desc(&off, vec!["Plain words".into()], None, false).unwrap();
+    let text = w.git(&["cat-file", "blob", "refs/spruce/branches/t1:description.md"]);
+    let bytes = Command::new("git")
+        .args(["cat-file", "blob", "refs/spruce/branches/t1:description.md"])
+        .current_dir(&w.dir)
+        .output()
+        .unwrap()
+        .stdout;
+    assert!(text.starts_with("Plain words"));
+    w.write("description.md", bytes);
+    commit(&off).unwrap();
+    // (the record made last stands before the commit of the project in the walk)
+    branch::desc(&off, vec!["Other words".into()], None, false).unwrap();
+    branch::desc(&off, vec!["Plain words".into()], None, false).unwrap();
+    w.personal("[[safe_rules.paths]]\nid = \"no-md\"\npattern = \"*.md\"\n");
+    let e = w.refused(|| work::push(&w.on(), false));
+    assert_eq!(found(&e), [("description.md".to_string(), "custom/no-md".to_string())]);
+    let a = w.off().safe_check(true).unwrap();
+    assert_eq!(a.report.findings.len(), 1, "{:?}", a.report.findings);
 }
 
 // ---- commits -----------------------------------------------------------------------------------------------------

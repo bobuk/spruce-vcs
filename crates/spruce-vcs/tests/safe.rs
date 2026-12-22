@@ -90,6 +90,13 @@ impl World {
         r
     }
 
+    /// As the README says to get it.
+    fn sha256(&self, text: &str) -> String {
+        let sum = "printf %s \"$0\" | (shasum -a 256 2>/dev/null || sha256sum)";
+        let out = self.env.cmd("sh", &self.a, &["-c", sum, text]).output().unwrap().stdout;
+        String::from_utf8(out).unwrap().split(' ').next().unwrap().to_string()
+    }
+
     /// Every object (unreachable ones too) and ref of the repository and its remote, the index and HEAD.
     fn state(&self) -> Vec<BTreeSet<String>> {
         let lines =
@@ -217,6 +224,40 @@ fn commands_that_take_a_text() {
         w.refused(args);
     }
     w.nowhere();
+}
+
+/// The exceptions a refusal names are enough for the step that made it: nobody goes round in circles.
+#[test]
+fn a_command_with_a_text_that_is_excepted() {
+    let w = World::new();
+    let say = format!("about {}", token());
+    w.write("m.txt", "m\n");
+    // the content of each record, as whoever writes the exception knows it
+    let through = |args: &[&str], records: &[(&str, &str)]| {
+        let (mut config, mut left) = (String::new(), std::collections::BTreeMap::from_iter(records.iter().copied()));
+        while !left.is_empty() {
+            let r = w.run(args).silent();
+            let v = r.json();
+            assert_eq!(r.code, 1, "{args:?}, with {left:?} not asked for: {}", r.out);
+            for f in v["safe"]["findings"].as_array().unwrap() {
+                let (record, rule) = (f["record"].as_str().unwrap(), f["rule"].as_str().unwrap());
+                let text = left.remove(record).unwrap_or_else(|| panic!("{record} is asked for (again): {v:#}"));
+                let sha = w.sha256(text);
+                config += &format!(
+                    "[[safe_exceptions]]\nrecord = \"{record}\"\nrule = \"{rule}\"\nsha256 = \"{sha}\"\nreason = \"x\"\n"
+                );
+            }
+            w.personal(&config);
+        }
+        let r = w.run(args);
+        assert_eq!(r.code, 0, "{args:?}: {}", r.out);
+    };
+    let args = ["--json", "--safe", "lock", "m.txt", "--reason", &say];
+    let line = args.join(" ");
+    through(&args, &[("op.json#args", &line), ("op.json#args[5]", &say), ("locks.toml#lock[0].reason", &say)]);
+    let args = ["--json", "--safe", "review", "t1", "--comment", &say];
+    let line = args.join(" ");
+    through(&args, &[("op.json#args", &line), ("op.json#args[5]", &say), ("review.toml#comment[0].text", &say)]);
 }
 
 #[test]
