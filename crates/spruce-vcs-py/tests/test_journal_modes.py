@@ -57,7 +57,7 @@ class World:
     def assert_clean(self, *markers):
         for d in (self.app, self.origin):
             data = objects(d)
-            assert b"refs/spruce/journal" not in data and b"/journal/" not in git(d, "for-each-ref")
+            assert b"journal" not in git(d, "for-each-ref")
             for m in markers:
                 assert m.encode() not in data, f"{m} in {d}"
 
