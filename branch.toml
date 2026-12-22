@@ -1,0 +1,8 @@
+format = 1
+name = "cm/localrecords-01"
+author = "CM"
+created = "2026-12-22T10:44:06Z"
+base = "1eca476a72f6ca9cab1a99d988928271c7c0b821"
+status = "open"
+head = "b241d1e9a84d092e4c4a1666e5303daca1ff74ae"
+external_id = "localrecords#01"
