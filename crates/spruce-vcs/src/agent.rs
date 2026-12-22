@@ -9,8 +9,10 @@ use spruce_vcs_core::output::Out;
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::util::{now, one_line};
 use std::collections::HashSet;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -429,7 +431,7 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
     // what safe mode refuses of the talk so far is told when the step is done: the prompt, the branch and the checkpoint
     // do not wait for it
     let mut refused = None;
-    let mut flush = |skip| put_off(flush_transcript(repo, session, transcript, skip), &mut refused);
+    let mut flush = || put_off(flush_transcript(repo, session, transcript), &mut refused);
     match &h.step {
         Step::SessionStart { source, model } => {
             let src = source.as_str().unwrap_or("");
@@ -437,12 +439,19 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
         }
         Step::Prompt(prompt) => {
             if is_system_text(prompt) {
-                flush(None)?;
+                flush()?;
                 rec(Rec::new("system", prompt, json!({ "text": prompt })))?;
             } else {
-                flush(Some(prompt))?;
+                // the transcript may have this prompt already. Its line is passed over here, so it counts as read only
+                // when the prompt is recorded, and until then nobody else reads it
+                let mut read = read_transcript(repo, session, transcript, Reading::Before(prompt))?;
+                put_off(read.refused.take().map_or(Ok(()), Err), &mut refused)?;
                 plan_start(repo, session, prompt)?;
-                rec(Rec::new("prompt", prompt, json!({ "prompt": prompt })).snap())?;
+                let done = rec(Rec::new("prompt", prompt, json!({ "prompt": prompt })).snap());
+                if done.as_ref().map_or_else(spruce_vcs_core::safe::is_refusal, |()| true) {
+                    read.settle(repo, session)?;
+                }
+                done?;
             }
         }
         Step::ToolCall { tool, input, id, summary } => {
@@ -473,14 +482,14 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
             }
         }
         Step::Compact { trigger } => {
-            flush(None)?;
+            flush()?;
             rec(Rec::new("compact", trigger.as_str().unwrap_or(""), json!({ "trigger": trigger })))?;
         }
         Step::Notification(m) => {
             rec(Rec::new("notification", m, json!({ "message": m })))?;
         }
         Step::Stop { reply, data } => {
-            flush(None)?;
+            flush()?;
             if let Some(last) = reply {
                 put_off(record_reply_once(repo, session, agent, last), &mut refused)?;
             }
@@ -500,7 +509,7 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
             }
         }
         Step::SessionEnd { reason } => {
-            flush(None)?;
+            flush()?;
             let mut r = Rec::new("session.end", reason, json!({ "reason": reason })).snap();
             if cfg.attach_transcript
                 && let Some(path) = h.transcript_file.as_deref()
@@ -696,7 +705,7 @@ pub fn flush_cmd(session: String, transcript: Option<PathBuf>, delay: u64) -> Re
         Ok(Presence::Expected) | Err(_) => {}
     }
     let done = (|| {
-        if flush_transcript(&repo, &session, transcript.as_deref(), None)? > 0 {
+        if flush_transcript(&repo, &session, transcript.as_deref())? > 0 {
             push_journals(&repo)?;
         }
         Ok(())
@@ -755,39 +764,92 @@ pub(crate) fn user_text(j: &Value) -> Option<String> {
     }
 }
 
+/// Which lines of a transcript to import.
+enum Reading<'a> {
+    /// Those after the last ones read.
+    New,
+    /// The same, but this prompt is about to be recorded by the caller.
+    Before(&'a str),
+    /// All of them.
+    Whole,
+}
+
+/// A transcript whose lines are in the journal. They count as read once it is settled; until it is dropped no other
+/// process reads the transcript for this session.
+struct Imported {
+    added: usize,
+    /// What safe mode refused first of it.
+    refused: Option<Error>,
+    /// The transcript and how many lines it has (`None`: there is none).
+    upto: Option<(PathBuf, usize)>,
+    _lock: Lock,
+}
+
+impl Imported {
+    /// The next reader begins after these lines.
+    fn settle(&self, repo: &Repo, session: &str) -> Result<()> {
+        let Some((path, lines)) = &self.upto else { return Ok(()) };
+        let mut st = journal::load_state(repo, session);
+        st.transcript_lines = *lines;
+        st.transcript = Some(path.to_string_lossy().into_owned());
+        journal::save_state(repo, session, &st)
+    }
+}
+
 /// Import new lines of the Claude Code transcript: user prompts and agent replies that are not in the
 /// journal yet (prompts normally arrive through the UserPromptSubmit hook; this catches the rest).
-/// `skip` is a prompt about to be recorded by the caller. Returns the number of events added. A line safe mode refuses
-/// is not recorded and not tried again (it would stop the journal of the whole session): the rest is, then the refusal
-/// is returned.
-pub fn flush_transcript(repo: &Repo, session: &str, path: Option<&Path>, skip: Option<&str>) -> Result<usize> {
+/// Returns the number of events added. A line safe mode refuses is not recorded and not tried again (it would stop the
+/// journal of the whole session): the rest is, then the refusal is returned.
+fn flush_transcript(repo: &Repo, session: &str, path: Option<&Path>) -> Result<usize> {
+    import_all(repo, session, path, Reading::New)
+}
+
+/// [`flush_transcript`] of the whole transcript, for `spruce journal resync`. Where another process reads it already,
+/// this waits for it: what is returned is true of the journal as it is then.
+pub fn reread_transcript(repo: &Repo, session: &str, path: Option<&Path>) -> Result<usize> {
+    import_all(repo, session, path, Reading::Whole)
+}
+
+fn import_all(repo: &Repo, session: &str, path: Option<&Path>, what: Reading) -> Result<usize> {
+    let read = read_transcript(repo, session, path, what)?;
+    read.settle(repo, session)?;
+    read.refused.map_or(Ok(read.added), Err)
+}
+
+/// Every line is recorded before anything says that it was read: a process killed in between leaves it to the next one,
+/// which finds by the contents what the journal has already.
+fn read_transcript(repo: &Repo, session: &str, path: Option<&Path>, what: Reading) -> Result<Imported> {
     let cfg = repo.config.journal.clone();
     // a late flush may come after the configuration changed: what is left of the transcript belongs to the
     // session's own journal source or nowhere
     let session = &journal::bind_session(repo, session)?;
-    let lock = format!("journal-{}.flush.lock", journal_store::split(session).1);
-    let _flushing = Lock::acquire(repo.spruce_dir()?.join(lock))?;
-    let mut st = journal::load_state(repo, session);
-    let Some(path) = path.map(Path::to_path_buf).or_else(|| st.transcript.clone().map(PathBuf::from)) else {
-        return Ok(0);
+    let bare = journal_store::split(session).1;
+    let lock = Lock::acquire(repo.spruce_dir()?.join(format!("journal-{bare}.flush.lock")), || {
+        if matches!(what, Reading::Whole) {
+            crate::safe::say(&format!("waiting: another process is importing the transcript of session {bare}"));
+        }
+    })?;
+    let mut read = Imported { added: 0, refused: None, upto: None, _lock: lock };
+    let st = journal::load_state(repo, session);
+    let Some(path) = path.map(Path::to_path_buf).or_else(|| st.transcript.map(PathBuf::from)) else {
+        return Ok(read);
     };
-    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(0) };
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(read) };
     let mut lines: Vec<&str> = text.split('\n').collect();
     lines.pop(); // the last piece is either empty or a line still being written
-    if st.transcript_lines > lines.len() {
-        st.transcript_lines = 0;
-    }
+    let start = match what {
+        Reading::New | Reading::Before(_) if st.transcript_lines <= lines.len() => st.transcript_lines,
+        _ => 0,
+    };
     let mut known: HashSet<String> = journal::read_events(repo, session)
         .unwrap_or_default()
         .iter()
         .filter_map(|(_, e)| e.data["prompt"].as_str().or(e.data["text"].as_str()).map(|t| t.trim().to_string()))
         .collect();
-    if let Some(s) = skip {
+    if let Reading::Before(s) = what {
         known.insert(s.trim().to_string());
     }
-    let start = st.transcript_lines;
-    let (mut added, mut refused) = (0, None);
-    let mut add = |r: Rec| put_off(record(repo, session, AGENT, r).map(|_| 1), &mut refused);
+    let mut add = |r: Rec| put_off(record(repo, session, AGENT, r).map(|_| 1), &mut read.refused);
     for line in &lines[start..] {
         let Ok(j) = serde_json::from_str::<Value>(line) else { continue };
         let time = j["timestamp"].as_str().map(String::from);
@@ -802,7 +864,7 @@ pub fn flush_transcript(repo: &Repo, session: &str, path: Option<&Path>, skip: O
                 let mut r = Rec::new("prompt", &t, json!({ "prompt": t, "source": "transcript" }));
                 r.time = time.clone();
                 r.branch = branch.clone();
-                added += add(r)?;
+                read.added += add(r)?;
             }
             Some("assistant") => {
                 for item in j["message"]["content"].as_array().into_iter().flatten() {
@@ -823,49 +885,58 @@ pub fn flush_transcript(repo: &Repo, session: &str, path: Option<&Path>, skip: O
                     );
                     r.time = time.clone();
                     r.branch = branch.clone();
-                    added += add(r)?;
+                    read.added += add(r)?;
                 }
             }
             _ => {}
         }
     }
-    added += crate::transcripts::import_transcript(repo, session, &lines, start)?;
-    let mut st = journal::load_state(repo, session);
-    st.transcript_lines = lines.len();
-    st.transcript = Some(path.to_string_lossy().into_owned());
-    journal::save_state(repo, session, &st)?;
-    refused.map_or(Ok(added), Err)
+    read.added += crate::transcripts::import_transcript(repo, session, &lines, start)?;
+    read.upto = Some((path, lines.len()));
+    Ok(read)
 }
 
-/// A lock file for one flush of a transcript at a time (hooks and the late flush can overlap).
-pub struct Lock(PathBuf);
+/// One import of a session's transcript at a time (hooks, the late flush and `journal resync` can overlap). The lock is
+/// the kernel's, on a file: it ends with the process, in whatever way that ends.
+struct Lock {
+    path: PathBuf,
+    _file: File,
+}
 
 impl Lock {
-    pub fn acquire(path: PathBuf) -> Result<Lock> {
+    /// Waits for ten seconds at most; `waiting` is called when there is something to wait for.
+    fn acquire(path: PathBuf, waiting: impl FnOnce()) -> Result<Lock> {
+        let mut waiting = Some(waiting);
         for _ in 0..500 {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Ok(Lock(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > Duration::from_secs(60));
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
-                    } else {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
+            let file = OpenOptions::new().write(true).create(true).truncate(false).open(&path)?;
+            if locked(&file) {
+                // the one before deletes the file when it is done: this one may be no more than its remains
+                let id = |m: std::io::Result<std::fs::Metadata>| m.ok().map(|m| (m.dev(), m.ino()));
+                if id(file.metadata()) == id(std::fs::symlink_metadata(&path)) {
+                    return Ok(Lock { path, _file: file });
                 }
-                Err(e) => return Err(e.into()),
+                continue;
             }
+            if let Some(f) = waiting.take() {
+                f();
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
         Err(Error::new(spruce_vcs_core::error::LOCKED, "locked", format!("journal is locked: {}", path.display())))
     }
 }
 
+/// Take the kernel's lock on `file` without waiting; false when another process has it. On a file system without locks
+/// everybody gets it: what the journal has already is still known by its contents.
+fn locked(file: &File) -> bool {
+    // SAFETY: the descriptor is open as long as `file` is borrowed
+    let got = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    got || std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock
+}
+
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // (the file is still locked)
+        let _ = std::fs::remove_file(&self.path);
     }
 }
