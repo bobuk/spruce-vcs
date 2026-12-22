@@ -63,8 +63,15 @@ class Repo:
         push: bool = False,
         parent: Optional[str] = None,
     ) -> JSON: ...
-    def journal_sessions(self) -> list[str]: ...
-    def journal(self, session: str) -> list[JSON]: ...
+    def journal_sources(self) -> list[JSON]:
+        """The places journals are kept (`journal.mode`): `id` (`normal`, `local`, `remote-<hash>`), `mode`, `active`,
+        `destination`, `sessions`, `pending`, `sync_error`. New sessions go to the active one; the others are read."""
+    def journal_source(self, session: str) -> str:
+        """The id of the source a session is in. `ambiguous_session` when several have it."""
+    def journal_sessions(self, source: Optional[str] = None) -> list[str]:
+        """Sessions, newest first. One that several sources have is `<source>:<session>`: every method that takes a
+        session takes that form. With `source`, that source's, each in that form."""
+    def journal(self, session: str, source: Optional[str] = None) -> list[JSON]: ...
     def journal_record(
         self,
         session: str,
@@ -78,9 +85,17 @@ class Repo:
         time: Optional[str] = None,
         keep: bool = False,
         tree: Optional[str] = None,
-    ) -> JSON: ...
-    def journal_diff(self, session: str, step: int) -> JSON: ...
-    def restore_step(self, session: str, step: int, paths: Optional[Sequence[str]] = None) -> JSON: ...
+    ) -> JSON:
+        """Append a step in the active source. Errors: `session_source` (the session began in another source: start a
+        new one), `journal_mode`, `journal_remote`, `journal_remote_is_project`, `journal_remote_substituted` (the
+        configuration is not valid; nothing is written)."""
+    def journal_diff(self, session: str, step: int, source: Optional[str] = None) -> JSON:
+        """`from`, `to`, `diff` and `source`; `missing_snapshot` when the snapshot is not here."""
+    def restore_step(
+        self, session: str, step: int, paths: Optional[Sequence[str]] = None, source: Optional[str] = None
+    ) -> JSON:
+        """`session`, `source`, `step`, `snapshot`, `paths`, and `undo_step` of `undo_session`: the tree as it was. That
+        is a new session when `session` is not in the active source."""
     def why(self, path: str, line: int, rev: Optional[str] = None) -> JSON: ...
     def log(self, limit: Optional[int] = None) -> list[JSON]: ...
     def verify(self) -> JSON: ...
@@ -91,7 +106,11 @@ class Repo:
     def op_log(self, limit: Optional[int] = None) -> list[JSON]: ...
     def op_undo(self, n: Optional[int] = None, force: bool = False) -> JSON: ...
     def prepare_worktree(self, path: _Path, rules: Optional[Sequence[str]] = None) -> JSON: ...
-    def journal_push(self) -> JSON: ...
+    def journal_push(self) -> JSON:
+        """`pushed`, `mode` (the policy), `source`, and `error` when it failed. With `journal.mode = "local"` nothing is
+        ever sent, with `"remote"` only to the journal repository, whatever `journal_push` says."""
+    def take_journal_warnings(self) -> list[str]:
+        """Exchanges with the journal repository that failed since the last call."""
 
     # Commands: what the CLI does. Each returns the command's `--json` document (`ok`, its fields,
     # `recommended_next_commands`) and is recorded in the operation log like the CLI's.
@@ -104,6 +123,7 @@ class Repo:
         session: Optional[str] = None,
         worktree: bool = False,
         dir: Optional[_Path] = None,
+        journal_source: Optional[str] = None,
     ) -> JSON: ...
     def commit(self, paths: Optional[Sequence[str]] = None, push: bool = False, no_verify: bool = False) -> JSON: ...
     def push(self, force: bool = False) -> JSON: ...
@@ -125,6 +145,7 @@ class Repo:
         source: Optional[str] = None,
         step: Optional[int] = None,
         session: Optional[str] = None,
+        journal_source: Optional[str] = None,
     ) -> JSON: ...
 
     # Marks: named deploy pointers to commits on main (`prod`, `staging`), like `spruce mark ...`. Each returns the

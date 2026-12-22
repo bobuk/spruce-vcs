@@ -380,7 +380,7 @@ fn session_row(repo: &Repo, s: &str, e: &Event) -> String {
          <div class=\"side\">{}</div></a>",
         enc(s),
         esc(&title),
-        esc(short_id(&s)),
+        esc(short_id(s)),
         esc(e.branch.as_deref().unwrap_or("-")),
         esc(&e.agent),
         e.seq,

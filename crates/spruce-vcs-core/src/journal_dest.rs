@@ -237,8 +237,7 @@ impl Place {
                 (Place::Net { host: h1, path: p1, .. }, Place::Net { host: h2, path: p2, .. }) => {
                     let host =
                         |p: &Place, h: &str| if p.is_github() { "github.com".to_string() } else { h.to_string() };
-                    host(self, h1) == host(other, h2)
-                        && plain_path(p1).to_ascii_lowercase() == plain_path(p2).to_ascii_lowercase()
+                    host(self, h1) == host(other, h2) && plain_path(p1).eq_ignore_ascii_case(&plain_path(p2))
                 }
                 _ => false,
             },
@@ -332,10 +331,10 @@ pub(crate) fn parse(raw: &str, home: Option<&str>) -> Result<Dest> {
             Place::Dir(d) => d.to_string_lossy().into_owned(),
         }
     };
-    if let Place::Net { host, path, .. } = &place {
-        if host.starts_with('-') || plain_path(path).is_empty() || path.starts_with('-') {
-            return Err(bad(format!("journal.remote {shown} names no repository")));
-        }
+    if let Place::Net { host, path, .. } = &place
+        && (host.starts_with('-') || plain_path(path).is_empty() || path.starts_with('-'))
+    {
+        return Err(bad(format!("journal.remote {shown} names no repository")));
     }
     Ok(Dest { url, key: place.key(), place })
 }
@@ -399,6 +398,17 @@ pub(crate) fn check_aliases(repo: &Repo, dest: &Dest) -> Result<()> {
 fn check(repo: &Repo, dest: &Dest, config: &[(String, String)], see: &dyn Fn(&Place) -> Place) -> Result<()> {
     let home = repo.git.env_value("HOME");
     let any = |url: &str| Place::of_any(url, &repo.root, home.as_deref()).map(|p| see(&p));
+    // `git push <address>` takes a remote of that very name first, with whatever address that has
+    let named = format!("remote.{}.", dest.url);
+    if config.iter().any(|(k, _)| k.get(..named.len()).is_some_and(|k| k.eq_ignore_ascii_case(&named))) {
+        return Err(Error::new(
+            USAGE,
+            "journal_remote_substituted",
+            "git's config has a remote whose name is the address in journal.remote: remove it, so that journals go to \
+             that address itself",
+        )
+        .next("git config --show-origin --get-regexp '^remote\\.'"));
+    }
     let mut places = vec![see(&dest.place)];
     for push in [false, true] {
         let to = rewritten(config, &dest.url, push);

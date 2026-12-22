@@ -1271,10 +1271,15 @@ pub fn restore_to(repo: &Repo, s: &str, step: u64, paths: &[String]) -> Result<R
     };
     let git = aside.as_ref().map(|a| &a.git).unwrap_or(&repo.git);
     let ignored = ignored_paths(repo, git, &paths)?;
+    // nor one that is neither on disk nor in the index: only the snapshot has it
+    let known = |p: &String, spec: &String| {
+        repo.root.join(p).symlink_metadata().is_ok()
+            || !git.run(&["ls-files", "--cached", "--", spec]).unwrap_or_default().is_empty()
+    };
     let add_specs: Vec<&String> = if paths.is_empty() {
         specs.iter().collect()
     } else {
-        specs.iter().zip(&paths).filter(|(_, p)| !ignored.contains(*p)).map(|(s, _)| s).collect()
+        specs.iter().zip(&paths).filter(|(s, p)| !ignored.contains(*p) && known(p, s)).map(|(s, _)| s).collect()
     };
     if paths.is_empty() || !add_specs.is_empty() {
         let mut add: Vec<String> = ["add", "-A", "--sparse", "--"].map(String::from).to_vec();
