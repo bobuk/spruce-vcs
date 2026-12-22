@@ -219,16 +219,17 @@ fn snapshot_tree(repo: &Repo, dir: &Path, git_dir: &Path, exclude: &[String]) ->
             let mut batch = guard.batch();
             let stage = crate::safe::stage::Stage::collect(&g, dir, &g, &args[4..], &mut batch)?;
             batch.done("snapshot")?;
-            let tree = stage.write_tree(&tmp)?;
-            // the index is kept for the next step: what it names must be in the store by then
-            guard.release_held()?;
-            Ok(tree)
+            stage.write_tree(&tmp)
         })(),
     };
     match &res {
-        Ok(_) if !sparse => {
-            let _ = std::fs::rename(&tmp, &idx);
-        }
+        Ok(_) if !sparse => match &repo.guard {
+            // the index is kept for the next step: what it names must be in the store by then
+            Some(g) => g.with_objects(tmp, idx)?,
+            None => {
+                let _ = std::fs::rename(&tmp, &idx);
+            }
+        },
         _ => {
             let _ = std::fs::remove_file(&tmp);
         }

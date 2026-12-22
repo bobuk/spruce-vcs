@@ -249,6 +249,11 @@ impl Config {
                     ));
                 }
             }
+            // each file by itself: merged, a good value of the other one would cover a mistake
+            if v.get("safe_rules").is_some() || v.get("safe_exceptions").is_some() {
+                let raw = v.as_table().cloned().unwrap_or_default();
+                crate::safe::Policy::from_config(&Config { raw, ..Config::default() })?;
+            }
             for (section, key, list) in &mut joined {
                 let part = v.get(*section).and_then(|s| key.map_or(Some(s), |k| s.get(k)));
                 list.extend(part.and_then(|l| l.as_array()).into_iter().flatten().cloned());

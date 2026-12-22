@@ -310,6 +310,37 @@ fn a_malformed_policy_stops_everything_and_quotes_nothing() {
     assert_eq!(Repo::open(&w.dir, opts()).err().unwrap().slug, "config");
 }
 
+/// The personal file is merged over the project's: a mistake there is not covered by a good value here.
+#[test]
+fn a_malformed_policy_is_not_hidden_by_the_other_file() {
+    let w = World::new();
+    let t = token();
+    let rule = |kind: &str| format!("[[safe_rules.{kind}]]\nid = \"x\"\npattern = \"y\"\n");
+    let exception =
+        format!("[[safe_exceptions]]\npath = \"a\"\nrule = \"r\"\nsha256 = \"{}\"\nreason = \"x\"\n", "a".repeat(64));
+    let project = std::fs::read_to_string(w.dir.join(".spruce/config.toml")).unwrap();
+    for (bad, good) in [
+        (format!("safe_rules = \"{t}\"\n"), rule("paths")),
+        (format!("safe_rules = [\"{t}\"]\n"), "[safe_rules]\nmax_file_bytes = 5\n".into()),
+        (format!("safe_exceptions = \"{t}\"\n"), exception),
+        (format!("[safe_rules]\npaths = \"{t}\"\n"), rule("paths")),
+        (format!("[safe_rules]\ncontents = \"{t}\"\n"), rule("contents")),
+        (format!("[safe_rules]\nblocked_formats = \"{t}\"\n"), "[safe_rules]\nblocked_formats = [\"gif\"]\n".into()),
+        (format!("[safe_rules]\nmax_file_bytes = \"{t}\"\n"), "[safe_rules]\nmax_file_bytes = 5\n".into()),
+    ] {
+        for (repo, personal) in [(&bad, &good), (&good, &bad)] {
+            w.write(".spruce/config.toml", repo);
+            w.personal(personal);
+            let e = Repo::open(&w.dir, opts()).err().unwrap_or_else(|| panic!("opened: {repo} under {personal}"));
+            assert_eq!(e.slug, "bad_safe_policy", "{}", e.message);
+            silent(&e, &t);
+        }
+    }
+    w.write(".spruce/config.toml", &project);
+    w.personal("");
+    w.on();
+}
+
 #[test]
 fn the_files_join_their_rules_and_exceptions() {
     let w = World::new();
@@ -872,6 +903,33 @@ fn both_snapshots_check_every_step_and_the_index_they_keep() {
     }
 }
 
+/// Clean files, and then an event that may not be written: the branch here has a name the caller did not give.
+#[test]
+fn a_step_refused_after_its_snapshot_leaves_nothing_of_it() {
+    for through_git in [false, true] {
+        let w = World::new();
+        w.git(&["branch", "-m", "t1", &token()]);
+        w.write("new.txt", "clean\n");
+        let indexes = || {
+            let all = std::fs::read_dir(w.dir.join(".git/spruce")).into_iter().flatten().flatten();
+            let names = all.map(|e| e.file_name().to_string_lossy().into_owned());
+            names.filter(|n| n.starts_with("snapshot-") || n.starts_with("quarantine-")).collect::<BTreeSet<_>>()
+        };
+        let (r, before) = (w.on(), indexes());
+        journal::force_git_reads(through_git);
+        w.refused(|| r.journal_record(snapshot(&w)));
+        assert_eq!(indexes(), before, "an index would name what is not stored");
+        // the next step has the file, and the one after it finds nothing new
+        w.git(&["branch", "-m", &token(), "t1"]);
+        let one = r.journal_record(snapshot(&w)).unwrap();
+        assert_eq!(w.git(&["show", &format!("{}:new.txt", one.tree.clone().unwrap())]), "clean");
+        assert_eq!(indexes().len(), before.len() + 1);
+        let two = r.journal_record(snapshot(&w)).unwrap();
+        assert_eq!((two.tree, two.changed), (one.tree, false));
+        journal::force_git_reads(false);
+    }
+}
+
 #[test]
 fn a_supplied_tree() {
     let w = World::new();
@@ -1370,6 +1428,69 @@ fn a_landing_retried_on_a_new_main_is_checked_again() {
             assert_eq!((m.main_before, main()), (next, m.commit.unwrap()));
         }
     }
+}
+
+/// The copies `journal.push = "metadata"` publishes are made for the push: refused at any step, there are none.
+#[test]
+fn metadata_copies_are_made_only_for_a_push_that_may_go() {
+    let step = |text: &str| Step {
+        session: "a".into(),
+        kind: "prompt".into(),
+        summary: text.into(),
+        data: json!({ "prompt": text }),
+        ..Step::default()
+    };
+    // what stops it is in the copy as it was: made by someone without safe mode, before the project had the rule
+    let w = World::new();
+    let off = w.off();
+    off.journal_record(step("about zebra-7 now")).unwrap();
+    spruce_vcs_core::journal_sync::build_meta(&off).unwrap();
+    off.journal_record(step("clean")).unwrap();
+    w.personal("safe = true\n[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n");
+    let r = w.with_journal(JournalPush::Metadata);
+    w.refused_as(safe::BLOCKED, "about zebra-7 now", || journal::try_push_journals(&r));
+    w.refused_as(safe::BLOCKED, "about zebra-7 now", || work::push(&r, false));
+
+    // or something else that goes with it: the history of a landing, its message
+    let w = World::new();
+    w.off().journal_record(step("clean")).unwrap();
+    w.finished(&[("m.txt", "m\n")]);
+    let r = w.with_journal(JournalPush::Metadata);
+    let by = MergeOpts { trailers: vec![("Note".into(), token())], ..MergeOpts::default() };
+    w.refused(|| land(&r, "t1", &by));
+    // the same for the branch of a pull request on another remote, looked at last
+    let w = World::new();
+    w.off().journal_record(step("clean")).unwrap();
+    w.write("old.txt", token());
+    commit(&w.off()).unwrap();
+    w.finished(&[("old.txt", "clean\n")]);
+    let other = w.tmp.join("other.git");
+    git(&w.tmp, &["init", "-q", "--bare", other.to_str().unwrap()]);
+    w.git(&["remote", "add", "up", other.to_str().unwrap()]);
+    let (mut m, old) = spruce_vcs_core::meta::read(&w.off().git, "t1").unwrap().unwrap();
+    m.pr = Some(
+        serde_json::from_value(json!({ "repo": "o/n", "number": 7, "url": "https://github.com/o/n/pull/7",
+        "host": "github.com", "author": "me", "remote": "up", "head_branch": "t1" }))
+        .unwrap(),
+    );
+    let off = w.off();
+    let c = spruce_vcs_core::meta::write(&off.git, &m, &[old.clone(), m.head.clone()], "pr").unwrap();
+    let up = RefUpdate { src: Some(c), dst: spruce_vcs_core::meta::meta_ref("t1"), expect: Some(old) };
+    off.push(&[up]).unwrap();
+    let r = w.with_journal(JournalPush::Metadata);
+    w.refused(|| work::push(&r, false));
+    assert_eq!(w.git(&["for-each-ref", "refs/spruce/journal-meta"]), "");
+
+    // clean, they are made and sent
+    let w = World::new();
+    w.on().journal_record(step("clean")).unwrap();
+    let r = w.with_journal(JournalPush::Metadata);
+    assert_eq!(journal::try_push_journals(&r).unwrap()["pushed"], true);
+    r.journal_record(step("clean again")).unwrap();
+    assert_eq!(work::push(&r, false).unwrap().data["journal"]["pushed"], true);
+    let tip = |d: &Path| git(d, &["rev-parse", "refs/spruce/journal-meta/a"]);
+    assert_eq!(tip(&w.dir), tip(&w.remote));
+    assert_eq!(git(&w.remote, &["rev-list", "--count", "refs/spruce/journal-meta/a"]), "2");
 }
 
 #[test]

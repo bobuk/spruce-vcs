@@ -810,11 +810,7 @@ mod unix {
         // racy entries read again is written too, so that the next step need not read them once more)
         if old_mtime.is_none() || changed_set || read_any || rebuilt {
             let data = serialize(&entries, &root, now, old_mtime);
-            // the index is kept for the next step: what it names must be in the store by then
-            if let Some(g) = &repo.guard {
-                g.release_held().map_err(|_| "cannot write a blob")?;
-            }
-            write_index(index, &data).map_err(|_| "cannot write the index")?;
+            write_index(repo, index, &data).map_err(|_| "cannot write the index")?;
         }
         Ok(tree)
     }
@@ -895,16 +891,20 @@ mod unix {
     }
 
     /// Write the index whole: a temporary file renamed over it.
-    fn write_index(index: &Path, data: &[u8]) -> std::io::Result<()> {
+    fn write_index(repo: &Repo, index: &Path, data: &[u8]) -> crate::error::Result<()> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let name = index.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp =
             index.with_file_name(format!("{name}.{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         std::fs::write(&tmp, data)?;
-        std::fs::rename(&tmp, index).inspect_err(|_| {
+        // the index is kept for the next step: what it names must be in the store by then
+        if let Some(g) = &repo.guard {
+            return g.with_objects(tmp, index.to_path_buf());
+        }
+        Ok(std::fs::rename(&tmp, index).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-        })
+        })?)
     }
 
     /// A child of a folder in the old index: (key: the name, `/` after a folder; the name; its entries `lo..hi`;

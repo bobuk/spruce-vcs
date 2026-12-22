@@ -3,6 +3,8 @@
 //! private folder next to the store, and moves into the store when the first ref is about to name it, or when the
 //! operation succeeds. A refused operation leaves the store as it was.
 //!
+//! A file that names such objects (the index a snapshot keeps for the next one) waits with them.
+//!
 //! A hold belongs to the thread that began it: what other threads write with the same repository is theirs.
 
 use super::Guard;
@@ -91,13 +93,48 @@ fn sweep(base: &Path) {
     }
 }
 
+/// Files written under a temporary name (from, to); dropped before their time, they are removed.
+#[derive(Debug, Default)]
+struct Files(Vec<(PathBuf, PathBuf)>);
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        for (tmp, _) in &self.0 {
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
+}
+
+/// Objects, and the files that name them.
+#[derive(Debug, Default)]
+struct Kept {
+    place: Option<Place>,
+    files: Files,
+}
+
+impl Kept {
+    /// The objects into the store, then the files to their places. A file that cannot go there only costs the next
+    /// snapshot its speed.
+    fn release(mut self) -> Result<()> {
+        if let Some(place) = self.place.take() {
+            place.release()?;
+        }
+        for (tmp, to) in std::mem::take(&mut self.files.0) {
+            if std::fs::rename(&tmp, &to).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What one thread holds back.
 #[derive(Debug)]
 pub(super) struct Held {
     thread: ThreadId,
     /// Operations inside operations: the outermost decides.
     depth: usize,
-    place: Option<Place>,
+    kept: Kept,
 }
 
 /// An operation in progress; dropped without [`Hold::keep`], what it wrote is gone.
@@ -110,7 +147,7 @@ impl Hold {
             let mut all = g.held.lock().unwrap_or_else(|e| e.into_inner());
             match all.iter_mut().find(|h| h.thread == me) {
                 Some(h) => h.depth += 1,
-                None => all.push(Held { thread: me, depth: 1, place: None }),
+                None => all.push(Held { thread: me, depth: 1, kept: Kept::default() }),
             }
         }
         Hold(guard.cloned())
@@ -120,7 +157,7 @@ impl Hold {
     pub(crate) fn keep(mut self) -> Result<()> {
         let Some(g) = self.0.take() else { return Ok(()) };
         match g.end_hold() {
-            Some(place) => place.release(),
+            Some(kept) => kept.release(),
             None => Ok(()),
         }
     }
@@ -135,19 +172,19 @@ impl Drop for Hold {
 }
 
 impl Guard {
-    fn end_hold(&self) -> Option<Place> {
+    fn end_hold(&self) -> Option<Kept> {
         let me = std::thread::current().id();
         let mut all = self.held.lock().unwrap_or_else(|e| e.into_inner());
         let i = all.iter().position(|h| h.thread == me)?;
         all[i].depth -= 1;
-        if all[i].depth > 0 { None } else { all.swap_remove(i).place }
+        if all[i].depth > 0 { None } else { Some(all.swap_remove(i).kept) }
     }
 
     /// The folder this thread's objects are held in, when there are any.
     pub(crate) fn held_dir(&self) -> Option<PathBuf> {
         let me = std::thread::current().id();
         let all = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        all.iter().find(|h| h.thread == me)?.place.as_ref().map(|p| p.dir.clone())
+        all.iter().find(|h| h.thread == me)?.kept.place.as_ref().map(|p| p.dir.clone())
     }
 
     /// The folder this thread's next object goes to; `None`: no operation holds them back, write to the store.
@@ -156,21 +193,36 @@ impl Guard {
         let me = std::thread::current().id();
         let mut all = self.held.lock().unwrap_or_else(|e| e.into_inner());
         let Some(h) = all.iter_mut().find(|h| h.thread == me) else { return Ok(None) };
-        if h.place.is_none() {
+        if h.kept.place.is_none() {
             let objects = objects.unwrap_or_else(|| self.common_dir.join("objects"));
-            h.place = Some(Place::new(&self.common_dir.join("spruce"), objects)?);
+            h.kept.place = Some(Place::new(&self.common_dir.join("spruce"), objects)?);
         }
-        Ok(h.place.as_ref().map(|p| p.dir.clone()))
+        Ok(h.kept.place.as_ref().map(|p| p.dir.clone()))
     }
 
     /// A ref is about to name what is held: into the store with it.
     pub(crate) fn release_held(&self) -> Result<()> {
         let me = std::thread::current().id();
-        let place = {
+        let kept = {
             let mut all = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            all.iter_mut().find(|h| h.thread == me).and_then(|h| h.place.take())
+            all.iter_mut().find(|h| h.thread == me).map(|h| std::mem::take(&mut h.kept))
         };
-        place.map_or(Ok(()), Place::release)
+        kept.map_or(Ok(()), Kept::release)
+    }
+
+    /// Put `tmp` in the place of `to` once the objects it names are in the store: now, when none are held back.
+    pub(crate) fn with_objects(&self, tmp: PathBuf, to: PathBuf) -> Result<()> {
+        let me = std::thread::current().id();
+        let file = Files(vec![(tmp, to)]);
+        {
+            let mut all = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = all.iter_mut().find(|h| h.thread == me) {
+                let mut file = file;
+                h.kept.files.0.append(&mut file.0);
+                return Ok(());
+            }
+        }
+        Kept { place: None, files: file }.release()
     }
 }
 

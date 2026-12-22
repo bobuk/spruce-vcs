@@ -182,15 +182,19 @@ pub(crate) fn check(repo: &Repo) -> Result<()> {
     if !repo.is_safe() || !repo.has_remote() || repo.opts.local_records {
         return Ok(());
     }
-    if ns == Ns::Meta {
-        crate::safe::only_refusal(build_meta(repo))?;
-    }
-    crate::safe::only_refusal(publishable(repo, &outgoing(repo, ns))).map(|_| ())
+    // (the copies made to be looked at are held back with the rest of the operation; no ref names them yet)
+    crate::safe::only_refusal(repo.holding(|| {
+        let copies = if ns == Ns::Meta { build_copies(repo)?.moved } else { vec![] };
+        publishable(repo, &outgoing(repo, ns, &copies))
+    }))
+    .map(|_| ())
 }
 
-/// (session, commit) of the journals the remote does not have as they are here.
-fn outgoing(repo: &Repo, ns: Ns) -> Vec<(String, String)> {
-    let (local, tracked) = (list(repo, ns.local()), list(repo, &ns.tracking(repo)));
+/// (ref, commit) of the journals the remote does not have as they are here, or will be once `moved` is done.
+fn outgoing(repo: &Repo, ns: Ns, moved: &[RefUpdate]) -> Vec<(String, String)> {
+    let (mut local, tracked) = (list(repo, ns.local()), list(repo, &ns.tracking(repo)));
+    let new = moved.iter().filter_map(|u| Some((u.dst.strip_prefix(ns.local())?.to_string(), u.src.clone()?)));
+    local.extend(new);
     local
         .into_iter()
         .filter(|(s, c)| tracked.get(s) != Some(c))
@@ -204,8 +208,12 @@ fn publishable(repo: &Repo, refs: &[(String, String)]) -> Result<()> {
     crate::safe::history::publish(repo, Some(&repo.remote), &ups, "journal push")
 }
 
-/// [`push`], with a refusal of safe mode as an error (nothing was sent then).
+/// [`push`], with a refusal of safe mode as an error (nothing was sent then, and nothing written here).
 pub(crate) fn try_push(repo: &Repo) -> Result<Value> {
+    repo.holding(|| try_push_held(repo))
+}
+
+fn try_push_held(repo: &Repo) -> Result<Value> {
     let mode = repo.config.journal.push.clone();
     let ns = match mode.as_str() {
         "all" => Ns::Full,
@@ -224,16 +232,28 @@ pub(crate) fn try_push(repo: &Repo) -> Result<Value> {
         true => Err(e),
         false => Ok(json!({ "pushed": false, "mode": mode, "error": e.message })),
     };
-    if ns == Ns::Meta
-        && let Err(e) = build_meta(repo)
-    {
-        return failed(e);
+    let mut copies = Copies::default();
+    if ns == Ns::Meta {
+        copies = match build_copies(repo) {
+            Ok(c) => c,
+            Err(e) => return failed(e),
+        };
+        // with safe mode on, their refs move when everything that goes with them may be published
+        if !repo.is_safe()
+            && let Err(e) = std::mem::take(&mut copies).store(repo)
+        {
+            return failed(e);
+        }
     }
-    let todo = outgoing(repo, ns);
+    let todo = outgoing(repo, ns, &copies.moved);
     if todo.is_empty() {
+        // (copies the remote has already, from another clone)
+        if let Err(e) = copies.store(repo) {
+            return failed(e);
+        }
         return Ok(json!({ "pushed": false, "mode": mode, "sessions": 0 }));
     }
-    if let Err(e) = publishable(repo, &todo) {
+    if let Err(e) = publishable(repo, &todo).and_then(|()| copies.store(repo)) {
         return failed(e);
     }
     let mut args: Vec<String> = ["push", "--porcelain", &repo.remote].map(String::from).to_vec();
@@ -307,7 +327,28 @@ fn meta_sources(repo: &Repo) -> BTreeMap<String, (String, Option<String>)> {
 /// Extend `refs/spruce/journal-meta/<session>` for every local journal the remote does not already have in full.
 /// One `git fast-import` for all new events. Returns the number of events added.
 pub fn build_meta(repo: &Repo) -> Result<usize> {
-    repo.holding(|| build_copies(repo))
+    repo.holding(|| build_copies(repo)?.store(repo))
+}
+
+/// Metadata copies that no ref names yet.
+#[derive(Default)]
+struct Copies {
+    /// For `git fast-import`, which moves the refs too (safe mode off).
+    stream: Vec<u8>,
+    /// The refs of the copies [`write_copy`] made (safe mode on).
+    moved: Vec<RefUpdate>,
+    added: usize,
+}
+
+impl Copies {
+    /// Name them, all or none. Returns the number of events added.
+    fn store(self, repo: &Repo) -> Result<usize> {
+        repo.update_local(&self.moved)?;
+        if !self.stream.is_empty() {
+            repo.git.run_input(&["fast-import", "--quiet", "--force"], Some(&self.stream))?;
+        }
+        Ok(self.added)
+    }
 }
 
 /// Safe mode's part of [`build_meta`]: the commits of one copy written here, as `git fast-import` would make them,
@@ -327,7 +368,7 @@ fn write_copy(repo: &Repo, events: &[(String, String, i64)], mut parent: Option<
     Ok(parent)
 }
 
-fn build_copies(repo: &Repo) -> Result<usize> {
+fn build_copies(repo: &Repo) -> Result<Copies> {
     let cfg = &repo.config.journal;
     let red = if cfg.redact { Some(Redactor::new(&cfg.redact_patterns)?) } else { None };
     let remote_full = list(repo, &Ns::Full.tracking(repo));
@@ -383,10 +424,5 @@ fn build_copies(repo: &Repo) -> Result<usize> {
             });
         }
     }
-    // all of them, or none
-    repo.update_local(&moved)?;
-    if !stream.is_empty() {
-        repo.git.run_input(&["fast-import", "--quiet", "--force"], Some(&stream))?;
-    }
-    Ok(added)
+    Ok(Copies { stream, moved, added })
 }
