@@ -1,0 +1,8 @@
+format = 1
+name = "cm/jmode-01"
+author = "CM"
+created = "2026-12-22T00:48:05Z"
+base = "27f6af20968d3606dbb80ae22371c6f61908ee4d"
+status = "open"
+head = "27f6af20968d3606dbb80ae22371c6f61908ee4d"
+external_id = "jmode#01"
