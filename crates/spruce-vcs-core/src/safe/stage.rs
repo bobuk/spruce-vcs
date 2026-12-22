@@ -69,6 +69,16 @@ impl Stage {
         specs: &[String],
         batch: &mut Batch<'_>,
     ) -> Result<Stage> {
+        let stage = Stage::take(git, root, select, specs, batch)?;
+        // everything else the index holds: staged before (by anyone), or the same as in the last commit
+        let new: BTreeSet<&Vec<u8>> = stage.updates.iter().map(|(p, _)| p).collect();
+        let rest: Vec<(&Vec<u8>, &Entry)> = stage.entries.iter().filter(|(p, _)| !new.contains(p)).collect();
+        check(&stage.git, rest, batch)?;
+        Ok(stage)
+    }
+
+    /// [`Stage::collect`] with only what comes from the worktree given to `batch`.
+    fn take(git: &Git, root: &Path, select: &Git, specs: &[String], batch: &mut Batch<'_>) -> Result<Stage> {
         let git = git.vetted();
         let mut entries: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
         for r in records(&git.run_bytes(&["ls-files", "-s", "-z"], None)?) {
@@ -163,10 +173,6 @@ impl Stage {
                 None => stage.entries.remove(path),
             };
         }
-        // everything else the index holds: staged before (by anyone), or the same as in the last commit
-        let new: BTreeSet<&Vec<u8>> = stage.updates.iter().map(|(p, _)| p).collect();
-        let rest: Vec<(&Vec<u8>, &Entry)> = stage.entries.iter().filter(|(p, _)| !new.contains(p)).collect();
-        check(&stage.git, rest, batch)?;
         Ok(stage)
     }
 
@@ -614,6 +620,20 @@ impl Hooks {
         let said = if said.is_empty() { format!("the {name} hook refused") } else { super::scrub(&said) };
         Err(Error::new(GENERAL, "commit_failed", said).next("spruce commit --no-verify"))
     }
+}
+
+/// Safe mode: what is changed here since the last commit, staged or not, may be committed. Asked before an operation
+/// takes it along to a branch it makes, to commit it there.
+pub(crate) fn check_changes(repo: &Repo, what: &str) -> Result<()> {
+    let Some(mut batch) = repo.batch() else { return Ok(()) };
+    let git = repo.git.vetted();
+    Stage::take(&git, &repo.root, &git, &[], &mut batch)?;
+    let (entries, updates, blobs) = (listed(&git)?, vec![], BTreeMap::new());
+    let index = Stage { git, root: repo.root.clone(), entries, updates, blobs };
+    let staged: BTreeSet<String> = index.changed(repo.head().as_deref())?.into_iter().collect();
+    let staged = index.entries.iter().filter(|(p, _)| staged.contains(&*String::from_utf8_lossy(p))).collect();
+    check(&index.git, staged, &mut batch)?;
+    batch.done(what)
 }
 
 /// The tree of the index `git` sees, once everything in it is checked.

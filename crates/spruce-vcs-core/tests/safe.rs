@@ -5,18 +5,20 @@
 use serde_json::json;
 use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::journal::{self, Rec};
-use spruce_vcs_core::ops::{branch, merge, setup, work};
+use spruce_vcs_core::ops::autopull::{self, Pulled};
+use spruce_vcs_core::ops::{branch, merge, revert, setup, work};
 use spruce_vcs_core::repo::RefUpdate;
 use spruce_vcs_core::review::{self, Verdict};
 use spruce_vcs_core::safe::{self, Status};
 use spruce_vcs_core::{
     Adopt, Error, Identity, JournalPush, Main, MergeError, MergeOpts, Merged, Options, Repo, Step, slot,
 };
-use spruce_vcs_core::{lockmerge, locks, marks, stack};
+use spruce_vcs_core::{lockmerge, locks, marks, meta, stack};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `~` left out: a credential that is not written in this file as one.
 fn s(text: &str) -> String {
@@ -50,7 +52,8 @@ fn opts() -> Options {
 }
 
 fn try_git(dir: &Path, args: &[&str]) -> (bool, String) {
-    let out = Command::new("git")
+    // the git behind the one in PATH, which on a Mac takes five times as long to start
+    let out = Command::new(spruce_vcs_core::git::program())
         .current_dir(dir)
         .args(args)
         .envs(isolated())
@@ -104,8 +107,11 @@ impl World {
     fn new() -> World {
         static MADE: OnceLock<World> = OnceLock::new();
         let made = MADE.get_or_init(|| {
-            // (a static is never dropped: a folder of the build, made anew by each run)
-            let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("safe-world");
+            // (a static is never dropped: a folder of the build, made anew by each run; by its real name, as git
+            // writes it down, for `copy` to find)
+            let build = Path::new(env!("CARGO_TARGET_TMPDIR"));
+            std::fs::create_dir_all(build).unwrap();
+            let tmp = build.canonicalize().unwrap().join("safe-world");
             let _ = std::fs::remove_dir_all(&tmp);
             let (dir, remote) = (tmp.join("work"), tmp.join("remote.git"));
             write(&dir, "a.txt", "a\n");
@@ -115,12 +121,16 @@ impl World {
             w
         });
         // a copy of one made once: each git process costs more than the files
+        made.copy()
+    }
+
+    fn copy(&self) -> World {
         let t = tempfile::tempdir().unwrap();
         let tmp = t.path().canonicalize().unwrap();
-        copy(&made.tmp, &tmp);
+        copy(&self.tmp, &tmp);
         let (dir, remote) = (tmp.join("work"), tmp.join("remote.git"));
         let config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-        let config = config.replace(made.remote.to_str().unwrap(), remote.to_str().unwrap());
+        let config = config.replace(self.remote.to_str().unwrap(), remote.to_str().unwrap());
         std::fs::write(dir.join(".git/config"), config).unwrap();
         World { _tmp: Some(t), tmp, dir, remote }
     }
@@ -1263,6 +1273,109 @@ fn a_pull_of_two_merges_is_made_whole_or_not_at_all() {
     assert_eq!(v.data["merged"], json!(["branch", "main"]));
 }
 
+/// Main brought into a task by itself, at the end of an agent's turn and after a landing: a merge and a push. What
+/// either would be refused for leaves the task as it was, and the caller hears of it.
+#[test]
+fn an_automatic_pull_is_made_whole_or_not_at_all() {
+    let refused = |w: &World, r: &Repo, hidden: &str| {
+        let before = w.state();
+        let (pulled, e) = autopull::end_of_turn(r).unwrap();
+        let e = e.expect("the caller hears of it");
+        silent(&e, hidden);
+        let Pulled::Skipped { reason, message, extra } = pulled else { panic!("made, then refused: {e:?}") };
+        assert_eq!((reason, &message, &extra), (safe::BLOCKED, &e.message, &e.data));
+        assert_eq!(w.state(), before, "{}", e.message);
+        assert_eq!(w.git(&["status", "--porcelain"]), "");
+        assert!(!w.dir.join(".git/MERGE_HEAD").exists());
+        found(&e)
+    };
+    let done = |r: &Repo| match autopull::end_of_turn(r) {
+        Some((Pulled::Done { head, pushed, note, .. }, None)) => (head, pushed, note),
+        other => panic!("not pulled: {:?}", other.map(|(_, e)| e)),
+    };
+    let ready = |w: &World| meta::read(&w.off().git, "t1").unwrap().is_some_and(|(m, _)| meta::is_ready(&w.off(), &m));
+
+    // the merge makes a secret
+    let w = World::new();
+    w.halves();
+    assert_eq!(refused(&w, &w.on(), "hunter22x"), [("x.yml".to_string(), "secret/assignment".to_string())]);
+
+    // the push takes the record of a ready task along, and that is from before safe mode
+    let bad = |w: &World| branch::desc(&w.off(), vec![format!("see {}", token())], None, false).unwrap();
+    let w = World::new();
+    w.finished(&[("one.txt", "1\n")]);
+    bad(&w);
+    assert!(ready(&w));
+    w.move_main(&[("b.txt", "b\n")]);
+    let r = w.on();
+    assert_eq!(refused(&w, &r, &token())[0].0, "description.md");
+    // the same after a landing: that is done, and says what was left alone
+    branch::start(&w.off(), vec!["Other".into()], Some("other".into()), false, None).unwrap();
+    w.finished(&[("c.txt", "c\n")]);
+    w.git(&["switch", "-q", "t1"]);
+    let head = w.git(&["rev-parse", "t1"]);
+    let report = land(&r, "other", &MergeOpts::default()).unwrap().auto_pull;
+    let said = &report["skipped"][0];
+    assert_eq!((&said["branch"], &said["reason"]), (&json!("t1"), &json!(safe::BLOCKED)), "{report}");
+    assert!(!report.to_string().contains(&token()));
+    assert_eq!(w.git(&["rev-parse", "t1"]), head);
+    // a task that is not ready keeps its record: it is brought up to date
+    w.write("two.txt", "2\n");
+    work::commit(&r, vec![], true, false).unwrap();
+    assert!(!ready(&w));
+    let (head, pushed, note) = done(&r);
+    assert_eq!((pushed, note, git(&w.remote, &["rev-parse", "t1"])), (true, None, head));
+    // a clean one stays ready
+    branch::finish(&r, Some("Fine".into())).unwrap();
+    w.move_main(&[("d.txt", "d\n")]);
+    assert!(done(&r).1 && ready(&w));
+}
+
+/// The remote changes after the push was asked about: main is merged in by then, and the refused push is not kept quiet.
+#[cfg(unix)]
+#[test]
+fn a_push_refused_after_an_automatic_pull_is_told() {
+    let w = World::new();
+    // published without safe mode, and to be published again: once main is merged into the task here, a mock of the
+    // remote's git drops the branch there
+    hidden_history(&w);
+    let script = w.tmp.join("upload-pack.sh");
+    w.git(&["config", "remote.origin.uploadpack", &format!("sh '{}'", script.display())]);
+    let next = |file: &str| {
+        std::fs::write(&script, "exec git upload-pack \"$@\"\n").unwrap();
+        w.git(&["push", "-q", "origin", "t1"]);
+        let main = w.move_main(&[(file, "x\n")]);
+        w.git(&["fetch", "-q", "origin"]);
+        let git = "env -i PATH=\"$PATH\" git --git-dir";
+        let (dir, remote) = (w.dir.join(".git"), &w.remote);
+        let text = format!(
+            "{git}='{}' merge-base --is-ancestor {main} t1 && {git}='{}' update-ref -d refs/heads/t1\n\
+             exec git upload-pack \"$@\"\n",
+            dir.display(),
+            remote.display()
+        );
+        std::fs::write(&script, text).unwrap();
+        main
+    };
+    let part = &token()[4..30];
+    let main = next("b.txt");
+    let (pulled, e) = autopull::end_of_turn(&w.on()).unwrap();
+    let e = e.expect("the caller hears of it");
+    silent(&e, &token());
+    assert_eq!(found(&e), [("n.txt".to_string(), "secret/github-token".to_string())]);
+    let Pulled::Done { head, pushed, note, .. } = pulled else { panic!("not made: {e:?}") };
+    assert_eq!((pushed, note), (false, Some(format!("not pushed: {}", e.message))));
+    assert_eq!(w.git(&["rev-parse", "t1^2", "t1"]), format!("{main}\n{head}"));
+    // after a landing, in the text as in the JSON
+    next("c.txt");
+    let report = autopull::after_merge(&w.on(), "other");
+    let v = &report.updated[0];
+    assert_eq!((&v["pushed"], &v["reason"]), (&json!(false), &json!(safe::BLOCKED)), "{v}");
+    assert!(report.human().contains("not pushed: safe mode refused the push"), "{}", report.human());
+    assert!(!format!("{v} {}", report.human()).contains(part));
+    assert!(!git(&w.remote, &["for-each-ref"]).contains("refs/heads/t1"));
+}
+
 /// A task no one has published yet goes out with the first thing that needs it there.
 #[test]
 fn a_task_is_not_published_for_what_is_refused() {
@@ -2307,4 +2420,284 @@ fn clean_checks_are_kept_by_content_and_policy() {
     for _ in 0..2 {
         w.refused(|| commit(&w.on()));
     }
+}
+
+// ---- operations of several steps --------------------------------------------------------------------------------
+
+/// What the rule of the test below forbids: the repository is full of it, from before safe mode.
+const OLD: &str = "see zebra-7 here";
+
+/// What is wrong, and the operations a later step of which would be refused for it (`STATE: OPERATION`, see
+/// [`stage`]). Those of one step only are tried where their records are.
+const STOPPED: [(&str, &[&str]); 19] = [
+    ("review t1", &["finish", "split", "pull after a landing", "resolved: commit", "resolved: resolve"]),
+    ("review t2", &["merge --stack", "on t2: finish", "parent landed: pull"]),
+    ("review other", &["close t1 other"]),
+    ("lock other", &["merge t1", "merge --stack", "close t1", "close t1 other"]),
+    ("unpublished, lock other", &["lock"]),
+    ("unpublished, summary", &["push", "finish", "ready", "desc", "lock"]),
+    ("unpublished, history", &["commit --push", "finish", "ready", "desc", "lock"]),
+    ("journal", &["commit --push", "finish", "push", "merge t1", "merge --stack", "undo landed"]),
+    ("history t1", &["merge t1", "merge --stack", "start --on t1"]),
+    ("history t2", &["merge --stack"]),
+    ("unpushed history t1", &["commit --push", "finish", "split"]),
+    ("halves t1 main", &["merge t1", "merge --stack", "pull", "end of a turn", "resolved: finish"]),
+    ("halves t2 main", &["merge --stack", "parent landed: pull"]),
+    ("halves t1 t2", &["merge --stack", "on t2: pull"]),
+    ("old review of landed", &["undo landed"]),
+    ("old history of landed", &["undo landed"]),
+    ("new file", &["revert landed", "finish"]),
+    ("changed file", &["revert landed"]),
+    ("staged file", &["revert landed"]),
+];
+
+/// `t1` with a lock, `t2` on top of it, `other` with a lock, all ready; `landed` is on main (`old`: what was wrong with
+/// it when it landed); main has moved since.
+fn busy(old: &str) -> World {
+    let w = World::new();
+    w.personal("[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n");
+    let off = w.off();
+    w.move_main(&[("x.yml", HALVES[0])]);
+    work::pull(&off, false, false).unwrap();
+    w.finished(&[("one.txt", "1\n"), ("uno.txt", "1\n")]);
+    locks::lock_cmd(&off, vec!["one.txt".into()], None).unwrap();
+    branch::start_on(&off, "Second", Some("t2".into()), false, None, Some("t1".into())).unwrap();
+    w.finished(&[("two.txt", "2\n")]);
+    for name in ["other", "landed"] {
+        branch::start(&off, vec![name.into()], Some(name.into()), false, None).unwrap();
+        w.finished(&[(&format!("{name}.txt"), "x\n")]);
+    }
+    match old {
+        "review" => drop(review::add(&off, "landed", Verdict::Comment, OLD).unwrap()),
+        "history" => w.old_history(true),
+        _ => {}
+    }
+    w.git(&["switch", "-q", "t1"]);
+    land(&off, "landed", &MergeOpts { auto_pull: false, ..MergeOpts::default() }).unwrap();
+    w.move_main(&[("b.txt", "b\n")]);
+    off.fetch().unwrap();
+    // few files: a copy is quick
+    for d in [w.dir.join(".git"), w.remote.clone()] {
+        git(&d, &["repack", "-a", "-d", "-q", "-k"]);
+        let _ = std::fs::remove_dir_all(d.join("hooks"));
+    }
+    w
+}
+
+impl World {
+    /// The task checked out has what is forbidden in a commit, and not in the next one.
+    fn old_history(&self, pushed: bool) {
+        self.write("n.txt", OLD);
+        commit(&self.off()).unwrap().unwrap();
+        std::fs::remove_file(self.dir.join("n.txt")).unwrap();
+        if pushed { self.finished(&[]) } else { drop(commit(&self.off()).unwrap().unwrap()) }
+    }
+
+    fn on_task(&self, name: &str, f: impl FnOnce()) {
+        self.git(&["switch", "-q", name]);
+        f();
+        self.git(&["switch", "-q", "t1"]);
+    }
+
+    /// Everything [`STOPPED`] names, done without safe mode.
+    fn spoil(&self, what: &str) {
+        let off = self.off();
+        let lock = || {
+            self.on_task("other", || {
+                drop(locks::lock_cmd(&self.off(), vec!["zzz.txt".into()], Some(OLD.into())).unwrap())
+            })
+        };
+        match what.split(' ').collect::<Vec<_>>()[..] {
+            ["review", name] => drop(review::add(&off, name, Verdict::Comment, OLD).unwrap()),
+            ["lock", "other"] => lock(),
+            ["unpublished,", what, ..] => {
+                if what == "lock" {
+                    lock();
+                }
+                self.git(&["switch", "-q", "-c", "mine", "origin/main"]);
+                self.git(&["config", "branch.mine.sprucesummary", if what == "summary" { OLD } else { "Mine" }]);
+                if what == "history" {
+                    self.old_history(false);
+                }
+                self.write("mine.txt", "m\n");
+                commit(&self.off()).unwrap().unwrap();
+            }
+            ["journal"] => {
+                let note = Step { session: "s1".into(), kind: "note".into(), summary: OLD.into(), ..Step::default() };
+                off.journal_record(note).unwrap();
+            }
+            ["history", name] => self.on_task(name, || self.old_history(true)),
+            ["unpushed", "history", "t1"] => self.old_history(false),
+            ["halves", name, with] => {
+                self.on_task(name, || self.finished(&[("x.yml", HALVES[2])]));
+                match with {
+                    "main" => drop(self.move_main(&[("x.yml", &s(HALVES[1]))])),
+                    name => self.on_task(name, || self.finished(&[("x.yml", &s(HALVES[1]))])),
+                }
+                off.fetch().unwrap();
+            }
+            ["old", ..] => {} // `busy` made it
+            ["new", "file"] => self.write("bad.txt", OLD),
+            ["changed", "file"] => self.write("one.txt", OLD),
+            ["staged", "file"] => {
+                self.write("bad.txt", OLD);
+                self.git(&["add", "bad.txt"]);
+                std::fs::remove_file(self.dir.join("bad.txt")).unwrap();
+            }
+            _ => panic!("{what}"),
+        }
+    }
+
+    /// What some operations need first.
+    fn stage(&self, state: &str) {
+        let off = self.off();
+        match state {
+            "" => {}
+            "resolved" => {
+                self.move_main(&[("one.txt", "theirs\n")]);
+                off.fetch().unwrap();
+                let _ = work::pull(&off, false, false);
+                assert!(std::fs::read_to_string(self.dir.join("one.txt")).unwrap().contains("<<<<<<<"));
+                self.write("one.txt", "both\n");
+            }
+            "on t2" => drop(self.git(&["switch", "-q", "t2"])),
+            "parent landed" => {
+                land(&off, "t1", &MergeOpts { auto_pull: false, ..MergeOpts::default() }).unwrap();
+                self.git(&["switch", "-q", "t2"]);
+            }
+            _ => panic!("{state}"),
+        }
+    }
+
+    /// The operation `what` of the task checked out.
+    fn try_one(&self, r: &Repo, what: &str) -> Result<(), Error> {
+        let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let refused = |e: Option<Error>| e.map_or(Ok(()), Err);
+        if ["commit --push", "finish"].contains(&what) {
+            self.write("new.txt", "new\n");
+        }
+        match what {
+            "commit" => work::commit(r, vec![], false, false).map(drop),
+            "commit --push" => work::commit(r, vec![], true, false).map(drop),
+            "push" => work::push(r, false).map(drop),
+            "pull" => work::pull(r, false, false).map(drop),
+            "finish" => branch::finish(r, None).map(drop),
+            "ready" => branch::ready(r, false).map(drop),
+            "desc" => branch::desc(r, names(&["Fine"]), None, false).map(drop),
+            "resolve" => work::resolve(r, vec![]).map(drop),
+            "merge t1" => merge::merge(r, Some("t1".into()), false, false).map(drop),
+            "merge --stack" => merge::merge_stack(r, "t2".into()).map(drop),
+            "close t1" => branch::close(r, names(&["t1"]), None).map(drop),
+            "close t1 other" => branch::close(r, names(&["t1", "other"]), None).map(drop),
+            "lock" => locks::lock_cmd(r, names(&["b.txt"]), Some("mine".into())).map(drop),
+            "split" => r.branch_split("t1", &names(&["uno.txt"]), Some("uno"), "Uno").map(drop),
+            "start --on t1" => {
+                branch::start_on(r, "Go on", Some("next".into()), false, None, Some("t1".into())).map(drop)
+            }
+            "revert landed" => revert::revert(r, "landed".into(), None).map(drop),
+            "undo landed" => {
+                let landing = r.op_log(None)?.into_iter().find(|o| o.op == "merge").unwrap().seq;
+                r.op_undo(Some(landing), false).map(drop)
+            }
+            "end of a turn" => refused(autopull::end_of_turn(r).and_then(|(_, e)| e)),
+            "pull after a landing" => {
+                let skipped = autopull::after_merge(r, "other").json()["skipped"].clone();
+                let of = |v: &serde_json::Value| Error::new(1, safe::BLOCKED, v["message"].to_string());
+                let list = skipped.as_array().unwrap().iter();
+                refused(list.filter(|v| v["reason"] == safe::BLOCKED).map(of).next())
+            }
+            _ => panic!("{what}"),
+        }
+    }
+
+    /// The state, and what git's store does not have: the settings and the files.
+    fn everything(&self) -> (State, String, BTreeMap<String, Vec<u8>>) {
+        let list = self.git(&["ls-files", "-z", "--cached", "--others"]);
+        let names = list.split('\0').filter(|f| !f.is_empty() && *f != "new.txt").chain([".git/MERGE_HEAD"]);
+        let files = names.map(|f| (f.to_string(), std::fs::read(self.dir.join(f)).unwrap_or_default())).collect();
+        (self.state(), std::fs::read_to_string(self.dir.join(".git/config")).unwrap(), files)
+    }
+}
+
+/// What any step of an operation would be refused for refuses the whole of it: nothing has changed then, here or on the
+/// remote, in the worktree or in the settings.
+#[test]
+fn a_refused_operation_has_changed_nothing() {
+    let [fine, review, history] = std::thread::scope(|t| {
+        ["", "review", "history"].map(|old| t.spawn(move || busy(old))).map(|w| w.join().unwrap())
+    });
+    let tried = |what: &str, ops: &[&str]| {
+        let made = match what {
+            "old review of landed" => review.copy(),
+            "old history of landed" => history.copy(),
+            _ => fine.copy(),
+        };
+        made.spoil(what);
+        for (i, op) in ops.iter().enumerate() {
+            let w = made.copy();
+            let (state, op) = op.split_once(": ").unwrap_or(("", op));
+            w.stage(state);
+            let before = w.everything();
+            let r = w.with_journal(JournalPush::All);
+            // as the CLI does it (in the log of operations), or as a caller of the library
+            let logged = (i + ops.len()).is_multiple_of(2);
+            let done = if logged { r.op(op, &[], || w.try_one(&r, op)) } else { w.try_one(&r, op) };
+            let e = done.err().unwrap_or_else(|| panic!("{state} {op}, {what}: not refused"));
+            assert_eq!(e.slug, safe::BLOCKED, "{state} {op}, {what}: {}", e.message);
+            silent(&e, "zebra-7");
+            silent(&e, "hunter22x");
+            assert!(w.everything() == before, "{state} {op}, {what}: something changed");
+        }
+    };
+    // (four at a time: more are not faster, they only keep the machine busy)
+    let next = AtomicUsize::new(0);
+    let some = || {
+        while let Some((what, ops)) = STOPPED.get(next.fetch_add(1, Ordering::Relaxed)) {
+            tried(what, ops);
+        }
+    };
+    std::thread::scope(|t| (0..4).for_each(|_| drop(t.spawn(some))));
+}
+
+/// The same for what is rarely wrong: it takes two texts together, who writes the record, a branch that never was on
+/// the remote.
+#[test]
+fn a_later_step_is_asked_about_what_is_rarely_wrong_too() {
+    let rule = |pattern: &str| format!("[[safe_rules.contents]]\nid = \"codename\"\npattern = \"{pattern}\"\n");
+    // a task that is not published yet, and a description of two parts that say nothing by themselves
+    let w = World::new();
+    w.personal(&rule("zebra\\\\s+seven"));
+    w.git(&["switch", "-q", "-c", "mine"]);
+    w.git(&["config", "branch.mine.sprucesummary", "About zebra"]);
+    w.write("mine.txt", "m\n");
+    commit(&w.off()).unwrap().unwrap();
+    let r = w.on();
+    w.refused(|| branch::desc(&r, vec!["seven".into()], None, true));
+    branch::desc(&r, vec!["eight".into()], None, true).unwrap();
+
+    // the record names who starts the task
+    let w = World::new();
+    let me = Identity { name: token(), email: "x@example.com".into(), signing_key: None };
+    let r = Repo::open(&w.dir, Options { identity: Some(me), ..opts() }.safe()).unwrap();
+    let config = || std::fs::read_to_string(w.dir.join(".git/config")).unwrap();
+    let had = config();
+    w.refused(|| branch::start(&r, vec!["Go on".into()], Some("next".into()), false, None));
+    assert_eq!(config(), had);
+
+    // a landing of a commit nobody published (records stay here, as CM has them), undone: its branch would be
+    let w = World::new();
+    w.write("n.txt", token());
+    commit(&w.off()).unwrap().unwrap();
+    std::fs::remove_file(w.dir.join("n.txt")).unwrap();
+    w.write("one.txt", "1\n");
+    let head = commit(&w.off()).unwrap().unwrap();
+    w.git(&["branch", "plain", &head]);
+    let here = |o: Options| Repo::open(&w.dir, Options { local_records: true, ..o }).unwrap();
+    let off = here(opts());
+    off.branch_adopt(Adopt { name: "plain".into(), description: "Plain".into(), ..Adopt::default() }).unwrap();
+    land(&off, "plain", &MergeOpts { head: Some(head), auto_pull: false, ..MergeOpts::default() }).unwrap();
+    assert!(!git(&w.remote, &["for-each-ref"]).contains("refs/heads/plain"));
+    let r = here(opts().safe());
+    let landing = r.op_log(None).unwrap().into_iter().find(|o| o.op == "merge").unwrap().seq;
+    w.refused(|| r.op_undo(Some(landing), false));
 }

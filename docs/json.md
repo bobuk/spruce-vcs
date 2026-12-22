@@ -348,7 +348,7 @@ merge conflicted (empty when none).
 | `was_ready` | bool | It was marked ready. |
 | `stat` | string | `git diff --shortstat` of main and the merged tree. |
 | `journals` | array of string | Journal sessions named in the commit (`Spruce-Journal`). |
-| `auto_pull` | object | `updated`, `skipped`: the other worktrees main was brought into. |
+| `auto_pull` | object | `updated`, `skipped`: the other worktrees main was brought into. One in `updated` that was not pushed has a `note`; with it `reason` (`safe_blocked`, `safe_not_inspected`) when safe mode refused the push. |
 | `structural` | array of string | See above. |
 
 With `--dry-run` (nothing is written): `mergeable` (true), `certified` (bool: not `--offline`), `ready`, `tree` (the

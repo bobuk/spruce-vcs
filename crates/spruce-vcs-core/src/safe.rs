@@ -25,8 +25,11 @@
 //! - A `Git` or an `Odb` made for a store gets the guard (`Git::with_guard`, `Repo::guarded`): without it nothing that
 //!   goes through is checked. A store beside the project's objects is a [`hold::Target`] of its own.
 //! - [`Git::vetted`] is for a command whose bytes went through a [`Batch`], or that neither stores nor publishes.
-//! - An operation of several steps asks before the first one what the last one would be refused for
-//!   (`meta::check_next`, `work::check_rest`, `work::check_pull`): once a ref has moved, its objects are in the store.
+//! - An operation of several steps asks before the first one what the last one would be refused for: once a ref has
+//!   moved, its objects are in the store. What a step writes or sends has a question of its own
+//!   (`meta::check_next` for a task's record, `locks::check_release`, `journal_sync::check`, `stage::check_changes`,
+//!   `Repo::check_push`), and so have steps that merge (`work::check_pull`, `merge::check_landings`). The test
+//!   `a_refused_operation_has_changed_nothing` tries the operations one by one: a new one belongs there.
 //!
 //! [`Git::vetted`]: crate::git::Git::vetted
 

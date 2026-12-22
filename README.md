@@ -797,7 +797,8 @@ Programs that merge without a work tree (the CM train, servers holding bare copi
 Safe mode refuses to store or publish what looks like a secret, unknown binary files and oversized files. A refused
 operation fails before its first object is written: there is nothing to clean out of `.git` afterwards, and nothing
 reaches a remote. That holds for one of several steps too: `spruce commit --push` makes no commit when the push would be
-refused. It is off by default.
+refused, and `spruce merge --stack` lands no task when the last one would be. (Each step looks again. If someone pushed
+in between what stops a later step, that step is refused, and the steps before it stay.) It is off by default.
 
 Any one of these turns it on, and none of them turns off what another turned on (`safe = false` only means "not turned
 on here"):
@@ -831,9 +832,9 @@ same way, and stop the push or the landing they belong to.
 | `custom/...` | Your own patterns |
 
 A refusal names the file or record, the line, the rule and what to do; never the value, also not in `--json`, the
-journal or spruce's logs. An agent hears of it from the hook that records its step, which then ends with an error. The
-journal lacks only what was refused: a secret in the agent's reply does not keep the code of its turn from being
-committed, one in a file does.
+journal or spruce's logs. An agent hears of it from the hook that records its step, which then ends with an error; of a
+reply that reaches its transcript only after the turn, with the next prompt. The journal lacks only what was refused: a
+secret in the agent's reply does not keep the code of its turn from being committed, one in a file does.
 
 ### Rules and exceptions
 
