@@ -1392,6 +1392,47 @@ fn a_task_is_not_published_for_what_is_refused() {
     locks::lock_cmd(&r, vec!["a.txt".into()], Some("mine".into())).unwrap();
 }
 
+/// What a lock is asked for with is looked at before the table is: a text the table would not take is refused too, and
+/// the path is not quoted as one that someone else holds.
+#[test]
+fn a_lock_is_looked_at_before_the_table() {
+    let w = World::new();
+    let r = w.on();
+    let lock = |path: &str, reason: Option<String>| locks::lock_cmd(&r, vec![path.into()], reason);
+    lock("dir", None).unwrap();
+    w.refused(|| lock("dir", Some(format!("about {}", token()))));
+    branch::start(&r, vec!["Second".into()], Some("t2".into()), false, None).unwrap();
+    w.refused(|| lock(&format!("dir/{}", token()), None));
+}
+
+/// None of several tasks is closed for what stops a later one: the table without its lock (a third task's old one stays
+/// there), or what someone else has written since the last fetch.
+#[test]
+fn several_tasks_are_closed_or_none_is() {
+    let w = World::new();
+    let (r, say) = (w.on(), format!("about {}", token()));
+    let close = |names: [&str; 2]| branch::close(&r, names.map(String::from).to_vec(), None);
+    for (name, reason) in [("t2", None), ("t3", Some(say.clone()))] {
+        branch::start(&w.off(), vec![name.into()], Some(name.into()), false, None).unwrap();
+        locks::lock_cmd(&w.off(), vec![name.into()], reason).unwrap();
+    }
+    w.refused(|| close(["t1", "t2"]));
+    locks::release(&w.off(), "t3");
+
+    let elsewhere = w.tmp.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    copy(&w.dir, &elsewhere);
+    review::add(&Repo::open(&elsewhere, opts()).unwrap(), "t2", Verdict::Comment, &say).unwrap();
+    // (the fetch brings its objects here: what counts is the remote)
+    let there = || (objects(&w.remote), git(&w.remote, &["for-each-ref"]));
+    let before = there();
+    let e = close(["t1", "t2"]).err().expect("refused");
+    assert_eq!(e.slug, safe::BLOCKED, "{}", e.message);
+    silent(&e, &token());
+    assert!(there() == before, "something was closed");
+    close(["t1", "t3"]).unwrap();
+}
+
 #[test]
 fn a_revert_and_an_undo_bring_nothing_back() {
     let w = World::new();
