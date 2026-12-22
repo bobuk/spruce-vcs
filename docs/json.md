@@ -152,7 +152,9 @@ that several sources have is always `SOURCE:ID`.
 `spruce journal diff N` reports `source`, `diff`, and `from` and `to` (the snapshots) when there are two.
 `spruce restore --step N` reports `session`, `source`, `step`, `snapshot`, `paths`, and `undo_step` in `undo_session`: the
 tree as it was. `undo_session` is `session`, or a new one when that is not in the active source; `spruce undo` has
-`source` and `undo_session` too. `spruce journal prune` has `source`: what was pruned. `spruce journal stats` counts
+`source` and `undo_session` too. `spruce journal prune` has `source`: what was pruned; its
+error `prune_incomplete` has `left[]` next to `error`: `path` and `reason` of each file or folder that is still on disk
+(the first 1000). `spruce journal stats` counts
 every source; `sources[]` has `id`, `active`, `sessions`, `events`, `size_bytes`, `prunable` of each. `spruce journal
 resync` has `source` (`sessions[].source` with `--all`, where a session of another source is `skipped`). Hits of `spruce
 search` have `source` (null for a PR).

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use spruce_vcs_core::error::{Error, Result, USAGE};
 use spruce_vcs_core::journal::is_system_text;
 use spruce_vcs_core::journal::{self, Rec, record, sanitize_session};
-use spruce_vcs_core::journal_store;
+use spruce_vcs_core::journal_store::{self, Presence};
 use spruce_vcs_core::ops::{branch, work};
 use spruce_vcs_core::output::Out;
 use spruce_vcs_core::repo::Repo;
@@ -683,16 +683,29 @@ fn spawn_late_flush(repo: &Repo, session: &str, transcript: Option<&Path>) {
 /// the hook that started it has returned: what safe mode refuses here is told to the agent with its next prompt.
 pub fn flush_cmd(session: String, transcript: Option<PathBuf>, delay: u64) -> Result<()> {
     std::thread::sleep(std::time::Duration::from_secs(delay));
-    let repo = crate::open_repo()?;
+    let mut repo = crate::open_repo()?;
     let session = journal::sanitize_id(&session);
+    let pruned = |repo: &Repo| log(repo, &format!("late flush: session {session} has no journal any more"));
+    // a session pruned since the hook ended is not brought back from its transcript
+    match journal_store::presence(&repo, &session) {
+        Ok(Presence::Gone) => {
+            pruned(&repo);
+            return Ok(());
+        }
+        Ok(Presence::Recorded) => repo = repo.completing(),
+        Ok(Presence::Expected) | Err(_) => {}
+    }
     let done = (|| {
         if flush_transcript(&repo, &session, transcript.as_deref(), None)? > 0 {
             push_journals(&repo)?;
         }
         Ok(())
     })();
+    if done.as_ref().is_err_and(|e: &Error| e.slug == "unknown_session") {
+        pruned(&repo); // meanwhile
+        return Ok(());
+    }
     if let Err(e) = &done {
-        let e: &Error = e;
         log(&repo, &format!("late flush: {} ({})", e.message, e.slug));
         if repo.is_safe() {
             let mut st = journal::load_state(&repo, &session);
