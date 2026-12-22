@@ -15,8 +15,8 @@
 //!   would write objects by themselves or publish refs are refused unless they come from here ([`Git::vetted`]).
 //! - The objects of an operation wait outside the store until a ref is about to name them ([`hold`]): refused at its
 //!   last step, it leaves nothing.
-//! - What only git can compute (merges) is computed in a temporary object directory outside the object store
-//!   ([`quarantine`]), checked there, and the checked bytes are then written.
+//! - What only git can compute (what it stages, merges) is computed in a temporary object directory outside the object
+//!   store ([`quarantine`]), checked there, and the checked bytes are then written.
 //! - Before refs are published or land, the history they would add is walked: every commit, message, tree entry and
 //!   blob ([`history`]).
 //!

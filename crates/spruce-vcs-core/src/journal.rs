@@ -275,9 +275,11 @@ pub(crate) fn snapshot_tree(
             if let Some(odb) = store.odb() {
                 batch.also_in(odb);
             }
-            let stage = crate::safe::stage::Stage::collect(&g, dir, &g, &args[4..], &mut batch)?;
+            let q = crate::safe::quarantine::Quarantine::new(&g)?;
+            let staged = crate::safe::stage::collect(&q, q.git(), dir, &args[4..], &mut batch)?;
             batch.done("snapshot")?;
-            stage.write_tree(&tmp, aside.is_some())
+            staged.import(&q)?;
+            staged.write_tree(&g.vetted(), aside.is_some(), "snapshot")
         })(),
     };
     // (the project's objects have it already)

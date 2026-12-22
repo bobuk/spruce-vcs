@@ -1,10 +1,9 @@
-//! Objects only git can compute (merge results) are written to a temporary object directory first: git runs with
-//! `GIT_OBJECT_DIRECTORY` there and the repository's own objects as its alternate, so nothing reaches the store, no
-//! ref can name what is in it, and the folder is gone when the work ends. What is needed is checked there and the
-//! checked bytes are then written to the store.
+//! Objects only git can compute (what it stages, merge results) are written to a temporary object directory first: git
+//! runs with `GIT_OBJECT_DIRECTORY` there and the repository's own objects as its alternate, so nothing reaches the
+//! store, no ref can name what is in it, and the folder is gone when the work ends. What is needed is checked there and
+//! the checked bytes are then written to the store.
 
 use super::hold::Place;
-pub(super) use super::hold::unique;
 use super::{cannot, history};
 use crate::error::{Error, GENERAL, Result};
 use crate::git::Git;
@@ -23,20 +22,47 @@ pub(crate) struct Quarantine {
     place: Place,
     git: Git,
     real: Git,
+    /// The index of the git it was made for.
+    pub(super) index: PathBuf,
 }
 
 impl Quarantine {
     pub(crate) fn new(git: &Git) -> Result<Quarantine> {
-        let objects = PathBuf::from(git.run(&["rev-parse", "--path-format=absolute", "--git-path", "objects"])?);
-        let place = Place::new(&scratch_dir(git)?, objects)?;
+        let args = ["--path-format=absolute", "--git-dir", "--git-path", "objects", "--git-path", "index"];
+        let found = git.run(&[&["rev-parse"], &args[..]].concat())?;
+        let [dir, objects, index] = found.lines().collect::<Vec<_>>()[..] else {
+            return Err(cannot("write", "objects", "the path of the repository has a line break"));
+        };
+        let place = Place::new(&Path::new(dir).join("spruce"), objects.into())?;
         let real = git.vetted();
         let git = real.with_env("GIT_OBJECT_DIRECTORY", &place.dir.to_string_lossy());
-        Ok(Quarantine { place, git, real })
+        Ok(Quarantine { place, git, real, index: index.into() })
     }
 
     /// Git with this folder in front of the store: whatever it writes stays here.
     pub(crate) fn git(&self) -> &Git {
         &self.git
+    }
+
+    /// `git` for reading: it looks into the store first, where most objects are, then here.
+    pub(super) fn reading(&self, git: &Git) -> Git {
+        git.with_env("GIT_OBJECT_DIRECTORY", &self.place.objects.to_string_lossy()).seeing(&self.place.dir)
+    }
+
+    /// `f` with a git that sees only what is in quarantine, not the store: an object git would write and finds there
+    /// gets a new time from it, and the store is to stay as it is.
+    pub(super) fn alone<T>(&self, git: &Git, f: impl FnOnce(&Git) -> Result<T>) -> Result<T> {
+        let (on, off) = (self.place.dir.join("info/alternates"), self.place.dir.join("info/off"));
+        std::fs::rename(&on, &off)?;
+        let git = git.with_env("GIT_ALTERNATE_OBJECT_DIRECTORIES", "").with_env("GIT_NO_LAZY_FETCH", "1");
+        let done = f(&git);
+        std::fs::rename(&off, &on)?;
+        done
+    }
+
+    /// The folder this one is in: for other files of the operation.
+    pub(super) fn scratch(&self) -> &Path {
+        self.place.dir.parent().unwrap_or(&self.place.dir)
     }
 
     /// The objects written here.
@@ -46,7 +72,7 @@ impl Quarantine {
             let e = e?;
             let fan = e.file_name().to_string_lossy().into_owned();
             if fan == "pack" && std::fs::read_dir(e.path())?.next().is_some() {
-                return Err(cannot("write", "merge", "git packed the merged objects"));
+                return Err(cannot("write", "objects", "git packed them"));
             }
             if fan.len() == 2 && fan.bytes().all(|b| b.is_ascii_hexdigit()) {
                 for o in std::fs::read_dir(e.path())? {
@@ -63,9 +89,9 @@ impl Quarantine {
     /// Write those of `ids` that are here to the store; the caller has checked them.
     pub(crate) fn import(&self, ids: impl IntoIterator<Item = String>) -> Result<()> {
         let here = self.written()?;
-        let ids: Vec<String> =
-            ids.into_iter().filter(|i| here.contains(i)).collect::<HashSet<_>>().into_iter().collect();
-        for (id, kind, data) in history::read_objects(&self.git, &ids)? {
+        for id in ids.into_iter().filter(|i| here.contains(i)).collect::<HashSet<_>>() {
+            let odd = || cannot("write", &id, "the object cannot be read");
+            let (kind, data) = crate::git::loose(&self.place.dir, &id).ok_or_else(odd)?;
             store(&self.real, &self.place.objects, &kind, &data, &id)?;
         }
         Ok(())

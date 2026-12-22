@@ -1,35 +1,25 @@
-//! What `git add` and `git commit` would store, found out without storing it: the files a selection takes from the
-//! worktree in the exact bytes git keeps, and the index they go into. Everything is checked together, then the
-//! checked bytes themselves are written: a file changed after the check changes nothing.
+//! What `git add` and `git commit` store, checked before it is stored: git itself stages the selection, into a private
+//! copy of the index and with its objects in [`quarantine`](super::quarantine). The entries of that index are looked at
+//! by the ids they have, and those same objects are then written: a file changed meanwhile changes nothing.
 //!
-//! Git tells the id a file gets (`git hash-object`, which writes nothing here); the bytes are ours, and used only
-//! when they have that id: as they are, or with the conversions of line ends, `$Id$` and encodings undone. Output of
-//! other filters (`filter=...`, such as git-lfs) cannot be known before it is written, so it is refused.
+//! The programs of `filter=...` (such as git-lfs) are never run: they may keep what they are given anywhere. A file
+//! that has one is refused, but for a pointer of git-lfs in the place of its file, which is stored as it is.
 
-use super::quarantine::{Quarantine, objects_dir, scratch_dir, store, unique};
+use super::hold::unique;
+use super::quarantine::Quarantine;
 use super::{Batch, cannot, history};
-use crate::error::{Error, GENERAL, Result, USAGE};
+use crate::error::{Error, ErrorKind, GENERAL, Result, USAGE};
 use crate::git::Git;
 use crate::journal_store::GITLINK;
 use crate::repo::Repo;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-
-const LINK: &str = "120000";
 
 /// (mode, object id)
 type Entry = (String, String);
 
-pub(crate) struct Stage {
-    git: Git,
-    root: PathBuf,
-    /// The index as it will be.
-    entries: BTreeMap<Vec<u8>, Entry>,
-    /// What changes in it; `None`: removed.
-    updates: Vec<(Vec<u8>, Option<Entry>)>,
-    /// New blobs, checked.
-    blobs: BTreeMap<String, Vec<u8>>,
-}
+/// The files of an index, by path (none of the unmerged ones).
+type Entries = BTreeMap<Vec<u8>, Entry>;
 
 fn records(out: &[u8]) -> impl Iterator<Item = &[u8]> {
     out.split(|&b| b == 0).filter(|r| !r.is_empty())
@@ -47,300 +37,212 @@ pub(super) fn os(path: &[u8]) -> PathBuf {
     }
 }
 
-fn os_bytes(p: &Path) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).to_vec()
+/// What git staged.
+pub(crate) struct Staged {
+    entries: Entries,
+    /// Options for git that keep it from running the programs of filters: also a command that only writes an index may
+    /// compare files with it.
+    off: Vec<String>,
+}
+
+/// A copy of the index for one operation, removed when it ends.
+pub(crate) struct Private<'a> {
+    q: &'a Quarantine,
+    /// The git of `q` with this index.
+    pub git: Git,
+    copy: PathBuf,
+    _files: Scratch,
+}
+
+impl<'a> Private<'a> {
+    /// `lock`: hold git's own lock on the index, for [`Private::install`]: no other git command changes it meanwhile.
+    pub(crate) fn new(q: &'a Quarantine, lock: bool) -> Result<Private<'a>> {
+        let index = &q.index;
+        let mut files = Scratch(vec![]);
+        if lock {
+            let lock = PathBuf::from(format!("{}.lock", index.display()));
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).map_err(|e| {
+                let why = format!("unable to create the index lock ({}): is another git running here?", e.kind());
+                Error::new(GENERAL, "git", why)
+            })?;
+            files.0.push(lock);
+        }
+        let copy = q.scratch().join(unique("safe-index"));
+        files.0.push(copy.clone());
+        if index.exists() {
+            std::fs::copy(index, &copy)?;
+        }
+        Ok(Private { q, git: q.git().with_env("GIT_INDEX_FILE", &copy.to_string_lossy()), copy, _files: files })
     }
-    #[cfg(not(unix))]
-    {
-        p.to_string_lossy().replace('\\', "/").into_bytes()
+
+    /// [`collect`] into it.
+    pub(crate) fn collect(&self, dir: &Path, specs: &[String], batch: &mut Batch<'_>) -> Result<Staged> {
+        collect(self.q, &self.git, dir, specs, batch)
+    }
+
+    /// Put it in the place of the index; its objects are in the store.
+    pub(crate) fn install(self) -> Result<()> {
+        Ok(std::fs::rename(&self.copy, &self.q.index)?)
     }
 }
 
-impl Stage {
-    /// What `git add -A --sparse [-- specs]` run by `select` (in the caller's directory) would stage over the index
-    /// `git` sees, with everything of the result given to `batch`: the new files, those staged before and those that
-    /// stay as they are.
-    pub(crate) fn collect(
-        git: &Git,
-        root: &Path,
-        select: &Git,
-        specs: &[String],
-        batch: &mut Batch<'_>,
-    ) -> Result<Stage> {
-        let stage = Stage::take(git, root, select, specs, batch)?;
-        // everything else the index holds: staged before (by anyone), or the same as in the last commit
-        let new: BTreeSet<&Vec<u8>> = stage.updates.iter().map(|(p, _)| p).collect();
-        let rest: Vec<(&Vec<u8>, &Entry)> = stage.entries.iter().filter(|(p, _)| !new.contains(p)).collect();
-        check(&stage.git, rest, batch)?;
-        Ok(stage)
-    }
+/// [`add`], with everything the index then holds given to `batch`: the new files, those staged before (by anyone) and
+/// those that stay as they are.
+pub(crate) fn collect(
+    q: &Quarantine,
+    git: &Git,
+    dir: &Path,
+    specs: &[String],
+    batch: &mut Batch<'_>,
+) -> Result<Staged> {
+    let staged = add(q, git, dir, specs, batch)?;
+    check(&q.reading(git), staged.entries.iter().collect(), batch)?;
+    Ok(staged)
+}
 
-    /// [`Stage::collect`] with only what comes from the worktree given to `batch`.
-    fn take(git: &Git, root: &Path, select: &Git, specs: &[String], batch: &mut Batch<'_>) -> Result<Stage> {
-        let git = git.vetted();
-        let mut entries: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
-        for r in records(&git.run_bytes(&["ls-files", "-s", "-z"], None)?) {
-            let tab = r.iter().position(|&b| b == b'\t').unwrap_or(r.len());
-            let head = String::from_utf8_lossy(&r[..tab]).into_owned();
-            let (path, f) = (r.get(tab + 1..).unwrap_or_default().to_vec(), head.split(' ').collect::<Vec<_>>());
-            match f[..] {
-                [mode, id, "0"] => {
-                    entries.insert(path, (mode.into(), id.into()));
-                }
-                [_, _, _] => {} // unmerged: git makes no tree of an index that still has one
-                _ => return Err(Error::new(GENERAL, "git", "git ls-files answered something else")),
-            }
+/// `git add -A --sparse [-- specs]` in `dir`; `git` is that of `q` with a private index, at the root of the worktree:
+/// in a folder git lists only what is there, by other names. What the index then holds is still to be checked; what
+/// could not be staged is a failure in `batch`.
+fn add(q: &Quarantine, git: &Git, dir: &Path, specs: &[String], batch: &mut Batch<'_>) -> Result<Staged> {
+    let drivers = drivers(git)?;
+    let before = if drivers.is_empty() { Entries::new() } else { listed(git)? };
+    let set = |v: String| ["-c".to_string(), v];
+    let none = |d| ["clean=", "process=", "required=false"].map(|v| format!("filter.{d}.{v}"));
+    let off: Vec<String> = drivers.iter().flat_map(none).flat_map(set).collect();
+    if crate::sparse::is_sparse(git, q.scratch().parent().unwrap_or(dir)) {
+        // git needs the store to find the files behind the folders of a sparse index, and drops those it cannot find
+        let whole = ["-c", "index.sparse=false", "update-index", "--force-write-index"];
+        git.run(&off.iter().map(String::as_str).chain(whole).collect::<Vec<_>>())?;
+    }
+    let run = |args: &[&str]| -> Result<Vec<u8>> {
+        // nothing of quarantine is kept: no time for compression, and no packs
+        let how =
+            ["core.compression=0", "core.looseCompression=0", "core.bigFileThreshold=1024g", "index.sparse=false"];
+        let how = how.into_iter().flat_map(|v| ["-c", v]).chain(off.iter().map(String::as_str));
+        let mut a: Vec<&str> = how.chain(args.iter().copied()).collect();
+        if !specs.is_empty() {
+            a.push("--");
+            a.extend(specs.iter().map(String::as_str));
         }
-        let with = |args: &[&str]| -> Vec<String> {
-            let mut a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-            if !specs.is_empty() {
-                a.push("--".into());
-                a.extend(specs.iter().cloned());
+        q.alone(&git.at(dir), |git| git.run_bytes(&a, None))
+    };
+    if let Err(e) = run(&["add", "-A", "--sparse", "--ignore-errors"]) {
+        // 1: it went on past what it could not take, which is still to be added
+        let left = match e.kind {
+            ErrorKind::Git { status: 1, .. } => {
+                run(&["ls-files", "-o", "-m", "--exclude-standard", "--full-name", "-z"])?
             }
-            a
+            _ => vec![],
         };
-        let ask = |args: &[&str]| -> Result<Vec<u8>> {
-            let a = with(args);
-            select.run_bytes(&a.iter().map(String::as_str).collect::<Vec<_>>(), None)
-        };
-        // changed files of the index: path -> mode they have now
-        let mut taken: BTreeMap<Vec<u8>, String> = BTreeMap::new();
-        let changed = ask(&[
-            "diff-files",
-            "-z",
-            "--raw",
-            "--no-abbrev",
-            "--no-renames",
-            "--no-relative",
-            "--ignore-submodules=dirty",
-        ])?;
-        let mut parts = records(&changed);
-        while let (Some(head), Some(path)) = (parts.next(), parts.next()) {
-            let head = String::from_utf8_lossy(head).into_owned();
-            taken.insert(path.to_vec(), head.split(' ').nth(1).unwrap_or_default().to_string());
+        if left.is_empty() {
+            return Err(e); // what is wrong with the paths: none match, ignored
         }
-        for path in records(&ask(&["ls-files", "-o", "--exclude-standard", "--full-name", "-z"])?) {
-            let path = path.strip_suffix(b"/").map_or(path, |p| p);
-            taken.entry(path.to_vec()).or_default();
+        for path in records(&left) {
+            batch.failed(path.strip_suffix(b"/").unwrap_or(path), "git could not read or stage it");
         }
-        let bit = git
-            .config_get("core.filemode")
-            .is_none_or(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0"));
-        let mut stage = Stage { git, root: root.to_path_buf(), entries, updates: vec![], blobs: BTreeMap::new() };
-        let mut read: Vec<(Vec<u8>, String, Vec<u8>)> = vec![];
-        for (path, mode) in taken {
-            match stage.read(&path, &mode, bit, batch) {
-                Ok(Taken::File(mode, bytes)) => read.push((path, mode, bytes)),
-                Ok(Taken::Link(entry, bytes)) => {
-                    batch.file(&path, &bytes);
-                    stage.blobs.insert(entry.1.clone(), bytes);
-                    stage.updates.push((path, Some(entry)));
-                }
-                Ok(Taken::Module(entry)) => {
-                    batch.file_name(&path, None);
-                    stage.updates.push((path, Some(entry)));
-                }
-                Ok(Taken::Gone) => stage.updates.push((path, None)),
-                Ok(Taken::Refused) => {}
-                Err(why) => batch.failed(&path, why),
-            }
-        }
-        let ids = stage.ids(&read)?;
-        for ((path, mode, raw), id) in read.into_iter().zip(ids) {
-            let Some(id) = id else {
-                batch.failed(&path, "git could not read the file");
-                continue;
-            };
-            match as_stored(raw, &id) {
-                Some(bytes) => {
-                    batch.file_name(&path, Some(&bytes));
-                    batch.file_content(&path, &bytes, Some(&id));
-                    stage.blobs.insert(id.clone(), bytes);
-                    stage.updates.push((path, Some((mode, id))));
-                }
-                None => batch.failed(
-                    &path,
-                    "a filter of .gitattributes changes it (or it changed just now): what git would store cannot be \
-                     checked before it is written",
-                ),
-            }
-        }
-        for (path, to) in &stage.updates {
-            match to {
-                Some(e) => stage.entries.insert(path.clone(), e.clone()),
-                None => stage.entries.remove(path),
-            };
-        }
-        Ok(stage)
     }
-
-    fn read(&self, path: &[u8], mode: &str, bit: bool, batch: &mut Batch<'_>) -> std::result::Result<Taken, String> {
-        use std::io::ErrorKind::{NotADirectory, NotFound};
-        let full = self.root.join(os(path));
-        let why = |e: std::io::Error| format!("cannot read it: {}", e.kind());
-        let meta = match std::fs::symlink_metadata(&full) {
-            Ok(m) => m,
-            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => return Ok(Taken::Gone),
-            Err(e) => return Err(why(e)),
-        };
-        if meta.is_symlink() {
-            let bytes = os_bytes(&std::fs::read_link(&full).map_err(why)?);
-            let id = self.blob_id(&bytes).map_err(|e| e.message.clone())?;
-            return Ok(Taken::Link((LINK.into(), id), bytes));
-        }
-        if meta.is_dir() {
-            // a repository inside this one: only the commit it is at is stored
-            if self.entries.contains_key(path) && !full.join(".git").exists() {
-                return Ok(Taken::Gone);
-            }
-            let head = self.git.at(&full).run(&["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
-            return match head {
-                Ok(id) => Ok(Taken::Module((GITLINK.into(), id))),
-                Err(_) => Err("a repository inside this one with no commit".into()),
-            };
-        }
-        if !meta.is_file() {
-            return Err("neither a file, a link nor a folder".into());
-        }
-        if batch.too_big(path, meta.len()) {
-            batch.file_name(path, None);
-            return Ok(Taken::Refused);
-        }
-        let bytes = std::fs::read(&full).map_err(why)?;
-        #[cfg(unix)]
-        let exec = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o100 != 0;
-        #[cfg(not(unix))]
-        let exec = false;
-        let old = self.entries.get(path).map(|(m, _)| m.as_str()).filter(|m| m.starts_with("100"));
-        let mode = match (bit, old) {
-            (true, _) if exec => "100755",
-            (true, _) => "100644",
-            (false, Some(m)) => m,
-            (false, None) if mode == "100755" => mode,
-            (false, None) => "100644",
-        };
-        Ok(Taken::File(mode.into(), bytes))
+    let entries = listed(git)?;
+    if !drivers.is_empty() {
+        let new = entries.iter().filter(|(p, e)| before.get(*p) != Some(*e)).collect();
+        filtered(git, &drivers, new, batch)?;
     }
+    Ok(Staged { entries, off })
+}
 
-    fn blob_id(&self, bytes: &[u8]) -> Result<String> {
-        self.git.run_input(&["hash-object", "--stdin"], Some(bytes))
+/// The names of the filters that have a program to run when a file is staged.
+fn drivers(git: &Git) -> Result<BTreeSet<String>> {
+    let list = git.output(&["config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"], None)?;
+    let name = |key: &[u8]| {
+        let key = std::str::from_utf8(key).ok()?.strip_prefix("filter.")?;
+        // `-c` takes the first `=` for the end of the name
+        key.rsplit_once('.').map(|(name, _)| name.to_string()).filter(|n| !n.contains('='))
+    };
+    let odd = || cannot("operation", "filter", "a filter of the git config has a name that cannot be turned off");
+    match list.status.code() {
+        Some(0 | 1) => records(&list.stdout).map(|k| name(k).ok_or_else(odd)).collect(), // 1: there are none
+        _ => Err(cannot("operation", "filter", "the git config cannot be read")),
     }
+}
 
-    /// The id git gives each file, its conversions and filters applied. Nothing is written.
-    fn ids(&self, files: &[(Vec<u8>, String, Vec<u8>)]) -> Result<Vec<Option<String>>> {
-        // one name per line, `"` starts a quoted one: such names go as arguments
-        let odd = |p: &[u8]| p.contains(&b'\n') || p.starts_with(b"\"") || p.ends_with(b"\r");
-        let plain: Vec<&[u8]> = files.iter().map(|(p, ..)| p.as_slice()).filter(|p| !odd(p)).collect();
-        let mut input = plain.join(&b'\n');
-        input.push(b'\n');
-        let mut found: HashMap<&[u8], String> = HashMap::new();
-        if !plain.is_empty() {
-            let out = self.git.output(&["hash-object", "--stdin-paths"], Some(&input))?;
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            // it stops at the first file it cannot read
-            found.extend(plain.iter().copied().zip(text.lines().map(String::from)));
-        }
-        Ok(files
-            .iter()
-            .map(|(p, _, bytes)| {
-                if let Some(id) = found.remove(p.as_slice()) {
-                    return Some(id);
-                }
-                let name = std::str::from_utf8(p).ok()?;
-                self.git.run_input(&["hash-object", "--stdin", "--path", name], Some(bytes)).ok()
-            })
-            .collect())
+/// Those of `new` (staged with no program run) that one of `drivers` is for: refused, but for git-lfs pointers.
+fn filtered(git: &Git, drivers: &BTreeSet<String>, new: Vec<(&Vec<u8>, &Entry)>, batch: &mut Batch<'_>) -> Result<()> {
+    let files: Vec<_> = new.into_iter().filter(|(_, (mode, _))| mode.starts_with("100")).collect();
+    let input = files.iter().flat_map(|(p, _)| [p.as_slice(), b"\0"]).collect::<Vec<_>>().concat();
+    let out = git.run_bytes(&["check-attr", "--stdin", "-z", "filter"], Some(&input))?;
+    let values: Vec<&[u8]> = out.split(|&b| b == 0).skip(2).step_by(3).collect(); // (path, attribute, value)*
+    if values.len() != files.len() {
+        return Err(cannot("operation", "filter", "git check-attr answered something else"));
     }
-
-    /// Write the checked blobs where the objects of `git` go.
-    fn write(&self, git: &Git) -> Result<()> {
-        if self.blobs.is_empty() {
-            return Ok(());
+    let of = |name: &[u8]| drivers.iter().any(|d| d.as_bytes() == name);
+    let files: Vec<_> = files.into_iter().zip(values).filter(|(_, name)| of(name)).collect();
+    let lfs: Vec<String> = files.iter().filter(|(_, n)| *n == b"lfs").map(|((_, (_, id)), _)| id.clone()).collect();
+    let sizes = history::sizes(git, &lfs)?;
+    let small = lfs.into_iter().zip(sizes).filter(|(_, s)| s.as_ref().is_some_and(|(_, n)| *n < 1024));
+    let small = history::read_objects(git, &small.map(|(id, _)| id).collect::<Vec<_>>())?;
+    let pointers: BTreeSet<String> = small.into_iter().filter(|(.., b)| is_pointer(b)).map(|(id, ..)| id).collect();
+    for ((path, (_, id)), name) in files {
+        if name != b"lfs" || !pointers.contains(id) {
+            batch.failed(path, "a filter of .gitattributes changes it: its program may keep the file, and is not run");
         }
-        let objects = objects_dir(git)?;
-        for (id, bytes) in &self.blobs {
-            store(git, &objects, "blob", bytes, id)?;
-        }
-        Ok(())
     }
+    Ok(())
+}
 
-    /// Put the changes into the index file `index`.
-    fn apply(&self, index: &Path) -> Result<()> {
-        if self.updates.is_empty() {
-            return Ok(());
+/// What git-lfs stores in the place of a file, and leaves alone when it finds it there.
+fn is_pointer(b: &[u8]) -> bool {
+    let of = |l: &str, key: &str, ok: fn(&u8) -> bool| {
+        l.strip_prefix(key).is_some_and(|v| !v.is_empty() && v.bytes().all(|b| ok(&b)))
+    };
+    let lines: Vec<&str> = std::str::from_utf8(b).unwrap_or("-").split('\n').collect();
+    match lines[..] {
+        ["version https://git-lfs.github.com/spec/v1", oid, size, ""] => {
+            of(oid, "oid sha256:", u8::is_ascii_hexdigit) && of(size, "size ", u8::is_ascii_digit)
         }
-        let null = "0".repeat(self.entries.values().next().map_or(40, |(_, id)| id.len()));
-        let mut input = vec![];
-        // removals first: a file may take the place of a folder, and the other way round
-        for (path, _) in &self.updates {
-            input.extend_from_slice(format!("0 {null}\t").as_bytes());
-            input.extend_from_slice(path);
-            input.push(0);
-        }
-        for (path, to) in &self.updates {
-            if let Some((mode, id)) = to {
-                input.extend_from_slice(format!("{mode} {id}\t").as_bytes());
-                input.extend_from_slice(path);
-                input.push(0);
-            }
-        }
-        let g = self.git.with_env("GIT_INDEX_FILE", &index.to_string_lossy());
-        g.run_bytes(&["update-index", "-z", "--index-info"], Some(&input))?;
-        // the sizes and times of the files: the next status need not read them
-        let _ = g.output(&["update-index", "-q", "--refresh"], None);
-        Ok(())
+        _ => b.is_empty(),
     }
+}
 
-    /// The tree of the index file `index`, whose entries must be the checked ones. `aside`: git may not see all their
+impl Staged {
+    /// The index of `git` as a tree; it must hold these entries, which were checked. `aside`: git may not see all their
     /// contents (they were checked where they are).
-    fn tree(&self, index: &Path, aside: bool, what: &str) -> Result<String> {
-        let g = self.git.with_env("GIT_INDEX_FILE", &index.to_string_lossy());
-        if listed(&g)? != self.entries {
+    pub(crate) fn write_tree(&self, git: &Git, aside: bool, what: &str) -> Result<String> {
+        if listed(git)? != self.entries {
             return Err(cannot(what, "index", "it is not what was checked"));
         }
+        let mut args: Vec<&str> = self.off.iter().map(String::as_str).chain(["write-tree"]).collect();
         if aside {
-            return g.with_env("GIT_NO_LAZY_FETCH", "1").run(&["write-tree", "--missing-ok"]);
+            args.push("--missing-ok");
+            return git.with_env("GIT_NO_LAZY_FETCH", "1").run(&args);
         }
-        g.run(&["write-tree"])
+        git.run(&args)
     }
 
-    /// `git add` of what was checked.
-    pub(crate) fn add(&self) -> Result<()> {
-        self.write(&self.git)?;
-        self.apply(Path::new(&self.git.run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?))
-    }
-
-    /// Write what was checked as a tree (a snapshot). `index`: a private index file, left with the changes. `aside`: the
-    /// snapshot is for a journal store, and the index may name contents that only the store has.
-    pub(crate) fn write_tree(&self, index: &Path, aside: bool) -> Result<String> {
-        self.write(&self.git)?;
-        self.apply(index)?;
-        self.tree(index, aside, "snapshot")
+    /// Their objects into the store.
+    pub(crate) fn import(&self, q: &Quarantine) -> Result<()> {
+        q.import(self.entries.values().map(|(_, id)| id.clone()))
     }
 }
 
-fn listed(git: &Git) -> Result<BTreeMap<Vec<u8>, Entry>> {
-    Ok(listed_all(git)?.into_iter().collect())
+fn listed(git: &Git) -> Result<Entries> {
+    Ok(listed_all(git)?.into_iter().filter(|(.., merged)| *merged).map(|(p, e, _)| (p, e)).collect())
 }
 
-/// Every entry of the index, all three sides of an unmerged file too.
-fn listed_all(git: &Git) -> Result<Vec<(Vec<u8>, Entry)>> {
+/// Every entry of the index, all three sides of an unmerged file too (`false`).
+fn listed_all(git: &Git) -> Result<Vec<(Vec<u8>, Entry, bool)>> {
     let out = git.run_bytes(&["ls-files", "-s", "-z"], None)?;
-    Ok(records(&out)
-        .filter_map(|r| {
-            let tab = r.iter().position(|&b| b == b'\t')?;
-            let head = String::from_utf8_lossy(&r[..tab]).into_owned();
-            let mut f = head.split(' ');
-            Some((r[tab + 1..].to_vec(), (f.next()?.to_string(), f.next()?.to_string())))
-        })
-        .collect())
+    let entry = |r: &[u8]| {
+        let tab = r.iter().position(|&b| b == b'\t')?;
+        let head = String::from_utf8_lossy(&r[..tab]).into_owned();
+        let mut f = head.split(' ').map(String::from);
+        Some((r[tab + 1..].to_vec(), (f.next()?, f.next()?), f.next()? == "0"))
+    };
+    let odd = || Error::new(GENERAL, "git", "git ls-files answered something else");
+    records(&out).map(|r| entry(r).ok_or_else(odd)).collect()
 }
 
 /// Everything the index holds now.
 pub(super) fn check_index(git: &Git, batch: &mut Batch<'_>) -> Result<()> {
-    check(git, listed_all(git)?.iter().map(|(p, e)| (p, e)).collect(), batch)
+    check(git, listed_all(git)?.iter().map(|(p, e, _)| (p, e)).collect(), batch)
 }
 
 fn check(git: &Git, entries: Vec<(&Vec<u8>, &Entry)>, batch: &mut Batch<'_>) -> Result<()> {
@@ -353,73 +255,6 @@ fn check(git: &Git, entries: Vec<(&Vec<u8>, &Entry)>, batch: &mut Batch<'_>) -> 
         }
     }
     history::files(&history::plain(git), found, batch)
-}
-
-enum Taken {
-    File(String, Vec<u8>),
-    Link(Entry, Vec<u8>),
-    Module(Entry),
-    Gone,
-    /// A finding already, and too big to read.
-    Refused,
-}
-
-/// The bytes git stores for a file with these contents under this id: as they are, or converted the ways git converts
-/// text. `None`: none of them has the id.
-fn as_stored(raw: Vec<u8>, id: &str) -> Option<Vec<u8>> {
-    let is = |b: &[u8]| blob_id(b, id.len()) == id;
-    if is(&raw) {
-        return Some(raw);
-    }
-    let lf = |b: &[u8]| -> Vec<u8> {
-        let next = b.iter().skip(1).map(Some).chain([None]);
-        b.iter().zip(next).filter(|(c, n)| !(**c == b'\r' && *n == Some(&b'\n'))).map(|(c, _)| *c).collect()
-    };
-    let utf8 = super::detect::utf8_of(&raw);
-    let mut shapes: Vec<Vec<u8>> = vec![raw];
-    shapes.extend(utf8);
-    for s in shapes {
-        for s in [ident(&s), s] {
-            if is(&s) {
-                return Some(s);
-            }
-            let s = lf(&s);
-            if is(&s) {
-                return Some(s);
-            }
-        }
-    }
-    None
-}
-
-/// `$Id: ...$` as `ident` stores it: `$Id$`.
-fn ident(b: &[u8]) -> Vec<u8> {
-    let (mut out, mut at) = (Vec::with_capacity(b.len()), 0);
-    while at < b.len() {
-        if b[at..].starts_with(b"$Id:") {
-            let end = b[at + 4..].iter().position(|&c| c == b'$' || c == b'\n').map(|e| at + 4 + e);
-            if let Some(end) = end.filter(|&e| b[e] == b'$') {
-                out.extend_from_slice(b"$Id$");
-                at = end + 1;
-                continue;
-            }
-        }
-        out.push(b[at]);
-        at += 1;
-    }
-    out
-}
-
-fn blob_id(b: &[u8], len: usize) -> String {
-    let head = format!("blob {}\0", b.len());
-    if len == 64 {
-        use sha2::{Digest, Sha256};
-        return super::hex(&Sha256::new().chain_update(head.as_bytes()).chain_update(b).finalize());
-    }
-    let mut h = sha1_smol::Sha1::new();
-    h.update(head.as_bytes());
-    h.update(b);
-    h.digest().to_string()
 }
 
 /// Files made for one operation, removed when it ends.
@@ -454,34 +289,12 @@ pub(crate) fn commit(repo: &Repo, c: Commit<'_>, pre: impl FnOnce(&[String]) -> 
 
 fn commit_held(repo: &Repo, c: Commit<'_>, pre: impl FnOnce(&[String]) -> Result<()>) -> Result<Option<String>> {
     let guard = repo.guard.as_deref().ok_or_else(|| Error::new(USAGE, "safe_off", "safe mode is off"))?;
-    let git = c.from.map_or(&repo.git, |q| q.git()).vetted();
-    if !c.specs.is_empty() {
-        // git says what is wrong with the paths (none match, ignored); it only looks
-        let mut args = vec!["add".to_string(), "-A".into(), "--sparse".into(), "--dry-run".into(), "--".into()];
-        args.extend(c.specs.iter().cloned());
-        repo.cwd_git().vetted().run_owned(&args)?;
-    }
-    // git's own lock: no other git command changes the index meanwhile
-    let index = PathBuf::from(git.run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?);
-    let lock = PathBuf::from(format!("{}.lock", index.display()));
-    std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).map_err(|e| {
-        Error::new(
-            GENERAL,
-            "git",
-            format!("unable to create the index lock ({}): is another git running here?", e.kind()),
-        )
-    })?;
-    let mut scratch = Scratch(vec![lock.clone()]);
-    let private = scratch_dir(&repo.git)?.join(unique("safe-index"));
-    scratch.0.push(private.clone());
-    if index.exists() {
-        std::fs::copy(&index, &private)?;
-    }
-    let seen = git.with_env("GIT_INDEX_FILE", &private.to_string_lossy());
-    let select = if c.specs.is_empty() { seen.clone() } else { seen.at(&repo.cwd) };
-
+    let own = if c.from.is_none() { Some(Quarantine::new(&repo.git)?) } else { None };
+    let q = c.from.or(own.as_ref()).expect("one of them");
+    let index = Private::new(q, true)?;
     let mut batch = guard.batch();
-    let mut stage = Stage::collect(&seen, &repo.root, &select, c.specs, &mut batch)?;
+    let dir = if c.specs.is_empty() { &repo.root } else { &repo.cwd };
+    let mut staged = index.collect(dir, c.specs, &mut batch)?;
     let merge_heads = std::fs::read_to_string(repo.git_dir.join("MERGE_HEAD")).unwrap_or_default();
     let merge_heads: Vec<String> =
         merge_heads.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
@@ -492,7 +305,7 @@ fn commit_held(repo: &Repo, c: Commit<'_>, pre: impl FnOnce(&[String]) -> Result
     let mut message = clean_message(&text);
     batch.text("commit-message", &message);
     let head = repo.git.vetted().run(&["rev-parse", "--verify", "-q", "HEAD^{commit}"]).ok();
-    let changed = stage.changed(head.as_deref())?;
+    let changed = changed(&staged.entries, &in_commit(&index.git, head.as_deref())?);
     batch.done(c.what)?;
     if changed.is_empty() && merge_heads.is_empty() {
         // like `git add`: the index may still learn that a touched file is the same
@@ -501,21 +314,18 @@ fn commit_held(repo: &Repo, c: Commit<'_>, pre: impl FnOnce(&[String]) -> Result
     pre(&changed)?;
 
     // from here on everything written is what was checked
-    if let Some(q) = c.from {
-        q.import(stage.entries.values().map(|(_, id)| id.clone()))?;
-    }
-    stage.write(&repo.git)?;
-    stage.apply(&private)?;
-    let hooks = Hooks { git: repo.git.vetted().with_env("GIT_INDEX_FILE", &private.to_string_lossy()) };
+    staged.import(q)?;
+    let real = repo.git.vetted();
+    let hooks = Hooks::new(real.with_env("GIT_INDEX_FILE", &index.copy.to_string_lossy()));
     if !c.no_verify {
         hooks.run(if merge_heads.is_empty() { "pre-commit" } else { "pre-merge-commit" }, &[])?;
         let now = listed(&hooks.git)?;
-        if now != stage.entries {
+        if now != staged.entries {
             // the hook changed the index: what it put there is looked at as well
             let mut batch = guard.batch();
             check(&hooks.git, now.iter().collect(), &mut batch)?;
             batch.done(c.what)?;
-            stage.entries = now;
+            staged.entries = now;
         }
     }
     let note = repo.git_dir.join("COMMIT_EDITMSG");
@@ -529,8 +339,7 @@ fn commit_held(repo: &Repo, c: Commit<'_>, pre: impl FnOnce(&[String]) -> Result
         }
         message = clean_message(&std::fs::read_to_string(&note)?);
     }
-    let real = repo.git.vetted();
-    let tree = Stage { git: real.clone(), ..stage }.tree(&private, false, c.what)?;
+    let tree = staged.write_tree(&hooks.git, false, c.what)?;
     let mut parents: Vec<String> = head.iter().cloned().collect();
     parents.extend(merge_heads.iter().cloned());
     let sign = real.config_get("commit.gpgsign").is_some_and(|v| crate::fsmonitor::truthy(&v));
@@ -543,34 +352,32 @@ fn commit_held(repo: &Repo, c: Commit<'_>, pre: impl FnOnce(&[String]) -> Result
     let log = format!("{how}: {}", crate::util::first_line(&message));
     let old = head.clone().unwrap_or_else(|| "0".repeat(new.len()));
     real.run(&["update-ref", "-m", &log, "HEAD", &new, &old])?;
-    std::fs::rename(&private, &index)?;
+    index.install()?;
     for f in ["MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "AUTO_MERGE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
         let _ = std::fs::remove_file(repo.git_dir.join(f));
     }
-    drop(scratch);
     let _ = hooks.run("post-commit", &[]);
     Ok(Some(new))
 }
 
-impl Stage {
-    /// Paths that differ from the commit `head`.
-    fn changed(&self, head: Option<&str>) -> Result<Vec<String>> {
-        let mut old: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
-        if let Some(h) = head {
-            let out = self.git.run_bytes(&["ls-tree", "-r", "-z", "--full-tree", h], None)?;
-            for r in records(&out) {
-                let tab = r.iter().position(|&b| b == b'\t').unwrap_or(r.len());
-                let f = String::from_utf8_lossy(&r[..tab]).into_owned();
-                let f: Vec<&str> = f.split(' ').collect();
-                if let [mode, _, id] = f[..] {
-                    old.insert(r.get(tab + 1..).unwrap_or_default().to_vec(), (mode.into(), id.into()));
-                }
-            }
-        }
-        let paths: BTreeSet<&Vec<u8>> = old.keys().chain(self.entries.keys()).collect();
-        let differ = paths.into_iter().filter(|p| old.get(*p) != self.entries.get(*p));
-        Ok(differ.map(|p| String::from_utf8_lossy(p).into_owned()).collect())
-    }
+/// The files of the commit `head`.
+fn in_commit(git: &Git, head: Option<&str>) -> Result<Entries> {
+    let Some(h) = head else { return Ok(Entries::new()) };
+    let out = git.run_bytes(&["ls-tree", "-r", "-z", "--full-tree", h], None)?;
+    let entry = |r: &[u8]| {
+        let tab = r.iter().position(|&b| b == b'\t')?;
+        let head = String::from_utf8_lossy(&r[..tab]).into_owned();
+        let mut f = head.split(' ').map(String::from);
+        Some((r[tab + 1..].to_vec(), (f.next()?, f.nth(1)?)))
+    };
+    Ok(records(&out).filter_map(entry).collect())
+}
+
+/// Paths that differ.
+fn changed(a: &Entries, b: &Entries) -> Vec<String> {
+    let paths: BTreeSet<&Vec<u8>> = a.keys().chain(b.keys()).collect();
+    let differ = paths.into_iter().filter(|p| a.get(*p) != b.get(*p));
+    differ.map(|p| String::from_utf8_lossy(p).into_owned()).collect()
 }
 
 /// `git commit`'s cleanup of a message that is not edited: no spaces at line ends, no empty lines around and only one
@@ -594,12 +401,17 @@ fn clean_message(s: &str) -> String {
 
 struct Hooks {
     git: Git,
+    dir: PathBuf,
 }
 
 impl Hooks {
+    fn new(git: Git) -> Hooks {
+        let dir = git.run(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).unwrap_or_default();
+        Hooks { git, dir: dir.into() }
+    }
+
     fn has(&self, names: &[&str]) -> bool {
-        let dir = self.git.run(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).unwrap_or_default();
-        names.iter().any(|n| Path::new(&dir).join(n).exists())
+        names.iter().any(|n| self.dir.join(n).exists())
     }
 
     /// Run a hook of the repository as `git commit` does. What a hook writes by itself is outside safe mode.
@@ -626,14 +438,28 @@ impl Hooks {
 /// takes it along to a branch it makes, to commit it there.
 pub(crate) fn check_changes(repo: &Repo, what: &str) -> Result<()> {
     let Some(mut batch) = repo.batch() else { return Ok(()) };
-    let git = repo.git.vetted();
-    Stage::take(&git, &repo.root, &git, &[], &mut batch)?;
-    let (entries, updates, blobs) = (listed(&git)?, vec![], BTreeMap::new());
-    let index = Stage { git, root: repo.root.clone(), entries, updates, blobs };
-    let staged: BTreeSet<String> = index.changed(repo.head().as_deref())?.into_iter().collect();
-    let staged = index.entries.iter().filter(|(p, _)| staged.contains(&*String::from_utf8_lossy(p))).collect();
-    check(&index.git, staged, &mut batch)?;
+    let q = Quarantine::new(&repo.git)?;
+    let index = Private::new(&q, false)?;
+    let staged = listed(&index.git)?;
+    let now = add(&q, &index.git, &repo.root, &[], &mut batch)?.entries;
+    let old = in_commit(&index.git, repo.head().as_deref())?;
+    check(
+        &q.reading(&index.git),
+        staged.iter().chain(&now).filter(|(p, e)| old.get(*p) != Some(*e)).collect(),
+        &mut batch,
+    )?;
     batch.done(what)
+}
+
+/// `git add` of `path`, as the caller's directory names it, once everything in the index is checked.
+pub(crate) fn resolve(repo: &Repo, path: String) -> Result<()> {
+    let Some(mut batch) = repo.batch() else { return Ok(()) };
+    let q = Quarantine::new(&repo.git)?;
+    let index = Private::new(&q, true)?;
+    let staged = index.collect(&repo.cwd, &[path], &mut batch)?;
+    batch.done("resolution")?;
+    repo.holding(|| staged.import(&q))?;
+    index.install()
 }
 
 /// The tree of the index `git` sees, once everything in it is checked.
@@ -655,13 +481,13 @@ pub(crate) fn revert(repo: &Repo, rev: &str) -> Result<()> {
     let done = q.git().run(&args);
     let index = listed_all(q.git())?;
     let mut batch = guard.batch();
-    check(q.git(), index.iter().map(|(p, e)| (p, e)).collect(), &mut batch)?;
+    check(q.git(), index.iter().map(|(p, e, _)| (p, e)).collect(), &mut batch)?;
     if let Err(e) = batch.done("revert") {
         // the index must not name objects that are not here
         let _ = repo.git.run(&["reset", "-q"]);
         return Err(e);
     }
-    q.import(index.into_iter().map(|(_, (_, id))| id))?;
+    q.import(index.into_iter().map(|(_, (_, id), _)| id))?;
     done.map(|_| ())
 }
 
@@ -727,16 +553,20 @@ mod tests {
         std::fs::write(&file, "checked\n").unwrap();
         let config = Config::load_with(&root, &root.join(".git"), true).unwrap();
         let guard = Guard::new(Policy::from_config(&config).unwrap(), &root.join(".git"), false);
+        let q = Quarantine::new(&git).unwrap();
+        let index = Private::new(&q, false).unwrap();
         let mut batch = guard.batch();
-        let stage = Stage::collect(&git, &root, &git, &[], &mut batch).unwrap();
+        let staged = index.collect(&root, &[], &mut batch).unwrap();
         batch.done("test").unwrap();
+        let g = git.with_env("GIT_INDEX_FILE", &index.copy.to_string_lossy());
         // now another content, then no file at all
-        for (n, next) in [Some("later\n"), None].into_iter().enumerate() {
+        for next in [Some("later\n"), None] {
             match next {
                 Some(text) => std::fs::write(&file, text).unwrap(),
                 None => std::fs::remove_file(&file).unwrap(),
             }
-            let tree = stage.write_tree(&root.join(format!(".git/private{n}")), false).unwrap();
+            staged.import(&q).unwrap();
+            let tree = staged.write_tree(&g, false, "test").unwrap();
             assert_eq!(git.run(&["show", &format!("{tree}:a.txt")]).unwrap(), "checked");
         }
         let all = git.run(&["cat-file", "--batch-all-objects", "--batch-check=%(objecttype)"]).unwrap();
@@ -744,9 +574,7 @@ mod tests {
         all.sort();
         assert_eq!(all, ["blob", "tree"], "nothing else was stored");
         // an index someone else changed since is not written as a tree
-        let index = root.join(".git/private0");
-        let g = git.with_env("GIT_INDEX_FILE", &index.to_string_lossy());
         g.run(&["update-index", "--force-remove", "a.txt"]).unwrap();
-        assert!(stage.tree(&index, false, "test").is_err());
+        assert!(staged.write_tree(&g, false, "test").is_err());
     }
 }

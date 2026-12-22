@@ -1087,11 +1087,25 @@ pub(crate) fn classify(args: &[&str], out: &Output) -> Error {
             return Error::new(NETWORK, "network", msg);
         }
     }
+    let mut said = args;
+    while let ["-c", _, rest @ ..] = said {
+        said = rest;
+    }
     Error::of(
         ErrorKind::Git { status: out.status.code().unwrap_or(-1), stderr },
         "git",
-        format!("git {}: {}", args.join(" "), msg),
+        format!("git {}: {}", said.join(" "), msg),
     )
+}
+
+/// (type, contents) of the loose object `id` in the folder `objects`.
+pub(crate) fn loose(objects: &Path, id: &str) -> Option<(String, Vec<u8>)> {
+    let raw = std::fs::read(objects.join(&id[..2]).join(&id[2..])).ok()?;
+    let mut data = miniz_oxide::inflate::decompress_to_vec_zlib(&raw).ok()?;
+    let nul = data.iter().position(|&b| b == 0)?;
+    let body = data.split_off(nul + 1);
+    let (kind, size) = std::str::from_utf8(&data[..nul]).ok()?.split_once(' ')?;
+    (size.parse::<usize>().ok()? == body.len()).then(|| (kind.to_string(), body))
 }
 
 pub(crate) fn object_id(kind: &str, data: &[u8]) -> String {
@@ -1776,13 +1790,7 @@ impl<'a> Files<'a> {
         if !is_sha1(id) {
             return None;
         }
-        let raw = std::fs::read(self.common_dir.join("objects").join(&id[..2]).join(&id[2..])).ok()?;
-        let data = miniz_oxide::inflate::decompress_to_vec_zlib(&raw).ok()?;
-        let nul = data.iter().position(|&b| b == 0)?;
-        let header = std::str::from_utf8(&data[..nul]).ok()?;
-        let (k, size) = header.split_once(' ')?;
-        let body = &data[nul + 1..];
-        (k == kind && size.parse::<usize>().ok()? == body.len()).then(|| body.to_vec())
+        loose(&self.common_dir.join("objects"), id).filter(|(k, _)| k == kind).map(|(_, body)| body)
     }
 
     /// The tree and the parents of a loose commit.

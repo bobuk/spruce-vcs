@@ -914,9 +914,11 @@ A text in a record is named by its place there, as `locks.toml#lock[0].reason` o
 reads them: a secret that only shows when escapes such as `\/` or `\n` are resolved is a finding of its own, without a
 line, beside those the text shows.
 
-What could not be inspected (an unreadable file, a missing object, a shallow clone, the output of a filter such as
-git-lfs) is refused too, and no exception covers it; nor does one cover `format/unreadable-image-text`, a picture whose
-compressed text cannot be read.
+What could not be inspected (an unreadable file, a missing object, a shallow clone) is refused too, and no exception
+covers it; nor does one cover `format/unreadable-image-text`, a picture whose compressed text cannot be read. A new or
+changed file with a `filter` in `.gitattributes` that has a program, such as git-lfs, is refused the same way: the
+program may keep a copy of what it is given, so safe mode does not run it. A git-lfs pointer in the place of its file is
+stored as it is.
 
 ### `spruce safe check`
 

@@ -3,7 +3,8 @@
 //! cache entry changes (the cache of earlier checks is used, not added to).
 
 use super::history::{self, Placed};
-use super::stage::Stage;
+use super::quarantine::Quarantine;
+use super::stage::Private;
 use super::{BLOCKED, Batch, Guard, NOT_INSPECTED, Policy, Report, Stats, Status};
 use crate::error::{Error, GENERAL, INTEGRITY, Result};
 use crate::git::Git;
@@ -53,16 +54,6 @@ impl Audit {
     }
 }
 
-/// A file made outside the repository, removed when the check ends.
-struct Temp(PathBuf);
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-        let _ = std::fs::remove_file(format!("{}.lock", self.0.display()));
-    }
-}
-
 impl Repo {
     /// Look for what safe mode forbids: in what a commit or a snapshot would take now, or (`history`) in everything
     /// `HEAD`, the branches, the tags, the remote-tracking refs and spruce's own refs here reach, and in the journals
@@ -88,21 +79,16 @@ fn candidates(repo: &Repo, git: &Git, batch: &mut Batch<'_>) -> Result<()> {
     super::stage::check_index(git, batch)?;
     // git add passes over entries marked assume-unchanged or skip-worktree, a snapshot does not: looked at through
     // a copy of the index without the marks
+    let q = Quarantine::new(git)?;
+    let index = Private::new(&q, false)?;
     let flagged = flagged(repo, git)?;
-    let mut seen = git.clone();
-    let mut _temp = None;
     if !flagged.is_empty() {
-        let index = PathBuf::from(git.run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?);
-        let copy = Temp(std::env::temp_dir().join(super::hold::unique("spruce-safe-index")));
-        std::fs::copy(&index, &copy.0)?;
-        seen = git.with_env("GIT_INDEX_FILE", &copy.0.to_string_lossy());
         let list = flagged.join(&0);
         for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
-            seen.run_bytes(&["update-index", mark, "-z", "--stdin"], Some(&list))?;
+            index.git.run_bytes(&["update-index", mark, "-z", "--stdin"], Some(&list))?;
         }
-        _temp = Some(copy);
     }
-    Stage::collect(&seen, &repo.root, &seen, &[], batch).map(|_| ())
+    index.collect(&repo.root, &[], batch).map(|_| ())
 }
 
 /// Entries with a mark that makes git pass over them, whose files are there.

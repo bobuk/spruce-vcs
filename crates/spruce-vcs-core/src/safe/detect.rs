@@ -325,12 +325,6 @@ fn text_of(bytes: &[u8]) -> Option<Cow<'_, str>> {
     }
 }
 
-/// `bytes` in UTF-16 or UTF-32 (by its byte order mark) as UTF-8: what git stores for a `working-tree-encoding`.
-pub(super) fn utf8_of(bytes: &[u8]) -> Option<Vec<u8>> {
-    let wide = matches!(bytes, [0xff, 0xfe, ..] | [0xfe, 0xff, ..] | [0, 0, 0xfe, 0xff, ..]);
-    wide.then(|| text_of(bytes)).flatten().map(|t| t.into_owned().into_bytes())
-}
-
 fn utf16(b: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
     let (units, rest) = b.as_chunks::<2>();
     rest.is_empty()

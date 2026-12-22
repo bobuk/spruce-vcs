@@ -14,6 +14,10 @@
     content at a time.
   - **CM has nothing to change**: no public item changed. To bring a Run's journal home, pipe `have` (home) → `export --have
     -` (Machine) → `import` (home), or call the three functions.
+- **Safe mode: what git stages is staged by git itself**, outside the object store, and checked there. Programs of
+  `filter=...` (`.gitattributes`: git-lfs and others) are not run in safe mode any more, since they may keep a copy of
+  what they are given: a new or changed file with such a filter is refused (`safe_not_inspected`), also when the program
+  would change nothing in it, but for a git-lfs pointer standing in the place of its file. **CM has nothing to change.**
 
 ## 0.9.0
 
