@@ -63,7 +63,9 @@ impl Repo {
         let git = history::plain(&self.git.vetted());
         let mut batch = guard.batch();
         let refs = if history {
-            all_history(&git, &mut batch)? + other_journals(self, &git, &mut batch)?
+            let refs = all_history(&git, &mut batch)?;
+            cached_journals(&self.common_dir, &git, &mut batch);
+            refs + other_journals(self, &git, &mut batch)?
         } else {
             candidates(self, &git, &mut batch)?;
             0
@@ -142,6 +144,19 @@ fn all_history(git: &Git, batch: &mut Batch<'_>) -> Result<usize> {
     Ok(sources.len())
 }
 
+/// What `journal_cache` keeps of journals beyond what the refs reach (their history was rewritten or deleted).
+fn cached_journals(common_dir: &Path, git: &Git, batch: &mut Batch<'_>) {
+    for (file, events) in crate::journal_cache::leftovers(common_dir, git) {
+        let at = format!("journal-cache/{}", batch.guard().label(file.as_bytes()));
+        batch.at(Some(&at));
+        match events {
+            Ok(all) => all.iter().for_each(|b| batch.record("event.json", b)),
+            Err(_) => batch.failed(file.as_bytes(), "the file cannot be read"),
+        }
+    }
+    batch.at(None);
+}
+
 /// The journals that are not in the project's git database (`journal.mode`), whichever source is the active one: what
 /// every ref of the other databases reaches, and the sessions kept in ordinary files.
 fn other_journals(repo: &Repo, git: &Git, batch: &mut Batch<'_>) -> Result<usize> {
@@ -159,6 +174,7 @@ fn other_journals(repo: &Repo, git: &Git, batch: &mut Batch<'_>) -> Result<usize
         let own = history::plain(&own.vetted());
         let sources = refs(&own, &[], batch)?;
         history::walk(&own, &sources, &[], batch)?;
+        cached_journals(&dir, &own, batch);
         count += sources.len();
     }
     batch.within(Some("local"));

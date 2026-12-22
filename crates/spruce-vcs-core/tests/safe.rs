@@ -2205,9 +2205,13 @@ impl World {
 
     /// [`World::refused_as`], and the journals beside the project are as they were too.
     fn kept_out_as<T>(&self, hidden: &str, f: impl FnOnce() -> Result<T, Error>) -> Error {
-        let before = self.stored();
+        // (a journal that was only read is cached; `holds_nowhere` looks there too)
+        let recorded = || -> BTreeMap<PathBuf, Vec<u8>> {
+            self.stored().into_iter().filter(|(p, _)| !p.to_string_lossy().contains("/spruce/journal-cache/")).collect()
+        };
+        let before = recorded();
         let e = self.refused_as(safe::BLOCKED, hidden, f);
-        let after = self.stored();
+        let after = recorded();
         let changed = |a: &BTreeMap<_, _>, b: &BTreeMap<PathBuf, Vec<u8>>| -> Vec<PathBuf> {
             a.iter().filter(|(p, v)| b.get(*p) != Some(*v)).map(|(p, _): (&PathBuf, &Vec<u8>)| p.clone()).collect()
         };

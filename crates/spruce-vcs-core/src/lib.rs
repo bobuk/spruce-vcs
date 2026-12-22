@@ -16,6 +16,7 @@ pub mod git;
 pub mod gitfiles;
 mod ignore;
 pub mod journal;
+mod journal_cache;
 mod journal_dest;
 pub mod journal_history;
 mod journal_private;

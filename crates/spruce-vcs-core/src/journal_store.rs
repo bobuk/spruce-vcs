@@ -529,6 +529,15 @@ impl Store {
         }
     }
 
+    /// The repository with the refs of its journals (`None`: it has no refs, or is not made yet).
+    pub fn refs_repo<'a>(&'a self, repo: &'a Repo) -> Option<&'a Repo> {
+        match self {
+            Store::Project => Some(repo),
+            Store::Remote(r) => r.exists().then_some(&r.repo),
+            Store::Local(_) => None,
+        }
+    }
+
     /// (session, its last event), newest first.
     pub fn sessions(&self, repo: &Repo) -> Result<Vec<(String, Event)>> {
         match self {
@@ -1563,7 +1572,7 @@ pub struct SnapshotGit {
 }
 
 /// A folder only its owner can look into (journals are private).
-fn private_dir(d: &Path) -> Result<()> {
+pub(crate) fn private_dir(d: &Path) -> Result<()> {
     std::fs::create_dir_all(d)?;
     #[cfg(unix)]
     {
