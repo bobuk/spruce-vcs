@@ -22,8 +22,14 @@ What `scripts/release_next.sh` does:
    `release` run to rerun the `pypi` job in.
 3. Refuses when the checkout has uncommitted changes or the commit is not on `main` in GitHub.
 4. Runs the stages, each headed `==> [mm:ss] <stage>`:
-   - **checks**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-     `cargo test --workspace`, `cargo package --workspace --exclude spruce-vcs-py`;
+   - **checks**: asks GitHub for the latest run of the workflow `ci` for the push of exactly this commit to `main`.
+     Passed: formatting, clippy and the tests are not repeated, one line gives the run's address. Still going: waits
+     for it (up to 30 minutes; one minute for a run that has not shown up yet). Failed or cancelled: refuses, tagging
+     and publishing nothing. No run, no answer from GitHub, or the wait over: runs them here, `cargo fmt --all --check`,
+     `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace` and
+     `cargo test --workspace --doc` (`cargo test --workspace` when `cargo-nextest` is not installed).
+     `RELEASE_FULL_CHECKS=1` runs them here without asking GitHub.
+     `cargo package --workspace --exclude spruce-vcs-py` always runs here;
    - **tag**: creates `v<version>` on the commit in GitHub; goes on when GitHub already has it there; refuses,
      tagging nothing, when GitHub has it on another commit;
    - **workflow release**: waits for the `release.yml` run of HEAD (`gh run watch`); skipped when the release already
@@ -35,10 +41,10 @@ What `scripts/release_next.sh` does:
    - **final check**: the release archives, the 4 crates, PyPI and the formula in the tap (`scripts/homebrew.sh
      --check`); one line naming what is missing, exit 1 if anything is.
 
-After a failure: fix the cause (for a failed `release` run, rerun its failed jobs on GitHub) and press the button
+After a failure: fix the cause (for a failed `ci` or `release` run, rerun its failed jobs on GitHub) and press the button
 again. Every stage that is done is skipped, so a rerun picks up where the last one stopped. The poll intervals and
-timeouts are environment variables (`RELEASE_POLL_SECONDS`, `RELEASE_RUN_APPEAR_TIMEOUT`, `RELEASE_INDEX_TIMEOUT`,
-`RELEASE_PYPI_TIMEOUT`); `ci/release_next_test.sh` tests the script with stub tools and no network.
+timeouts are environment variables (`RELEASE_POLL_SECONDS`, `RELEASE_CI_APPEAR_TIMEOUT`, `RELEASE_CI_TIMEOUT`,
+`RELEASE_RUN_APPEAR_TIMEOUT`, `RELEASE_INDEX_TIMEOUT`, `RELEASE_PYPI_TIMEOUT`); `ci/release_next_test.sh` tests the script with stub tools and no network.
 
 Access: the script uses only what the person's Mac already has: `gh auth login` (the GitHub tag, release and runs,
 and the formula in `bobuk-io/homebrew-tap`) and `cargo login` (crates.io, `~/.cargo/credentials.toml`). PyPI needs
