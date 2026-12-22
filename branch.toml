@@ -1,0 +1,8 @@
+format = 1
+name = "cm/safe-02"
+author = "CM"
+created = "2026-12-22T06:48:06Z"
+base = "c1c99b7355dddb5c9348c5aed5afb2c4a0b03667"
+status = "open"
+head = "8445af1492fd9f744345a716a86570cafba578e9"
+external_id = "safe#02"
