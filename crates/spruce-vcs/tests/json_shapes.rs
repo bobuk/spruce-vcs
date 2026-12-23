@@ -204,6 +204,18 @@ fn json_shapes_are_stable_and_documented() {
     assert_eq!(code, 8, "{v:#}");
     got.insert("safe check".into(), shape(&v));
     got.insert("doctor".into(), doctor());
+    // a push that would send a branch, its record and a journal
+    let sent = env.root.join("sent");
+    std::fs::create_dir(&sent).unwrap();
+    let origin = env.root.join("sent.git");
+    env.ok(&sent, &["init", "--create-remote", origin.to_str().unwrap()]);
+    env.ok(&sent, &["start", "--name", "t1", "Task"]);
+    std::fs::write(sent.join("a.txt"), "a").unwrap();
+    env.ok(&sent, &["journal", "record", "--type", "note", "--session", "s1", "--data", r#"{"text":"x"}"#]);
+    got.insert("push --dry-run".into(), shape(&env.ok(&sent, &["push", "--dry-run"])));
+    got.insert("finish --dry-run".into(), shape(&env.ok(&sent, &["finish", "--desc", "Done", "--dry-run"])));
+    env.ok(&sent, &["finish", "--desc", "Done"]);
+    got.insert("merge --dry-run".into(), shape(&env.ok(&sent, &["merge", "t1", "--dry-run"])));
     got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();

@@ -42,6 +42,7 @@ pub mod people;
 pub mod policy;
 pub mod pr;
 pub mod prepare;
+pub mod preview;
 mod record_sync;
 pub mod records;
 pub mod redact;
@@ -57,6 +58,7 @@ pub mod sparse;
 pub mod stack;
 pub mod usage;
 pub mod util;
+pub mod visibility;
 pub mod why;
 
 pub use api::{Adopt, MergeError, Step};

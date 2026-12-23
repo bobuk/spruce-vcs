@@ -79,7 +79,7 @@ impl Quarantine {
     }
 
     /// The folder itself: for other files of the operation, which go away with it.
-    pub(super) fn folder(&self) -> &Path {
+    pub(crate) fn folder(&self) -> &Path {
         &self.place.dir
     }
 

@@ -379,6 +379,32 @@ impl Repo {
         }
     }
 
+    /// This repository for looking at what an operation would make: its objects go to `q` and are gone with it. Nothing
+    /// may be done with it that moves a ref.
+    pub(crate) fn aside(&self, q: &crate::safe::quarantine::Quarantine) -> Repo {
+        Repo {
+            git: q.git().clone(),
+            root: self.root.clone(),
+            git_dir: self.git_dir.clone(),
+            common_dir: self.common_dir.clone(),
+            remote: self.remote.clone(),
+            main: self.main.clone(),
+            main_mode: self.main_mode,
+            config: self.config.clone(),
+            cwd: self.cwd.clone(),
+            opts: self.opts.clone(),
+            sha256: self.sha256,
+            odb: None,
+            ident: std::sync::OnceLock::new(),
+            recorder: std::sync::Mutex::new(None),
+            remote_seen: std::sync::Mutex::new(None),
+            guard: self.guard.clone(),
+            journal_warnings: std::sync::Mutex::new(vec![]),
+            completing: self.completing,
+            records: self.records.copy(),
+        }
+    }
+
     /// Safe mode: what `odb` writes is checked as the project's objects are.
     pub(crate) fn guarded(&self, odb: crate::git::Odb) -> crate::git::Odb {
         match &self.guard {
@@ -993,7 +1019,7 @@ impl Repo {
     }
 
     /// `push` sends this update to the remote (else it only moves a ref here).
-    fn goes_to_remote(&self, u: &RefUpdate) -> bool {
+    pub(crate) fn goes_to_remote(&self, u: &RefUpdate) -> bool {
         let is_main = self.is_local_main() && u.dst == format!("refs/heads/{}", self.main);
         let is_record = self.local_records() && !u.dst.starts_with("refs/heads/");
         self.has_remote() && !is_main && !is_record

@@ -69,18 +69,38 @@ fn text_of(repo: &Repo, table: &Table, msg: &str) -> Result<String> {
     Ok(text)
 }
 
+/// The table as the version after `old`.
+fn next(repo: &Repo, table: &Table, old: Option<String>, msg: &str) -> Result<RefUpdate> {
+    let text = text_of(repo, table, msg)?;
+    let blob = repo.write_blob(text.as_bytes())?;
+    let tree = repo.write_tree(&[(FILE.to_string(), blob)])?;
+    let parents: Vec<String> = old.iter().cloned().collect();
+    let c = repo.write_commit(&tree, &parents, msg)?;
+    Ok(RefUpdate { src: Some(c), dst: REF.into(), expect: old })
+}
+
+/// What [`try_release`] would push; `None`: the branch holds no lock.
+pub(crate) fn would_release(repo: &Repo, branch: &str) -> Result<Option<RefUpdate>> {
+    let Ok((mut t, old)) = read(repo) else { return Ok(None) };
+    let held = t.locks.len();
+    t.locks.retain(|l| l.branch != branch);
+    if t.locks.len() == held {
+        return Ok(None);
+    }
+    next(repo, &t, old, &releasing(branch)).map(Some)
+}
+
+fn releasing(branch: &str) -> String {
+    format!("release {branch}'s locks")
+}
+
 /// Change the table: fetch, apply `f`, CAS-push; retried when someone else changed it meanwhile.
 pub fn mutate<T>(repo: &Repo, msg: &str, mut f: impl FnMut(&mut Table) -> Result<T>) -> Result<T> {
     let mut once = || {
         let _ = repo.fetch_soft();
         let (mut table, old) = read(repo)?;
         let out = f(&mut table)?;
-        let text = text_of(repo, &table, msg)?;
-        let blob = repo.write_blob(text.as_bytes())?;
-        let tree = repo.write_tree(&[(FILE.to_string(), blob)])?;
-        let parents: Vec<String> = old.iter().cloned().collect();
-        let c = repo.write_commit(&tree, &parents, msg)?;
-        repo.push(&[RefUpdate { src: Some(c), dst: REF.into(), expect: old }])?;
+        repo.push(&[next(repo, &table, old, msg)?])?;
         Ok(out)
     };
     for attempt in 0..5 {
@@ -327,7 +347,7 @@ pub(crate) fn try_release(repo: &Repo, branch: &str) -> Result<()> {
     if !t.locks.iter().any(|l| l.branch == branch) {
         return Ok(());
     }
-    let released = mutate(repo, &format!("release {branch}'s locks"), |t| {
+    let released = mutate(repo, &releasing(branch), |t| {
         t.locks.retain(|l| l.branch != branch);
         Ok(())
     });

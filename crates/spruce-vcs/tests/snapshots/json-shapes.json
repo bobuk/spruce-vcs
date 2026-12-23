@@ -124,6 +124,129 @@
       }
     ]
   },
+  "finish --dry-run": {
+    "branch": "string",
+    "description": "string",
+    "dry_run": "bool",
+    "head": "string",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "would_commit": "bool",
+    "would_send": {
+      "destinations": [
+        {
+          "branches": [
+            {
+              "change": "string",
+              "commit_count": "number",
+              "commits": [
+                {
+                  "id": "string",
+                  "summary": "string"
+                }
+              ],
+              "first": "bool",
+              "from": "string",
+              "name": "string",
+              "ref": "string",
+              "to": "string"
+            }
+          ],
+          "bytes": {
+            "code_and_records": "number",
+            "journals": "number",
+            "total": "number"
+          },
+          "first_public": {
+            "new_kinds": [
+              "string"
+            ],
+            "refs": [
+              "string"
+            ]
+          },
+          "journals": {
+            "contains": {
+              "counts": {
+                "attachments": "number",
+                "commands": "number",
+                "other_text": "number",
+                "output": "number",
+                "prompts": "number",
+                "replies": "number",
+                "snapshots": "number",
+                "steps": "number",
+                "thinking": "number",
+                "transcripts": "number"
+              },
+              "output": "bool",
+              "prompts": "bool",
+              "replies": "bool",
+              "snapshots": "bool"
+            },
+            "kind": "string",
+            "refused": [],
+            "sessions": [
+              {
+                "contains": {
+                  "counts": {
+                    "attachments": "number",
+                    "commands": "number",
+                    "other_text": "number",
+                    "output": "number",
+                    "prompts": "number",
+                    "replies": "number",
+                    "snapshots": "number",
+                    "steps": "number",
+                    "thinking": "number",
+                    "transcripts": "number"
+                  },
+                  "output": "bool",
+                  "prompts": "bool",
+                  "replies": "bool",
+                  "snapshots": "bool"
+                },
+                "first": "bool",
+                "from": "null",
+                "ref": "string",
+                "session": "string",
+                "to": "string"
+              }
+            ]
+          },
+          "push_urls": [
+            "string"
+          ],
+          "reason": "string",
+          "records": [
+            {
+              "change": "string",
+              "files": [
+                "string"
+              ],
+              "first": "bool",
+              "from": "string",
+              "kind": "string",
+              "name": "string",
+              "ref": "string",
+              "to": "string"
+            }
+          ],
+          "remote": "string",
+          "repository": "null",
+          "role": "string",
+          "visibility": "string"
+        }
+      ],
+      "journals_error": "null",
+      "journals_stay": "null",
+      "notes": [
+        "string"
+      ]
+    }
+  },
   "journal list": {
     "events": [
       {
@@ -359,6 +482,80 @@
       "string"
     ]
   },
+  "merge --dry-run": {
+    "certified": "bool",
+    "head": "string",
+    "main": "string",
+    "mergeable": "bool",
+    "ok": "bool",
+    "policy_override": "null",
+    "ready": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "stat": "string",
+    "structural": [],
+    "tree": "string",
+    "would_refuse": "null",
+    "would_send": {
+      "destinations": [
+        {
+          "branches": [
+            {
+              "change": "string",
+              "commit_count": "number",
+              "commits": [
+                {
+                  "id": "string",
+                  "summary": "string"
+                }
+              ],
+              "first": "bool",
+              "from": "string",
+              "name": "string",
+              "ref": "string",
+              "to": "null|string"
+            }
+          ],
+          "bytes": {
+            "code_and_records": "number",
+            "journals": "number",
+            "total": "number"
+          },
+          "first_public": {
+            "new_kinds": [],
+            "refs": []
+          },
+          "journals": "null",
+          "push_urls": [
+            "string"
+          ],
+          "reason": "string",
+          "records": [
+            {
+              "change": "string",
+              "files": [
+                "string"
+              ],
+              "first": "bool",
+              "from": "string",
+              "kind": "string",
+              "name": "string",
+              "ref": "string",
+              "to": "string"
+            }
+          ],
+          "remote": "string",
+          "repository": "null",
+          "role": "string",
+          "visibility": "string"
+        }
+      ],
+      "journals_error": "null",
+      "journals_stay": "string",
+      "notes": []
+    }
+  },
   "op log": {
     "ok": "bool",
     "ops": [
@@ -387,6 +584,99 @@
     "recommended_next_commands": [
       "string"
     ]
+  },
+  "push --dry-run": {
+    "branch": "string",
+    "dry_run": "bool",
+    "head": "string",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "uncommitted_changes": "bool",
+    "would_send": {
+      "destinations": [
+        {
+          "branches": [],
+          "bytes": {
+            "code_and_records": "number",
+            "journals": "number",
+            "total": "number"
+          },
+          "first_public": {
+            "new_kinds": [
+              "string"
+            ],
+            "refs": [
+              "string"
+            ]
+          },
+          "journals": {
+            "contains": {
+              "counts": {
+                "attachments": "number",
+                "commands": "number",
+                "other_text": "number",
+                "output": "number",
+                "prompts": "number",
+                "replies": "number",
+                "snapshots": "number",
+                "steps": "number",
+                "thinking": "number",
+                "transcripts": "number"
+              },
+              "output": "bool",
+              "prompts": "bool",
+              "replies": "bool",
+              "snapshots": "bool"
+            },
+            "kind": "string",
+            "refused": [],
+            "sessions": [
+              {
+                "contains": {
+                  "counts": {
+                    "attachments": "number",
+                    "commands": "number",
+                    "other_text": "number",
+                    "output": "number",
+                    "prompts": "number",
+                    "replies": "number",
+                    "snapshots": "number",
+                    "steps": "number",
+                    "thinking": "number",
+                    "transcripts": "number"
+                  },
+                  "output": "bool",
+                  "prompts": "bool",
+                  "replies": "bool",
+                  "snapshots": "bool"
+                },
+                "first": "bool",
+                "from": "null",
+                "ref": "string",
+                "session": "string",
+                "to": "string"
+              }
+            ]
+          },
+          "push_urls": [
+            "string"
+          ],
+          "reason": "string",
+          "records": [],
+          "remote": "string",
+          "repository": "null",
+          "role": "string",
+          "visibility": "string"
+        }
+      ],
+      "journals_error": "null",
+      "journals_stay": "null",
+      "notes": [
+        "string"
+      ]
+    }
   },
   "safe check": {
     "error": {

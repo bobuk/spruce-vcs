@@ -818,6 +818,19 @@ pub(crate) fn deliver(repo: &Repo) -> Result<(Vec<String>, Option<Error>)> {
     Ok((taken, failed))
 }
 
+/// What [`deliver`] would send after a push of `with`.
+pub(crate) fn would_deliver(repo: &Repo, with: &[RefUpdate]) -> Result<Vec<RefUpdate>> {
+    let sent: BTreeSet<String> = with.iter().filter(|u| is_record(&u.dst)).map(|u| unit_of(&u.dst).0).collect();
+    let mut found = vec![];
+    for w in left(repo)?.pending.iter().filter(|w| w.there.is_some() && !sent.contains(&w.unit)) {
+        let ups = updates_of(w);
+        if crate::safe::history::publish(repo, Some(&repo.remote), &ups, "push").is_ok() {
+            found.extend(ups);
+        }
+    }
+    Ok(found)
+}
+
 /// Push `updates`, each with its lease: the ones the remote has now, and what went wrong with others.
 fn send<'a>(repo: &Repo, updates: &[&'a RefUpdate], atomic: bool) -> (Vec<&'a RefUpdate>, Option<Error>) {
     let mut args: Vec<String> = vec!["push".into(), "--porcelain".into()];

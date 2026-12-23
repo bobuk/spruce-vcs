@@ -22,6 +22,7 @@ use crate::journal_store::{self as store, Mode, RemoteStore, Store};
 use crate::redact::{Redactor, walk_strings};
 use crate::repo::{RefUpdate, Repo};
 use crate::safe::hold::Target;
+use crate::safe::quarantine::Quarantine;
 use crate::util::{truncate, ts_ms};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -417,6 +418,94 @@ pub(crate) struct Along {
     pub refs: Vec<(String, String)>,
 }
 
+/// What the next push of journals would send, asked with a repository made by [`Repo::aside`].
+pub(crate) enum Would {
+    /// Nothing, and why.
+    Nothing(String),
+    /// Nothing: the push would say this and go on.
+    Fail(String),
+    Send(Box<Leaving>),
+}
+
+/// Journals about to be sent.
+pub(crate) struct Leaving {
+    /// The journal repository's store with its scratch folder and address; `None`: they go with the project's own.
+    pub store: Option<(Repo, Quarantine, String)>,
+    pub ns: Ns,
+    pub refs: Vec<Leaves>,
+    /// Sessions the remote would not take: it has steps of them that are not here.
+    pub refused: Vec<String>,
+    /// The destination had journals of this kind before.
+    pub known: bool,
+}
+
+/// One journal ref: what the destination has of it and what it gets.
+pub(crate) struct Leaves {
+    pub session: String,
+    pub dst: String,
+    pub from: Option<String>,
+    pub to: String,
+}
+
+/// See [`Would`]. An error: safe mode would refuse them.
+pub(crate) fn would_push(look: &Repo) -> Result<Would> {
+    let mode = look.config.journal.push.as_str();
+    let ns = match mode {
+        "all" => Ns::Full,
+        "metadata" => Ns::Meta,
+        "none" => return Ok(Would::Nothing("journal.push is \"none\"".into())),
+        _ => return Ok(Would::Fail(format!("unknown journal.push '{mode}' (all | metadata | none)"))),
+    };
+    let store = match store::active(look) {
+        Ok(Store::Local(_)) => return Ok(Would::Nothing("journal.mode is \"local\"".into())),
+        Ok(Store::Project) if look.local_records() => {
+            return Ok(Would::Nothing("records are local, and journals stay with them".into()));
+        }
+        Ok(Store::Project) => None,
+        Ok(Store::Remote(_)) if look.opts.local_records => {
+            return Ok(Would::Nothing("records are local, and journals stay with them".into()));
+        }
+        Ok(Store::Remote(r)) if !r.exists() => return Ok(Would::Nothing("nothing was recorded yet".into())),
+        Ok(Store::Remote(r)) => match address(look, &r) {
+            Ok(to) => {
+                let q = Quarantine::new(&r.repo.git)?;
+                Some((r.repo.aside(&q), q, to))
+            }
+            Err(e) => return Ok(Would::Fail(dest::scrub(&e.message))),
+        },
+        Err(e) => return Ok(Would::Fail(dest::scrub(&e.message))),
+    };
+    let (repo, to) = store.as_ref().map_or((look, look.remote.as_str()), |(r, _, to)| (r, to.as_str()));
+    let copies = if ns == Ns::Meta { build_copies(repo)?.moved } else { vec![] };
+    let todo = outgoing(repo, ns, &copies);
+    if todo.is_empty() {
+        return Ok(Would::Nothing("the destination has all of them".into()));
+    }
+    let there = there(repo, to, ns);
+    let (mut refs, mut refused) = (vec![], vec![]);
+    for (dst, to) in &todo {
+        let session = dst.strip_prefix(ns.local()).unwrap_or(dst).to_string();
+        match there.get(&session) {
+            Some(from) if from == to => {}
+            Some(from) if !repo.git.is_ancestor(from, to) => refused.push(session),
+            from => refs.push(Leaves { session, dst: dst.clone(), from: from.cloned(), to: to.clone() }),
+        }
+    }
+    publishable(repo, to, &todo)?;
+    Ok(Would::Send(Box::new(Leaving { ns, refs, refused, known: !there.is_empty(), store })))
+}
+
+/// The journals the destination has: as the last fetch found them, or asked now when a fetch brings none.
+fn there(repo: &Repo, address: &str, ns: Ns) -> BTreeMap<String, String> {
+    if repo.config.journal.fetch != "all"
+        && let Ok(said) = repo.git.run(&["ls-remote", "--quiet", address, &format!("{}*", ns.local())])
+    {
+        let refs = said.lines().filter_map(|l| l.split_once('\t'));
+        return refs.filter_map(|(c, r)| Some((r.strip_prefix(ns.local())?.to_string(), c.to_string()))).collect();
+    }
+    list(repo, &ns.tracking(repo))
+}
+
 /// Set while the remote refused a push for the journals in it: they go by themselves until it takes them.
 fn apart(repo: &Repo) -> std::path::PathBuf {
     repo.common_dir.join("spruce").join("journals-apart")
@@ -595,7 +684,7 @@ pub fn build_meta(repo: &Repo) -> Result<usize> {
 struct Copies {
     /// For `git fast-import`, which moves the refs too (safe mode off).
     stream: Vec<u8>,
-    /// The refs of the copies [`write_copy`] made (safe mode on).
+    /// The refs of the copies [`write_copy`] made (safe mode on, or only looking).
     moved: Vec<RefUpdate>,
     added: usize,
 }
@@ -651,6 +740,8 @@ fn build_copies(repo: &Repo) -> Result<Copies> {
     let mut stream: Vec<u8> = vec![];
     let mut moved: Vec<RefUpdate> = vec![];
     let mut added = 0;
+    // (`git fast-import` moves the refs too: not when they are only looked at)
+    let by_object = repo.is_safe() || repo.git.scratch();
     for (s, tip) in list(repo, PREFIX) {
         if remote_full.get(&s) == Some(&tip) {
             continue; // the remote has the whole journal already (pushed before the switch to metadata)
@@ -672,7 +763,7 @@ fn build_copies(repo: &Repo) -> Result<Copies> {
             let body = serde_json::to_string_pretty(&e)?;
             let msg = format!("{}: {}\n\n{SOURCE}{c}\n", e.kind, e.summary);
             let when = ts_ms(&e.time).div_euclid(1000).max(0);
-            if repo.is_safe() {
+            if by_object {
                 events.push((c, body, msg, when));
                 added += 1;
                 continue;

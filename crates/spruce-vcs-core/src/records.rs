@@ -87,6 +87,11 @@ impl State {
         Ok(State(AtomicU8::new(why as u8)))
     }
 
+    /// The same state, for another handle.
+    pub(crate) fn copy(&self) -> State {
+        State(AtomicU8::new(self.why() as u8))
+    }
+
     fn why(&self) -> Why {
         match self.0.load(Ordering::Relaxed) {
             0 => Why::Shared,

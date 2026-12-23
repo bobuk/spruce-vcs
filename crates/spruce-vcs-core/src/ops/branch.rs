@@ -425,6 +425,42 @@ fn set_ready(repo: &Repo, m: &mut BranchMeta, head: &str, new_desc: Option<&str>
     Ok(())
 }
 
+/// What `finish` does to the record of the task `b`.
+fn finishing<'a>(repo: &'a Repo, b: &'a str, resolved: &'a [String], desc: Option<&'a str>) -> Vec<work::Change<'a>> {
+    let mut changes = work::resolving(resolved);
+    let ready = move |m: &mut BranchMeta, head: &str| {
+        crate::locks::check_branch(repo, b, m, head)?;
+        set_ready(repo, m, head, desc)
+    };
+    changes.push(work::Change { event: "ready".into(), f: Box::new(ready) });
+    changes
+}
+
+/// `spruce finish --dry-run`: who would get what from [`finish`] now, with the commit it would make of the worktree.
+/// Fetches; nothing is committed or sent.
+pub fn finish_preview(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
+    let b = work::open_task(repo)?;
+    if let Some(d) = &new_desc {
+        repo.safe_texts("description", &[("description.md", d)])?;
+    }
+    repo.fetch()?;
+    let q = crate::safe::quarantine::Quarantine::new(&repo.git)?;
+    let look = repo.aside(&q);
+    let commit = work::would_commit(&look, &q)?;
+    let head = commit.clone().or_else(|| repo.head()).ok_or_else(work::no_commits)?;
+    let resolved = work::cleared_now(repo, &b);
+    let p = work::plan(&look, b.clone(), head, false, &finishing(&look, &b, &resolved, new_desc.as_deref()))?;
+    let mut sent = crate::preview::of_task(&look, &p, false)?;
+    if commit.is_some() {
+        sent.note("the uncommitted changes are committed first: that commit is made anew then, with another id");
+    }
+    let data = json!({ "dry_run": true, "branch": p.branch, "head": p.head, "would_commit": commit.is_some(),
+                       "description": p.record.description, "would_send": sent.json() });
+    let what = if commit.is_some() { ", with a commit of the uncommitted changes" } else { "" };
+    let human = format!("finish of {}{what} (dry run, nothing was committed or sent)\n{}", p.branch, sent.human());
+    Ok(Out::new(human, data).next("spruce finish"))
+}
+
 pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
     let b = repo.require_branch()?;
     if repo.merge_in_progress() {
@@ -438,12 +474,7 @@ pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
     let committed = work::commit_in(repo, &[], false)?;
     // one push for all of it: the branch, its record as resolved and ready, the journals
     let resolved = work::cleared_now(repo, &b);
-    let mut changes = work::resolving(&resolved);
-    let ready = |m: &mut BranchMeta, head: &str| {
-        crate::locks::check_branch(repo, &b, m, head)?;
-        set_ready(repo, m, head, new_desc.as_deref())
-    };
-    changes.push(work::Change { event: "ready".into(), f: Box::new(ready) });
+    let changes = finishing(repo, &b, &resolved, new_desc.as_deref());
     let (_, m) = work::publish(repo, false, false, &changes)?;
     let head = m.head.clone();
     let mut out = Out::new(

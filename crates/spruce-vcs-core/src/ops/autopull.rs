@@ -102,6 +102,17 @@ pub fn after_merge(repo: &Repo, merged: &str) -> Report {
     r
 }
 
+/// The branches [`after_merge`] of `merged` may push: published, and checked out in another worktree.
+pub(crate) fn published(repo: &Repo, merged: &str) -> Vec<String> {
+    let open = |b: &String| {
+        let m = meta::read(&repo.git, b).ok().flatten();
+        m.is_none_or(|(m, _)| m.status == Status::Open && m.parent.is_none())
+    };
+    let all = worktree::all(repo).into_iter().filter_map(|w| w.branch);
+    let others = all.filter(|b| b != merged && *b != repo.main && repo.has_remote() && repo.remote_head(b).is_some());
+    others.filter(open).collect()
+}
+
 /// What became of pulling main into one worktree.
 pub enum Pulled {
     /// It had main already.

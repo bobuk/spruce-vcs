@@ -51,6 +51,22 @@ def task(repo, name, on=None):
     return repo.commit()["commit"]
 
 
+def test_dry_runs_say_what_would_be_sent_and_change_nothing(tmp_path, monkeypatch):
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    run(tmp_path, "init", "app", "--create-remote", str(tmp_path / "origin.git"))
+    repo = spruce.Repo(tmp_path / "app", name="Py Test", email="py@example.com")
+    head = task(repo, "t1")
+    before = refs(repo.root)
+    (to,) = repo.push(dry_run=True)["would_send"]["destinations"]
+    assert [(b["ref"], b["to"]) for b in to["branches"]] == [("refs/heads/t1", head)]
+    done = repo.finish("Done", dry_run=True)
+    assert done["description"] == "Done" and done["would_commit"] is False
+    assert refs(repo.root) == before
+    assert repo.push()["pushed"]
+    assert repo.push(dry_run=True)["would_send"]["destinations"] == []
+
+
 def refused(repo, **kw):
     before = refs(repo.root)
     with pytest.raises(spruce.SpruceError) as e:
