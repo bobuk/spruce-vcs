@@ -16,7 +16,7 @@
     and what the grammars add to the binary and the build.
   - `spruce init` and `spruce merge-driver install` write `.gitattributes` lines for `*.java`, `*.kt`, `*.kts`,
     `*.swift`, `*.c`, `*.h`, `*.cc`, `*.cpp`, `*.cxx`, `*.hpp`, `*.hh`, `*.hxx`, `*.cs` and `*.php`. In an existing
-    repository run `spruce merge-driver install` once and commit the file.
+    repository run `spruce merge-driver install` once and commit the file; `spruce doctor` warns until then.
 - **Fixed: the code merge driver could crash** when a conflict of the line merge lay around a whole list (seen with a Lua
   table); such a file is now merged or left to the line merge.
 - Library `spruce-vcs-merge`: the languages are one table (`src/lang.rs`). `Lang` has seven new variants, so a `match` on it
