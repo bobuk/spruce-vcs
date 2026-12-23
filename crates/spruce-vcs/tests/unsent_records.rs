@@ -305,15 +305,17 @@ fn a_refused_ssh_signature() {
     // what git runs for the remote is the last argument
     let refuse =
         "echo 'sign_and_send_pubkey: signing failed for ED25519 \"key\" from agent: agent refused operation' >&2
-        echo 'git@example.invalid: Permission denied (publickey).' >&2; exit 255";
+        echo 'git@github.com: Permission denied (publickey).' >&2; exit 255";
+    // (a repository that `gh` says is private, so that the record goes as it is)
     let text = format!(
-        "for what; do :; done\ncase \"$what\" in git-receive-pack*) if [ -e '{}' ]; then {refuse}; fi;; esac\n\
+        "for what; do :; done\nwhat=$(printf %s \"$what\" | sed \"s#'fixture/#'{}/#\")\ncase \"$what\" in git-receive-pack*) if [ -e '{}' ]; then {refuse}; fi;; esac\n\
          exec sh -c \"$what\"",
+        w.env.root.display(),
         refused.display()
     );
     script(&ssh, &text);
     w.git(&["config", "core.sshCommand", ssh.to_str().unwrap()]);
-    w.git(&["remote", "set-url", "origin", &format!("ssh://git@example.invalid{}", w.remote.display())]);
+    w.git(&["remote", "set-url", "origin", "git@github.com:fixture/remote.git"]);
     let r = w.open(&w.app);
     r.fetch().unwrap();
     let config = std::fs::read(w.app.join(".git/config")).unwrap();

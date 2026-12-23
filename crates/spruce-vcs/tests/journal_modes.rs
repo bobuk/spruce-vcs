@@ -337,6 +337,7 @@ fn runs_across_two_destinations() {
 #[test]
 fn a_run_with_an_invalid_configuration_is_recorded_nowhere() {
     let w = World::new();
+    w.env.plain_remotes();
     let app = &w.app;
     w.ok(app, &["start", "--name", "t1", "T1"]);
     let bad = [
@@ -717,6 +718,11 @@ fn a_diverged_session_is_not_forced() {
     assert!(v["sources"].as_array().unwrap().iter().any(|s| s["pending"] == 1), "{v:#}");
 }
 
+/// The ref of a public copy: it does not name the session.
+fn is_copy(r: &str) -> bool {
+    r.strip_prefix("refs/spruce/journal-meta/session-").is_some_and(|id| id.len() == 32)
+}
+
 #[test]
 fn push_and_fetch_policies_of_the_journal_repository() {
     for push in ["none", "metadata", "all"] {
@@ -736,7 +742,7 @@ fn push_and_fetch_policies_of_the_journal_repository() {
         let p = w.places();
         match push {
             "none" => assert_eq!(refs, Vec::<String>::new()),
-            "metadata" => assert_eq!(refs, ["refs/spruce/journal-meta/s1"]),
+            "metadata" => assert!(refs.len() == 1 && is_copy(&refs[0]), "{refs:?}"),
             _ => assert_eq!(refs, ["refs/spruce/journal/s1"]),
         }
         assert_eq!(p.of(SNAP).contains("a"), push == "all");
@@ -751,7 +757,8 @@ fn push_and_fetch_policies_of_the_journal_repository() {
         w.ok(&b, &["start", "--name", "t3", "T3"]);
         assert_eq!(sessions(), usize::from(push != "none"), "fetch = all ({push})");
         if push == "metadata" {
-            let e = w.fails(&b, &["restore", "--step", "1", "--session", "s1"]);
+            let id = refs[0].rsplit('/').next().unwrap();
+            let e = w.fails(&b, &["restore", "--step", "1", "--session", id]);
             assert_eq!(e["kind"], "no_snapshot", "{e}");
             assert!(e["message"].as_str().unwrap().contains("metadata"), "{e}");
         }
@@ -769,12 +776,11 @@ fn normal_mode_is_what_it_was_with_and_without_the_setting() {
         assert!(w.refs(app).contains(&"refs/spruce/journal/s1".to_string()));
         w.ok(app, &["push"]);
         let at: Vec<String> = w.refs(&w.origin).into_iter().filter(|r| r.contains("journal")).collect();
-        let want: Vec<&str> = match push {
-            "all" => vec!["refs/spruce/journal/s1"],
-            "metadata" => vec!["refs/spruce/journal-meta/s1"],
-            _ => vec![],
-        };
-        assert_eq!(at, want);
+        match push {
+            "all" => assert_eq!(at, ["refs/spruce/journal/s1"]),
+            "metadata" => assert!(at.len() == 1 && is_copy(&at[0]), "{at:?}"),
+            _ => assert_eq!(at, Vec::<String>::new()),
+        }
         assert!(OURS.iter().all(|s| w.refspecs(app).iter().any(|x| x == s)));
         for d in ["journal-local", "journal-remotes"] {
             assert!(!app.join(".git/spruce").join(d).exists());
@@ -909,6 +915,7 @@ fn ssh_and_https_destinations() {
 #[test]
 fn the_projects_repository_is_no_destination_under_any_name() {
     let w = World::new();
+    w.env.plain_remotes();
     let app = &w.app;
     let kind = |remote: &str| {
         w.personal(app, &format!("mode = \"remote\"\nremote = \"{remote}\""));

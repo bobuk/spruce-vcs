@@ -40,3 +40,16 @@ pub fn env(root: &Path) -> Vec<(String, String)> {
     env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     env
 }
+
+/// Make the bare repository that `clone` has as `origin` a private one for its pushes, in the clone's own config: for
+/// the tests of the library, that read no global config. `PATH` must have [`path_with_gh`].
+pub fn make_private(clone: &Path) {
+    let config = clone.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    let url = text.lines().find_map(|l| l.trim().strip_prefix("url = ")).expect("a remote").to_string();
+    let bare = Path::new(&url);
+    let name = bare.file_name().unwrap().to_str().unwrap();
+    let ssh = ssh(bare.parent().unwrap());
+    text.push_str(&format!("[remote \"origin\"]\n\tpushurl = git@github.com:fixture/{name}\n{ssh}"));
+    std::fs::write(config, text).unwrap();
+}

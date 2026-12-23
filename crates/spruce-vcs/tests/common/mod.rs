@@ -34,6 +34,12 @@ impl Env {
         Env { _tmp: tmp, root, gitconfig }
     }
 
+    /// Take the private GitHub away: the bare repositories are plain folders again, that nobody can tell anything about.
+    pub fn plain_remotes(&self) {
+        let text = std::fs::read_to_string(&self.gitconfig).unwrap();
+        std::fs::write(&self.gitconfig, text.replace(&private_remotes(&self.root), "")).unwrap();
+    }
+
     /// What [`Env::cmd`] sets, for `Options::git_env` of a repository opened in the test itself.
     pub fn git_env(&self) -> Vec<(String, String)> {
         let mut env = github::env(&self.root);
