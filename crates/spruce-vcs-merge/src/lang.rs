@@ -522,7 +522,13 @@ const SPECS: [Spec; 26] = [
             // not values: they are computed in their order; nor imports: one can start from a name another one brings
             free: &["class", "trait", "object", "enum", "def", "type"],
             slot: scala_slot,
-            apart: |x, y| imports_apart(x, y) && !(statement(x, "val given") && statement(y, "val given")),
+            apart: |x, y| {
+                // a `lazy val` is computed when it is first read, wherever it stands
+                let lazy =
+                    |a: &Added| a.text.split('=').next().is_some_and(|h| h.split_whitespace().any(|w| w == "lazy"));
+                let runs = |a: &Added| statement(a, "val given") && (a.anon || !lazy(a));
+                imports_apart(x, y) && !(runs(x) && runs(y))
+            },
             ..STRICT
         }),
     },

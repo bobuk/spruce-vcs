@@ -605,7 +605,7 @@ pub(crate) const RUN: &str = "the statements ";
 
 /// A declaration that is computed where it stands, as statements are.
 fn runs_too(c: &Chunk) -> bool {
-    c.anon || ["field ", "property ", "var ", "val "].iter().any(|w| c.key.starts_with(w))
+    c.anon || ["field ", "property ", "var "].iter().any(|w| c.key.starts_with(w))
 }
 
 /// A name added by both sides, by one of them inside a branch of `#if` and by the other outside it or in another.

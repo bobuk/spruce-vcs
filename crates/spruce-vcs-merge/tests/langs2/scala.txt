@@ -1,0 +1,611 @@
+Scala. The format is described in tests/support/cases.rs.
+
+## classes, objects, traits, methods and values each get a neighbour from both sides
+covers: constructs, additions, order, nested
+@@ base
+package shop
+
+class Cart(n: Int) {
+  def total(a: Int): Int = a
+}
+
+object Cart {
+  val empty = new Cart(0)
+}
+
+trait Store {
+  def put(k: String): Unit
+}
+@@ ours
+package shop
+
+class Cart(n: Int) {
+  def total(a: Int): Int = a
+
+  def ours(a: Int): Int = a + 1
+}
+
+object Cart {
+  val empty = new Cart(0)
+  def one = new Cart(1)
+}
+
+trait Store {
+  def put(k: String): Unit
+  def drop(k: String): Unit
+}
+
+case class Ours(a: Int)
+@@ theirs
+package shop
+
+class Cart(n: Int) {
+  def total(a: Int): Int = a
+
+  def theirs(a: Int): Int = a + 2
+}
+
+object Cart {
+  val empty = new Cart(0)
+  type Two = Cart
+}
+
+trait Store {
+  def put(k: String): Unit
+  def get(k: String): String
+}
+
+case class Theirs(a: Int)
+@@ expected
+package shop
+
+class Cart(n: Int) {
+  def total(a: Int): Int = a
+
+  def ours(a: Int): Int = a + 1
+
+  def theirs(a: Int): Int = a + 2
+}
+
+object Cart {
+  val empty = new Cart(0)
+  def one = new Cart(1)
+  type Two = Cart
+}
+
+trait Store {
+  def put(k: String): Unit
+  def drop(k: String): Unit
+  def get(k: String): String
+}
+
+case class Ours(a: Int)
+
+case class Theirs(a: Int)
+
+## a Scala 3 file without braces: members are known by their indentation
+covers: indentation, additions, nested, constructs
+@@ base
+package shop
+
+object Cart:
+  def total(a: Int): Int =
+    val b = a
+    b
+
+  trait Store:
+    def put(k: String): Unit
+
+enum Color:
+  case Red
+@@ ours
+package shop
+
+object Cart:
+  def total(a: Int): Int =
+    val b = a
+    b
+
+  def ours(a: Int): Int =
+    a + 1
+
+  trait Store:
+    def put(k: String): Unit
+    def drop(k: String): Unit
+
+enum Color:
+  case Red
+@@ theirs
+package shop
+
+object Cart:
+  def total(a: Int): Int =
+    val b = a
+    b
+
+  def theirs(a: Int): Int =
+    if a > 0 then
+      a + 2
+    else a
+
+  trait Store:
+    def put(k: String): Unit
+    def get(k: String): String
+
+enum Color:
+  case Red
+@@ expected
+package shop
+
+object Cart:
+  def total(a: Int): Int =
+    val b = a
+    b
+
+  def ours(a: Int): Int =
+    a + 1
+
+  def theirs(a: Int): Int =
+    if a > 0 then
+      a + 2
+    else a
+
+  trait Store:
+    def put(k: String): Unit
+    def drop(k: String): Unit
+    def get(k: String): String
+
+enum Color:
+  case Red
+
+## imports: a union, one a side removes goes, selectors of one import merge
+covers: imports
+@@ base
+package shop
+
+import cats.effect.IO
+import old.Thing
+import scala.util.{Failure, Success}
+
+class A
+@@ ours
+package shop
+
+import cats.effect.IO
+import cats.syntax.all._
+import old.Thing
+import scala.util.{Failure, Success, Try}
+
+class A
+@@ theirs
+package shop
+
+import cats.effect.IO
+import cats.effect.Resource
+import scala.util.{Failure, Success}
+
+class A
+@@ expected
+package shop
+
+import cats.effect.IO
+import cats.syntax.all._
+import cats.effect.Resource
+import scala.util.{Failure, Success, Try}
+
+class A
+
+## overloads are told apart by their parameter types
+covers: overloads, compatible, additions
+@@ base
+object A {
+  def f(a: Int): Int = a
+  def f(a: String): Int = 0
+}
+@@ ours
+object A {
+  def f(a: Int): Int = a + 1
+  def f(a: Long): Int = 1
+  def f(a: String): Int = 0
+}
+@@ theirs
+object A {
+  def f(a: Int): Int = a
+  def f(a: Double): Int = 2
+  def f(a: String): Int = 9
+}
+@@ expected
+object A {
+  def f(a: Int): Int = a + 1
+  def f(a: Long): Int = 1
+  def f(a: Double): Int = 2
+  def f(a: String): Int = 9
+}
+
+## both sides add the same method, and each another one behind it
+covers: identical, additions
+@@ base
+class A {
+  def a = 1
+}
+@@ ours
+class A {
+  def a = 1
+
+  // both want it
+  def same = 2
+
+  def ours = 3
+}
+@@ theirs
+class A {
+  def a = 1
+
+  // both want it
+  def same = 2
+
+  def theirs = 4
+}
+@@ expected
+class A {
+  def a = 1
+
+  // both want it
+  def same = 2
+
+  def ours = 3
+
+  def theirs = 4
+}
+
+## ours changes the signature, theirs the first line of the body
+covers: compatible
+@@ base
+class A {
+  def f(a: Int): Int = {
+    val b = a
+    b
+  }
+}
+@@ ours
+class A {
+  def f(a: Int): Int = synchronized {
+    val b = a
+    b
+  }
+}
+@@ theirs
+class A {
+  def f(a: Int): Int = {
+    val b = a * 2
+    b
+  }
+}
+@@ expected
+class A {
+  def f(a: Int): Int = synchronized {
+    val b = a * 2
+    b
+  }
+}
+
+## one line of one method changed in two ways: markers around that method only
+covers: incompatible, additions
+how: partial
+conflicts: def f(Int)
+@@ base
+class A {
+  def f(a: Int): Int = a
+
+  def keep = 9
+}
+@@ ours
+class A {
+  def f(a: Int): Int = a + 1
+
+  def ours = 1
+
+  def keep = 9
+}
+@@ theirs
+class A {
+  def f(a: Int): Int = a + 2
+
+  def theirs = 2
+
+  def keep = 9
+}
+@@ expected
+class A {
+<<<<<<< ours (def f(Int))
+  def f(a: Int): Int = a + 1
+||||||| base
+  def f(a: Int): Int = a
+=======
+  def f(a: Int): Int = a + 2
+>>>>>>> theirs
+
+  def ours = 1
+
+  def theirs = 2
+
+  def keep = 9
+}
+
+## removed on one side and changed on the other
+covers: delete-edit
+how: partial
+conflicts: def f(Int) (deleted by ours)
+@@ base
+class A {
+  def f(a: Int): Int = {
+    a
+  }
+
+  def keep = 9
+}
+@@ ours
+class A {
+  def ours = 1
+
+  def keep = 9
+}
+@@ theirs
+class A {
+  def f(a: Int): Int = {
+    a + 2
+  }
+
+  def theirs = 2
+
+  def keep = 9
+}
+@@ expected
+class A {
+  def ours = 1
+
+<<<<<<< ours (def f(Int) (deleted by ours))
+||||||| base
+  def f(a: Int): Int = {
+    a
+  }
+=======
+  def f(a: Int): Int = {
+    a + 2
+  }
+>>>>>>> theirs
+
+  def theirs = 2
+
+  def keep = 9
+}
+
+## comments and annotations go with the declaration below them
+covers: trivia, additions
+@@ base
+// licence
+
+object A {
+  /** Doc of a. */
+  def a = 1
+}
+@@ ours
+// licence
+
+object A {
+  /** Doc of a. */
+  def a = 1
+
+  /** Doc of ours. */
+  @tailrec
+  def ours: Int = ours // to the end
+}
+@@ theirs
+// licence
+
+object A {
+  /** Doc of a, better. */
+  def a = 1
+
+  // about theirs
+  @deprecated("no", "1.0")
+  def theirs = 2
+}
+@@ expected
+// licence
+
+object A {
+  /** Doc of a, better. */
+  def a = 1
+
+  /** Doc of ours. */
+  @tailrec
+  def ours: Int = ours // to the end
+
+  // about theirs
+  @deprecated("no", "1.0")
+  def theirs = 2
+}
+
+## a value each at one place: they are computed in their order, which is not known
+covers: order, unsafe
+how: conflict
+note: matters
+@@ base
+object A {
+  val a = 1
+  val z = a
+}
+@@ ours
+object A {
+  val a = 1
+  val b = a + 1
+  val z = a
+}
+@@ theirs
+object A {
+  val a = 1
+  val c = a + 2
+  val z = a
+}
+
+## the same with lazy values: each is computed when it is first read
+covers: order, additions
+@@ base
+object A {
+  val a = 1
+  val z = a
+}
+@@ ours
+object A {
+  val a = 1
+  lazy val b = a + 1
+  val z = a
+}
+@@ theirs
+object A {
+  val a = 1
+  private lazy val c = a + 2
+  val z = a
+}
+@@ expected
+object A {
+  val a = 1
+  lazy val b = a + 1
+  private lazy val c = a + 2
+  val z = a
+}
+
+## a statement of one side and a value of the other at one place: which runs first is not known
+covers: unsafe
+how: conflict
+note: matters
+@@ base
+object A {
+  val a = 1
+}
+@@ ours
+object A {
+  val a = 1
+  println(a)
+}
+@@ theirs
+object A {
+  val a = 1
+  val b = a
+}
+
+## an import that starts from a name another one brings
+covers: unsafe, imports
+how: conflict
+note: matters
+@@ base
+import a.A
+
+object B
+@@ ours
+import a.A
+import a.syntax
+
+object B
+@@ theirs
+import a.A
+import syntax.all._
+
+object B
+
+## two methods of one signature that both sides changed
+covers: ambiguous
+how: conflict
+note: is declared more than once
+@@ base
+object A {
+  def f(a: Int) = 1
+  def g = 0
+  def f(a: Int) = 2
+}
+@@ ours
+object A {
+  def f(a: Int) = 3
+  def g = 0
+  def f(a: Int) = 2
+}
+@@ theirs
+object A {
+  def f(a: Int) = 4
+  def g = 0
+}
+
+## a build file: settings are statements, one side changed them
+covers: script, commands, additions
+file: build.sbt
+@@ base
+name := "shop"
+
+lazy val core = project
+
+lazy val root = project.aggregate(core)
+@@ ours
+name := "shop"
+version := "1.0"
+
+lazy val core = project
+
+lazy val ours = project.dependsOn(core)
+
+lazy val root = project.aggregate(core)
+@@ theirs
+name := "shop"
+
+lazy val core = project
+
+lazy val theirs = project.dependsOn(core)
+
+lazy val root = project.aggregate(core)
+@@ expected
+name := "shop"
+version := "1.0"
+
+lazy val core = project
+
+lazy val ours = project.dependsOn(core)
+
+lazy val theirs = project.dependsOn(core)
+
+lazy val root = project.aggregate(core)
+
+## changes git merges are git's
+covers: text
+how: text
+@@ base
+class A {
+  def a = 1
+
+  def b = 1
+
+  def c = 1
+}
+@@ ours
+class A {
+  def a = 2
+
+  def b = 1
+
+  def c = 1
+}
+@@ theirs
+class A {
+  def a = 1
+
+  def b = 1
+
+  def c = 2
+}
+@@ expected
+class A {
+  def a = 2
+
+  def b = 1
+
+  def c = 2
+}

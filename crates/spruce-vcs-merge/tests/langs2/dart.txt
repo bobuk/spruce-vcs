@@ -1,0 +1,546 @@
+Dart. The format is described in tests/support/cases.rs.
+
+## classes, mixins, extensions, enums, functions and typedefs each get a neighbour from both sides
+covers: constructs, additions, order
+@@ base
+library shop;
+
+int total(int a) => a;
+
+mixin Counts {
+  int count = 0;
+}
+
+extension Text on String {
+  String twice() => this + this;
+}
+
+enum Color { red, green }
+
+typedef Call = void Function(int);
+
+class Cart {}
+@@ ours
+library shop;
+
+int total(int a) => a;
+
+int ours(int a) => a + 1;
+
+mixin Counts {
+  int count = 0;
+}
+
+mixin Ours {}
+
+extension Text on String {
+  String twice() => this + this;
+  String ours() => this;
+}
+
+enum Color { red, green }
+
+typedef Call = void Function(int);
+
+typedef OursCall = void Function(String);
+
+class Cart {}
+
+class OursCart {}
+@@ theirs
+library shop;
+
+int total(int a) => a;
+
+int theirs(int a) => a + 2;
+
+mixin Counts {
+  int count = 0;
+}
+
+mixin Theirs {}
+
+extension Text on String {
+  String twice() => this + this;
+  String theirs() => this;
+}
+
+enum Color { red, green }
+
+typedef Call = void Function(int);
+
+typedef TheirsCall = void Function(double);
+
+class Cart {}
+
+class TheirsCart {}
+@@ expected
+library shop;
+
+int total(int a) => a;
+
+int ours(int a) => a + 1;
+
+int theirs(int a) => a + 2;
+
+mixin Counts {
+  int count = 0;
+}
+
+mixin Ours {}
+
+mixin Theirs {}
+
+extension Text on String {
+  String twice() => this + this;
+  String ours() => this;
+  String theirs() => this;
+}
+
+enum Color { red, green }
+
+typedef Call = void Function(int);
+
+typedef OursCall = void Function(String);
+
+typedef TheirsCall = void Function(double);
+
+class Cart {}
+
+class OursCart {}
+
+class TheirsCart {}
+
+## methods, getters, setters, operators, named and factory constructors of one class
+covers: methods, nested, additions, overloads
+@@ base
+class Cart {
+  final int n;
+
+  Cart(this.n);
+
+  int get total => n;
+
+  int add(int a) {
+    return n + a;
+  }
+
+  @override
+  bool operator ==(Object other) => false;
+}
+@@ ours
+class Cart {
+  final int n;
+
+  Cart(this.n);
+
+  Cart.empty() : n = 0;
+
+  int get total => n;
+
+  set total(int v) {}
+
+  int add(int a) {
+    return n + a;
+  }
+
+  int ours(int a) {
+    return a;
+  }
+
+  @override
+  bool operator ==(Object other) => false;
+}
+@@ theirs
+class Cart {
+  final int n;
+
+  Cart(this.n);
+
+  factory Cart.parse(String s) => Cart(int.parse(s));
+
+  int get total => n;
+
+  int get half => n ~/ 2;
+
+  int add(int a) {
+    return n + a;
+  }
+
+  static Future<int> theirs(int a) async {
+    return a;
+  }
+
+  @override
+  bool operator ==(Object other) => false;
+}
+@@ expected
+class Cart {
+  final int n;
+
+  Cart(this.n);
+
+  Cart.empty() : n = 0;
+
+  factory Cart.parse(String s) => Cart(int.parse(s));
+
+  int get total => n;
+
+  set total(int v) {}
+
+  int get half => n ~/ 2;
+
+  int add(int a) {
+    return n + a;
+  }
+
+  int ours(int a) {
+    return a;
+  }
+
+  static Future<int> theirs(int a) async {
+    return a;
+  }
+
+  @override
+  bool operator ==(Object other) => false;
+}
+
+## imports: a union, one a side removes goes, one with other names shown merges
+covers: imports
+@@ base
+import 'dart:async';
+import 'package:a/a.dart' show A;
+import 'package:old/old.dart';
+
+part 'a.g.dart';
+
+class A {}
+@@ ours
+import 'dart:async';
+import 'dart:io';
+import 'package:a/a.dart' show A, B;
+import 'package:old/old.dart';
+
+part 'a.g.dart';
+
+class A {}
+@@ theirs
+import 'dart:async';
+import 'dart:convert';
+import 'package:a/a.dart' show A;
+
+part 'a.g.dart';
+
+class A {}
+@@ expected
+import 'dart:async';
+import 'dart:io';
+import 'dart:convert';
+import 'package:a/a.dart' show A, B;
+
+part 'a.g.dart';
+
+class A {}
+
+## both sides add the same method, and each another one behind it
+covers: identical, additions
+@@ base
+class A {
+  int a() => 1;
+}
+@@ ours
+class A {
+  int a() => 1;
+
+  /// Both want it.
+  int same() => 2;
+
+  int ours() => 3;
+}
+@@ theirs
+class A {
+  int a() => 1;
+
+  /// Both want it.
+  int same() => 2;
+
+  int theirs() => 4;
+}
+@@ expected
+class A {
+  int a() => 1;
+
+  /// Both want it.
+  int same() => 2;
+
+  int ours() => 3;
+
+  int theirs() => 4;
+}
+
+## ours changes the signature, theirs the first line of the body
+covers: compatible
+@@ base
+class A {
+  int f(int a) {
+    final b = a;
+    return b;
+  }
+}
+@@ ours
+class A {
+  int f(int a, {int c = 0}) {
+    final b = a;
+    return b;
+  }
+}
+@@ theirs
+class A {
+  int f(int a) {
+    final b = a * 2;
+    return b;
+  }
+}
+@@ expected
+class A {
+  int f(int a, {int c = 0}) {
+    final b = a * 2;
+    return b;
+  }
+}
+
+## one line of one method changed in two ways: markers around that method only
+covers: incompatible, additions
+how: partial
+conflicts: method f
+@@ base
+class A {
+  int f(int a) => a;
+
+  int keep() => 9;
+}
+@@ ours
+class A {
+  int f(int a) => a + 1;
+
+  int ours() => 1;
+
+  int keep() => 9;
+}
+@@ theirs
+class A {
+  int f(int a) => a + 2;
+
+  int theirs() => 2;
+
+  int keep() => 9;
+}
+@@ expected
+class A {
+<<<<<<< ours (method f)
+  int f(int a) => a + 1;
+||||||| base
+  int f(int a) => a;
+=======
+  int f(int a) => a + 2;
+>>>>>>> theirs
+
+  int ours() => 1;
+
+  int theirs() => 2;
+
+  int keep() => 9;
+}
+
+## removed on one side and changed on the other
+covers: delete-edit
+how: partial
+conflicts: method f (deleted by theirs)
+@@ base
+class A {
+  int f(int a) {
+    return a;
+  }
+
+  int keep() => 9;
+}
+@@ ours
+class A {
+  int f(int a) {
+    return a + 1;
+  }
+
+  int ours() => 1;
+
+  int keep() => 9;
+}
+@@ theirs
+class A {
+  int theirs() => 2;
+
+  int keep() => 9;
+}
+@@ expected
+class A {
+  int theirs() => 2;
+
+<<<<<<< ours (method f (deleted by theirs))
+  int f(int a) {
+    return a + 1;
+  }
+||||||| base
+  int f(int a) {
+    return a;
+  }
+=======
+>>>>>>> theirs
+
+  int ours() => 1;
+
+  int keep() => 9;
+}
+
+## comments and annotations go with the declaration below them
+covers: trivia, additions
+@@ base
+// Copyright
+
+/// Doc of a.
+int a() => 1;
+@@ ours
+// Copyright
+
+/// Doc of a.
+int a() => 1;
+
+/// Doc of ours.
+@pragma('vm:prefer-inline')
+int ours() => 2; // to the end
+@@ theirs
+// Copyright
+
+/// Doc of a, better.
+int a() => 1;
+
+/* about theirs */
+@deprecated
+int theirs() => 3;
+@@ expected
+// Copyright
+
+/// Doc of a, better.
+int a() => 1;
+
+/// Doc of ours.
+@pragma('vm:prefer-inline')
+int ours() => 2; // to the end
+
+/* about theirs */
+@deprecated
+int theirs() => 3;
+
+## a field of each side: both stay, ours first
+covers: order
+@@ base
+class A {
+  int a = 1;
+  int z = 9;
+}
+@@ ours
+class A {
+  int a = 1;
+  int b = 2;
+  int z = 9;
+}
+@@ theirs
+class A {
+  int a = 1;
+  int c = 3;
+  int z = 9;
+}
+@@ expected
+class A {
+  int a = 1;
+  int b = 2;
+  int c = 3;
+  int z = 9;
+}
+
+## one name given to a class and to a mixin
+covers: unsafe
+how: conflict
+note: take the same name
+@@ base
+int a() => 1;
+@@ ours
+int a() => 1;
+
+class Both {}
+@@ theirs
+int a() => 1;
+
+mixin Both {}
+
+## a getter added on one side and a field of its name on the other
+covers: unsafe
+how: conflict
+note: take the same name
+@@ base
+class A {
+  int a() => 1;
+}
+@@ ours
+class A {
+  int a() => 1;
+  int get size => 1;
+}
+@@ theirs
+class A {
+  int a() => 1;
+  int size = 2;
+}
+
+## two functions of one name, changed on both sides
+covers: ambiguous
+how: conflict
+note: is declared more than once
+@@ base
+int f() => 1;
+int g() => 0;
+int f() => 2;
+@@ ours
+int f() => 3;
+int g() => 0;
+int f() => 2;
+@@ theirs
+int f() => 4;
+int g() => 0;
+
+## changes git merges are git's
+covers: text
+how: text
+@@ base
+int a() => 1;
+
+int b() => 1;
+
+int c() => 1;
+@@ ours
+int a() => 2;
+
+int b() => 1;
+
+int c() => 1;
+@@ theirs
+int a() => 1;
+
+int b() => 1;
+
+int c() => 2;
+@@ expected
+int a() => 2;
+
+int b() => 1;
+
+int c() => 2;
