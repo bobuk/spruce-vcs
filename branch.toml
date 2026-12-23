@@ -3,9 +3,11 @@ name = "cm/taskchecks-01"
 author = "CM"
 created = "2026-12-23T12:12:40Z"
 base = "73e59f4ac1d6ecd9d9d59c685d84a3c790f8c54e"
-status = "open"
+status = "merged"
 head = "dd4c90b1087067b35e4fa247b10699cc50779869"
 ready_head = "dd4c90b1087067b35e4fa247b10699cc50779869"
+merged_as = "fa8baa1635705b592dc5b76aae2604cca92196d0"
+merged_by = "CM <cm@localhost>"
 external_id = "taskchecks#01"
 
 [[revisions]]
