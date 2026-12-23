@@ -610,7 +610,7 @@ fn handle_named_step(repo: &Repo, session: &str, a: &agents::Adapter, h: &Hook) 
             let path = transcript.as_str();
             let at = place(Live { source_id: None, ..live("subagent.stop", path.unwrap_or("")) }, &mut refused)?;
             if !at.known {
-                put(&at, Rec::new("subagent.stop", "", json!({ "transcript": transcript })).snap())?;
+                put(&at, Rec::new("subagent.stop", "", at.tag(json!({ "transcript": transcript }))).snap())?;
             }
             if let Some(t) = path.filter(|_| a.history) {
                 native::count_subagent(repo, session, Path::new(t), true)?;

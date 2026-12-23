@@ -351,7 +351,7 @@ fn repeated(evs: &Events, live: &Live, text: &str) -> bool {
     named
         && live.kind != "tool"
         && e.kind == live.kind
-        && turn_of(e) == live.turn.as_deref()
+        && (turn_of(e) == live.turn.as_deref() || matches!(live.kind, "session.start" | "session.end"))
         && text_of(e) == text
         && both(id_of(e), live.source_id.as_deref())
 }
