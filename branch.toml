@@ -5,4 +5,12 @@ created = "2026-12-23T05:16:27Z"
 base = "a981d0c4b3a4be2af57abb28106e8bee3ca61a6b"
 status = "open"
 head = "28b3e7f401ca9433e3bc55572ca7071b65f1cf2a"
+ready_head = "28b3e7f401ca9433e3bc55572ca7071b65f1cf2a"
 external_id = "mergepolicy#01"
+
+[[revisions]]
+n = 1
+head = "28b3e7f401ca9433e3bc55572ca7071b65f1cf2a"
+base = "a981d0c4b3a4be2af57abb28106e8bee3ca61a6b"
+time = "2026-12-23T05:16:41Z"
+desc = "dc088f95f854d5b3"
