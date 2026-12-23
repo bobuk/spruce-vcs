@@ -42,6 +42,8 @@ pub const ADAPTER: Adapter = Adapter {
     parse,
     // stdout must be JSON (or nothing)
     response: |_| Some("{}"),
+    identities: false,
+    history: false,
     note: "Gemini CLI asks you to trust new project hooks the first time they run",
 };
 

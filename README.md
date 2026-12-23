@@ -232,8 +232,8 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce merge-driver install [--no-attributes]` | Set up the lock-file and structural merge drivers in this repository: git config, and `.gitattributes` lines for every known lock file and source file type (commit them; or, with `--no-attributes`, put the lines in `<git dir>/info/attributes`: see [No spruce files in the tree](#no-spruce-files-in-the-tree)). In a bare repository only the git config (see [Merging through `git merge-tree`](#merging-through-git-merge-tree-programs-such-as-the-cm-train)). |
 | `spruce merge-driver code O A B PATH` | The structural merge driver, run by git (`%O %A %B %P`) for source files: a line merge first, and where that conflicts a merge by declarations (see "Code merges by declarations"); exit 1 on a conflict. |
 | `spruce merge-driver lock O A B PATH` | The driver itself, run by git (`%O %A %B %P`): regenerates lock file PATH from the merged manifest; exit 1 on a conflict. |
-| `spruce agent install <claude\|codex\|gemini\|cursor> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex: `.codex/` or `$CODEX_HOME` / `~/.codex`; Gemini CLI: `.gemini/` or `~/.gemini`; Cursor: `.cursor/hooks.json` or `~/.cursor`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. `--absolute` makes hooks call this binary by absolute path. |
-| `spruce agent uninstall <claude\|codex\|gemini\|cursor> [--global \| --local]` | Remove spruce hooks and the skill. |
+| `spruce agent install <claude\|codex\|antigravity\|pi\|cursor\|gemini> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex, Antigravity, Pi and Cursor: see [What is recorded of each agent](#what-is-recorded-of-each-agent); Gemini CLI: `.gemini/` or `~/.gemini`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. The output says what is left to do before the agent runs the hooks (`activation`). `--absolute` makes hooks call this binary by absolute path. |
+| `spruce agent uninstall <claude\|codex\|antigravity\|pi\|cursor\|gemini> [--global \| --local]` | Remove spruce hooks and the skill. |
 | `spruce completions <bash\|zsh\|fish\|elvish\|powershell>` | Print a shell completion script. |
 | `spruce safe check [--history]` | Look for secrets, unknown binary files and oversized files in what a commit would take now, or in everything the refs reach and the journals hold. See [Safe mode](#safe-mode). |
 | `spruce doctor [--fix]` | git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). In a repository also its tracked secrets: tracked paths whose [path class](#path-classes) is `local`. JSON: `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`, `tracked_secrets` (`path`, `rule`). |
@@ -372,16 +372,53 @@ with its files. The cache can be deleted at any time.
 | `spruce journal sources` | The places journals are kept (`journal.mode`): which one takes new sessions, what is not sent yet and why. A session of one of them is `--session <source>:<id>`, or `--session <id> --journal-source <source>`, in every command that takes a session. |
 | `spruce journal show N [--session ID]` | One step in full. |
 | `spruce journal diff N [--session ID] [--stat]` | What step N changed in the working tree. |
-| `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Re-import prompts and replies the journal lacks from the agent transcript and recount token usage. |
+| `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Add the steps the journal lacks from the agent's own history and recount token usage: Claude Code, Codex, Antigravity and Pi. The format is recognized by the file's content. `--transcript` names the file when the journal does not know it or it was moved. A history that is gone, of another session or in a format spruce does not read is explained (with `--all` for each session it skips) and changes nothing. Restored steps have no snapshot. |
 | `spruce journal prune [--older-than 30d] [--dry-run] [--remote] [--journal-source ID]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. When a file of a pruned journal cannot be deleted (`local`, `remote`), it fails with `prune_incomplete` and names what is left; the next prune finishes the work. |
 | `spruce journal export --session ID... \| --prefix TEXT [--have FILE\|-] [--journal-source ID]` | Write sessions as one stream to stdout, whatever source they are in; `--have`: only what the receiver lacks. See [Bringing journals to another computer](#bringing-journals-to-another-computer). |
 | `spruce journal have --session ID... \| --prefix TEXT [--journal-source ID]` | Write what this clone has, for `export --have` in the other one: the last step of each of these sessions, and the ids of the contents of the whole store. |
 | `spruce journal import [--journal-source ID]` | Store the sessions of a stream from stdin. |
 | `spruce journal stats` | Number of sessions and events, and the size of journal objects. |
 | `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|pr\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal and of PR discussions kept by `spruce pr sync` (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
-| `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. |
+| `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. `?` is unknown: the agent does not report it. A cost without a price is `unpriced`. `+` after a number: at least that much, a part is unknown. `0` was measured. |
 | `spruce journal record --type T [--session ID] [--agent NAME] [--summary S] [--data JSON\|-] [--no-snapshot] [--keep]` | Record an event — for agents without built-in hooks. `--keep` marks the session kept: `journal prune` never deletes it, and every later step carries the mark (for programs whose journal is their history, not a trace of finished work). |
 | `spruce journal record [--session ID] STEP\|-` | Record one step given as JSON (a file, or `-` for stdin): `{"session", "kind", "summary", "agent", "data": {…}, "worktree", "exclude": [...], "tree", "branch", "time", "keep"}`. `tree` or `worktree`, not both: `worktree` (relative to the current directory) is snapshotted without the `exclude` paths; `tree` (a tree, a commit or a ref such as `refs/cm/history/t/3`) is the snapshot itself, the worktree is not read, the branch is only `branch` (else none), and a commit's first parent is the snapshot's parent; an unknown tree is `unknown_tree` (exit 2). Without either no snapshot is taken. Several writers may record into one session at once. |
+
+### What is recorded of each agent
+
+Claude Code is the reference: prompts, every reply, tool calls with their results and edits, subagents, tokens and
+cost, from its hooks and its transcript together. The other agents, as of 2026-12-23:
+
+| | Codex CLI | Antigravity CLI | Pi | Cursor |
+|---|---|---|---|---|
+| Tested version | 0.171.0 | 1.6.2 | 1.5.0, also 0.87.1 and 0.79.3 | none, documentation only |
+| Project | `.codex/hooks.json` | `.agents/hooks.json` | `.pi/extensions/spruce.ts` | `.cursor/hooks.json` |
+| `--global` | `$CODEX_HOME/hooks.json` (`~/.codex`) | `~/.gemini/config/hooks.json` | `~/.pi/agent/extensions/spruce.ts` (`$PI_CODING_AGENT_DIR`) | `~/.cursor/hooks.json` |
+| Activation | trust the project, then approve the hooks once in `/hooks` | a new session; `/hooks` lists them | `/reload` or a new session; a project's extension also needs the project trusted (`--approve` without a terminal) | nothing to do: Cursor reloads the file by itself |
+| Prompts | yes | yes | yes | unverified |
+| Intermediate replies | yes, from the history | yes, from the history | yes | unverified |
+| Final replies | yes | yes | yes | unverified |
+| Tools and edits | yes; an edit through a shell `apply_patch` comes from the history, without a snapshot of its own | yes | yes | unverified |
+| End of turn | yes | yes | yes | unverified |
+| Subagents | unverified | unverified: written to the journal of the conversation that started them | unsupported: Pi has none of its own | unverified |
+| Native history | yes: `sessions/**/rollout-*.jsonl` | yes: `transcript.jsonl`, `transcript_full.jsonl` | yes: the session file, not with `--no-session` | unsupported: its format is not documented |
+| Resync | yes | yes | yes | unsupported |
+| Tokens | yes | yes | yes, when the provider reports them | unsupported: its hooks carry none |
+| Cache write tokens | yes | unsupported: not reported, shown as unknown | yes | unsupported |
+| Cost | yes | yes | yes, for the models in the price table | unsupported |
+
+- **yes**: done by the tested version against a local mock of its model's API, and repeated by the test
+  `agent_parity` from recorded hooks and histories. No live model was asked.
+- **unverified**: written from the agent's documentation and tested only with made-up payloads; nobody has seen the
+  agent itself do it.
+- **unsupported**: the agent does not offer it, or not in a documented form. spruce says so and guesses nothing.
+
+A step that both a hook and the history tell is recorded once, by the agent's own ids and, where it has none, by the
+order of equal steps; the same words said twice stay two steps. A step whose hook did not run is added at the next one,
+at its place in the conversation, without a snapshot. An agent's history format can change with any release: a line
+spruce does not know is left out. Prices: [OpenAI](https://developers.openai.com/api/docs/pricing) and
+[Google](https://ai.google.dev/gemini-api/docs/pricing), read on 2026-12-23; `[pricing."<model>"]` in the
+configuration overrides them and adds others. Gemini CLI's hooks are recorded as before, with the last reply of each
+turn and without tokens.
 
 ### Marks (deploy pointers)
 
@@ -435,7 +472,7 @@ tries again (pauses from 25 ms up to 1 s) for up to 30 s; a mark that keeps chan
 | `spruce worktree prune [--dry-run]` | Remove now the worktrees spruce made for merged or closed tasks, by the rules of `worktree.prune_after` but without the age; `--dry-run` lists what would go (and when it would go by itself) and why each other worktree stays (`kept[].kind`: `not_spruce`, `current`, `locked`, `open`, `no_task`, `fresh`, `dirty`, `unsaved`, `touched`, `missing`, `running`). A `spruce run` worktree is kept while its `spruce run` lives (`running`) and removed, at any age and by `--auto` too, once that process is gone. |
 | `spruce run [--rev REV] [--take REV:PATH]... [--keep] -- CMD [ARGS...]` | Run CMD in a throwaway worktree detached at REV (default `HEAD`: committed work only, the dirty tree is not there), next to the others with a `run-` name. Each `--take` checks PATH (a file or a folder, from the root) out from another REV (a commit, a task, `main`); what REV lacks under PATH is removed. The worktree is prepared like a new task worktree (build caches cloned, language rules), CMD runs in the directory that matches the current one with the terminal passed through, and the worktree is removed when CMD ends, also on Ctrl-C or SIGTERM (spruce sends the signal on to CMD and waits for it). The exit code is CMD's (128 + N when signal N ended it, 127 when it cannot start). `--keep` leaves the worktree and prints its path. `--json` prints one line after CMD's output: `rev` (the commit), `rev_name`, `takes`, `dir`, `exit`, `seconds`, `kept`, `command`. The journal gets one `run` event (session `SPRUCE_SESSION`, else the current task's, else `spruce-run`). Example: `spruce run --rev main --take HEAD:tests/regress_test.rs -- cargo test regress`. |
 | `spruce worktree prepare [PATH] [--rule R]...` | Make a worktree ready to build and test again by its language's rule (see below); `--rule` (uv, pip, node, bundler, go, cargo) replaces the configured or detected ones. Never fails: each step reports what it did. |
-| `spruce agent hook <claude\|codex\|gemini\|cursor>` | Hook entry point (reads the agent's hook JSON on stdin); installed by `spruce agent install`. |
+| `spruce agent hook <claude\|codex\|antigravity\|pi\|cursor\|gemini>` | Hook entry point (reads the agent's hook JSON on stdin); installed by `spruce agent install`. |
 
 ## Configuration
 
@@ -1122,7 +1159,8 @@ Links that stay valid, for tools to point at: `/branch/<name>`, `/journal/<sessi
 - **Files** (`/tree/<rev>/<path>`) — browse any revision or snapshot; click a line number to see where the line came
   from (`/why`).
 - **Search** (`/search?q=`, the box in the top bar) — prompts, replies and tool calls across all sessions.
-- **Usage** (`/usage`) — tokens and estimated cost by model, branch and session.
+- **Usage** (`/usage`) — tokens and estimated cost by model, branch and session, with the same `?` and `+` as
+  `spruce usage`.
 
 ### The viewer from the network
 

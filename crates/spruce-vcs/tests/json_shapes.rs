@@ -144,6 +144,25 @@ fn json_shapes_are_stable_and_documented() {
     take("mark show", &["mark", "show", "prod"]);
     take("verify", &["verify"]);
     take("op log", &["op", "log"]);
+    // tokens with and without all their counters and a price, and a session that has none
+    let reply = |id: &str, model: &str, usage: Value| {
+        json!({ "type": "assistant", "timestamp": "2026-12-20T10:00:00Z",
+                "message": { "id": id, "model": model, "content": [], "usage": usage } })
+        .to_string()
+            + "\n"
+    };
+    let whole = json!({ "input_tokens": 1000, "output_tokens": 100, "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 0 });
+    let text = reply("m1", "claude-opus-5-5", whole) + &reply("m2", "some-model", json!({ "input_tokens": 1000 }));
+    std::fs::write(&transcript, text).unwrap();
+    env.hook(&dir, json!({ "session_id": "s2", "cwd": dir, "hook_event_name": "UserPromptSubmit", "prompt": "Hm" }));
+    env.hook(
+        &dir,
+        json!({ "session_id": "s2", "cwd": dir, "hook_event_name": "Stop", "last_assistant_message": "Hm" }),
+    );
+    take("journal resync", &["journal", "resync", "--session", "s1"]);
+    take("journal resync all", &["journal", "resync", "--all"]);
+    take("usage", &["usage"]);
     // a check that finds a file and a message in the history and a file in a journal elsewhere, and misses another there
     let secret = format!("gh{}_{}", 'p', "Zt8Qw2".repeat(6));
     std::fs::write(dir.join("bad.txt"), &secret).unwrap();

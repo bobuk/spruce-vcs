@@ -196,10 +196,10 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 `spruce journal record`. Для скриптов и прочих агентов — тот же `spruce journal record --type ... --json -`
 или обёртка `spruce run -- <agent>`.
 
-**Другие агенты.** `spruce agent install <codex|gemini|cursor> [--global]` (и `uninstall`) вливает хуки
+**Другие агенты.** `spruce agent install <codex|antigravity|pi|cursor|gemini> [--global]` (и `uninstall`) вливает хуки
 `spruce agent hook <agent>` в конфиг агента, не трогая чужие записи: бэкап `*.spruce-backup-<время>` рядом,
 повторная установка ничего не меняет, `uninstall` возвращает файл к исходному виду. Skill кладётся в
-`.agents/skills/spruce/` (или `~/.agents/skills/`) — его читают все три агента. Адаптеры (`src/cmd/agents/*.rs`)
+`.agents/skills/spruce/` (или `~/.agents/skills/`), для Antigravity с `--global` — в `~/.gemini/config/skills/spruce/`. Адаптеры (`src/cmd/agents/*.rs`)
 переводят payload в общий шаг, а журналирование (ленивый старт ветки, снимки, чекпоинт и push на конце хода)
 общее с Claude Code.
 
@@ -210,14 +210,36 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 | `session.start` | SessionStart | SessionStart | SessionStart | sessionStart |
 | `prompt` + план ветки | UserPromptSubmit | UserPromptSubmit | BeforeAgent | beforeSubmitPrompt |
 | `tool` + снимок | PostToolUse | PostToolUse (Bash, apply_patch, MCP) | AfterTool (без id вызова) | postToolUse, postToolUseFailure |
-| `message` (ответ) | транскрипт + `last_assistant_message` | только последний ответ хода (`last_assistant_message`) | только последний ответ хода (`prompt_response`) | afterAgentResponse (каждый ответ) |
-| `thinking` | транскрипт | нет | нет | afterAgentThought |
+| `message` (ответ) | транскрипт + `last_assistant_message` | история + `last_assistant_message` | только последний ответ хода (`prompt_response`) | afterAgentResponse (каждый ответ) |
+| `thinking` | транскрипт | история | нет | afterAgentThought |
 | `stop`: чекпоинт + push | Stop | Stop | AfterAgent | stop |
 | `compact`, `subagent.stop` | PreCompact, SubagentStop | PreCompact, SubagentStop | PreCompress, — | preCompact, subagentStop |
 | `session.end` + транскрипт блобом | SessionEnd | SessionEnd (лимит Codex 3 с) | SessionEnd (CLI не ждёт хук) | sessionEnd |
 
-Ограничения: транскрипты Codex/Gemini/Cursor в своих форматах — они только прикладываются к `session.end`, промпты
-и ответы из них не импортируются (`spruce journal resync` — только для Claude). Codex запускает новые хуки лишь после
+| | Antigravity CLI | Pi |
+|---|---|---|
+| конфиг (проект / `--global`) | `.agents/hooks.json` / `~/.gemini/config/hooks.json`, именованный набор `spruce-journal` | расширение `.pi/extensions/spruce.ts` / `~/.pi/agent/extensions/spruce.ts` (`$PI_CODING_AGENT_DIR`) |
+| сессия | корневой диалог | id сессии Pi |
+| `session.start` | SessionStart (при продолжении не приходит) | `session_start` |
+| `prompt` + план ветки | PreInvocation с `invocationNum` 0, текст из истории | `message_end` (user) |
+| `tool` + снимок | PostToolUse | `tool_execution_end` |
+| `message`, `thinking` | история | `message_end` (assistant), история |
+| `stop`: чекпоинт + push | Stop | `agent_settled`; в старых версиях — следующий промпт, выход или 3 с простоя |
+| `compact`, `subagent.stop` | —, Stop дочернего диалога | `session_compact`, — |
+| `session.end` + транскрипт блобом | нет такого события | `session_shutdown` |
+
+**История агента.** У Claude Code, Codex, Antigravity и Pi журнал дополняется из их собственной истории
+(`src/native.rs`, читатели в `src/agents/*.rs`): на каждом хуке, в `spruce agent flush` и в `spruce journal resync`, под
+тем же замком сессии. История читается целиком и сопоставляется с журналом: сначала по id источника (`data.source_id`, id
+вызова инструмента), затем по тому же тексту в том же ходе в порядке появления. Поэтому повтор хука, повторный импорт и
+хук рядом с импортом не дают дублей, а два одинаковых сообщения остаются двумя. Недостающее пишется на своё место в
+порядке источника, с `data.source = "transcript"` и без снимка. Позиция чтения двигается только после записи событий.
+Незаконченная последняя строка ждёт следующего чтения. Чего агент не сообщает (счётчик токенов, цену модели), то
+неизвестно, а не ноль: строки `usage` несут список `missing`.
+
+Ограничения: транскрипты Gemini и Cursor только прикладываются к `session.end`, `spruce journal resync` их не читает и
+объясняет почему (`unsupported_transcript`). Что проверено на живых клиентах, а что только по документации — таблица в
+README, «What is recorded of each agent». Codex запускает новые хуки лишь после
 подтверждения в `/hooks`, Gemini спрашивает доверие к проектным хукам. Хуки Cursor пользовательского уровня
 запускаются из `~/.cursor`, поэтому проект берётся из `cwd`/`workspace_roots[0]` (в multi-root — только первый корень).
 Cursor по умолчанию исполняет и хуки Claude Code из `.claude/settings*.json`: `spruce agent hook claude` распознаёт

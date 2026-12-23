@@ -19,6 +19,28 @@
   `public_url: Option<String>`: a literal needs them (`false`, `None`). The JSON of `serve` is as it was. Who reads the
   viewer over a socket sends its address as `Host`. `spruce-vcs-core` did not change.
 
+- **Journals of Codex, Antigravity, Pi and Cursor on a level with Claude Code.** New agents: `spruce agent install
+  antigravity` and `spruce agent install pi` (an extension), in a project or with `--global`. The README has a table of
+  what is recorded of each agent, with the versions it was tested with.
+  - **Codex, Antigravity and Pi journals are completed from the agent's own history**: replies between tool calls,
+    thinking, steps whose hook did not run, and tokens per model, branch and session. A step that both a hook and the
+    history tell counts once, by the agent's ids and then by order; the same words said twice stay two steps.
+  - **`spruce journal resync` reads those three as well.** It recognizes the format, and explains a history that is gone,
+    of another session or not readable (`no_transcript`, `wrong_transcript`, `unsupported_transcript`, exit 2) without
+    touching the journal. With `--all` each skipped session has its `reason`.
+  - **`spruce usage` tells unknown from zero.** `?` is unknown and `+` is "at least"; in JSON `tokens_status`,
+    `cost_status`, `missing_counters` and `unmeasured_sessions` are new, and a counter no request reports is `null`, not 0.
+  - Built-in prices of OpenAI's and Google's models. The fast tier of a model whose fast price is not listed has no
+    price now, instead of the normal one; `[pricing]` still overrides.
+  - `redact` masks the values of an `.env` file that an agent writes through the tools of these agents too.
+  - Cursor: its hooks are as before, with the turn and model kept. It was not tested with the client, and has no tokens and
+    no resync: its hooks carry no counters and its transcript format is not documented.
+
+  **What CM changes.** Only to build, and only where it uses `spruce_vcs_core::usage`: a literal of `usage::Row` needs
+  the new field `missing: Vec<String>` (empty), one of `usage::ModelPrice` the new field `fast_long: Option<Price>`
+  (`None`); `usage::Group` has private fields now, build it with `Default`. `usage::report` and `usage::entries` stay;
+  `usage::counted` with `usage::report_of` also know the sessions without tokens. `Options`, `Identity` and `Adopt` are as
+  they were, and nothing was renamed or removed. A reader of `spruce usage --json` must accept `null` in the counters.
 - **A journal step that cannot be written is kept and written later.** A full disk, a journal somebody else holds locked
   or a process stopped half-way left a hole in the history of the agent and in `spruce why`. Now a step is first accepted
   into a private queue of its journal source, then published; what stays in the queue is written by the next successful
