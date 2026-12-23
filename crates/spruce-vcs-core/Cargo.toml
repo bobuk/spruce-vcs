@@ -12,6 +12,8 @@ keywords = ["git", "vcs", "ai-agents", "journal", "version-control"]
 categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
+# for the table of file patterns; no grammar comes with it (default-features = false in the workspace)
+spruce-vcs-merge.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

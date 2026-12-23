@@ -16,13 +16,18 @@
 //!    up the structural merge.
 //! 3. The result must parse with no more syntax errors than the two sides have (with conflicts: taking ours in
 //!    every conflict, and taking theirs); otherwise step 1's result (with its conflict markers) stands.
+//!    Java, Kotlin, Swift, C, C++, C# and PHP ([`Lang::is_strict`]) are held to more: all three versions must parse
+//!    without any error, no declaration, overload or `#if` branch may be ambiguous, and the result must parse without
+//!    any error, keep what both sides have in the order they have it, and hold nothing twice. Otherwise step 1's
+//!    result stands, byte for byte. A `.h` file is read with the one grammar, C or C++, that reads all three versions.
 //! 4. `merge.structural = "mergiraf"` runs the external `mergiraf` instead when it is installed (it is GPL and never
 //!    bundled); `"off"` stops after step 1.
 
 mod lang;
+mod strict;
 
-pub use lang::Lang;
-use lang::Role;
+pub use lang::{Lang, PATTERNS};
+use lang::{Role, Strict};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -141,12 +146,20 @@ fn merge_with(
         },
         Mode::Builtin => {}
     }
-    let Some(lang) = Lang::of(path) else { return conflict("no grammar for this file".into()) };
+    let langs = Lang::candidates(path);
+    if langs.is_empty() {
+        return conflict("no grammar for this file".into());
+    }
     let (Ok(b), Ok(o), Ok(t)) = (std::str::from_utf8(base), std::str::from_utf8(ours), std::str::from_utf8(theirs))
     else {
         return conflict("not UTF-8".into());
     };
-    match structural_with(lang, b, o, t, early) {
+    // a `.h` file: the grammar that reads all three versions
+    let lang = match langs[..] {
+        [one] => Ok(one),
+        _ => strict::choose(&langs, [b, o, t]),
+    };
+    match lang.and_then(|lang| structural_with(lang, b, o, t, early)) {
         Ok((s, conflicts)) if conflicts.is_empty() => Outcome::new(How::Structural, s.into_bytes(), None),
         // a conflict kept to whole declarations can be larger than the line merge's: then the line merge is clearer
         Ok((s, conflicts)) if marked_lines(s.as_bytes()) > marked_lines(&text) => conflict(format!(
@@ -223,6 +236,15 @@ fn structural_with(
         return Err("the file was added on both sides".into());
     }
     let grammar = lang.grammar().ok_or("grammar not compiled in")?;
+    // the strict languages: no text a merge cannot be sure of, and one form of line ends for all three
+    if lang.is_strict() {
+        let form = strict::form([base, ours, theirs])?;
+        if form.differs() {
+            let (b, o, t) = (form.strip(base), form.strip(ours), form.strip(theirs));
+            let (text, conflicts) = structural_with(lang, &b, &o, &t, None)?;
+            return Ok((form.restore(&text), conflicts));
+        }
+    }
     let new_parser = || -> Result<Parser, String> {
         let mut p = Parser::new();
         p.set_language(&grammar).map_err(|e| e.to_string())?;
@@ -253,11 +275,15 @@ fn structural_with(
         }),
     };
     let ((tb, fb), (to, fo), (tt, ft)) = (pb?, po?, pt?);
+    if lang.is_strict() {
+        strict::readable(lang, [(&tb, &fb), (&to, &fo), (&tt, &ft)])?;
+    }
     let mut parse = |s: &str| parser.parse(s, None).ok_or_else(|| "parse failed".to_string());
-    let mut conflicts = vec![];
-    let header = merge3_marked(&fb.header, &fo.header, &ft.header, "the file's header", &mut conflicts);
-    let members = merge_list(&fb.members, &fo.members, &ft.members, &mut conflicts)?;
-    let footer = merge3_marked(&fb.footer, &fo.footer, &ft.footer, "the file's end", &mut conflicts);
+    let mut cx = Merging { strict: lang.strict(), conflicts: vec![], moved: HashSet::new() };
+    let header = merge3_marked(&fb.header, &fo.header, &ft.header, "the file's header", &mut cx);
+    let members = merge_list(&fb.members, &fo.members, &ft.members, &mut cx)?;
+    let footer = merge3_marked(&fb.footer, &fo.footer, &ft.footer, "the file's end", &mut cx);
+    let Merging { conflicts, moved, .. } = cx;
     let mut members = members;
     if lang == Lang::Json {
         json_commas(&mut members);
@@ -282,11 +308,23 @@ fn structural_with(
     let variants = if conflicts.is_empty() { vec![out.clone()] } else { vec![side(&out, true), side(&out, false)] };
     // the line counts are checked on another thread meanwhile; a syntax error is reported first, as before
     std::thread::scope(|sc| -> Result<(), String> {
-        let counted = sc.spawn(|| miscounted(base, ours, theirs, &variants));
+        let ends: &[char] = if lang.is_strict() { &[',', ';'] } else { &[','] };
+        let counted = sc.spawn(|| miscounted(ends, base, ours, theirs, &variants));
         for (i, v) in variants.iter().enumerate() {
             // in JSON, taking one side of a conflict can leave a comma missing or one too many where it meets the
             // merged rest: trivial to put right while settling it, so not held against the merge
             let v = if lang == Lang::Json && !conflicts.is_empty() { json_commas_text(v) } else { v.clone() };
+            // the strict languages: a parse of its own (several of their scanners keep state an incremental parse
+            // can miss), and every declaration and comment looked up in what it gives
+            if lang.is_strict() {
+                let tree = fresh(&v)?;
+                let after = errors(&tree);
+                if after > 0 {
+                    return Err(format!("the merged file does not parse ({after} syntax errors)"));
+                }
+                strict::preserved(lang, [&fb, &fo, &ft], &file(lang, &v, &tree), &moved)?;
+                continue;
+            }
             // parsed again from the tree of the side it is closest to: only what changed is read anew
             let (src, tree) = if i == 0 { (ours, &to) } else { (theirs, &tt) };
             let tree = reparse(&mut parser, src, tree, &v)?;
@@ -343,13 +381,15 @@ pub(crate) fn reparse(parser: &mut Parser, old: &str, old_tree: &Tree, new: &str
 /// A line the merge keeps a wrong number of times, judged by counting lines alone: where only one side changed how
 /// often a line occurs, the merge must have it as often as that side. Moving code keeps the counts, so this sees
 /// what matching by keys can miss: a deletion lost because the other side moved the code under a new key, or code
-/// kept twice. Lines with no letter or digit are not counted, nor a trailing comma. With conflicts, `merged` holds both ways of settling
+/// kept twice. Lines with no letter or digit are not counted, nor a trailing separator (a comma; in the strict
+/// languages a semicolon too: it ends the entries of an enum). With conflicts, `merged` holds both ways of settling
 /// them, and the count must be reachable by one of them.
-fn miscounted(base: &str, ours: &str, theirs: &str, merged: &[String]) -> Option<String> {
-    fn count(s: &str) -> HashMap<&str, usize> {
+fn miscounted(ends: &[char], base: &str, ours: &str, theirs: &str, merged: &[String]) -> Option<String> {
+    let count = |s| count(s, ends);
+    fn count<'a>(s: &'a str, ends: &[char]) -> HashMap<&'a str, usize> {
         let mut m = HashMap::new();
         // a trailing comma separates, it is not content: putting one in between two kept elements is no change
-        let lines = s.lines().map(|l| l.trim().trim_end_matches(',').trim_end());
+        let lines = s.lines().map(|l| l.trim().trim_end_matches(ends).trim_end());
         for l in lines.filter(|l| l.chars().any(char::is_alphanumeric)) {
             *m.entry(l).or_insert(0) += 1;
         }
@@ -474,8 +514,12 @@ struct Elem {
     /// Its text, with the separator after it, without the blank in front of it.
     text: String,
     comma: bool,
+    /// Where in its text a comma goes: before a comment that ends its line.
+    end: usize,
     /// The last of its side's section.
     last: bool,
+    /// The value an enumerator of a strict language is given.
+    value: Option<String>,
 }
 
 /// One side's section of a conflict as elements of an order-free list: (where that list starts, whether it separates
@@ -514,7 +558,8 @@ fn elements(
     while !lang.order_free(list.kind()) {
         list = list.parent()?;
     }
-    if list.has_error() {
+    // the conflict reaches out of the list (its opening or closing bracket is part of it)
+    if list.has_error() || list.start_byte() > s || list.end_byte() < e {
         return None;
     }
     let src = probe.as_bytes();
@@ -527,6 +572,14 @@ fn elements(
         if k.end_byte() <= ts || k.start_byte() >= te || k.kind().contains("comment") {
             continue; // outside, or a comment: it goes with the element after it
         }
+        if let Some(st) = lang.strict() {
+            if st.list_end.contains(&k.kind()) {
+                continue; // what follows the enumerators in the same body
+            }
+            if k.start_byte() < prev || k.kind().starts_with("preproc_") {
+                return None; // conditions inside the list
+            }
+        }
         if k.start_byte() < ts || k.end_byte() > te {
             return None; // an element only partly in the conflict
         }
@@ -535,12 +588,21 @@ fn elements(
         if let Some(n) = next {
             end = n.end_byte().min(e);
         }
+        let code = end;
+        if lang.is_strict() {
+            // the comment behind an element on its line is about it
+            let after: Vec<Node> = (0..list.child_count()).filter_map(|j| list.child(j)).collect();
+            end = strict::line_comment(&probe, &after, end).min(e);
+        }
         let seg = &probe[prev..end];
         if out.is_empty() {
             lead = seg[..seg.len() - seg.trim_start().len()].to_string();
         }
-        let comma = probe[..end].trim_end().ends_with(',');
-        out.push(Elem { key: element_key(k, src), text: seg.trim_start().to_string(), comma, last: false });
+        let comma = probe[..code].trim_end().ends_with(',');
+        let key = if lang.is_strict() { strict::element_key(lang, k, src) } else { element_key(k, src) };
+        let text = seg.trim_start().to_string();
+        let value = lang.strict().and_then(|_| strict::value(k, src)).map(String::from);
+        out.push(Elem { key, end: text.len() - (end - code), text, comma, last: false, value });
         prev = end;
     }
     let last = out.last_mut()?;
@@ -590,7 +652,12 @@ fn settle_one(
             continue;
         }
         let (x, y, z) = (find(&oe, k).map(|i| &oe[i]), find(&te, k).map(|i| &te[i]), find(&be, k).map(|i| &be[i]));
-        let same = |p: &Elem, q: &Elem| squash(&p.text) == squash(&q.text);
+        // in the strict languages the comma an element gets when another one follows it is not a change
+        let bare = |e: &Elem| match lang.is_strict() {
+            true => squash(&format!("{} {}", e.text[..e.end].trim_end().trim_end_matches(','), &e.text[e.end..])),
+            false => squash(&e.text),
+        };
+        let same = |p: &Elem, q: &Elem| bare(p) == bare(q);
         alike |= matches!((z, x, y), (Some(z), Some(x), Some(y)) if same(x, y) && !same(z, x));
         added[0] |= z.is_none() && x.is_some() && y.is_none_or(|y| !same(x.unwrap(), y));
         added[1] |= z.is_none() && y.is_some() && x.is_none_or(|x| !same(x, y.unwrap()));
@@ -604,6 +671,17 @@ fn settle_one(
             _ => return None, // changed on both sides, or deleted on one and changed on the other
         };
         decided.insert(k, d);
+    }
+    // two enumerators added with one value: each side took the next free one
+    let new = |l: &[Elem]| -> HashSet<String> {
+        l.iter().filter(|e| find(&be, &e.key).is_none()).filter_map(|e| e.value.clone()).collect()
+    };
+    let twice = |l: &[Elem], m: &[Elem]| {
+        let add = l.iter().filter(|e| find(&be, &e.key).is_none() && find(m, &e.key).is_none());
+        add.filter_map(|e| e.value.clone()).any(|v| new(m).contains(&v))
+    };
+    if twice(&oe, &te) || twice(&te, &oe) {
+        return None;
     }
     // the same, where git's line merge took a change made alike on both sides outside this conflict
     alike |= around.iter().any(|l| both_added.contains(l));
@@ -638,11 +716,12 @@ fn settle_one(
         if n > 0 {
             merged.push_str(&indent);
         }
-        merged.push_str(&e.text);
+        merged.push_str(&e.text[..e.end]);
         // it was last where it came from, so it had no comma; now something follows it
         if commas && !e.comma && e.last && n + 1 < out.len() {
             merged.push(',');
         }
+        merged.push_str(&e.text[e.end..]);
     }
     merged.push_str(&tail);
     Some(format!("{}{merged}{}", &text[..h.whole.start], &text[h.whole.end..]))
@@ -697,6 +776,20 @@ struct Chunk {
     /// Comments, attributes and blank lines in front of it.
     prefix: String,
     body: Body,
+    more: Option<Box<More>>,
+}
+
+/// What is kept of a declaration of a strict language beside its text.
+#[derive(Clone, Debug, PartialEq)]
+struct More {
+    /// Where in its text the line on which its body opens ends: its signature is before that.
+    split: usize,
+    /// First in its list: what separates it from the next one there.
+    gap: String,
+    /// The name it takes in its scope, and whether overloads can share it.
+    slot: Option<(String, bool)>,
+    /// `public:` and the like: it rules what follows it.
+    label: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -731,10 +824,13 @@ fn file(lang: Lang, src: &str, tree: &Tree) -> File {
     // a licence or module comment separated by a blank line from the first declaration is the file's header
     let mut header = String::new();
     if let Some(first) = members.first_mut()
-        && let Some(i) = first.prefix.rfind("\n\n")
+        && let Some(i) = match lang.is_strict() {
+            true => strict::header_end(lang, src, tree.root_node(), first.prefix.len()),
+            false => first.prefix.rfind("\n\n").map(|i| i + 2),
+        }
     {
-        header = first.prefix[..i + 2].to_string();
-        first.prefix = first.prefix[i + 2..].to_string();
+        header = first.prefix[..i].to_string();
+        first.prefix = first.prefix[i..].to_string();
     }
     File { header, members, footer: src[end..].to_string() }
 }
@@ -756,13 +852,41 @@ fn squash(s: &str) -> String {
 /// The declarations among `parent`'s children, each with the text in front of it from `start` on; returns them
 /// and where the last one ends.
 fn list(lang: Lang, src: &str, parent: Node, start: usize) -> (Vec<Chunk>, usize) {
+    let kids: Vec<Node> = (0..parent.child_count()).filter_map(|i| parent.child(i)).collect();
+    items(lang, src, &kids, start)
+}
+
+/// [`list`] of some neighbouring nodes.
+fn items(lang: Lang, src: &str, kids: &[Node], start: usize) -> (Vec<Chunk>, usize) {
     let bytes = src.as_bytes();
+    let strict = lang.strict();
     let mut out: Vec<Chunk> = vec![];
     let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut names = strict.map(|_| strict::Names::new(lang, kids, bytes));
     let mut prev = start;
-    for i in 0..parent.child_count() {
-        let Some(c) = parent.child(i) else { continue };
+    let mut next = 0;
+    while let Some(&c) = kids.get(next) {
+        let i = next;
+        next += 1;
         if !c.is_named() || c.start_byte() < prev {
+            continue;
+        }
+        // Swift's `#if` ... `#endif` are single nodes in the list: together they are one scope
+        if let Some(group) = strict.and_then(|_| strict::Group::at(lang, kids, i, bytes)) {
+            let (body, end) = group.cut(lang, src, kids);
+            next = group.close + 1;
+            let end = strict::line_comment(src, &kids[next..], end);
+            let body = match body {
+                Body::Container { header, members, footer } => {
+                    Body::Container { header, members, footer: footer + &src[group.end(kids)..end] }
+                }
+                leaf => leaf,
+            };
+            let more = More { split: 0, gap: String::new(), slot: None, label: false };
+            let prefix = src[prev..c.start_byte()].to_string();
+            let key = numbered(&mut seen, group.key);
+            out.push(Chunk { key, anon: false, first: out.is_empty(), prefix, body, more: Some(Box::new(more)) });
+            prev = end;
             continue;
         }
         let role = lang.role(c, bytes);
@@ -771,9 +895,9 @@ fn list(lang: Lang, src: &str, parent: Node, start: usize) -> (Vec<Chunk>, usize
         }
         let mut end = c.end_byte();
         // a separator right after a declaration goes with it
-        if let Some(nx) = parent.child(i + 1)
+        if let Some(nx) = kids.get(i + 1)
             && !nx.is_named()
-            && matches!(nx.kind(), ";" | ",")
+            && (matches!(nx.kind(), ";" | ",") || (strict.is_some() && nx.kind() == ":"))
         {
             end = nx.end_byte();
         }
@@ -785,13 +909,33 @@ fn list(lang: Lang, src: &str, parent: Node, start: usize) -> (Vec<Chunk>, usize
                 end += 1;
             }
         }
+        let mut role = role;
+        if strict.is_some() {
+            // a directive's node holds its line break; a comment behind a declaration on its line is about it
+            end = c.start_byte() + src[c.start_byte()..end].trim_end().len();
+            end = strict::line_comment(src, &kids[i + 1..], end);
+            // a body with nothing to merge member by member
+            if let Role::Container(_, b) = &role
+                && strict::members_start(lang, src, *b).is_none()
+                && let Role::Container(key, _) = role
+            {
+                role = Role::Entity(key);
+            }
+        }
         let prefix = src[prev..c.start_byte()].to_string();
         let text = &src[c.start_byte()..end];
         let (key, anon, body) = match role {
             Role::Container(key, b) => {
-                let first =
-                    (0..b.named_child_count()).filter_map(|j| b.named_child(j)).find(|f| !lang.header_part(b, *f));
-                let s = first.map(|f| line_start(src, f.start_byte(), b.start_byte())).unwrap_or(b.start_byte());
+                let s = match strict.and_then(|_| strict::members_start(lang, src, b)) {
+                    Some(s) => s,
+                    None => {
+                        let mut parts = (0..b.named_child_count()).filter_map(|j| b.named_child(j));
+                        let first = parts.find(|f| !lang.header_part(b, *f));
+                        first.map(|f| line_start(src, f.start_byte(), b.start_byte())).unwrap_or(b.start_byte())
+                    }
+                };
+                // an empty `#else` ends before the line break its members would start behind
+                let s = s.min(end);
                 let (members, mend) = list(lang, src, b, s);
                 let body = Body::Container {
                     header: src[c.start_byte()..s].to_string(),
@@ -804,13 +948,31 @@ fn list(lang: Lang, src: &str, parent: Node, start: usize) -> (Vec<Chunk>, usize
             Role::Import => (format!("import {}", lang.import_key(c, bytes)), false, Body::Leaf(text.to_string())),
             _ => (format!("anon {}", squash(text)), true, Body::Leaf(text.to_string())),
         };
-        let n = seen.entry(key.clone()).or_insert(0);
-        *n += 1;
-        let key = if *n > 1 { format!("{key} #{n}") } else { key };
-        out.push(Chunk { key, anon, first: out.is_empty(), prefix, body });
+        let more = strict.map(|s| {
+            Box::new(More {
+                split: strict::signature_end(src, c, end),
+                gap: String::new(),
+                slot: if anon { None } else { (s.slot)(&key, c, bytes) },
+                label: c.kind() == "access_specifier",
+            })
+        });
+        let key = match &mut names {
+            Some(n) if !anon => n.of(key, c, bytes),
+            _ => key,
+        };
+        let key = numbered(&mut seen, key);
+        out.push(Chunk { key, anon, first: out.is_empty(), prefix, body, more });
         prev = end;
     }
+    strict::set_gap(&mut out);
     (out, prev)
+}
+
+/// `key`, or `key #2` for the second of that name in one list.
+fn numbered(seen: &mut HashMap<String, usize>, key: String) -> String {
+    let n = seen.entry(key.clone()).or_insert(0);
+    *n += 1;
+    if *n > 1 { format!("{key} #{n}") } else { key }
 }
 
 fn render_list(chunks: &[Chunk]) -> String {
@@ -820,6 +982,11 @@ fn render_list(chunks: &[Chunk]) -> String {
         let lead = s.len() - s.trim_start().len();
         if i > 0 && c.first && !s[..lead].contains('\n') {
             // it was first where it came from: nothing separates it from what is now in front of it
+            match &c.more {
+                Some(m) => s.insert_str(0, &m.gap),
+                None => s.insert(0, '\n'),
+            }
+        } else if i > 0 && c.more.is_some() && !s[..lead].contains('\n') && strict::needs_line(&out, &s) {
             s.insert(0, '\n');
         }
         if i == 0 && !c.first {
@@ -855,6 +1022,15 @@ fn errors(t: &Tree) -> usize {
 
 // ---------- merging ----------
 
+/// The state of one merge.
+struct Merging {
+    strict: Option<&'static Strict>,
+    /// The declarations left with conflict markers.
+    conflicts: Vec<String>,
+    /// The declarations matched as moved, old key and new.
+    moved: HashSet<String>,
+}
+
 /// Three-way merge of a piece of text: one side's change, else a clean line merge.
 fn merge3(b: &str, o: &str, t: &str) -> Option<String> {
     if o == t || b == t {
@@ -870,12 +1046,12 @@ fn merge3(b: &str, o: &str, t: &str) -> Option<String> {
 }
 
 /// `merge3`, or when both sides changed the same lines: a line merge with conflict markers kept to this piece
-/// (`what` is added to `conflicts`).
-fn merge3_marked(b: &str, o: &str, t: &str, what: &str, conflicts: &mut Vec<String>) -> String {
+/// (`what` is added to the conflicts).
+fn merge3_marked(b: &str, o: &str, t: &str, what: &str, cx: &mut Merging) -> String {
     if let Some(m) = merge3(b, o, t) {
         return m;
     }
-    conflicts.push(what.to_string());
+    cx.conflicts.push(what.to_string());
     // a piece begins with the line break that ends the line before it: keep that out of the markers
     let lead = |s: &str| s.len() - s.trim_start_matches(['\n', '\r']).len();
     let l = if o.is_empty() { lead(t) } else { lead(o) };
@@ -896,7 +1072,7 @@ fn merge3_marked(b: &str, o: &str, t: &str, what: &str, conflicts: &mut Vec<Stri
     format!("{}{merged}", &(if o.is_empty() { t } else { o })[..l])
 }
 
-fn merge_chunk(b: Option<&Chunk>, o: &Chunk, t: &Chunk, conflicts: &mut Vec<String>) -> Result<Chunk, String> {
+fn merge_chunk(b: Option<&Chunk>, o: &Chunk, t: &Chunk, cx: &mut Merging) -> Result<Chunk, String> {
     if let (
         Some(Chunk { prefix: bp, body: Body::Container { header: bh, members: bm, footer: bf }, .. }),
         Body::Container { header: oh, members: om, footer: of },
@@ -905,15 +1081,16 @@ fn merge_chunk(b: Option<&Chunk>, o: &Chunk, t: &Chunk, conflicts: &mut Vec<Stri
     {
         let start = format!("the start of {}", o.key);
         let body = Body::Container {
-            header: merge3_marked(bh, oh, th, &start, conflicts),
-            members: merge_list(bm, om, tm, conflicts)?,
-            footer: merge3_marked(bf, of, tf, &format!("the end of {}", o.key), conflicts),
+            header: merge3_marked(bh, oh, th, &start, cx),
+            members: merge_list(bm, om, tm, cx)?,
+            footer: merge3_marked(bf, of, tf, &format!("the end of {}", o.key), cx),
         };
-        let prefix = merge3_marked(bp, &o.prefix, &t.prefix, &format!("the comments before {}", o.key), conflicts);
-        return Ok(Chunk { prefix, body, ..o.clone() });
+        let prefix = merge3_marked(bp, &o.prefix, &t.prefix, &format!("the comments before {}", o.key), cx);
+        return Ok(Chunk { prefix, body, first: o.first || (cx.strict.is_some() && t.first), ..o.clone() });
     }
-    let text = merge_leaf(b, o, t, &o.key, conflicts);
-    Ok(Chunk { prefix: String::new(), body: Body::Leaf(text), ..o.clone() })
+    let text = merge_leaf(b, o, t, &o.key, cx)?;
+    let first = o.first || (cx.strict.is_some() && t.first);
+    Ok(Chunk { prefix: String::new(), body: Body::Leaf(text), first, ..o.clone() })
 }
 
 /// `s` with commas put right line by line: none before a closing `}` / `]`, one after a value followed by another
@@ -976,16 +1153,26 @@ fn head(c: &Chunk) -> (String, String) {
 /// A declaration's three versions merged: the signature line and the rest each on their own when both merge
 /// cleanly so (a changed signature on one side and a changed first line of the body on the other are next to each
 /// other, a conflict to git's line merge, and no conflict here), else `merge3_marked` of the whole.
-fn merge_leaf(b: Option<&Chunk>, o: &Chunk, t: &Chunk, what: &str, conflicts: &mut Vec<String>) -> String {
+fn merge_leaf(b: Option<&Chunk>, o: &Chunk, t: &Chunk, what: &str, cx: &mut Merging) -> Result<String, String> {
+    if cx.strict.is_some() {
+        // comments, signature and body each on their own
+        if let Some(b) = b
+            && let Some(text) = strict::merge_parts(b, o, t, what)?
+        {
+            return Ok(text);
+        }
+        let base = b.map(Chunk::text).unwrap_or_default();
+        return Ok(merge3_marked(&base, &o.text(), &t.text(), what, cx));
+    }
     let none = (String::new(), String::new());
     let (bh, br) = b.map(head).unwrap_or(none);
     let ((oh, or), (th, tr)) = (head(o), head(t));
     if !bh.is_empty()
         && let (Some(h), Some(r)) = (merge3(&bh, &oh, &th), merge3(&br, &or, &tr))
     {
-        return format!("{h}{r}");
+        return Ok(format!("{h}{r}"));
     }
-    merge3_marked(&format!("{bh}{br}"), &o.text(), &t.text(), what, conflicts)
+    Ok(merge3_marked(&format!("{bh}{br}"), &o.text(), &t.text(), what, cx))
 }
 
 /// `l` with each run of statements outside declarations joined into one piece, keyed by what comes before it.
@@ -1063,22 +1250,35 @@ fn share(a: &str, b: &str) -> f64 {
 }
 
 /// Merge three lists of declarations by key.
-fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], conflicts: &mut Vec<String>) -> Result<Vec<Chunk>, String> {
+fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], cx: &mut Merging) -> Result<Vec<Chunk>, String> {
     let anon = |l: &[Chunk]| l.iter().filter(|c| c.anon).map(Chunk::text).collect::<Vec<_>>();
     let (ab, ao, at) = (anon(b), anon(o), anon(t));
     if ao != ab && at != ab && ao != at {
         // both sides changed statements: merge each run of them as one piece, named by the declaration before it
-        return merge_list(&runs(b), &runs(o), &runs(t), conflicts);
+        let (b, o, t) = (runs(b), runs(o), runs(t));
+        if cx.strict.is_some() {
+            strict::same_runs(&b, &o, &t)?;
+        }
+        return merge_list(&b, &o, &t, cx);
+    }
+    if cx.strict.is_some() {
+        strict::unambiguous(b, o, t)?;
+        strict::edited_imports(b, o, t)?;
     }
     let find = |l: &[Chunk], k: &str| l.iter().position(|c| c.key == k);
     // declarations one side moved (renamed, or extracted into a new one) while the other changed them in place
-    let (mut mo, mut mt) = (moves(b, o, t), moves(b, t, o));
+    let (mut mo, mut mt) = match cx.strict {
+        Some(_) => (strict::moves(b, o, t)?, strict::moves(b, t, o)?),
+        None => (moves(b, o, t), moves(b, t, o)),
+    };
     let both: Vec<String> = mo.keys().filter(|k| mt.contains_key(*k)).cloned().collect();
     for k in both {
         mo.remove(&k);
         mt.remove(&k);
     }
+    cx.moved.extend(mo.iter().chain(&mt).flat_map(|(from, to)| [from.clone(), to.clone()]));
     let moved_to: HashMap<&str, &str> = mo.iter().chain(&mt).map(|(from, to)| (to.as_str(), from.as_str())).collect();
+    let strict = cx.strict.is_some();
     // what becomes of each key: Some(chunk) kept, None dropped
     let mut decided: HashMap<String, Option<Chunk>> = HashMap::new();
     let mut keys: Vec<&str> = vec![];
@@ -1090,7 +1290,9 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], conflicts: &mut Vec<String>
     }
     for k in keys {
         let (cb, co, ct) = (find(b, k).map(|i| &b[i]), find(o, k).map(|i| &o[i]), find(t, k).map(|i| &t[i]));
-        let same = |x: &Chunk, y: &Chunk| x.text() == y.text();
+        // in the strict languages the blank lines in front of a declaration are not part of it
+        let lines = |c: &Chunk| c.text().trim_start_matches(['\n', '\r']).to_string();
+        let same = |x: &Chunk, y: &Chunk| if strict { lines(x) == lines(y) } else { x.text() == y.text() };
         if mo.contains_key(k) || mt.contains_key(k) {
             // what stayed of it on the side that moved it out; the other side's changes went with it
             let stayed = if mo.contains_key(k) { co } else { ct };
@@ -1104,23 +1306,28 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], conflicts: &mut Vec<String>
             } else {
                 (&o[find(o, from).expect("changed by ours")], ct.expect("moved to theirs"))
             };
-            let text = merge_leaf(Some(z), x, y, k, conflicts);
+            let text = merge_leaf(Some(z), x, y, k, cx)?;
             let at = co.or(ct).expect("added on one side");
             decided.insert(k.to_string(), Some(Chunk { prefix: String::new(), body: Body::Leaf(text), ..at.clone() }));
             continue;
         }
         let d = match (cb, co, ct) {
             (_, Some(x), Some(y)) if same(x, y) => Some(x.clone()),
-            (Some(z), Some(x), Some(y)) if same(z, x) => Some(Chunk { first: x.first, ..y.clone() }),
+            (Some(z), Some(x), Some(y)) if same(z, x) => {
+                Some(Chunk { first: x.first || (strict && y.first), ..y.clone() })
+            }
             (Some(z), Some(x), Some(y)) if same(z, y) => Some(x.clone()),
-            (z, Some(x), Some(y)) => Some(merge_chunk(z, x, y, conflicts)?),
+            (z, Some(x), Some(y)) => Some(merge_chunk(z, x, y, cx)?),
+            (Some(z), Some(x), None) | (Some(z), None, Some(x)) if strict && !same(z, x) && strict::conditional(k) => {
+                return Err(format!("{k} was changed on one side and is gone, or has another condition, on the other"));
+            }
             // deleted on one side, changed on the other: a conflict between the change and nothing
             (Some(z), Some(x), None) if !same(z, x) => {
-                let text = merge3_marked(&z.text(), &x.text(), "", &format!("{k} (deleted by theirs)"), conflicts);
+                let text = merge3_marked(&z.text(), &x.text(), "", &format!("{k} (deleted by theirs)"), cx);
                 Some(Chunk { prefix: String::new(), body: Body::Leaf(text), ..x.clone() })
             }
             (Some(z), None, Some(y)) if !same(z, y) => {
-                let text = merge3_marked(&z.text(), "", &y.text(), &format!("{k} (deleted by ours)"), conflicts);
+                let text = merge3_marked(&z.text(), "", &y.text(), &format!("{k} (deleted by ours)"), cx);
                 Some(Chunk { prefix: String::new(), body: Body::Leaf(text), ..y.clone() })
             }
             (Some(_), Some(_), None) | (Some(_), None, Some(_)) => None,
@@ -1129,6 +1336,9 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], conflicts: &mut Vec<String>
             (_, None, None) => None,
         };
         decided.insert(k.to_string(), d);
+    }
+    if let Some(s) = cx.strict {
+        return strict::arrange(s, b, o, t, &decided);
     }
     // ours' order; theirs' additions after the declaration they follow there
     let mut out: Vec<Chunk> = o.iter().filter_map(|c| decided[&c.key].clone()).collect();

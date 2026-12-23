@@ -1,0 +1,783 @@
+{
+  "about": "Real merges whose file conflicts in git's line merge. base, ours, theirs and committed are the files of the named revisions; expected is the reviewed result where it is not the committed file. A verdict is what a reader of the clean result found, comparing it with both sides and the commit.",
+  "cases": [
+    {
+      "dir": "java/mockito-runner-provider",
+      "language": "java",
+      "repository": "https://github.com/mockito/mockito",
+      "license": "MIT",
+      "license_file": "licenses/mockito-mockito.txt",
+      "base": "6d431e1115866b1947b637fe50ab630f247a1ab2",
+      "ours": "253ffe13a90443c6852a6b2c85a447a8b7309c3a",
+      "theirs": "6e0ad6279c601e775cd9bd487b3ae724ccc8bcdc",
+      "merge": "98d83ecc13f441265581cc3571f8035bf4cdf9a5",
+      "path": "src/test/java/org/mockito/internal/runners/util/RunnerProviderTest.java",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours adds an import, theirs drops a blank line at the same place; both rename the runner in the test. The result has the import and the rename once."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/mockito/mockito repo.git",
+        "git -C repo.git show 6d431e1115866b1947b637fe50ab630f247a1ab2:src/test/java/org/mockito/internal/runners/util/RunnerProviderTest.java > base.java",
+        "git -C repo.git show 253ffe13a90443c6852a6b2c85a447a8b7309c3a:src/test/java/org/mockito/internal/runners/util/RunnerProviderTest.java > ours.java",
+        "git -C repo.git show 6e0ad6279c601e775cd9bd487b3ae724ccc8bcdc:src/test/java/org/mockito/internal/runners/util/RunnerProviderTest.java > theirs.java",
+        "git -C repo.git show 98d83ecc13f441265581cc3571f8035bf4cdf9a5:src/test/java/org/mockito/internal/runners/util/RunnerProviderTest.java > committed.java",
+        "git merge-file -p --diff3 ours.java base.java theirs.java"
+      ]
+    },
+    {
+      "dir": "java/spring-saml2-error-mixin",
+      "language": "java",
+      "repository": "https://github.com/spring-projects/spring-security",
+      "license": "Apache-2.0",
+      "license_file": "licenses/spring-projects-spring-security.txt",
+      "base": "671cb75c72efd99aa24d9569630933a372c0b44c",
+      "ours": "29c6f855d785ac5e2c9f8f1aa0f75a8d6d40f6d6",
+      "theirs": "a551be65ebb5ec12366425ffbba5057b90ecc521",
+      "merge": "3f14445bd4c6c055f7050295b8ea098bec5eb038",
+      "path": "saml2/saml2-service-provider/src/main/java/org/springframework/security/saml2/jackson2/Saml2ErrorMixin.java",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Both sides shorten the annotations with the same two imports; ours also adds NullUnmarked and its import. The shared imports are there once, the annotation and its import are kept."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/spring-projects/spring-security repo.git",
+        "git -C repo.git show 671cb75c72efd99aa24d9569630933a372c0b44c:saml2/saml2-service-provider/src/main/java/org/springframework/security/saml2/jackson2/Saml2ErrorMixin.java > base.java",
+        "git -C repo.git show 29c6f855d785ac5e2c9f8f1aa0f75a8d6d40f6d6:saml2/saml2-service-provider/src/main/java/org/springframework/security/saml2/jackson2/Saml2ErrorMixin.java > ours.java",
+        "git -C repo.git show a551be65ebb5ec12366425ffbba5057b90ecc521:saml2/saml2-service-provider/src/main/java/org/springframework/security/saml2/jackson2/Saml2ErrorMixin.java > theirs.java",
+        "git -C repo.git show 3f14445bd4c6c055f7050295b8ea098bec5eb038:saml2/saml2-service-provider/src/main/java/org/springframework/security/saml2/jackson2/Saml2ErrorMixin.java > committed.java",
+        "git merge-file -p --diff3 ours.java base.java theirs.java"
+      ]
+    },
+    {
+      "dir": "java/rxjava-connectable-observable",
+      "language": "java",
+      "repository": "https://github.com/ReactiveX/RxJava",
+      "license": "Apache-2.0",
+      "license_file": "licenses/ReactiveX-RxJava.txt",
+      "base": "257a74480fd529a2bd0d091a3a6188a8ac2c6815",
+      "ours": "d3d27577c7f9b20f7b543f16f025c33eb31c2fc7",
+      "theirs": "128e598a9b4dafa4f03d65935bfad9c1e5467bfb",
+      "merge": "60ad0cfa2afddb110b02361a087bfe50b9ed56e7",
+      "path": "rxjava-core/src/main/java/rx/observables/ConnectableObservable.java",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours adds refCount() and its import, theirs removes the import of Func1. The result removes that import as theirs did; the person who merged left it in, unused, by hand."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/ReactiveX/RxJava repo.git",
+        "git -C repo.git show 257a74480fd529a2bd0d091a3a6188a8ac2c6815:rxjava-core/src/main/java/rx/observables/ConnectableObservable.java > base.java",
+        "git -C repo.git show d3d27577c7f9b20f7b543f16f025c33eb31c2fc7:rxjava-core/src/main/java/rx/observables/ConnectableObservable.java > ours.java",
+        "git -C repo.git show 128e598a9b4dafa4f03d65935bfad9c1e5467bfb:rxjava-core/src/main/java/rx/observables/ConnectableObservable.java > theirs.java",
+        "git -C repo.git show 60ad0cfa2afddb110b02361a087bfe50b9ed56e7:rxjava-core/src/main/java/rx/observables/ConnectableObservable.java > committed.java",
+        "git merge-file -p --diff3 ours.java base.java theirs.java"
+      ]
+    },
+    {
+      "dir": "java/retrofit-response-header",
+      "language": "java",
+      "repository": "https://github.com/square/retrofit",
+      "license": "Apache-2.0",
+      "license_file": "licenses/square-retrofit.txt",
+      "base": "6824525a728ce9f5054e50b7d599000f5c02ba6a",
+      "ours": "2ef7ca064584f60416581b0793557eb4277136a1",
+      "theirs": "941ae858bc7bc1d03887df36590bd7c9ec8cb184",
+      "merge": "8f5138693fb8dba2635995edc236b0b168363f09",
+      "path": "retrofit/src/main/java/retrofit/http/client/Response.java",
+      "how": "conflict",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/square/retrofit repo.git",
+        "git -C repo.git show 6824525a728ce9f5054e50b7d599000f5c02ba6a:retrofit/src/main/java/retrofit/http/client/Response.java > base.java",
+        "git -C repo.git show 2ef7ca064584f60416581b0793557eb4277136a1:retrofit/src/main/java/retrofit/http/client/Response.java > ours.java",
+        "git -C repo.git show 941ae858bc7bc1d03887df36590bd7c9ec8cb184:retrofit/src/main/java/retrofit/http/client/Response.java > theirs.java",
+        "git -C repo.git show 8f5138693fb8dba2635995edc236b0b168363f09:retrofit/src/main/java/retrofit/http/client/Response.java > committed.java",
+        "git merge-file -p --diff3 ours.java base.java theirs.java"
+      ]
+    },
+    {
+      "dir": "kotlin/ktor-case-insensitive-map-test",
+      "language": "kotlin",
+      "repository": "https://github.com/ktorio/ktor",
+      "license": "Apache-2.0",
+      "license_file": "licenses/ktorio-ktor.txt",
+      "base": "f248df3162ac0611d1da90cf8181004be74ef57e",
+      "ours": "dc8159e73ac273ca5320284f76580af2df9cc87d",
+      "theirs": "36c42ea4b0887459b40013b8effb6d9c4438548a",
+      "merge": "c1c60fee9a8b5b0be05896f6ea1cca75ef9683fd",
+      "path": "ktor-utils/common/test/io/ktor/util/CaseInsensitiveMapTest.kt",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Both sides add the same three tests, theirs more after them. Each test is there once."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/ktorio/ktor repo.git",
+        "git -C repo.git show f248df3162ac0611d1da90cf8181004be74ef57e:ktor-utils/common/test/io/ktor/util/CaseInsensitiveMapTest.kt > base.kt",
+        "git -C repo.git show dc8159e73ac273ca5320284f76580af2df9cc87d:ktor-utils/common/test/io/ktor/util/CaseInsensitiveMapTest.kt > ours.kt",
+        "git -C repo.git show 36c42ea4b0887459b40013b8effb6d9c4438548a:ktor-utils/common/test/io/ktor/util/CaseInsensitiveMapTest.kt > theirs.kt",
+        "git -C repo.git show c1c60fee9a8b5b0be05896f6ea1cca75ef9683fd:ktor-utils/common/test/io/ktor/util/CaseInsensitiveMapTest.kt > committed.kt",
+        "git merge-file -p --diff3 ours.kt base.kt theirs.kt"
+      ]
+    },
+    {
+      "dir": "kotlin/exposed-assert",
+      "language": "kotlin",
+      "repository": "https://github.com/JetBrains/Exposed",
+      "license": "Apache-2.0",
+      "license_file": "licenses/JetBrains-Exposed.txt",
+      "base": "8328d00278fdf4da87e9ca3dbe84b0a527048faf",
+      "ours": "ba8dc31f29174161bdb63a25767d8ef5bf98396e",
+      "theirs": "0ff74a91703b12de2d40de6bec705eaa024b77cf",
+      "merge": "9c38f237c5700bcaa8549be41a3a41b81cba8363",
+      "path": "src/test/kotlin/org/jetbrains/exposed/sql/tests/shared/Assert.kt",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Both sides make the same change in one function and add the same equalDateTime; ours rewrites assertEqualDateTime and adds imports. The shared changes are there once and the rewrite is kept, whose signature both write alike."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/JetBrains/Exposed repo.git",
+        "git -C repo.git show 8328d00278fdf4da87e9ca3dbe84b0a527048faf:src/test/kotlin/org/jetbrains/exposed/sql/tests/shared/Assert.kt > base.kt",
+        "git -C repo.git show ba8dc31f29174161bdb63a25767d8ef5bf98396e:src/test/kotlin/org/jetbrains/exposed/sql/tests/shared/Assert.kt > ours.kt",
+        "git -C repo.git show 0ff74a91703b12de2d40de6bec705eaa024b77cf:src/test/kotlin/org/jetbrains/exposed/sql/tests/shared/Assert.kt > theirs.kt",
+        "git -C repo.git show 9c38f237c5700bcaa8549be41a3a41b81cba8363:src/test/kotlin/org/jetbrains/exposed/sql/tests/shared/Assert.kt > committed.kt",
+        "git merge-file -p --diff3 ours.kt base.kt theirs.kt"
+      ]
+    },
+    {
+      "dir": "kotlin/coroutines-run-blocking-test",
+      "language": "kotlin",
+      "repository": "https://github.com/Kotlin/kotlinx.coroutines",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Kotlin-kotlinx.coroutines.txt",
+      "base": "305ac208f5f459385dc81e6a671b404bc822b0be",
+      "ours": "46cc6aab02228ac2016d09e3eba8bf49936d2924",
+      "theirs": "e44c9b278dff45b067df91350d148cecdd997d81",
+      "merge": "a7e10146781744f6df3865a1a33fa4e7cbc2c0b6",
+      "path": "core/kotlinx-coroutines-core/test/RunBlockingTest.kt",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours adds two tests and theirs one at the end of the class, and theirs renames the package. All three tests are kept, ours first."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/Kotlin/kotlinx.coroutines repo.git",
+        "git -C repo.git show 305ac208f5f459385dc81e6a671b404bc822b0be:core/kotlinx-coroutines-core/test/RunBlockingTest.kt > base.kt",
+        "git -C repo.git show 46cc6aab02228ac2016d09e3eba8bf49936d2924:core/kotlinx-coroutines-core/test/RunBlockingTest.kt > ours.kt",
+        "git -C repo.git show e44c9b278dff45b067df91350d148cecdd997d81:core/kotlinx-coroutines-core/test/RunBlockingTest.kt > theirs.kt",
+        "git -C repo.git show a7e10146781744f6df3865a1a33fa4e7cbc2c0b6:core/kotlinx-coroutines-core/test/RunBlockingTest.kt > committed.kt",
+        "git merge-file -p --diff3 ours.kt base.kt theirs.kt"
+      ]
+    },
+    {
+      "dir": "kotlin/exposed-database",
+      "language": "kotlin",
+      "repository": "https://github.com/JetBrains/Exposed",
+      "license": "Apache-2.0",
+      "license_file": "licenses/JetBrains-Exposed.txt",
+      "base": "8328d00278fdf4da87e9ca3dbe84b0a527048faf",
+      "ours": "ba8dc31f29174161bdb63a25767d8ef5bf98396e",
+      "theirs": "0ff74a91703b12de2d40de6bec705eaa024b77cf",
+      "merge": "9c38f237c5700bcaa8549be41a3a41b81cba8363",
+      "path": "src/main/kotlin/org/jetbrains/exposed/sql/Database.kt",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Both sides add the import and the version property alike, theirs also isVersionCovers, ours a dialect. The result keeps the four blanks both sides have on one empty line; the commit cleaned them."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/JetBrains/Exposed repo.git",
+        "git -C repo.git show 8328d00278fdf4da87e9ca3dbe84b0a527048faf:src/main/kotlin/org/jetbrains/exposed/sql/Database.kt > base.kt",
+        "git -C repo.git show ba8dc31f29174161bdb63a25767d8ef5bf98396e:src/main/kotlin/org/jetbrains/exposed/sql/Database.kt > ours.kt",
+        "git -C repo.git show 0ff74a91703b12de2d40de6bec705eaa024b77cf:src/main/kotlin/org/jetbrains/exposed/sql/Database.kt > theirs.kt",
+        "git -C repo.git show 9c38f237c5700bcaa8549be41a3a41b81cba8363:src/main/kotlin/org/jetbrains/exposed/sql/Database.kt > committed.kt",
+        "git merge-file -p --diff3 ours.kt base.kt theirs.kt"
+      ]
+    },
+    {
+      "dir": "kotlin/exposed-id-table",
+      "language": "kotlin",
+      "repository": "https://github.com/JetBrains/Exposed",
+      "license": "Apache-2.0",
+      "license_file": "licenses/JetBrains-Exposed.txt",
+      "base": "69ffa6ce82d5b178f5a19dc5020b5b971604af3e",
+      "ours": "24fe4b4674e9ccd84504b0eb4f14e7823cfedfa7",
+      "theirs": "6e1988913c6d8677d34dca991979474180e158da",
+      "merge": "e179d32bf14d4b019c56d3863725fb077c60a227",
+      "path": "src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/JetBrains/Exposed repo.git",
+        "git -C repo.git show 69ffa6ce82d5b178f5a19dc5020b5b971604af3e:src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt > base.kt",
+        "git -C repo.git show 24fe4b4674e9ccd84504b0eb4f14e7823cfedfa7:src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt > ours.kt",
+        "git -C repo.git show 6e1988913c6d8677d34dca991979474180e158da:src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt > theirs.kt",
+        "git -C repo.git show e179d32bf14d4b019c56d3863725fb077c60a227:src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt > committed.kt",
+        "git merge-file -p --diff3 ours.kt base.kt theirs.kt"
+      ]
+    },
+    {
+      "dir": "swift/swiftlint-regular-expression",
+      "language": "swift",
+      "repository": "https://github.com/realm/SwiftLint",
+      "license": "MIT",
+      "license_file": "licenses/realm-SwiftLint.txt",
+      "base": "aeb5d7ae442d6b590e7693a7214098a9328f951a",
+      "ours": "636efb5b143a69b4d46689166fdfecc1a2d2b4bf",
+      "theirs": "58eb0f69c4055bb2cb89b3df278eca6ce0fb1c34",
+      "merge": "7c12a63e8f97cb3fd87c4313d7e5d1d422556577",
+      "path": "Source/SwiftLintFramework/Extensions/NSRegularExpression+SwiftLint.swift",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours rewrites the signatures and options for Swift 3, theirs adds a blank line between the two functions. Both are kept."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/realm/SwiftLint repo.git",
+        "git -C repo.git show aeb5d7ae442d6b590e7693a7214098a9328f951a:Source/SwiftLintFramework/Extensions/NSRegularExpression+SwiftLint.swift > base.swift",
+        "git -C repo.git show 636efb5b143a69b4d46689166fdfecc1a2d2b4bf:Source/SwiftLintFramework/Extensions/NSRegularExpression+SwiftLint.swift > ours.swift",
+        "git -C repo.git show 58eb0f69c4055bb2cb89b3df278eca6ce0fb1c34:Source/SwiftLintFramework/Extensions/NSRegularExpression+SwiftLint.swift > theirs.swift",
+        "git -C repo.git show 7c12a63e8f97cb3fd87c4313d7e5d1d422556577:Source/SwiftLintFramework/Extensions/NSRegularExpression+SwiftLint.swift > committed.swift",
+        "git merge-file -p --diff3 ours.swift base.swift theirs.swift"
+      ]
+    },
+    {
+      "dir": "swift/nimble-environment",
+      "language": "swift",
+      "repository": "https://github.com/Quick/Nimble",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Quick-Nimble.txt",
+      "base": "cd6dfb86f496fcd96ce0bc6da962cd936bf41903",
+      "ours": "1cc763cd577103ab95d58fb92fe3cee964abd4f9",
+      "theirs": "df937ffd185b3dd1a44e0c234121cf826b599eb4",
+      "merge": "025d0e25fc043534ae24e645e6729cd15851e28d",
+      "path": "Sources/Nimble/Adapters/NimbleEnvironment.swift",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Both sides make the class an NSObject; ours also simplifies the queue in init() next to it. The result has the shared change once and the simplified queue."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/Quick/Nimble repo.git",
+        "git -C repo.git show cd6dfb86f496fcd96ce0bc6da962cd936bf41903:Sources/Nimble/Adapters/NimbleEnvironment.swift > base.swift",
+        "git -C repo.git show 1cc763cd577103ab95d58fb92fe3cee964abd4f9:Sources/Nimble/Adapters/NimbleEnvironment.swift > ours.swift",
+        "git -C repo.git show df937ffd185b3dd1a44e0c234121cf826b599eb4:Sources/Nimble/Adapters/NimbleEnvironment.swift > theirs.swift",
+        "git -C repo.git show 025d0e25fc043534ae24e645e6729cd15851e28d:Sources/Nimble/Adapters/NimbleEnvironment.swift > committed.swift",
+        "git merge-file -p --diff3 ours.swift base.swift theirs.swift"
+      ]
+    },
+    {
+      "dir": "swift/rxswift-scroll-view-tests",
+      "language": "swift",
+      "repository": "https://github.com/ReactiveX/RxSwift",
+      "license": "MIT",
+      "license_file": "licenses/ReactiveX-RxSwift.txt",
+      "base": "cd779765b081d3af94646409194d20e91cfbed06",
+      "ours": "c475ed2fd8e34fee7cbefc037468c93b0814b132",
+      "theirs": "dcbad877e7935d5ef26b1536b56439ea2e4583e6",
+      "merge": "22da0a64939a2901affc26e22854881632b06654",
+      "path": "Tests/RxCocoaTests/UIScrollView+RxTests.swift",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours adds one test and theirs several at the end of the same extension, theirs also edits the tests before it. All are kept, ours first."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/ReactiveX/RxSwift repo.git",
+        "git -C repo.git show cd779765b081d3af94646409194d20e91cfbed06:Tests/RxCocoaTests/UIScrollView+RxTests.swift > base.swift",
+        "git -C repo.git show c475ed2fd8e34fee7cbefc037468c93b0814b132:Tests/RxCocoaTests/UIScrollView+RxTests.swift > ours.swift",
+        "git -C repo.git show dcbad877e7935d5ef26b1536b56439ea2e4583e6:Tests/RxCocoaTests/UIScrollView+RxTests.swift > theirs.swift",
+        "git -C repo.git show 22da0a64939a2901affc26e22854881632b06654:Tests/RxCocoaTests/UIScrollView+RxTests.swift > committed.swift",
+        "git merge-file -p --diff3 ours.swift base.swift theirs.swift"
+      ]
+    },
+    {
+      "dir": "swift/vapor-server-driver",
+      "language": "swift",
+      "repository": "https://github.com/vapor/vapor",
+      "license": "MIT",
+      "license_file": "licenses/vapor-vapor.txt",
+      "base": "b3fe329771336783fd361bca087a08491d9c90aa",
+      "ours": "9e45e4dbd04bd2b5ede73f69ebbcaf0cb39a09be",
+      "theirs": "e688bdc2df7f753885f372410d47dffa7050551f",
+      "merge": "25a8538528eefe255125c07ce7216d63e1636a11",
+      "path": "Sources/Vapor/Server/ServerDriver.swift",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours empties both protocols and gives them parents, theirs only ends the file with a line break. The result has both; the commit left out the line break."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/vapor/vapor repo.git",
+        "git -C repo.git show b3fe329771336783fd361bca087a08491d9c90aa:Sources/Vapor/Server/ServerDriver.swift > base.swift",
+        "git -C repo.git show 9e45e4dbd04bd2b5ede73f69ebbcaf0cb39a09be:Sources/Vapor/Server/ServerDriver.swift > ours.swift",
+        "git -C repo.git show e688bdc2df7f753885f372410d47dffa7050551f:Sources/Vapor/Server/ServerDriver.swift > theirs.swift",
+        "git -C repo.git show 25a8538528eefe255125c07ce7216d63e1636a11:Sources/Vapor/Server/ServerDriver.swift > committed.swift",
+        "git merge-file -p --diff3 ours.swift base.swift theirs.swift"
+      ]
+    },
+    {
+      "dir": "swift/vapor-abort",
+      "language": "swift",
+      "repository": "https://github.com/vapor/vapor",
+      "license": "MIT",
+      "license_file": "licenses/vapor-vapor.txt",
+      "base": "208102530dd445fa4f158b05607b20069c642d8f",
+      "ours": "de31b85dfa439679c9c28cc13e34343ea1b23910",
+      "theirs": "a8fc5f3520456bb0f7d03be5f22d858e5d7b815b",
+      "merge": "9bfd5b8f9f53f6bb67951bfca2cea95f584f43bf",
+      "path": "Sources/Vapor/Core/Abort.swift",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/vapor/vapor repo.git",
+        "git -C repo.git show 208102530dd445fa4f158b05607b20069c642d8f:Sources/Vapor/Core/Abort.swift > base.swift",
+        "git -C repo.git show de31b85dfa439679c9c28cc13e34343ea1b23910:Sources/Vapor/Core/Abort.swift > ours.swift",
+        "git -C repo.git show a8fc5f3520456bb0f7d03be5f22d858e5d7b815b:Sources/Vapor/Core/Abort.swift > theirs.swift",
+        "git -C repo.git show 9bfd5b8f9f53f6bb67951bfca2cea95f584f43bf:Sources/Vapor/Core/Abort.swift > committed.swift",
+        "git merge-file -p --diff3 ours.swift base.swift theirs.swift"
+      ]
+    },
+    {
+      "dir": "c/libuv-win-util",
+      "language": "c",
+      "repository": "https://github.com/libuv/libuv",
+      "license": "MIT",
+      "license_file": "licenses/libuv-libuv.txt",
+      "base": "803f5a096e1ce3d1b22c59565185e5a728ec2abd",
+      "ours": "e7758e126f3e69dca0502228c0a393c5e82a185b",
+      "theirs": "0e6e4abedcfe02ccf5da4c4257faa113170c20b4",
+      "merge": "71f6c0edb85b8de59fd8b2e6f2822ee430bc6d5b",
+      "path": "src/win/util.c",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Each side adds an include at its own place and functions at the end of the file. All are kept, ours first."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/libuv/libuv repo.git",
+        "git -C repo.git show 803f5a096e1ce3d1b22c59565185e5a728ec2abd:src/win/util.c > base.c",
+        "git -C repo.git show e7758e126f3e69dca0502228c0a393c5e82a185b:src/win/util.c > ours.c",
+        "git -C repo.git show 0e6e4abedcfe02ccf5da4c4257faa113170c20b4:src/win/util.c > theirs.c",
+        "git -C repo.git show 71f6c0edb85b8de59fd8b2e6f2822ee430bc6d5b:src/win/util.c > committed.c",
+        "git merge-file -p --diff3 ours.c base.c theirs.c"
+      ]
+    },
+    {
+      "dir": "c/micropython-usb-header",
+      "language": "c",
+      "repository": "https://github.com/micropython/micropython",
+      "license": "MIT",
+      "license_file": "licenses/micropython-micropython.txt",
+      "base": "532f2c30f66c9ff1e4f2aded29b98ba0db5ec341",
+      "ours": "01156d510c728408be4fd3100bcee18e8985ac00",
+      "theirs": "565fdccfd21b9304a37e9602d33cf64b15781f6a",
+      "merge": "d71cd86dc1b1a95ab1cbe82e4b205407a5fa1199",
+      "path": "stm/usb.h",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Each side adds one prototype between the same two; ours also adds three macros. The result has both prototypes, ours first; the commit has theirs first. The order of two prototypes means nothing."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/micropython/micropython repo.git",
+        "git -C repo.git show 532f2c30f66c9ff1e4f2aded29b98ba0db5ec341:stm/usb.h > base.h",
+        "git -C repo.git show 01156d510c728408be4fd3100bcee18e8985ac00:stm/usb.h > ours.h",
+        "git -C repo.git show 565fdccfd21b9304a37e9602d33cf64b15781f6a:stm/usb.h > theirs.h",
+        "git -C repo.git show d71cd86dc1b1a95ab1cbe82e4b205407a5fa1199:stm/usb.h > committed.h",
+        "git merge-file -p --diff3 ours.h base.h theirs.h"
+      ]
+    },
+    {
+      "dir": "c/micropython-objcomplex",
+      "language": "c",
+      "repository": "https://github.com/micropython/micropython",
+      "license": "MIT",
+      "license_file": "licenses/micropython-micropython.txt",
+      "base": "e03c0533fe467439bae1addd6d2a2ee57a9370e4",
+      "ours": "d49420e74c721bb6c61925a6c9a2addbaeed3382",
+      "theirs": "a5a01df81d01705b9f04264cc46fbb1bc32641b3",
+      "merge": "97209d38e17a0f3cb2a2d3f03d726fd322b4808f",
+      "path": "py/objcomplex.c",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours moves complex_type up in the file, theirs changes its last field to .methods = NULL in place. The result has it once, at the new place, with the new field; the commit in addition rewrote it by hand with designated initialisers."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/micropython/micropython repo.git",
+        "git -C repo.git show e03c0533fe467439bae1addd6d2a2ee57a9370e4:py/objcomplex.c > base.c",
+        "git -C repo.git show d49420e74c721bb6c61925a6c9a2addbaeed3382:py/objcomplex.c > ours.c",
+        "git -C repo.git show a5a01df81d01705b9f04264cc46fbb1bc32641b3:py/objcomplex.c > theirs.c",
+        "git -C repo.git show 97209d38e17a0f3cb2a2d3f03d726fd322b4808f:py/objcomplex.c > committed.c",
+        "git merge-file -p --diff3 ours.c base.c theirs.c"
+      ]
+    },
+    {
+      "dir": "c/micropython-objcell",
+      "language": "c",
+      "repository": "https://github.com/micropython/micropython",
+      "license": "MIT",
+      "license_file": "licenses/micropython-micropython.txt",
+      "base": "880ce2d7fabc127b4bca7b6f2ea8b82d0977045f",
+      "ours": "c06763a0207dde7f2060f7b1670a0b99298a01f8",
+      "theirs": "fd04bb3bacf5dbc4d79c04a49520e3e81abb7352",
+      "merge": "270112f7312f724e46ae34649dfce3ec43b697e0",
+      "path": "py/objcell.c",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/micropython/micropython repo.git",
+        "git -C repo.git show 880ce2d7fabc127b4bca7b6f2ea8b82d0977045f:py/objcell.c > base.c",
+        "git -C repo.git show c06763a0207dde7f2060f7b1670a0b99298a01f8:py/objcell.c > ours.c",
+        "git -C repo.git show fd04bb3bacf5dbc4d79c04a49520e3e81abb7352:py/objcell.c > theirs.c",
+        "git -C repo.git show 270112f7312f724e46ae34649dfce3ec43b697e0:py/objcell.c > committed.c",
+        "git merge-file -p --diff3 ours.c base.c theirs.c"
+      ]
+    },
+    {
+      "dir": "cpp/sfml-window-drm",
+      "language": "cpp",
+      "repository": "https://github.com/SFML/SFML",
+      "license": "Zlib",
+      "license_file": "licenses/SFML-SFML.txt",
+      "base": "c1064bae925693667c7a34cad264bd5ea3ece177",
+      "ours": "3b6db4d18c064c46fd4cae6c36d9c991797a7899",
+      "theirs": "ed6d94481035fb23416690b4c6cf3f1fef3f3cf3",
+      "merge": "dc9d794722b76dff5818e035f11bfee6ee4ca65c",
+      "path": "src/SFML/Window/DRM/WindowImplDRM.cpp",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours sorts the includes and changes signatures, theirs removes one include and rewrites the body of a function ours left alone. The result has the order of ours without that include, and the new body."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/SFML/SFML repo.git",
+        "git -C repo.git show c1064bae925693667c7a34cad264bd5ea3ece177:src/SFML/Window/DRM/WindowImplDRM.cpp > base.cpp",
+        "git -C repo.git show 3b6db4d18c064c46fd4cae6c36d9c991797a7899:src/SFML/Window/DRM/WindowImplDRM.cpp > ours.cpp",
+        "git -C repo.git show ed6d94481035fb23416690b4c6cf3f1fef3f3cf3:src/SFML/Window/DRM/WindowImplDRM.cpp > theirs.cpp",
+        "git -C repo.git show dc9d794722b76dff5818e035f11bfee6ee4ca65c:src/SFML/Window/DRM/WindowImplDRM.cpp > committed.cpp",
+        "git merge-file -p --diff3 ours.cpp base.cpp theirs.cpp"
+      ]
+    },
+    {
+      "dir": "cpp/sfml-sound-reader-mp3",
+      "language": "cpp",
+      "repository": "https://github.com/SFML/SFML",
+      "license": "Zlib",
+      "license_file": "licenses/SFML-SFML.txt",
+      "base": "97a1bf2f5dcb640ae0ce2f771b1234d1678d8db5",
+      "ours": "5cd8a164dd7311710f53d12efcf01009a5b2107d",
+      "theirs": "2503b002995e98e6beb12f890d9afb0c4c2c13ac",
+      "merge": "a5dbe59f07a9f168c9c3c10b0aee49f082247fab",
+      "path": "src/SFML/Audio/SoundFileReaderMp3.cpp",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Theirs replaces one include in the block where ours removes another, ours reformats the rest. The result has theirs' include and ours' text."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/SFML/SFML repo.git",
+        "git -C repo.git show 97a1bf2f5dcb640ae0ce2f771b1234d1678d8db5:src/SFML/Audio/SoundFileReaderMp3.cpp > base.cpp",
+        "git -C repo.git show 5cd8a164dd7311710f53d12efcf01009a5b2107d:src/SFML/Audio/SoundFileReaderMp3.cpp > ours.cpp",
+        "git -C repo.git show 2503b002995e98e6beb12f890d9afb0c4c2c13ac:src/SFML/Audio/SoundFileReaderMp3.cpp > theirs.cpp",
+        "git -C repo.git show a5dbe59f07a9f168c9c3c10b0aee49f082247fab:src/SFML/Audio/SoundFileReaderMp3.cpp > committed.cpp",
+        "git merge-file -p --diff3 ours.cpp base.cpp theirs.cpp"
+      ]
+    },
+    {
+      "dir": "cpp/catch2-approx",
+      "language": "cpp",
+      "repository": "https://github.com/catchorg/Catch2",
+      "license": "BSL-1.0",
+      "license_file": "licenses/catchorg-Catch2.txt",
+      "base": "8a14af701e020311f9e7b13a0adba2692b12d5ec",
+      "ours": "e658bacb04ef5c14c1dcb192c9e5c99cef390582",
+      "theirs": "7e4038d8488596e850a11c8fe236b59bca605444",
+      "merge": "aa42dd92d104e894e2b54d29a3defdf4b00eec21",
+      "path": "include/internal/catch_approx.hpp",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours moves bodies out of the class and drops a condition around the templates, theirs removes the copy constructor that ours had removed too. The result is ours' class without it."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/catchorg/Catch2 repo.git",
+        "git -C repo.git show 8a14af701e020311f9e7b13a0adba2692b12d5ec:include/internal/catch_approx.hpp > base.hpp",
+        "git -C repo.git show e658bacb04ef5c14c1dcb192c9e5c99cef390582:include/internal/catch_approx.hpp > ours.hpp",
+        "git -C repo.git show 7e4038d8488596e850a11c8fe236b59bca605444:include/internal/catch_approx.hpp > theirs.hpp",
+        "git -C repo.git show aa42dd92d104e894e2b54d29a3defdf4b00eec21:include/internal/catch_approx.hpp > committed.hpp",
+        "git merge-file -p --diff3 ours.hpp base.hpp theirs.hpp"
+      ]
+    },
+    {
+      "dir": "cpp/catch2-version",
+      "language": "cpp",
+      "repository": "https://github.com/catchorg/Catch2",
+      "license": "BSL-1.0",
+      "license_file": "licenses/catchorg-Catch2.txt",
+      "base": "08147a23f923103c87d1eac3dc30a9ecc4a753c4",
+      "ours": "182fc3e46e65191045567e6fcbfee8476e408889",
+      "theirs": "69817831780b9b833c792d8c8ccd60f9b279c343",
+      "merge": "46066ede17c8d91f8f38828e0f66394455548bfd",
+      "path": "include/internal/catch_version.cpp",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/catchorg/Catch2 repo.git",
+        "git -C repo.git show 08147a23f923103c87d1eac3dc30a9ecc4a753c4:include/internal/catch_version.cpp > base.cpp",
+        "git -C repo.git show 182fc3e46e65191045567e6fcbfee8476e408889:include/internal/catch_version.cpp > ours.cpp",
+        "git -C repo.git show 69817831780b9b833c792d8c8ccd60f9b279c343:include/internal/catch_version.cpp > theirs.cpp",
+        "git -C repo.git show 46066ede17c8d91f8f38828e0f66394455548bfd:include/internal/catch_version.cpp > committed.cpp",
+        "git merge-file -p --diff3 ours.cpp base.cpp theirs.cpp"
+      ]
+    },
+    {
+      "dir": "csharp/serilog-assembly-info",
+      "language": "csharp",
+      "repository": "https://github.com/serilog/serilog",
+      "license": "Apache-2.0",
+      "license_file": "licenses/serilog-serilog.txt",
+      "base": "a4ca61bc719183a2151103449518f4c97978dba9",
+      "ours": "4e5b6c5b60a6f371c4d556bfb7c39e928f8475b3",
+      "theirs": "1e62438e805d4c86a530a36353d65c164be32207",
+      "merge": "86e709ca49faa1d2400c59967cc53718dc2b424c",
+      "path": "src/Serilog.FullNetFx/Properties/AssemblyInfo.cs",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours removes two version attributes, theirs puts the attribute after them under a condition. The result has the condition and not the two attributes."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/serilog/serilog repo.git",
+        "git -C repo.git show a4ca61bc719183a2151103449518f4c97978dba9:src/Serilog.FullNetFx/Properties/AssemblyInfo.cs > base.cs",
+        "git -C repo.git show 4e5b6c5b60a6f371c4d556bfb7c39e928f8475b3:src/Serilog.FullNetFx/Properties/AssemblyInfo.cs > ours.cs",
+        "git -C repo.git show 1e62438e805d4c86a530a36353d65c164be32207:src/Serilog.FullNetFx/Properties/AssemblyInfo.cs > theirs.cs",
+        "git -C repo.git show 86e709ca49faa1d2400c59967cc53718dc2b424c:src/Serilog.FullNetFx/Properties/AssemblyInfo.cs > committed.cs",
+        "git merge-file -p --diff3 ours.cs base.cs theirs.cs"
+      ]
+    },
+    {
+      "dir": "csharp/automapper-ctor-param",
+      "language": "csharp",
+      "repository": "https://github.com/AutoMapper/AutoMapper",
+      "license": "MIT",
+      "license_file": "licenses/AutoMapper-AutoMapper.txt",
+      "base": "ad3b65dead9878847ca612e6fc19b4d6b0a51609",
+      "ours": "412f8a44198bb646c62c0f27d449cad7a3b8be8e",
+      "theirs": "e0ee7ee35a2b8a5c78ffc2514f1ba49fd766b075",
+      "merge": "b7077aaefb2af77f69ba2d8a864d269a8509b9fd",
+      "path": "src/UnitTests/IMappingExpression/ForCtorParam.cs",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours adds one test and theirs two at the end of the same class, theirs also a nested class and one using less. All are kept, ours first."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/AutoMapper/AutoMapper repo.git",
+        "git -C repo.git show ad3b65dead9878847ca612e6fc19b4d6b0a51609:src/UnitTests/IMappingExpression/ForCtorParam.cs > base.cs",
+        "git -C repo.git show 412f8a44198bb646c62c0f27d449cad7a3b8be8e:src/UnitTests/IMappingExpression/ForCtorParam.cs > ours.cs",
+        "git -C repo.git show e0ee7ee35a2b8a5c78ffc2514f1ba49fd766b075:src/UnitTests/IMappingExpression/ForCtorParam.cs > theirs.cs",
+        "git -C repo.git show b7077aaefb2af77f69ba2d8a864d269a8509b9fd:src/UnitTests/IMappingExpression/ForCtorParam.cs > committed.cs",
+        "git merge-file -p --diff3 ours.cs base.cs theirs.cs"
+      ]
+    },
+    {
+      "dir": "csharp/serilog-some",
+      "language": "csharp",
+      "repository": "https://github.com/serilog/serilog",
+      "license": "Apache-2.0",
+      "license_file": "licenses/serilog-serilog.txt",
+      "base": "887a2ed07761137557aba5969856f85f6a4e9953",
+      "ours": "3ba9d2a1669133b7535fa34b90282b3408bb5d51",
+      "theirs": "9376b930db9e1da8f9922baf33b52c0d60af3071",
+      "merge": "8a57c075382d2cc67c5279f3a938de2f011afc91",
+      "path": "test/Serilog.PerformanceTests/Support/Some.cs",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours removes three using directives, theirs those and two more, and rewrites the method. The result has what theirs leaves; the commit differs only in having lost the byte order mark all three versions start with."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/serilog/serilog repo.git",
+        "git -C repo.git show 887a2ed07761137557aba5969856f85f6a4e9953:test/Serilog.PerformanceTests/Support/Some.cs > base.cs",
+        "git -C repo.git show 3ba9d2a1669133b7535fa34b90282b3408bb5d51:test/Serilog.PerformanceTests/Support/Some.cs > ours.cs",
+        "git -C repo.git show 9376b930db9e1da8f9922baf33b52c0d60af3071:test/Serilog.PerformanceTests/Support/Some.cs > theirs.cs",
+        "git -C repo.git show 8a57c075382d2cc67c5279f3a938de2f011afc91:test/Serilog.PerformanceTests/Support/Some.cs > committed.cs",
+        "git merge-file -p --diff3 ours.cs base.cs theirs.cs"
+      ]
+    },
+    {
+      "dir": "csharp/dapper-benchmark-soma",
+      "language": "csharp",
+      "repository": "https://github.com/DapperLib/Dapper",
+      "license": "Apache-2.0",
+      "license_file": "licenses/DapperLib-Dapper.txt",
+      "base": "a46354a2e2cee94410f92669a6d8f4bc0affcd18",
+      "ours": "6904fa4ed5270c3da7950dd77b904f0be389bc9c",
+      "theirs": "610d8f65bcf1d72dbe083305b6cb018ef89a5126",
+      "merge": "01c6a1396759084a2d413a4ba426dc81edca6eb9",
+      "path": "Dapper.Tests.Performance/Benchmarks.Soma.cs",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/DapperLib/Dapper repo.git",
+        "git -C repo.git show a46354a2e2cee94410f92669a6d8f4bc0affcd18:Dapper.Tests.Performance/Benchmarks.Soma.cs > base.cs",
+        "git -C repo.git show 6904fa4ed5270c3da7950dd77b904f0be389bc9c:Dapper.Tests.Performance/Benchmarks.Soma.cs > ours.cs",
+        "git -C repo.git show 610d8f65bcf1d72dbe083305b6cb018ef89a5126:Dapper.Tests.Performance/Benchmarks.Soma.cs > theirs.cs",
+        "git -C repo.git show 01c6a1396759084a2d413a4ba426dc81edca6eb9:Dapper.Tests.Performance/Benchmarks.Soma.cs > committed.cs",
+        "git merge-file -p --diff3 ours.cs base.cs theirs.cs"
+      ]
+    },
+    {
+      "dir": "php/symfony-null-style",
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "license": "MIT",
+      "license_file": "licenses/symfony-console.txt",
+      "base": "0aff1982feec6ac2a86f821957761b707c0071e6",
+      "ours": "9aa3be6047137c3058b25597c13622571756581f",
+      "theirs": "dbdf6adcb88d5f83790e1efb57ef4074309d3931",
+      "merge": "3540f0686ba584a29871407a5d464ae42d1f142f",
+      "path": "Formatter/NullOutputFormatterStyle.php",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours removes the comments and adds a deprecation to two methods whose signatures theirs changes. The result has the new signatures with the new bodies and no comments."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/symfony/console repo.git",
+        "git -C repo.git show 0aff1982feec6ac2a86f821957761b707c0071e6:Formatter/NullOutputFormatterStyle.php > base.php",
+        "git -C repo.git show 9aa3be6047137c3058b25597c13622571756581f:Formatter/NullOutputFormatterStyle.php > ours.php",
+        "git -C repo.git show dbdf6adcb88d5f83790e1efb57ef4074309d3931:Formatter/NullOutputFormatterStyle.php > theirs.php",
+        "git -C repo.git show 3540f0686ba584a29871407a5d464ae42d1f142f:Formatter/NullOutputFormatterStyle.php > committed.php",
+        "git merge-file -p --diff3 ours.php base.php theirs.php"
+      ]
+    },
+    {
+      "dir": "php/composer-rule-set-iterator-test",
+      "language": "php",
+      "repository": "https://github.com/composer/composer",
+      "license": "MIT",
+      "license_file": "licenses/composer-composer.txt",
+      "base": "fb93036a70c9520cab99b46723ebc8f2e6fd82a6",
+      "ours": "4e4304ae7df0992248c1ee3fea980c519424629a",
+      "theirs": "f1a71f5599a46323acf503c00735794c810bb28e",
+      "merge": "45ecbae8f59e43046d40b4ac7b519f3ba25c277c",
+      "path": "tests/Composer/Test/DependencyResolver/RuleSetIteratorTest.php",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours adds one use declaration next to the one theirs replaces, and renames constants. The result has both use declarations and the new names."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/composer/composer repo.git",
+        "git -C repo.git show fb93036a70c9520cab99b46723ebc8f2e6fd82a6:tests/Composer/Test/DependencyResolver/RuleSetIteratorTest.php > base.php",
+        "git -C repo.git show 4e4304ae7df0992248c1ee3fea980c519424629a:tests/Composer/Test/DependencyResolver/RuleSetIteratorTest.php > ours.php",
+        "git -C repo.git show f1a71f5599a46323acf503c00735794c810bb28e:tests/Composer/Test/DependencyResolver/RuleSetIteratorTest.php > theirs.php",
+        "git -C repo.git show 45ecbae8f59e43046d40b4ac7b519f3ba25c277c:tests/Composer/Test/DependencyResolver/RuleSetIteratorTest.php > committed.php",
+        "git merge-file -p --diff3 ours.php base.php theirs.php"
+      ]
+    },
+    {
+      "dir": "php/twig-profiler-visitor",
+      "language": "php",
+      "repository": "https://github.com/twigphp/Twig",
+      "license": "BSD-3-Clause",
+      "license_file": "licenses/twigphp-Twig.txt",
+      "base": "a41a6cce6272a1dd027089e711fff488b4d9b614",
+      "ours": "31629a69f7a074e44e3f180b3940a579f56ed3fb",
+      "theirs": "2117e4b1bc592c346886b4e757dba827002df655",
+      "merge": "63b3ddd11a81001500d1809004553173af1540e9",
+      "path": "src/Profiler/NodeVisitor/ProfilerNodeVisitor.php",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours changes the interface and the signatures, theirs the bodies, a property and a method it removes. The result has both, and ours' removal of the class alias."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/twigphp/Twig repo.git",
+        "git -C repo.git show a41a6cce6272a1dd027089e711fff488b4d9b614:src/Profiler/NodeVisitor/ProfilerNodeVisitor.php > base.php",
+        "git -C repo.git show 31629a69f7a074e44e3f180b3940a579f56ed3fb:src/Profiler/NodeVisitor/ProfilerNodeVisitor.php > ours.php",
+        "git -C repo.git show 2117e4b1bc592c346886b4e757dba827002df655:src/Profiler/NodeVisitor/ProfilerNodeVisitor.php > theirs.php",
+        "git -C repo.git show 63b3ddd11a81001500d1809004553173af1540e9:src/Profiler/NodeVisitor/ProfilerNodeVisitor.php > committed.php",
+        "git merge-file -p --diff3 ours.php base.php theirs.php"
+      ]
+    },
+    {
+      "dir": "php/symfony-port-matcher-test",
+      "language": "php",
+      "repository": "https://github.com/symfony/http-foundation",
+      "license": "MIT",
+      "license_file": "licenses/symfony-http-foundation.txt",
+      "base": "d57511f7f6c9b3b3e397c63966c09159f87dc301",
+      "ours": "09f049a29042f1b4f369926fdff7da38a9ecce19",
+      "theirs": "6f1f8df59534a38de07214066d3fd71f2da65dc1",
+      "merge": "fd087d43a4f723090e3675bb20bed43bd0e9c702",
+      "path": "Tests/RequestMatcher/PortRequestMatcherTest.php",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours turns the annotation of the first test into an attribute, theirs adds a second test with an annotation. The result keeps the new test as theirs wrote it; the person who merged also turned its annotation into an attribute by hand."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/symfony/http-foundation repo.git",
+        "git -C repo.git show d57511f7f6c9b3b3e397c63966c09159f87dc301:Tests/RequestMatcher/PortRequestMatcherTest.php > base.php",
+        "git -C repo.git show 09f049a29042f1b4f369926fdff7da38a9ecce19:Tests/RequestMatcher/PortRequestMatcherTest.php > ours.php",
+        "git -C repo.git show 6f1f8df59534a38de07214066d3fd71f2da65dc1:Tests/RequestMatcher/PortRequestMatcherTest.php > theirs.php",
+        "git -C repo.git show fd087d43a4f723090e3675bb20bed43bd0e9c702:Tests/RequestMatcher/PortRequestMatcherTest.php > committed.php",
+        "git merge-file -p --diff3 ours.php base.php theirs.php"
+      ]
+    },
+    {
+      "dir": "php/symfony-emoji-output",
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "license": "MIT",
+      "license_file": "licenses/symfony-console.txt",
+      "base": "0f758dfab4608cac6a342b7e7f80cb84c9cc98ca",
+      "ours": "d7bca2fe05241dc7732d0c8b6d551b879f5d0a7d",
+      "theirs": "051e66585a23a244bc669a12f125e533e51b2500",
+      "merge": "2759090bb3cb2b0b6d855b1ca8c88001936a5396",
+      "path": "Tests/Fixtures/Style/SymfonyStyle/command/command_21.php",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/symfony/console repo.git",
+        "git -C repo.git show 0f758dfab4608cac6a342b7e7f80cb84c9cc98ca:Tests/Fixtures/Style/SymfonyStyle/command/command_21.php > base.php",
+        "git -C repo.git show d7bca2fe05241dc7732d0c8b6d551b879f5d0a7d:Tests/Fixtures/Style/SymfonyStyle/command/command_21.php > ours.php",
+        "git -C repo.git show 051e66585a23a244bc669a12f125e533e51b2500:Tests/Fixtures/Style/SymfonyStyle/command/command_21.php > theirs.php",
+        "git -C repo.git show 2759090bb3cb2b0b6d855b1ca8c88001936a5396:Tests/Fixtures/Style/SymfonyStyle/command/command_21.php > committed.php",
+        "git merge-file -p --diff3 ours.php base.php theirs.php"
+      ]
+    }
+  ]
+}

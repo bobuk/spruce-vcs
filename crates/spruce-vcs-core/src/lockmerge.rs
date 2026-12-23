@@ -38,28 +38,10 @@ pub const DRIVER: &str = "spruce-lock";
 /// The structural merge driver for source files (`spruce merge-driver code`, crate `spruce-vcs-merge`).
 pub const CODE_DRIVER: &str = "spruce-code";
 
-/// Source files merged by `spruce merge-driver code`: JavaScript, TypeScript (and TSX/JSX), Python, Rust, Go, Lua,
-/// Ruby.
-pub const CODE_FILES: &[&str] = &[
-    "*.js",
-    "*.mjs",
-    "*.cjs",
-    "*.jsx",
-    "*.ts",
-    "*.mts",
-    "*.cts",
-    "*.tsx",
-    "*.py",
-    "*.pyi",
-    "*.rs",
-    "*.go",
-    "*.lua",
-    "*.rb",
-    "*.rake",
-    "*.gemspec",
-    "*.json",
-    "*.toml",
-];
+/// Source files merged by `spruce merge-driver code`: the file patterns of every language spruce-vcs-merge has a
+/// description of, from the table it recognises files by (also of the languages a build leaves out: their files merge
+/// as text).
+pub const CODE_FILES: &[&str] = spruce_vcs_merge::PATTERNS;
 
 /// Whether `path` is a lock file the lock driver regenerates (`*.json` patterns for the code driver can match one
 /// such as package-lock.json: the code driver hands it over). Pinned by the tests `code_driver_hands_package_lock_over`
