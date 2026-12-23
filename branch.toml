@@ -1,0 +1,8 @@
+format = 1
+name = "cm/journalgc-02"
+author = "CM"
+created = "2026-12-23T23:31:54Z"
+base = "ab4aa189028882a2ab044cdba91e0c0c5e813762"
+status = "open"
+head = "53aaa3212e1214d3ff86a815f0d9afd729134ff5"
+external_id = "journalgc#02"
