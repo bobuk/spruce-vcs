@@ -133,6 +133,10 @@ fn watched(repo: &Repo, name: &str) -> Vec<(String, String)> {
         // (the record here may be one the remote has not got yet)
         let r = meta_ref(name);
         pairs.push((r.clone(), crate::record_sync::tracking(repo, &r)));
+        if let Some(copy) = crate::record_public::public_name(repo, &r) {
+            let kept = crate::record_sync::tracking(repo, &copy);
+            pairs.push((copy, kept));
+        }
     }
     pairs
 }

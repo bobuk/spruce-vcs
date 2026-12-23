@@ -39,6 +39,20 @@ Some errors add fields next to `error` (for example `conflict_paths` on a confli
 (`error.kind` `safe_blocked` or `safe_not_inspected`) has [`safe`](#spruce-safe-check---history): `status`, `findings`
 and `failures`.
 
+A command that sent something to the project's remote, or found out what it would send, also has `publication`; so has
+`spruce init` (`spruce setup`) with a remote:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `publication.remote` | string | The remote's name. |
+| `publication.push_urls` | array of string | Where a push really goes, without passwords. |
+| `publication.repository` | string or null | `owner/name` on github.com that `gh` was asked about. |
+| `publication.visibility` | string | `private`, `public` or `unknown` (handled as public). |
+| `publication.reason` | string or null | Why it is unknown. |
+| `publication.journal` | object | The policy in force: `push` (`all`, `metadata`, `none`; `null` when another value is set, and then no journal is sent), `source` (`options`, `personal`, `project` or `default`: by the visibility) and `generated_setting` (the project's config has the `push = "all"` an older `spruce init` wrote, which does not count). |
+| `publication.records` | string | How tasks and marks go there: `full`, `anonymous`, or `local` (not at all). |
+| `publication.notice` | string or null | The same for a person, in one line; `null` for a private one. |
+
 ## `spruce status`
 
 On a task branch:
@@ -373,7 +387,7 @@ below are next to `error`.
 | `verify_file` | string or null | The accepted-exceptions file read: `.spruce/verify.toml` (main's), or the absolute path of the local one (`<git common dir>/spruce/verify.toml`); null: neither. |
 | `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
 | `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool, and `paths`, array of string, in the kinds about protected files) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted), `record_pending` (bool: with a local main, a landing not on the remote's main yet whose record here is missing or still open, as a fetch left it; not a violation). |
-| `landings[].violations[].kind` | string | `no_trailers` (not a spruce landing), `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`, `no_sponsor` (see below); and about files that `.spruce/owners` of the commit before protects, named in `paths`: `owner_approvals_missing` (the reviews the landing names lack approvals), `owner_evidence_missing` (it names none, or none of its branch), `owner_rules_invalid` (it landed while the rules could not be used). |
+| `landings[].violations[].kind` | string | `no_trailers` (not a spruce landing), `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`, `no_sponsor` (see below); and about files that `.spruce/owners` of the commit before protects, named in `paths`: `owner_approvals_missing` (the reviews the landing names lack approvals), `owner_evidence_missing` (it names none, or none of its branch, or the record here is a public copy, which has no reviews), `owner_rules_invalid` (it landed while the rules could not be used). |
 | `marks` | array of object | Every mark, and every `refs/marks/*` without metadata, by name. |
 | `marks[].name` | string | The mark. |
 | `marks[].target` | string | The target in its `mark.toml` (for `no_meta`: what `refs/marks/<name>` points to). |
@@ -897,24 +911,26 @@ text says the same.
 | `records` | object | As in `status`. |
 | `unrecorded` | array of object | As in `journal`: the steps that wait in the queue or were skipped. |
 | `journal` | object or null | See below. `null` outside a repository set up with spruce. |
+| `publications` | object | What the project's remote has of journals, records and marks; see below. |
 | `checks` | array of object | See below, always in the same order. `id` and `scope` together name one. |
 | `totals` | object | How many checks there are: |
 | `totals.ok`, `totals.warning`, `totals.blocker` | number | Checks with this `severity`. |
 | `totals.incomplete`, `totals.not_applicable` | number | Checks with this `status`; the incomplete ones are among the warnings. |
 | `repairs` | array of object | What `--fix` did; empty without it. |
 
-`tracked_secrets`, `records` and `unrecorded` are absent when they were not found out: outside a repository, or when time
-ran out. `recommended_next_commands` has the `commands` of all checks, each once.
+`tracked_secrets`, `records`, `unrecorded` and `publications` are absent when they were not found out: outside a repository
+(`publications`: one set up with spruce), or when time ran out. `recommended_next_commands` has the `commands` of all checks,
+each once.
 
 A check (`checks[]`):
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | string | Stable: `git.version`, `spruce.binary`, `spruce.path`, `repository`, `disk.worktree`, `disk.git`, `disk.journal`, `access.worktree`, `access.git`, `access.spruce`, `access.journal`, `access.temp`, `attributes`, `driver.lock`, `driver.code`, `fsmonitor`, `paths.secrets`, `repository.metadata`, `agent.<name>` (`claude`, `codex`, `gemini`, `cursor`) and, for an agent that is here, `agent.<name>.hooks`, `.command`, `.instructions`, `.duplicate`; `remote.project`, `visibility.project`, `remote.journal`, `visibility.journal`, `signing`, `journal.mode`, `journal.delivery`, `journal.content`, `journal.queue`, `journal.transcripts`, `journal.unsent`. |
+| `id` | string | Stable: `git.version`, `spruce.binary`, `spruce.path`, `repository`, `disk.worktree`, `disk.git`, `disk.journal`, `access.worktree`, `access.git`, `access.spruce`, `access.journal`, `access.temp`, `attributes`, `driver.lock`, `driver.code`, `fsmonitor`, `paths.secrets`, `repository.metadata`, `agent.<name>` (`claude`, `codex`, `gemini`, `cursor`) and, for an agent that is here, `agent.<name>.hooks`, `.command`, `.instructions`, `.duplicate`; `remote.project`, `visibility.project`, `remote.journal`, `visibility.journal`, `signing`, `publications`, `journal.mode`, `journal.delivery`, `journal.content`, `journal.queue`, `journal.transcripts`, `journal.unsent`. |
 | `scope` | string | `machine`, `global` (this user), `project`, `local` (Claude Code's own settings of one person in a project) or `repository`. |
 | `severity` | string or null | `ok`, `warning`, `blocker`; `null` when it does not apply. |
 | `status` | string | `checked`; `incomplete`: not found out, always a warning; `not_applicable`. |
-| `outcome` | string | The answer in one word, e.g. `complete`, `partial`, `old`, `changed`, `malformed`, `duplicate`, `unavailable`, `missing`, `offline`, `timeout`, `not_authorized`, `missing_or_denied`, `locked`, `unknown`. New words may come. |
+| `outcome` | string | The answer in one word, e.g. `complete`, `partial`, `old`, `changed`, `malformed`, `duplicate`, `unavailable`, `missing`, `offline`, `timeout`, `not_authorized`, `missing_or_denied`, `locked`, `unknown`; of `publications`: `exposed` (a public remote has full ones), `may_be_exposed` (who can read the remote is not known), `anonymous`, `private`, `none`, `unreachable`, `unread`. New words may come. |
 | `reason` | string | One line or more for people. Never the contents of a file, a key or what a tool printed. |
 | `agent` | string or null | The agent it is about. |
 | `path` | string or null | The file, folder or program it is about. |
@@ -935,7 +951,7 @@ A repair (`repairs[]`): `check`, `scope` and `agent` of the check, `path` (strin
 |---|---|---|
 | `enabled` | bool | `journal.enabled`. |
 | `mode` | string or null | `normal`, `local`, `remote`; `null` when the configured place cannot be used (check `journal.mode`). |
-| `push` | string or null | `all`, `metadata`, `none`; `null` for another value. |
+| `push` | string or null | What a push sends: `all`, `metadata`, `none`. Without a setting that follows from who can read the project's remote. `null`: another value is set (then nothing is sent), or that was not found out. |
 | `storage` | string or null | The folder on this machine that holds the steps. |
 | `destination` | string or null | Where pushes take them, without a login; `null`: nowhere. |
 | `sent` | bool | By these settings steps leave this clone. |
@@ -946,3 +962,17 @@ A repair (`repairs[]`): `check`, `scope` and `agent` of the check, `path` (strin
 | `unsent_sessions` | number or null | Sessions with steps in the journal here that were not sent yet; `null` when none are sent. |
 
 A number is `null` when it was not found out.
+
+`publications`: the refs as the server lists them now, whatever this clone remembers of them. Nothing is ever deleted.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `destination` | object or null | As [`publication`](#every-command); `null` without a remote. |
+| `servers` | array of object | One for each push URL: |
+| `servers[].url` | string | Without a login. |
+| `servers[].state` | string | `published`, `no_publications` (code only), `empty` (no refs at all) or `unreachable`. |
+| `servers[].error` | string or null | Why it is `unreachable`, in one word: an outcome of `remote.project`. |
+| `servers[].counts` | object or null | Refs of each kind: `journals_full`, `journals_legacy_metadata` (up to 0.9.2: may hold prompts and commands), `journals_metadata`, `tasks_full`, `tasks_anonymous`, `marks_full`, `marks_anonymous` (a mark has two refs), `locks`, `other`. `null` when it is `unreachable`. |
+| `servers[].refs` | array of object | `ref`, `kind` (a key of `counts`) and `checked` (`false`: its content was not looked at, for time ran out or it could not be read, so it is taken for the worse). |
+| `servers[].cleanup` | array of string | Commands that delete the full and the old ones on the server; not those that were not looked at. The `reason` of the check has the first of them; `commands` and `recommended_next_commands` have none. |
+| `warning` | string or null | What deleting them does not do; `null` when there is nothing to delete. |

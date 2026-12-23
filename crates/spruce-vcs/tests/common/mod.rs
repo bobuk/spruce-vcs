@@ -6,6 +6,9 @@ use std::io::Write;
 pub use std::path::{Path, PathBuf};
 pub use std::process::{Command, Stdio};
 
+pub mod github;
+use github::{path_with_gh, private_remotes};
+
 pub struct Env {
     _tmp: tempfile::TempDir,
     pub root: PathBuf,
@@ -21,10 +24,27 @@ impl Env {
             &gitconfig,
             // no fsmonitor daemon in test repositories: spruce turns it on for worktrees (macOS) unless it is set,
             // and parallel fetches block on a daemon's IPC socket
-            "[user]\n\tname = Tester\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tfsmonitor = false\n",
+            format!(
+                "[user]\n\tname = Tester\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\t\
+                 fsmonitor = false\n{}",
+                private_remotes(&root)
+            ),
         )
         .unwrap();
         Env { _tmp: tmp, root, gitconfig }
+    }
+
+    /// Take the private GitHub away: the bare repositories are plain folders again, that nobody can tell anything about.
+    pub fn plain_remotes(&self) {
+        let text = std::fs::read_to_string(&self.gitconfig).unwrap();
+        std::fs::write(&self.gitconfig, text.replace(&private_remotes(&self.root), "")).unwrap();
+    }
+
+    /// What [`Env::cmd`] sets, for `Options::git_env` of a repository opened in the test itself.
+    pub fn git_env(&self) -> Vec<(String, String)> {
+        let mut env = github::env(&self.root);
+        env.push(("GIT_CONFIG_GLOBAL".into(), self.gitconfig.to_string_lossy().into_owned()));
+        env
     }
 
     pub fn cmd(&self, program: &str, dir: &Path, args: &[&str]) -> Command {
@@ -33,6 +53,7 @@ impl Env {
             .args(args)
             .env("GIT_CONFIG_GLOBAL", &self.gitconfig)
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("PATH", path_with_gh())
             .env("HOME", &self.root);
         c
     }

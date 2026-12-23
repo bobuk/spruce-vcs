@@ -381,6 +381,8 @@ pub(crate) fn checked_out_in(repo: &Repo, refname: &str) -> Option<std::path::Pa
 /// (`force`: local refs are put back anyway). Main on the remote is never rewound: its change is undone by landing a
 /// revert, and a branch that operation landed is reopened.
 pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
+    // (what safe mode asks before is part of the publication)
+    let _publication = repo.publication();
     let all = list(repo, None)?;
     let target =
         match n {

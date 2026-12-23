@@ -481,6 +481,7 @@ fn documented_configurations_do_what_they_say() {
 fn what_was_published_before_stays_published() {
     // documented: a change of mode does not take back what `normal` has sent, and the readers still show it
     let w = World::new();
+    w.set("push = \"all\"");
     let repo = w.open();
     repo.journal_record(Step { data: json!({ "output": "SENT-MARK" }), ..step("s1", "x") }).unwrap();
     assert_eq!(repo.journal_push()["pushed"], true);

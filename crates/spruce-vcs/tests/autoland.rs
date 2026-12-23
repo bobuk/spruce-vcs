@@ -17,12 +17,21 @@ const PEOPLE: &str = "[[people]]\nname = \"Tester\"\nemail = \"t@example.com\"\n
      [[people]]\nname = \"Ann\"\nemail = \"ann@example.com\"\n\n\
      [[people]]\nname = \"Claude\"\nemail = \"claude@agents.example\"\nrole = \"agent\"\non_behalf_of = \"ann@example.com\"\n";
 
-/// A project in `app` (remote `r.git`), where a person landed `line` for `agent = true` and these people.
+/// A project in `app` (remote `remote.git`), where a person landed `line` for `agent = true` and these people.
 fn project(line: &str, people: &str) -> World {
     let w = World::empty();
-    w.ok(&w.root, &["init", "--create-remote", "r.git", "app"]);
+    w.ok(&w.root, &["init", "--create-remote", "remote.git", "app"]);
     set_up(&w, &w.app, line, people);
     w
+}
+
+/// The remote is a private repository on GitHub from now on, as far as spruce can tell: records go there as they are.
+/// Without this it is a folder, which gets anonymous copies.
+fn make_private(w: &World) {
+    let file = w.root.join("gitconfig");
+    put(&file, &(read(&file) + &common::github::private_remotes(&w.root)));
+    let gh = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/bin/gh");
+    std::os::unix::fs::symlink(gh, w.bin.join("gh")).unwrap();
 }
 
 fn set_up(w: &World, dir: &Path, line: &str, people: &str) {
@@ -78,12 +87,12 @@ fn text(w: &World, args: &[&str]) -> String {
 }
 
 fn remote_main(w: &World) -> String {
-    w.git(&w.root.join("r.git"), &["rev-parse", "main"])
+    w.git(&w.root.join("remote.git"), &["rev-parse", "main"])
 }
 
 /// How many commits are on the remote's main.
 fn landings(w: &World) -> usize {
-    w.git(&w.root.join("r.git"), &["rev-list", "--count", "main"]).parse().unwrap()
+    w.git(&w.root.join("remote.git"), &["rev-list", "--count", "main"]).parse().unwrap()
 }
 
 fn state(w: &World, name: &str) -> Value {
@@ -211,6 +220,40 @@ fn refused_merged(w: &World, args: &[&str]) -> Value {
     let (code, v) = run(w, args);
     assert_eq!((code != 0, &v["error"]["kind"]), (true, &j!("already_merged")), "{v:#}");
     v
+}
+
+#[test]
+fn others_see_who_landed_only_where_records_are_private() {
+    for private in [true, false] {
+        let w = project("agent = true", PEOPLE);
+        if private {
+            make_private(&w);
+        }
+        let head = task(&w, "t1");
+        let v = w.ok(&w.app, &["merge", "t1", "--agent", EMAIL, "--head", &head]);
+        assert_eq!(v["publication"]["visibility"] == "private", private, "{v:#}");
+        // this clone knows everything, also after it heard from the remote again
+        w.git(&w.app, &["fetch", "-q"]);
+        let mine = w.ok(&w.app, &["branch", "show", "t1"]);
+        assert_eq!((&mine["merged_by"], &mine["agent_landing"]["agent"]), (&j!(AGENT), &j!(AGENT)));
+        // the records on the remote
+        let remote = w.root.join("remote.git");
+        let refs = w.git(&remote, &["for-each-ref", "--format=%(refname)", "refs/spruce/branches"]);
+        let mut said = String::new();
+        for r in refs.lines() {
+            said += &w.git(&remote, &["log", "--format=%an %ae %cn %ce %B", r, "--", "branch.toml"]);
+            said += &w.git(&remote, &["show", &format!("{r}:branch.toml")]);
+        }
+        assert!(said.contains(v["commit"].as_str().unwrap()), "the landing is there: {said}");
+        for name in ["claude@agents.example", "ann@example.com", "agent_landing"] {
+            assert_eq!(said.contains(name), private, "{name}: {said}");
+        }
+        // another clone checks the landing by main and its trailers in both
+        w.ok(&w.root, &["clone", "remote.git", "other"]);
+        let v = w.ok(&w.root.join("other"), &["verify"]);
+        let l = &v["landings"][0];
+        assert_eq!((&v["violations"], &l["landed_via"], &l["sponsor"]), (&j!(0), &j!("agent"), &j!(SPONSOR)));
+    }
 }
 
 #[test]
@@ -759,9 +802,10 @@ fn a_head_that_moved_is_checked_again() {
     assert_ne!(a.passed[0], a.passed[1]);
 
     // someone pushes to the branch between `finish` and `merge`, and marks it ready
+    make_private(&w);
     start(&w, "t2");
     let other = w.root.join("other");
-    w.ok(&w.root, &["clone", "r.git", "other"]);
+    w.ok(&w.root, &["clone", "remote.git", "other"]);
     let mut a = Agent::new(&w, "claude");
     let (mut once, there) = (true, &w);
     a.meanwhile = Box::new(move |step| {
@@ -801,7 +845,7 @@ fn a_missing_approval_stops_the_agent() {
 fn a_push_that_is_refused_leaves_the_task_open() {
     let w = project("agent = true", PEOPLE);
     start(&w, "t1");
-    let hook = w.root.join("r.git/hooks/pre-receive");
+    let hook = w.root.join("remote.git/hooks/pre-receive");
     write_program(&hook, "while read o n r; do [ \"$r\" != refs/heads/main ] || { echo no >&2; exit 1; }; done");
     let mut a = Agent::new(&w, "claude");
     a.stays("t1", End::Stopped("remote_rejected".into()));
@@ -831,17 +875,30 @@ fn lose_the_answer(w: &World, stay: bool) -> PathBuf {
 
 #[test]
 fn a_landing_whose_answer_was_lost_is_not_repeated() {
+    // the remote has the record as it is, or an anonymous copy of it
+    for private in [true, false] {
+        lost_answers(&|| {
+            let w = project("agent = true", PEOPLE);
+            if private {
+                make_private(&w);
+            }
+            start(&w, "t1");
+            w
+        });
+    }
+}
+
+fn lost_answers(world: &dyn Fn() -> World) {
     // the network is back at once: spruce finds out itself
-    let w = project("agent = true", PEOPLE);
-    start(&w, "t1");
+    let w = world();
     let mut a = Agent::new(&w, "claude");
     let down = lose_the_answer(&w, false);
     a.landed("t1");
+    assert_eq!(w.ok(&w.app, &["branch", "show", "t1"])["agent_landing"]["sponsor"], SPONSOR);
     assert_eq!((a.times("merge"), read(&down.with_extension("log"))), (1, "push\n".into()));
 
     // it is back when the agent looks, as it is told to
-    let w = project("agent = true", PEOPLE);
-    start(&w, "t1");
+    let w = world();
     let mut a = Agent::new(&w, "claude");
     let down = lose_the_answer(&w, true);
     let n = landings(&w);
@@ -857,8 +914,7 @@ fn a_landing_whose_answer_was_lost_is_not_repeated() {
     assert_eq!((landings(&w), read(&down.with_extension("log"))), (n + 1, "push\n".into()), "once");
 
     // it stays away: nobody says that the task landed, or tries to land it over and over
-    let w = project("agent = true", PEOPLE);
-    start(&w, "t1");
+    let w = world();
     let mut a = Agent::new(&w, "claude");
     let down = lose_the_answer(&w, true);
     let n = landings(&w);

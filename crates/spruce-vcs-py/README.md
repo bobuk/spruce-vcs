@@ -24,7 +24,8 @@ except spruce.SpruceError as e:
 
 Methods mirror `spruce_vcs_core::Repo`: `branches`, `branch`, `branch_ready`, `branch_merged`, `branch_adopt`,
 `journal_sessions`, `journal`, `journal_record`, `journal_diff`, `restore_step`, `why`, `log`, `verify`,
-`prepare_worktree`, `journal_push`, `journal_sources`, `journal_source`, `take_journal_warnings`. They return plain dicts and lists (the same fields as the library's types; see
+`prepare_worktree`, `journal_push`, `journal_sources`, `journal_source`, `take_journal_warnings`,
+`take_publication_notices`. They return plain dicts and lists (the same fields as the library's types; see
 `spruce.pyi`), release the GIL while git works, and raise `spruce.SpruceError` with `kind`, `code` (the CLI exit
 code), `slug`, `message`, `next` and `data`.
 

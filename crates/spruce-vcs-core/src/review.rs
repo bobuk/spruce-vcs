@@ -353,6 +353,7 @@ pub fn add(repo: &Repo, name: &str, verdict: Verdict, text: &str) -> Result<(Bra
         repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
         Ok((m, r))
     };
+    let _publication = repo.publication();
     for _ in 0..3 {
         match repo.holding(attempt) {
             Ok(done) => return Ok(done),

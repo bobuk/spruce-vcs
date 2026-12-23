@@ -108,7 +108,7 @@ fn room_on_the_volumes() {
         (0, "blocker/checked/full"),
     ] {
         for volume in ["worktree", "git", "journal"] {
-            w.set("SPRUCE_TEST_DOCTOR", format!("space.{volume}={bytes}"));
+            w.set("SPRUCE_TEST_DOCTOR", format!("{PATIENT};space.{volume}={bytes}"));
             let r = w.doctor();
             let c = r.is(&format!("disk.{volume}"), "repository", want);
             assert_eq!(r.code, i32::from(bytes == 0));
@@ -840,9 +840,13 @@ fn nobody_is_asked_for_a_login() {
     let denied = "echo 'git@github.com: Permission denied (publickey).' >&2; exit 255";
     w.fake("ssh", &ssh(&format!("echo \"$*\" >> '{}'; {denied}", log.display())));
     w.set("SSH_AUTH_SOCK", "/home/x/.1password/agent.sock");
+    std::fs::remove_file(&log).unwrap();
     let r = w.doctor();
     r.is("remote.project", "", "warning/incomplete/may_ask");
-    assert!(read(&log).contains("IdentityAgent=none"));
+    r.is("publications", "", "warning/incomplete/unreachable");
+    assert_eq!(r.json["publications"]["servers"][0]["error"], "may_ask");
+    let said = read(&log);
+    assert!(said.lines().all(|l| l.contains("BatchMode=yes") && l.contains("IdentityAgent=none")), "{said}");
     // a command of the person's own is left as it is
     w.set("GIT_SSH_COMMAND", format!("'{}'", w.fake("my-connect", denied).display()));
     w.doctor().is("remote.project", "", "blocker/checked/not_authorized");
@@ -865,8 +869,10 @@ fn a_path_without_a_repository_and_no_remote() {
 
 // ---- the journal ----
 
-const PUBLIC: &str = "echo '{\"visibility\": \"public\", \"private\": false, \"x\": \"S3NT1NEL\"}'";
-const PRIVATE: &str = "echo '{\"visibility\": \"private\", \"private\": true}'";
+/// `gh api repos/o/r` and `gh repo view github.com/o/r` in one.
+const PUBLIC: &str =
+    "echo '{\"nameWithOwner\": \"o/r\", \"visibility\": \"public\", \"private\": false, \"x\": \"S3NT1NEL\"}'";
+const PRIVATE: &str = "echo '{\"nameWithOwner\": \"o/r\", \"visibility\": \"private\", \"private\": true}'";
 
 fn personal(w: &World, text: &str) {
     put(&w.app.join(".git/spruce/config.toml"), text);
@@ -877,48 +883,55 @@ fn where_the_journal_goes_and_who_sees_it() {
     let w = World::new();
     on_a_host(&w);
     w.fake("ssh", &ssh("exit 1"));
-    for (gh, seen, delivery, content) in [
-        (Some(PUBLIC), "ok/checked/public", "warning/checked/public", "warning/checked/full_public"),
-        (Some(PRIVATE), "ok/checked/private", "ok/checked/private", "ok/checked/full"),
+    // who sees it, and where the whole of it goes when a person says so
+    for (gh, seen, delivery) in [
+        (Some(PUBLIC), "ok/checked/public", "warning/checked/public"),
+        (Some(PRIVATE), "ok/checked/private", "ok/checked/private"),
         (
             Some("echo 'gh: Not Found (HTTP 404) S3NT1NEL' >&2; exit 1"),
             "warning/incomplete/unknown",
             "warning/incomplete/unknown",
-            "warning/checked/full_public",
         ),
         (
             Some("echo '{\"visibility\": \"private\", \"private\": false}'"),
             "warning/incomplete/unknown",
             "warning/incomplete/unknown",
-            "warning/checked/full_public",
         ),
         (
             Some("echo 'please run: gh auth login' >&2; exit 4"),
             "warning/incomplete/no_login",
             "warning/incomplete/unknown",
-            "warning/checked/full_public",
         ),
-        (None, "warning/incomplete/no_provider", "warning/incomplete/unknown", "warning/checked/full_public"),
+        (None, "warning/incomplete/no_provider", "warning/incomplete/unknown"),
     ] {
         match gh {
             Some(s) => drop(w.fake("gh", s)),
             None => std::fs::remove_file(w.bin.join("gh")).unwrap(),
         }
-        personal(&w, "");
-        let r = w.doctor();
-        r.is("visibility.project", "", seen);
-        r.is("journal.mode", "", "ok/checked/normal");
-        r.is("journal.delivery", "", delivery);
-        let c = r.is("journal.content", "", content);
-        assert_eq!(c["reason"].as_str().unwrap().contains("FULL CONTENT"), content.ends_with("full_public"));
-        let j = &r.json["journal"];
-        assert_eq!((&j["push"], &j["sent"]), (&json!("all"), &json!(true)));
-        assert_eq!(j["destination"], "git@github.com:o/r.git");
-        // less of it, and nothing
-        personal(&w, "[journal]\npush = \"metadata\"\n");
-        let r = w.doctor();
-        r.is("journal.delivery", "", delivery);
-        r.is("journal.content", "", "ok/checked/metadata");
+        let private = delivery == "ok/checked/private";
+        let who = delivery.rsplit('/').next().unwrap();
+        // copies without text go anywhere; without a word of the person's all of it goes to a private repository only
+        let copies = (format!("ok/checked/{who}"), "ok/checked/metadata", "metadata");
+        let full = if private { "ok/checked/full" } else { "warning/checked/full_public" };
+        let whole = (delivery.to_string(), full, "all");
+        for (config, by, (delivery, content, push)) in [
+            ("", "(by default)", if private { whole.clone() } else { copies.clone() }),
+            ("[journal]\npush = \"all\"\n", "(set in the personal config)", whole),
+            ("[journal]\npush = \"metadata\"\n", "(set in the personal config)", copies),
+        ] {
+            personal(&w, config);
+            let r = w.doctor();
+            r.is("visibility.project", "", seen);
+            let mode = r.is("journal.mode", "", "ok/checked/normal")["reason"].as_str().unwrap().to_string();
+            assert!(mode.contains(&format!("journal.push = {push} {by}")), "{mode}");
+            r.is("journal.delivery", "", &delivery);
+            let c = r.is("journal.content", "", content);
+            assert_eq!(c["reason"].as_str().unwrap().contains("FULL CONTENT"), content.ends_with("full_public"));
+            let j = &r.json["journal"];
+            assert_eq!((&j["push"], &j["sent"]), (&json!(push), &json!(true)));
+            assert_eq!(j["destination"], "git@github.com:o/r.git");
+        }
+        // and nothing
         for (config, mode) in [("[journal]\npush = \"none\"\n", "normal"), ("[journal]\nmode = \"local\"\n", "local")] {
             personal(&w, config);
             let r = w.doctor();
@@ -931,6 +944,112 @@ fn where_the_journal_goes_and_who_sees_it() {
         personal(&w, "[journal]\nenabled = false\n");
         w.doctor().is("journal.mode", "", "ok/checked/disabled");
     }
+}
+
+/// An ssh to a host that has the repository `r.git` of the test.
+fn serving(w: &World) -> String {
+    ssh(&format!("exec git upload-pack '{}'", w.root.join("r.git").display()))
+}
+
+#[test]
+fn what_is_published_and_who_can_read_it() {
+    let mut w = World::new();
+    // a folder: nothing there, then a copy of a task that tells nothing
+    let r = w.doctor();
+    let c = r.is("publications", "repository", "ok/checked/none");
+    assert!(c["commands"] == json!([]) && c["reason"].as_str().unwrap().contains("no journals or records of spruce"));
+    w.ok(&w.app, &["start", "--name", "t1", "S3NT1NEL"]);
+    w.ok(&w.app, &["push"]);
+    let r = w.doctor();
+    r.is("publications", "", "ok/checked/anonymous");
+    assert_eq!(r.json["publications"]["servers"][0]["counts"]["tasks_anonymous"], 1);
+
+    // a full journal is there: who can read it decides how bad that is
+    w.git(&w.app, &["push", "-q", "origin", "HEAD:refs/spruce/journal/s1"]);
+    let r = w.doctor();
+    let c = r.is("publications", "", "warning/incomplete/may_be_exposed");
+    assert!(c["reason"].as_str().unwrap().contains("who can read these is not known"), "{c:#}");
+    on_a_host(&w);
+    w.fake("ssh", &serving(&w));
+    w.fake("gh", PUBLIC);
+    let before = w.git(&w.root.join("r.git"), &["for-each-ref"]);
+    let r = w.doctor();
+    let c = r.is("publications", "", "warning/checked/exposed");
+    let remove = "git push origin --delete refs/spruce/journal/s1";
+    let why = c["reason"].as_str().unwrap();
+    for says in ["origin is public (github.com/o/r)", "1 full journal(s)", "everybody can read these", remove] {
+        assert!(why.contains(says), "{says}: {why}");
+    }
+    assert_eq!(r.json["publications"]["servers"][0]["cleanup"], json!([remove]));
+    // whoever runs the commands it gives, as an agent may, deletes nothing
+    assert_eq!(c["commands"], json!(["git ls-remote origin 'refs/spruce/*' 'refs/marks/*'"]));
+    assert!(!r.json["recommended_next_commands"].to_string().contains("--delete"), "{:#}", r.json);
+    w.follow(&w.app, c);
+    w.fix();
+    assert_eq!(w.git(&w.root.join("r.git"), &["for-each-ref"]), before);
+    assert_eq!(r.code, 0, "it is in nobody's way");
+
+    // those let in read them: that is what they are for
+    w.fake("gh", PRIVATE);
+    let r = w.doctor();
+    let why = r.is("publications", "", "ok/checked/private")["reason"].as_str().unwrap().to_string();
+    assert!(why.contains("before this repository is made public") && !why.contains("--delete"), "{why}");
+    assert_eq!(r.json["publications"]["servers"][0]["cleanup"], json!([remove]));
+
+    // pushes that go elsewhere: that is where it looks, and what its commands name
+    let other = w.root.join("other.git");
+    w.git(&w.root, &["init", "-q", "--bare", other.to_str().unwrap()]);
+    w.git(&w.app, &["remote", "set-url", "--push", "origin", other.to_str().unwrap()]);
+    w.doctor().is("publications", "", "ok/checked/none");
+    w.git(&w.app, &["push", "-q", other.to_str().unwrap(), "HEAD:refs/spruce/journal/s1"]);
+    let r = w.doctor();
+    r.is("publications", "", "warning/incomplete/may_be_exposed");
+    let look = format!("git ls-remote {} 'refs/spruce/*' 'refs/marks/*'", other.display());
+    assert_eq!(r.commands("publications", ""), [look]);
+
+    // who can read it is not said in time: what is there is told all the same, and not what a push will send, for that
+    // asks again and waits longer
+    w.git(&w.app, &["config", "--unset", "remote.origin.pushurl"]);
+    w.fake("gh", "sleep 60");
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=8000;round_ms=60000");
+    let r = w.report(&w.app, &["--json", "doctor"]);
+    r.is("publications", "", "warning/incomplete/may_be_exposed");
+    r.is("journal.mode", "", "ok/checked/normal");
+    r.is("journal.delivery", "", "warning/incomplete/unknown");
+    r.is("journal.content", "", "warning/incomplete/timeout");
+    assert_eq!((&r.json["journal"]["push"], &r.json["journal"]["sent"]), (&Value::Null, &json!(true)));
+    personal(&w, "[journal]\npush = \"metadata\"\n");
+    let r = w.report(&w.app, &["--json", "doctor"]);
+    r.is("journal.delivery", "", "ok/checked/unknown");
+    r.is("journal.content", "", "ok/checked/metadata");
+}
+
+#[test]
+fn copies_only_others_have_are_read_aside() {
+    let mut w = World::new();
+    w.ok(&w.root, &["clone", w.root.join("r.git").to_str().unwrap(), "mate"]);
+    w.ok(&w.root.join("mate"), &["start", "--name", "t1", "T1"]);
+    let state = |w: &World| (listing(&w.app.join(".git")), listing(&w.root.join("tmp")));
+    let before = state(&w);
+    let r = w.doctor();
+    r.is("publications", "", "ok/checked/anonymous");
+    let refs = r.json["publications"]["servers"][0]["refs"].as_array().unwrap().clone();
+    assert!(refs.len() == 1 && refs[0]["kind"] == "tasks_anonymous" && refs[0]["checked"] == true, "{refs:?}");
+    assert_eq!(state(&w), before, "nothing of it stays here");
+
+    // not read in time: it is taken for the worse, and no command that deletes names it
+    // (the server lists its refs, and takes forever to send what is in them)
+    w.fake("slow-pack", "sleep 60");
+    let config = w.root.join("gitconfig");
+    std::fs::write(&config, read(&config) + "[uploadpack]\n\tpackObjectsHook = slow-pack\n").unwrap();
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=8000;round_ms=60000");
+    let r = w.report(&w.app, &["--json", "doctor"]);
+    let c = r.is("publications", "", "warning/incomplete/unread");
+    assert!(c["reason"].as_str().unwrap().contains("1 not looked at: taken for the worse"), "{c:#}");
+    let s = &r.json["publications"]["servers"][0];
+    assert_eq!((&s["refs"][0]["kind"], &s["refs"][0]["checked"]), (&json!("tasks_full"), &json!(false)), "{s:#}");
+    assert_eq!((&s["cleanup"], &r.json["publications"]["warning"]), (&json!([]), &Value::Null));
+    assert_eq!(state(&w), before, "nor when it was stopped");
 }
 
 #[test]
@@ -983,6 +1102,7 @@ fn a_journal_repository_of_its_own() {
         personal(&w, &config);
         let r = w.doctor();
         r.is("journal.mode", "", want);
+        r.is("journal.delivery", "", "ok/checked/never_sent");
         assert_eq!(r.code, i32::from(want.starts_with("blocker")));
     }
     // only the person says where journals go
@@ -1028,7 +1148,9 @@ fn steps_that_wait_are_missing_and_were_not_sent_are_three_counts() {
     };
     hook(&w, ev("SessionStart", json!({ "source": "startup" })));
     hook(&w, ev("UserPromptSubmit", json!({ "prompt": "One" })));
-    hook(&w, ev("Stop", json!({})));
+    // (not the end of a turn: what that leaves behind reads the transcript again seconds later, and would record what has
+    // to be missing below)
+    hook(&w, ev("SessionEnd", json!({ "reason": "other" })));
     w.ok(&w.app, &["journal", "resync", "--all"]);
     let (base, r) = counts(&w);
     assert_eq!(base[..4], [0, 0, 0, 0]);
@@ -1217,16 +1339,19 @@ fn what_takes_too_long_is_stopped_and_the_rest_is_told() {
     w.fake("ssh", &ssh(&slow));
     w.fake("gh", &slow);
     let mut other = w.cmd("sleep", &w.root).arg("60").spawn().unwrap();
-    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=700");
+    // (long enough for each to begin, and for the quick ones to end: macOS looks at a new script for a while before it
+    // runs, and other tests run as well. One after the other they would take 11 seconds)
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=4000");
     let start = Instant::now();
     let r = w.report(&w.app, &["--json", "doctor"]);
     let took = start.elapsed();
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
     assert_eq!(r.code, 0);
     r.is("remote.project", "", "warning/incomplete/timeout");
     r.is("visibility.project", "", "warning/incomplete/timeout");
     r.is("attributes", "", "ok/checked/effective");
     r.is("journal.transcripts", "", "ok/checked/complete");
+    assert_eq!(r.check("publications", "")["status"], "incomplete");
     std::thread::sleep(Duration::from_millis(200));
     let started = read(&pids);
     assert!(started.lines().count() >= 4 && started.lines().all(|p| !alive(p)), "{started}");
@@ -1235,10 +1360,10 @@ fn what_takes_too_long_is_stopped_and_the_rest_is_told() {
     other.wait().unwrap();
 
     // the time for all of it is over before that of one: nothing is lost of what was found by then
-    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=60000;round_ms=1500");
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=60000;round_ms=4000");
     let start = Instant::now();
     let r = w.report(&w.app, &["--json", "doctor"]);
-    assert!(start.elapsed() < Duration::from_secs(6), "{:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
     r.is("remote.project", "", "warning/incomplete/timeout");
     r.is("git.version", "", "ok/checked/supported");
     assert!(read(&pids).lines().all(|p| !alive(p)));
@@ -1260,18 +1385,20 @@ fn a_git_that_hangs_holds_nothing_up() {
 
 #[test]
 fn slow_probes_run_at_the_same_time() {
-    let mut w = World::new();
+    let w = World::new();
     on_a_host(&w);
-    w.fake("ssh", &ssh("sleep 1; exit 1"));
-    w.fake("gh", &format!("sleep 1; {PRIVATE}"));
-    w.fake("spruce", "sleep 1; echo 'spruce 0.1.0'");
-    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=10000");
-    let start = Instant::now();
+    // each waits for the other two before it answers: one after the other, none would in time
+    let meet = |me: &str| {
+        let here = |who: &str| format!("'{}/{who}.here'", w.root.display());
+        let all: Vec<String> = ["ssh", "gh", "spruce"].iter().map(|who| format!("[ -e {} ]", here(who))).collect();
+        format!("touch {}; until {}; do sleep 0.05; done", here(me), all.join(" && "))
+    };
+    w.fake("ssh", &ssh(&format!("{}; exit 1", meet("ssh"))));
+    w.fake("gh", &format!("{}; {PRIVATE}", meet("gh")));
+    w.fake("spruce", &format!("{}; echo 'spruce 0.1.0'", meet("spruce")));
     let r = w.report(&w.app, &["--json", "doctor"]);
     r.is("spruce.path", "", "warning/checked/other_version");
     r.is("visibility.project", "", "ok/checked/private");
-    // three seconds of sleep one after the other
-    assert!(start.elapsed() < Duration::from_millis(2700), "{:?}", start.elapsed());
 }
 
 #[test]
@@ -1455,7 +1582,7 @@ fn nothing_secret_is_ever_told() {
     assert!(said.contains("repaired") && !said.contains(s), "{said}");
     w.fix();
     // what doctor asks itself
-    for part in ["place", "contents", "journal", "daemons"] {
+    for part in ["place", "contents", "journal", "daemons", "publications"] {
         let out = w.spruce(&w.app, &["doctor", "--part", part]);
         let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
         assert!(said.starts_with('{') && !said.contains(s), "{part}: {said}");

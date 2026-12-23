@@ -37,14 +37,40 @@ pub fn missing_part(until: Instant) -> Value {
     json!({ "unsent": unsent, "missing": transcripts::missing(&repo, until).ok() })
 }
 
+/// What a push sends of the journal: `journal.push`, or without one what follows from who can read the project's remote.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Push {
+    All,
+    Metadata,
+    Nothing,
+    /// The value that is set is none there is: nothing is sent.
+    Bad,
+    /// Who can read the remote decides, and that was not found out.
+    Undecided,
+}
+
+impl Push {
+    /// The value of `journal.push`.
+    fn value(self) -> Option<&'static str> {
+        match self {
+            Push::All => Some("all"),
+            Push::Metadata => Some("metadata"),
+            Push::Nothing => Some("none"),
+            Push::Bad | Push::Undecided => None,
+        }
+    }
+}
+
 /// What is known of the journal, sorted out once for the checks and the `journal` object.
 struct Journal<'a> {
     config: &'a Value,
     enabled: bool,
     mode: Option<&'a str>,
+    push: Push,
+    /// Who decided that.
+    by: &'a str,
     /// Steps leave this machine, by the configuration.
     sent: bool,
-    full: bool,
     seen: Option<Seen>,
     destination: Option<String>,
     missing: Option<Missing>,
@@ -56,10 +82,26 @@ fn known(f: &Facts) -> Option<Journal<'_>> {
     let config = &repo["journal"];
     let active = &config["active"];
     let mode = active["mode"].as_str();
-    let push = config["push"].as_str().unwrap_or_default();
+    let seen = match mode {
+        Some("remote") => f.journal_seen,
+        Some("normal") => f.seen_by(),
+        _ => None,
+    };
+    let answer = f.publications.as_ref().filter(|p| p["late"] != true);
+    let decided = answer.and_then(|p| p["destination"]["journal"]["push"].as_str());
+    let push = match config["push"].as_str().or(decided) {
+        Some("all") => Push::All,
+        Some("metadata") => Push::Metadata,
+        Some("none") => Push::Nothing,
+        Some(_) => Push::Bad,
+        // (whatever a push is told, it is not told that this is private)
+        None if seen == Some(Seen::Public) => Push::Metadata,
+        None => Push::Undecided,
+    };
+    let by = config["push_by"].as_str().unwrap_or("by default");
     let to_project = mode == Some("normal") && repo["has_remote"] == true && repo["local_records"] != true;
     let enabled = config["enabled"] == true;
-    let sent = enabled && push != "none" && (to_project || mode == Some("remote"));
+    let sent = enabled && !matches!(push, Push::Nothing | Push::Bad) && (to_project || mode == Some("remote"));
     let destination = match mode {
         Some("normal") if repo["has_remote"] == true => {
             repo["push_urls"].as_array().and_then(|u| u.first()).and_then(Value::as_str).map(shown_url)
@@ -67,15 +109,10 @@ fn known(f: &Facts) -> Option<Journal<'_>> {
         Some("remote") => active["url"].as_str().map(shown_url),
         _ => None,
     };
-    let seen = match mode {
-        Some("remote") => f.journal_seen,
-        Some("normal") => f.project_seen,
-        _ => None,
-    };
     let part = f.journal.as_ref();
     let unsent = part.map(|p| &p["unsent"]).filter(|u| u["known"] == true).map(|u| u["sessions"].as_u64());
     let missing = part.and_then(|p| serde_json::from_value::<Option<Missing>>(p["missing"].clone()).ok().flatten());
-    Some(Journal { config, enabled, mode, sent, full: push != "metadata", seen, destination, missing, unsent })
+    Some(Journal { config, enabled, mode, push, by, sent, seen, destination, missing, unsent })
 }
 
 /// The `journal` object of the JSON.
@@ -91,17 +128,12 @@ pub fn facts(f: &Facts) -> Value {
     let m = j.missing.as_ref();
     json!({
         "enabled": j.enabled, "mode": j.mode.map_or(Value::Null, |m| json!(m)),
-        "push": known_push(&j).map_or(Value::Null, |p| json!(p)),
+        "push": j.push.value(),
         "storage": j.config["active"]["dir"], "destination": j.destination, "sent": j.sent, "visibility": visibility,
         "unrecorded_steps": m.map(|m| m.steps), "affected_sessions": m.map(|m| m.sessions),
         "affected_subagents": m.map(|m| m.subagents), "unchecked_sessions": m.map(|m| m.unavailable),
         "unsent_sessions": j.unsent.flatten(),
     })
-}
-
-/// `journal.push`, if it is a value there is.
-fn known_push(j: &Journal) -> Option<&'static str> {
-    ["all", "metadata", "none"].into_iter().find(|p| j.config["push"] == *p)
 }
 
 pub fn checks(f: &Facts) -> Vec<Check> {
@@ -158,9 +190,13 @@ fn mode_check(j: &Journal, me: &str) -> Check {
         };
         return Check::blocker(ID, R, outcome, format!("{why}: nothing can be kept until it is right {HOW}")).run(show);
     };
-    let Some(push) = known_push(j) else {
-        let why = format!("journal.push is none of all, metadata and none: correct it {HOW}");
-        return Check::warning(ID, R, "bad_push", why).run(show);
+    let push = match (j.push, j.push.value()) {
+        (Push::Bad, _) => {
+            let why = format!("journal.push is none of all, metadata and none, so nothing is sent: correct it {HOW}");
+            return Check::warning(ID, R, "bad_push", why).run(show);
+        }
+        (_, Some(push)) => format!("{push} ({})", j.by),
+        (_, None) => "not set: who can read the project's remote decides".into(),
     };
     let what = match mode {
         "local" => "steps are kept in files of this clone",
@@ -192,13 +228,24 @@ fn delivery_check(j: &Journal, me: &str) -> Check {
             (false, _) => "nothing is kept, so nothing is sent",
             (_, Some("local")) => "journal.mode = local: steps never leave this machine",
             (_, None) => "the place for the journal cannot be used: nothing is sent",
-            _ if j.config["push"] == "none" => "journal.push = none: steps stay in this clone",
+            _ if j.push == Push::Nothing => "journal.push = none: steps stay in this clone",
+            _ if j.push == Push::Bad => "journal.push has a value there is not: nothing is sent",
             _ => "the project has no remote it shares with others: steps stay in this clone",
         };
         return Check::ok(ID, R, "never_sent", why);
     }
     let to = j.destination.as_deref().unwrap_or("its remote");
     let stop = format!("to keep them here set journal.push = \"none\" or journal.mode = \"local\" {HOW}");
+    if j.push == Push::Metadata {
+        // a copy made for everybody: who reads it is nothing to worry about
+        let (outcome, who) = match j.seen {
+            Some(Seen::Private) => ("private", "which is private"),
+            Some(Seen::Path) => ("path", "a path"),
+            Some(Seen::Public) => ("public", "which everybody can read"),
+            _ => ("unknown", "handled as public, for it is not known who can read that"),
+        };
+        return Check::ok(ID, R, outcome, format!("pushes take copies without text or names to {to}, {who}; {stop}"));
+    }
     match j.seen {
         Some(Seen::Private) => {
             Check::ok(ID, R, "private", format!("pushes take the journal to {to}, which is private"))
@@ -221,8 +268,17 @@ fn content_check(j: &Journal, me: &str) -> Check {
     if !j.sent {
         return Check::not_applicable(ID, R, "no journal is sent");
     }
-    if !j.full {
-        return Check::ok(ID, R, "metadata", "journal.push = metadata: only what kind of steps there were is sent");
+    match j.push {
+        Push::Metadata => {
+            let what = "only what kind of steps there were and when is sent, without text, names or files";
+            return Check::ok(ID, R, "metadata", format!("journal.push = metadata ({}): {what}", j.by));
+        }
+        Push::Undecided => {
+            let why = "journal.push is not set, so who can read the project's remote decides what is sent: all of it when \
+                       that is private, copies without text or names otherwise. Its host did not answer in time";
+            return Check::incomplete(ID, R, "timeout", why).run(format!("{me} journal sources"));
+        }
+        _ => {}
     }
     let what = "prompts, replies, commands with their output and snapshots of files";
     match j.seen {

@@ -7,6 +7,7 @@
 
 pub mod accept;
 pub mod agent_landing;
+mod anonymous;
 pub mod api;
 pub mod branch_wait;
 pub mod config;
@@ -44,6 +45,8 @@ pub mod people;
 pub mod policy;
 pub mod pr;
 pub mod prepare;
+pub mod publications;
+mod record_public;
 mod record_sync;
 pub mod records;
 pub mod redact;
@@ -59,6 +62,7 @@ pub mod sparse;
 pub mod stack;
 pub mod usage;
 pub mod util;
+pub mod visibility;
 pub mod why;
 
 pub use agent_landing::{AgentLanding, LandingMode};
@@ -72,3 +76,4 @@ pub use output::Out;
 pub use owners::{OwnedPath, PathOwners, StaleApproval};
 pub use policy::{Blocker, BlockerKind, PolicyOverride};
 pub use repo::{Identity, JournalPush, Main, MainMode, Options, Repo};
+pub use visibility::{Destination, Visibility};

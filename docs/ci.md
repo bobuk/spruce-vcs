@@ -13,6 +13,11 @@ more reason for the full history. CI has no local `people.toml`: without the fil
 whether the agent of a landing was registered. verify runs none of the project's checks and knows no result of them: the
 agent runs those before it lands, and a CI job of the project on `main` is what repeats them.
 
+A public repository, and one spruce cannot tell to be private, has only anonymous copies of the branch metadata, without
+reviews ([Public repositories](../README.md#public-repositories)). CI checks its landings by them all the same, but it
+reports each one that changed files protected by [`.spruce/owners`](../README.md#path-owners-spruceowners) as
+`owner_evidence_missing`. The clone that landed them has the reviews: verify those there.
+
 Pushing marks and branch metadata starts no workflow or pipeline (they are not branches), so run verify on a schedule
 as well as on pushes to `main`.
 

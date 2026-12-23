@@ -1919,7 +1919,7 @@ const TEXT_FILE_BUSY: i32 = 26;
 /// Spawns `c`, again a few times while the program is "text file busy": on Linux a program
 /// file that was just written can still be open for writing in a child another thread
 /// forked meanwhile (it closes on that child's exec), and exec refuses it for that moment.
-fn spawn(c: &mut Command) -> std::io::Result<std::process::Child> {
+pub(crate) fn spawn(c: &mut Command) -> std::io::Result<std::process::Child> {
     let mut wait = std::time::Duration::from_millis(1);
     for _ in 0..12 {
         match c.spawn() {

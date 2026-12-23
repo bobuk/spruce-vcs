@@ -87,11 +87,13 @@ fn keys(prefix: &str, s: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// `doctor` on a machine made up for it: healthy, and with a repair, a tracked secret, a lost step, and a remote and a
-/// merge driver that do not work.
+/// `doctor` on a machine made up for it: healthy, with a journal on a remote others may read, and with a repair, a
+/// tracked secret, a lost step, and a remote and a merge driver that do not work.
 fn doctor() -> Value {
     let mut w = world::World::new().with_agents();
     let healthy = shape(&w.doctor().json);
+    w.git(&w.app, &["push", "-q", "origin", "HEAD:refs/spruce/journal/s1"]);
+    let healthy = merge(healthy, shape(&w.doctor().json));
     w.ok(&w.app, &["agent", "install", "claude", "--global"]);
     std::fs::write(w.home.join(".claude/skills/spruce/SKILL.md"), world::OLD).unwrap();
     std::fs::write(w.app.join(".env"), "A=1\n").unwrap();
@@ -269,6 +271,10 @@ fn json_shapes_are_stable_and_documented() {
     let (code, v) = env.spruce(&dir, &["safe", "check", "--history"]);
     assert_eq!(code, 8, "{v:#}");
     got.insert("safe check".into(), shape(&v));
+    // who can read what is published: a repository nobody knows
+    let (code, v) = env.spruce(&env.root, &["setup", "other", "--create-remote", "unknown.git"]);
+    assert_eq!(code, 0, "{v:#}");
+    got.insert("publication".into(), shape(&v["publication"]));
     got.insert("doctor".into(), doctor());
     got.extend(owners());
     got.extend(agent_landings());
