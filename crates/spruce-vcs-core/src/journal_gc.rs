@@ -7,8 +7,9 @@
 //! journals, weighing them, asking the server) is done there, by one process at a time.
 //!
 //! The rules are those of [`crate::journal_prune`]. By itself, spruce deletes only sessions with a task, and from this
-//! clone only what the active source's own server has whole at that moment; with `journal.mode = "local"`, which has no
-//! server, only with `prune_local = true`. When the server does not answer, nothing goes.
+//! clone only where full journals are sent, and only what the active source's own server has whole at that moment; with
+//! `journal.mode = "local"`, which has no server, only with `prune_local = true`. When the server does not answer, nothing
+//! goes.
 //!
 //! ```text
 //! <common git dir>/spruce/journal-prune       when the commands last looked (unix seconds)
@@ -264,7 +265,7 @@ fn prune_here(repo: &Repo, from: &Store, s: &Settings, dry_run: bool, now: i64) 
                 (v.because, v.bytes) = (None, None);
             }
             match prune::confirm(repo, from, &mut p.all) {
-                Ok(()) => p.checked = Some(true),
+                Ok(asked) => p.checked = asked.then_some(true),
                 Err(e) => {
                     for (v, was) in p.all.iter_mut().zip(judged) {
                         (v.keep, v.because, v.bytes) = was;

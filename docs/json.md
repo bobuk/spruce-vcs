@@ -338,7 +338,7 @@ source that is not active).
 | `….events`, `….pending` | number | Its steps, and those that wait in the queue. |
 | `….on_remote` | bool | The server has a copy, as far as this clone knows. |
 | `….reason` | string or null | `kept`: why, for people. |
-| `….kind` | string or null | `kept`: why, for programs: `keep`, `open`, `unknown` (a task without a record, or one the server knows more of), `no_task`, `pending`, `unreadable`, `unsent` (the server lacks steps this clone has), `recent`, `metadata_only` (only public copies go to the server, or it has nothing else), `not_on_server`, `server_unavailable`, `permission` (`journal.prune_local` is not set), `changed` (it changed meanwhile), `summary_failed`, `failed`. |
+| `….kind` | string or null | `kept`: why, for programs: `keep`, `open`, `unknown` (a task without a record, or one the server knows more of), `no_task`, `pending`, `unreadable`, `unsent` (the server lacks steps this clone has), `recent`, `metadata_only` (only public copies go to the server, or it has nothing else), `not_on_server` (the server does not have all of it, or journals are not sent there: `push = "none"`, `records = "local"`), `server_unavailable`, `permission` (`journal.prune_local` is not set), `changed` (it changed meanwhile), `summary_failed`, `failed`. |
 | `….because` | string or null | `pruned`: `age` or `size`. |
 | `….idle_since` | string or null | What the age is counted from: the last event or the end of its last task, whichever is later. |
 | `state_files_removed` | number | Other files of these sessions that were deleted. |

@@ -181,8 +181,8 @@ pub fn before_fetch(repo: &Repo) -> Tracked {
 /// Bring local journals up to date with the remote-tracking refs that this fetch changed: create new sessions,
 /// fast-forward ones the remote moved, drop pure copies of sessions the remote no longer has. Sessions whose
 /// tracking ref did not change are left alone, so a journal pruned locally stays pruned until it moves again. A
-/// session with steps that wait to be published stays: they go on where it ends. So does a full journal where only public
-/// copies go: that it is gone from there says nothing of the one here.
+/// session with steps that wait to be published stays: they go on where it ends. So does a full journal unless full ones
+/// are what is sent there: where only public copies go, or nothing, that it is gone says nothing of the one here.
 pub fn after_fetch(repo: &Repo, before: Tracked) {
     let Some(before) = before.0 else { return };
     summary::keep(repo);
@@ -197,8 +197,12 @@ pub fn after_fetch(repo: &Repo, before: Tracked) {
     };
     let belongs = std::cell::OnceCell::new();
     let belongs = || {
-        let is_store = || matches!(repo.git.target(), Target::Journal { .. });
-        *belongs.get_or_init(|| is_store() || sends(repo, &Store::Project, Ask::Yes) != Some(Ns::Meta))
+        let sent = || match repo.git.target() {
+            // (who can read a journal repository decides nothing: `visibility::chosen`)
+            Target::Journal { .. } => sent_as(&repo.config.journal.push),
+            _ => sends(repo, &Store::Project, Ask::Yes),
+        };
+        *belongs.get_or_init(|| sent() == Some(Ns::Full))
     };
     // the public copies of this clone's own journals: the journals themselves are here
     let ids = Ids::existing(repo);

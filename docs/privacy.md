@@ -329,6 +329,7 @@ session goes only when all of this holds:
   step this clone has. A copy that was only seen there once is not enough, nor is a public one; when the server does not
   answer, nothing goes. So nothing goes by itself where only metadata or nothing is sent, which is what a public or
   unknown remote gets unless you chose otherwise ([Public repositories](#public-repositories)): the only full copy is here.
+  A full journal that is still on such a server is no backup, and deleting it there takes none away here.
   In `local` mode there is no other copy either: only `journal.prune_local = true` lets the background delete.
 
 The server's journals are left alone unless `journal.prune_remote_after` or `journal.prune_remote_max_bytes` is set. Then
