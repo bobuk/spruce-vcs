@@ -3,7 +3,8 @@
 use crate::color;
 use serde_json::Value;
 use spruce_vcs_core::output::{err_json, ok_json};
-use spruce_vcs_core::{Error, Out};
+use spruce_vcs_core::policy::owner_lines;
+use spruce_vcs_core::{Error, ErrorKind, Out};
 
 pub fn print_ok(out: &Out, json: bool, when: color::When) {
     if json {
@@ -36,6 +37,11 @@ pub fn print_err(e: &Error, json: bool, when: color::When) {
             }
         } else {
             eprintln!("error: {}", e.message);
+        }
+        if let ErrorKind::MergePolicy { blockers } = &e.kind {
+            for l in owner_lines(blockers) {
+                eprintln!("{}", if c { color::paint(&l) } else { l });
+            }
         }
         if let Some(paths) = e.data.get("conflict_paths").and_then(Value::as_array) {
             for p in paths {

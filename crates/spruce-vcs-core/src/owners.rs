@@ -516,22 +516,28 @@ impl PathOwners {
         self.paths.iter().filter(|p| !p.satisfied).collect()
     }
 
-    /// Lines for people, one for each file: first those that wait for someone.
+    /// Lines for people: what is wrong, [`files`](PathOwners::files), and what an owner runs.
     pub fn lines(&self) -> Vec<String> {
         let mut lines: Vec<String> = self.error.iter().map(|e| format!("path owners: {e}")).collect();
+        lines.extend(self.files());
+        if !self.missing().is_empty() {
+            lines.push(format!("  an owner approves with: {}", self.approve_with));
+        }
+        lines
+    }
+
+    /// Lines for people about the protected files, one for each: first those that wait for someone.
+    pub(crate) fn files(&self) -> Vec<String> {
         if self.paths.is_empty() {
-            return lines;
+            return vec![];
         }
         let missing = self.missing();
         let done = self.paths.len() - missing.len();
-        lines.push(format!("path owners: {done} of {} protected file(s) approved", self.paths.len()));
+        let mut lines = vec![format!("path owners: {done} of {} protected file(s) approved", self.paths.len())];
         let rest = self.paths.iter().filter(|p| p.satisfied);
         lines.extend(missing.iter().copied().chain(rest).take(SHOWN).map(|p| format!("  {}", p.line())));
         if self.paths.len() > SHOWN {
             lines.push(format!("  and {} more (--json lists all)", self.paths.len() - SHOWN));
-        }
-        if !missing.is_empty() {
-            lines.push(format!("  an owner approves with: {}", self.approve_with));
         }
         lines
     }
@@ -561,6 +567,10 @@ impl OwnedPath {
         }
         for o in &self.stale {
             s.push_str(&format!("; {}", o.human()));
+        }
+        // (else they have just been named)
+        if self.possible_approvers != self.owners {
+            s.push_str(&format!("; owners: {}", self.owners.join(", ")));
         }
         s.push_str(&format!(" ({} {})", self.rule, self.pattern));
         s

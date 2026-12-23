@@ -36,11 +36,16 @@ fn task(env: &Env, dir: &Path, name: &str, on: Option<&str>, file: &str) {
     env.ok(dir, &["finish"]);
 }
 
-/// Ann, with her address.
 fn ann(env: &Env, dir: &Path, args: &[&str]) {
+    by("Ann", env, dir, args);
+}
+
+/// `who`, with an address of their own.
+fn by(who: &str, env: &Env, dir: &Path, args: &[&str]) {
     let mut c = env.cmd(env!("CARGO_BIN_EXE_spruce"), dir, args);
-    c.env("GIT_CONFIG_COUNT", "2").env("GIT_CONFIG_KEY_0", "user.name").env("GIT_CONFIG_VALUE_0", "Ann");
-    c.env("GIT_CONFIG_KEY_1", "user.email").env("GIT_CONFIG_VALUE_1", "ann@example.com");
+    c.env("GIT_CONFIG_COUNT", "2").env("GIT_CONFIG_KEY_0", "user.name").env("GIT_CONFIG_VALUE_0", who);
+    c.env("GIT_CONFIG_KEY_1", "user.email");
+    c.env("GIT_CONFIG_VALUE_1", format!("{}@example.com", who.to_lowercase()));
     let out = c.output().unwrap();
     assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
@@ -128,6 +133,116 @@ fn from_a_refusal_to_a_landing() {
     assert_eq!(shown["landed_review"], env.ok(&dir, &["log", "-n", "1"])["commits"][0]["review"]);
     assert!(shown["landed_review"].is_string(), "{shown:#}");
     assert_eq!(env.ok(&dir, &["verify"])["violations"], 0);
+}
+
+/// The lines of `text` about path owners, without their indent.
+fn told(text: &str) -> Vec<&str> {
+    let lines = text.lines().map(str::trim_start);
+    lines.filter(|l| ["path owners: ", "!  ", "ok ", "p:", "c:"].iter().any(|p| l.starts_with(p))).collect()
+}
+
+#[test]
+fn a_refusal_shows_all_approvals_as_status_and_the_page_do() {
+    let (env, dir) =
+        project("/pay/ ann@example.com bob@example.com cid@example.com approvals=2\n/pay/ok ann@example.com\n");
+    env.ok(&dir, &["start", "--name", "t1", "A task"]);
+    write(&dir, "pay/a.txt", "2\n");
+    write(&dir, "pay/ok", "2\n");
+    env.ok(&dir, &["finish"]);
+    ann(&env, &dir, &["review", "t1", "--approve"]);
+    let old = env.ok(&dir, &["status"])["head"].as_str().unwrap().to_string();
+    write(&dir, "pay/a.txt", "3\n");
+    env.ok(&dir, &["finish"]);
+    by("Bob", &env, &dir, &["review", "t1", "--approve"]);
+
+    let a = format!(
+        "!  pay/a.txt: 1 of 2, approved by Bob <bob@example.com>, 1 more from any of ann@example.com, cid@example.com; \
+         the approval of Ann <ann@example.com> at {} is for another version of it; \
+         owners: ann@example.com, bob@example.com, cid@example.com (.spruce/owners:1 /pay/)",
+        &old[..10]
+    );
+    let ok = "ok pay/ok: 1 of 1, approved by Ann <ann@example.com>; owners: ann@example.com (.spruce/owners:2 /pay/ok)";
+    let want = ["path owners: 1 of 2 protected file(s) approved", &a, ok];
+    let (_, out, _) = raw(&env, &dir, &["status"]);
+    assert_eq!(told(&out), want, "{out}");
+    let data = env.ok(&dir, &["status"])["path_owners"].clone();
+    for args in [
+        &["merge", "t1"][..],
+        &["merge", "t1", "--dry-run"],
+        &["merge", "t1", "--override", "now"],
+        &["merge", "--stack", "t1"],
+        &["--safe", "merge", "t1"],
+    ] {
+        let (code, out, err) = raw(&env, &dir, args);
+        assert_eq!((code, out.as_str()), (9, ""), "{args:?}: {err}");
+        assert_eq!(told(&err), want, "{args:?}: {err}");
+        assert_eq!(err.matches("spruce review t1 --approve").count(), 1, "{err}");
+        assert!(!err.contains("override"), "{err}");
+        // the JSON is as it was: one line of message, the files in the blocker
+        let v = refused(&env, &dir, args, MISSING);
+        assert_eq!(v["blockers"][0]["path_owners"], data, "{args:?}");
+        assert!(!v["error"]["message"].as_str().unwrap().contains('\n'), "{v:#}");
+    }
+    let (_, _, err) = raw(&env, &dir, &["--color", "always", "merge", "t1"]);
+    assert!(err.contains("path owners: 1 of 2") && err.contains("\x1b["), "{err}");
+
+    let page = env.viewer(&dir, false).get("/branch/t1").1;
+    for part in [
+        "data-owned=\"pay/a.txt\" data-satisfied=\"false\"",
+        "1 of 2 approval(s) · owners: ann@example.com, bob@example.com, cid@example.com",
+        "Approved by Bob &lt;bob@example.com&gt;",
+        "Needs 1 more from any of ann@example.com, cid@example.com",
+        "Not counted: the approval of Ann &lt;ann@example.com&gt;",
+        "data-owned=\"pay/ok\" data-satisfied=\"true\"",
+        "An owner approves with <code>spruce review t1 --approve</code>",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+
+    by("Cid", &env, &dir, &["review", "t1", "--approve"]);
+    let (code, out, _) = raw(&env, &dir, &["merge", "t1", "--dry-run"]);
+    assert_eq!((code, told(&out)[0]), (0, "path owners: 2 of 2 protected file(s) approved"), "{out}");
+}
+
+#[test]
+fn a_refusal_shows_the_approval_of_another_merge_result() {
+    let (env, dir) = project(RULES);
+    let text = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n7\n{last}\n");
+    env.ok(&dir, &["start", "--name", "long", "Long"]);
+    write(&dir, "pay/a.txt", &text("1", "8"));
+    env.ok(&dir, &["finish"]);
+    ann(&env, &dir, &["review", "long", "--approve"]);
+    env.ok(&dir, &["merge", "long"]);
+    env.ok(&dir, &["switch", "--detach"]);
+    env.ok(&dir, &["start", "--name", "t1", "A task"]);
+    write(&dir, "pay/a.txt", &text("one", "8"));
+    env.ok(&dir, &["finish"]);
+    ann(&env, &dir, &["review", "t1", "--approve"]);
+    env.ok(&dir, &["merge", "t1", "--dry-run"]);
+    // main moves: what lands is the result of a merge Ann has not seen
+    let out = env.root.join("outside");
+    env.git(&env.root, &["clone", "-q", "remote.git", "outside"]);
+    write(&out, "pay/a.txt", &text("1", "eight"));
+    env.git(&out, &["commit", "-q", "-a", "-m", "around spruce"]);
+    env.git(&out, &["push", "-q", "origin", "HEAD:main"]);
+    let (code, _, err) = raw(&env, &dir, &["merge", "t1"]);
+    assert_eq!(code, 9, "{err}");
+    let lines = told(&err);
+    assert_eq!(lines[0], "path owners: 0 of 1 protected file(s) approved", "{err}");
+    assert!(lines[1].starts_with("!  pay/a.txt: 0 of 1, 1 more from ann@example.com; the approval of Ann"), "{err}");
+    assert!(lines[1].contains("is for another version of it"), "{err}");
+}
+
+#[test]
+fn a_refused_stack_names_the_branch_of_each_file() {
+    let (env, dir) = project(RULES);
+    task(&env, &dir, "p", None, "pay/p.txt");
+    task(&env, &dir, "c", Some("p"), "pay/c.txt");
+    let (code, _, err) = raw(&env, &dir, &["merge", "--stack", "c"]);
+    assert_eq!(code, 9, "{err}");
+    let of = |name: &str| format!("!  pay/{name}.txt: 0 of 1, 1 more from ann@example.com (.spruce/owners:1 /pay/)");
+    let head = "path owners: 0 of 1 protected file(s) approved";
+    assert_eq!(told(&err), ["p:", head, &of("p"), "c:", head, &of("c")], "{err}");
 }
 
 #[test]

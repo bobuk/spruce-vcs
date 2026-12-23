@@ -462,6 +462,22 @@ pub(crate) fn hints(found: &[Blocker]) -> Vec<String> {
     next
 }
 
+/// For people, below the message of a refusal: every protected file of the branches that path owners keep from landing,
+/// also those with all their approvals, with the approvals that count and those that do not. What to run is in the
+/// blockers' `next`.
+pub fn owner_lines(blockers: &[Blocker]) -> Vec<String> {
+    let mut of: Vec<(&str, Vec<String>)> = vec![];
+    for b in blockers {
+        // (both kinds about path owners carry the same files)
+        let files = b.path_owners.as_ref().map(PathOwners::files).unwrap_or_default();
+        if !files.is_empty() && !of.iter().any(|(name, _)| *name == b.branch) {
+            of.push((&b.branch, files));
+        }
+    }
+    let several = of.len() > 1;
+    of.into_iter().flat_map(|(name, files)| several.then(|| format!("{name}:")).into_iter().chain(files)).collect()
+}
+
 /// The refusal of a landing (exit 9).
 pub(crate) fn refusal(found: Vec<Blocker>) -> Error {
     let message = found.iter().map(|b| b.message.as_str()).collect::<Vec<_>>().join("; ");

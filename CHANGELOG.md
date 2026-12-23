@@ -212,8 +212,9 @@
   - What is missing is a blocker of `merge_policy` (exit 9): `missing_owner_approvals`, or `invalid_owner_rules` with the
     file and line when the rules cannot be used, and then nothing lands. **`--override` does not let these two past.** A
     branch that would bring unusable rules to main is refused as well.
-  - `spruce status` (before ready too), the branch's page and the refusal show each protected file, its owners, approvals
-    that count and that do not any more, and who can still approve. JSON: `path_owners`, only added (docs/json.md).
+  - `spruce status` (before ready too), the branch's page and the refusal (its text too, not only `--json`) show each
+    protected file, those with all their approvals too, its owners, approvals that count and that do not any more, and who
+    can still approve. JSON: `path_owners`, only added (docs/json.md).
   - A landing of protected files names the reviews it went by (`Spruce-Review`), and `spruce verify` asks them again by the
     rules of that time: `owner_approvals_missing`, `owner_evidence_missing`, `owner_rules_invalid`, with the commit and
     the `paths`.

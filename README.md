@@ -518,9 +518,9 @@ once for a file, and one approval serves both the owners and `merge.required_app
 approvals of the very commit that lands. An owner may approve their own work, as in the rest of the policy. Someone who
 reviews both with git and on GitHub counts as two when a rule names both their address and their login: name one.
 
-**What it says.** `spruce status` (before `spruce ready` too), the branch's page and the refusal name every protected
-file, its owners, the approvals that count and those that do not count any more, how many are missing, who may give them,
-and `spruce review <task> --approve`. In `--json` that is `path_owners` ([docs/json.md](docs/json.md#path-owners)). A stack
+**What it says.** `spruce status` (before `spruce ready` too), the branch's page and a refusal for missing owners name
+every protected file, those that have all their approvals too, its owners, the approvals that count and those that do not
+count any more, how many are missing, who may give them, and `spruce review <task> --approve`. In `--json` that is `path_owners` ([docs/json.md](docs/json.md#path-owners)). A stack
 is checked whole, each branch on `main` as the ones below it will leave it, before the first one lands.
 
 **When the rules are wrong** (an unknown word, a team, a missing include) nothing can land: the error names the file and
