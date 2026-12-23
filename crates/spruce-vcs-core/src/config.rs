@@ -372,6 +372,8 @@ pub(crate) struct PushChoice {
 const TEMPLATE_HEAD: &str = "# spruce configuration. Personal overrides go to .git/spruce/config.toml (not committed).";
 /// How the comment of the generated `push = "all"` began.
 const TEMPLATE_PUSH: &str = "# all | metadata";
+/// How the comment of the line that is commented out in the template now begins: without the first `#`, someone chose it.
+const TEMPLATE_CHOICE: &str = "# what goes to the project's remote";
 
 impl PushChoice {
     pub(crate) const PERSONAL: &str = "personal";
@@ -403,6 +405,9 @@ fn generated_push(text: &str) -> bool {
     let line = text.lines().map(str::trim).find(|l| {
         l.strip_prefix("push").is_some_and(|r| r.trim_start().strip_prefix('=').is_some_and(|v| v.contains("all")))
     });
+    if line.is_some_and(|l| l.contains(TEMPLATE_CHOICE)) {
+        return false;
+    }
     let commented = line.is_some_and(|l| l.contains(TEMPLATE_PUSH));
     commented || text.trim_start_matches('\u{feff}').lines().next().is_some_and(|l| l.trim() == TEMPLATE_HEAD)
 }
@@ -573,5 +578,8 @@ mod tests {
         assert!(generated_push(&format!("{TEMPLATE_HEAD}\n\n[journal]\npush = \"all\"\n")), "in doubt: no choice");
         assert!(!generated_push("[journal]\npush = \"all\"\n"));
         assert!(!generated_push("[journal]\npush = \"all\"   # we want them all\n"));
+        let chosen = DEFAULT_CONFIG.replace("# push = \"all\"", "push = \"all\"");
+        assert!(toml::from_str::<toml::Table>(&chosen).unwrap()["journal"].get("push").is_some());
+        assert!(!generated_push(&chosen), "the line of the new template, put in force by a person");
     }
 }

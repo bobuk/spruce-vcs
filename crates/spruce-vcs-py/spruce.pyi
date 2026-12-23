@@ -125,6 +125,9 @@ class Repo:
         """`pushed`, `mode` (the policy), `source`, and `error` when it failed. With `journal.mode = "local"` nothing is
         ever sent, with `"remote"` only to the journal repository, whatever `journal_push` says. A refusal of safe mode
         is raised."""
+    def take_publication_notices(self) -> list[str]:
+        """One line for each push since the last call to a remote that is public, or whose visibility is unknown: who
+        can read it and what goes there."""
     def take_journal_warnings(self) -> list[str]:
         """Exchanges with the journal repository that failed since the last call."""
 

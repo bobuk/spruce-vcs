@@ -39,6 +39,20 @@ Some errors add fields next to `error` (for example `conflict_paths` on a confli
 (`error.kind` `safe_blocked` or `safe_not_inspected`) has [`safe`](#spruce-safe-check---history): `status`, `findings`
 and `failures`.
 
+A command that sent something to the project's remote, or found out what it would send, also has `publication`; so has
+`spruce init` (`spruce setup`) with a remote:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `publication.remote` | string | The remote's name. |
+| `publication.push_urls` | array of string | Where a push really goes, without passwords. |
+| `publication.repository` | string or null | `owner/name` on github.com that `gh` was asked about. |
+| `publication.visibility` | string | `private`, `public` or `unknown` (handled as public). |
+| `publication.reason` | string or null | Why it is unknown. |
+| `publication.journal` | object | The policy in force: `push` (`all`, `metadata`, `none`), `source` (`options`, `personal`, `project` or `default`: by the visibility) and `generated_setting` (the project's config has the `push = "all"` an older `spruce init` wrote, which does not count). |
+| `publication.records` | string | How tasks and marks go there: `full`, `anonymous`, or `local` (not at all). |
+| `publication.notice` | string or null | The same for a person, in one line; `null` for a private one. |
+
 ## `spruce status`
 
 On a task branch:
@@ -368,6 +382,20 @@ both). On timeout: `timeout` (exit 3) with `mark`. An unknown mark is `unknown_m
 
 A refused checkpoint, `finish`, `ready` or `merge` exits 5 with `error.kind` `locked` (data: `path`, `lock`) or
 `lock_required` (data: `path`).
+
+## `spruce doctor`
+
+`publications`: what the project's remote has of journals and records, as the server lists it now. Nothing is ever deleted.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `publications.destination` | object or null | As `publication` above; `null` without a remote. |
+| `publications.servers` | array of object | One for each push URL: `url`, `state`, `error`, `counts`, `refs`, `cleanup`. |
+| `state` | string | `published`, `no_publications` (code only), `empty` (no refs at all) or `unreachable` (then `error` says why, and `counts` is `null`). |
+| `counts` | object or null | Refs of each kind: `journals_full`, `journals_legacy_metadata` (up to 0.9.2: may hold prompts and commands), `journals_metadata`, `tasks_full`, `tasks_anonymous`, `marks_full`, `marks_anonymous` (a mark has two refs), `locks`, `other`. |
+| `refs` | array of object | `ref`, `kind` (a key of `counts`) and `checked` (`false`: its content could not be read, so it is taken for the worse). |
+| `cleanup` | array of string | Commands that delete the full and the old ones on the server. |
+| `publications.warning` | string or null | What deleting them does not do; `null` when there is nothing to delete. |
 
 ## `spruce records` (`publish`, `discard`)
 

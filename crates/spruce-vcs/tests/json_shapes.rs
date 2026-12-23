@@ -148,6 +148,18 @@ fn json_shapes_are_stable_and_documented() {
     let (code, v) = env.spruce(&dir, &["safe", "check", "--history"]);
     assert_eq!(code, 8, "{v:#}");
     got.insert("safe check".into(), shape(&v));
+    // who can read what is published, and what is there: a repository nobody knows, then one that is away
+    let (code, v) = env.spruce(&env.root, &["setup", "other", "--create-remote", "unknown.git"]);
+    assert_eq!(code, 0, "{v:#}");
+    got.insert("publication".into(), shape(&v["publication"]));
+    let other = env.root.join("other");
+    env.ok(&other, &["start", "--name", "t1", "T1"]);
+    let doctor = || env.ok(&other, &["doctor"])["publications"].clone();
+    let there = shape(&doctor());
+    env.git(&other, &["push", "-q", "origin", "HEAD:refs/spruce/journal/s1"]);
+    let unsafe_there = shape(&doctor());
+    std::fs::remove_dir_all(env.root.join("unknown.git")).unwrap();
+    got.insert("doctor publications".into(), merge(merge(there, unsafe_there), shape(&doctor())));
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
     for (k, v) in got {

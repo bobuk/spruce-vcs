@@ -28,6 +28,53 @@
     "online": "bool",
     "recommended_next_commands": []
   },
+  "doctor publications": {
+    "destination": {
+      "journal": {
+        "generated_setting": "bool",
+        "push": "string",
+        "source": "string"
+      },
+      "notice": "string",
+      "push_urls": [
+        "string"
+      ],
+      "reason": "string",
+      "records": "string",
+      "remote": "string",
+      "repository": "null",
+      "visibility": "string"
+    },
+    "servers": [
+      {
+        "cleanup": [
+          "string"
+        ],
+        "counts": {
+          "journals_full": "number",
+          "journals_legacy_metadata": "number",
+          "journals_metadata": "number",
+          "locks": "number",
+          "marks_anonymous": "number",
+          "marks_full": "number",
+          "other": "number",
+          "tasks_anonymous": "number",
+          "tasks_full": "number"
+        },
+        "error": "null|string",
+        "refs": [
+          {
+            "checked": "bool",
+            "kind": "string",
+            "ref": "string"
+          }
+        ],
+        "state": "string",
+        "url": "string"
+      }
+    ],
+    "warning": "null|string"
+  },
   "journal list": {
     "events": [
       {
@@ -190,6 +237,22 @@
     "recommended_next_commands": [
       "string"
     ]
+  },
+  "publication": {
+    "journal": {
+      "generated_setting": "bool",
+      "push": "string",
+      "source": "string"
+    },
+    "notice": "string",
+    "push_urls": [
+      "string"
+    ],
+    "reason": "string",
+    "records": "string",
+    "remote": "string",
+    "repository": "null",
+    "visibility": "string"
   },
   "safe check": {
     "error": {
