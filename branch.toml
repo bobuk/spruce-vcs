@@ -1,0 +1,7 @@
+format = 1
+name = "direct/fast-tests"
+author = "Grigory Bakunov"
+created = "2026-12-23T06:36:04Z"
+base = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
+status = "open"
+head = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
