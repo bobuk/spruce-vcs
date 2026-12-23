@@ -936,6 +936,153 @@ fn safe_mode_turned_on_refuses_what_waits_for_good() {
     }
 }
 
+/// The first stored step of the queue: the line of JSON in its file.
+fn stored(w: &World) -> Value {
+    let f = std::fs::read_dir(w.spool().join("pending")).unwrap().flatten().next().unwrap();
+    let bytes = std::fs::read(f.path()).unwrap();
+    serde_json::from_slice(bytes.split(|&b| b == b'\n').nth(1).unwrap()).unwrap()
+}
+
+#[test]
+fn safe_mode_turned_on_looks_at_a_snapshot_that_did_not_change() {
+    // a secret in a file; a name that safe mode forbids
+    for (name, text) in [("key.txt", format!("{}\n", secret())), ("data.zip", "not really\n".to_string())] {
+        for mode in MODES {
+            let w = World::new(mode);
+            let repo = w.open();
+            std::fs::write(w.app.join(name), &text).unwrap();
+            recorded(repo.journal_accept("1", step("S", "one", Some(&w.app))).unwrap());
+            failing("publish=enospc", || {
+                queued(repo.journal_accept("2", step("S", "two", Some(&w.app))).unwrap());
+            });
+            let shot = &stored(&w)["shot"];
+            assert!(shot["tree"].is_string() && shot["commit"].is_null(), "{mode}: the tree of the step before");
+            w.set(mode, "safe = true");
+            let repo = w.open();
+            let done = repo.journal_replay();
+            assert_eq!((done.published, done.dropped, done.pending), (0, 1, 0), "{mode} {name}");
+            assert_eq!((ids(&repo, "S"), totals(&repo)), (vec!["1".to_string()], (0, 1)), "{mode} {name}");
+            // and with the old rules it does not come back
+            w.set(mode, "");
+            assert_eq!(w.open().journal_replay().published, 0, "{mode} {name}");
+        }
+    }
+}
+
+#[test]
+fn an_allowed_snapshot_that_did_not_change_is_published_in_safe_mode() {
+    for mode in MODES {
+        let w = World::new(mode);
+        let repo = w.open();
+        std::fs::create_dir(w.app.join("d")).unwrap();
+        std::fs::write(w.app.join("d/new.txt"), "only in the journal\n").unwrap();
+        let first = recorded(repo.journal_accept("1", step("S", "one", Some(&w.app))).unwrap());
+        failing("publish=enospc", || queued(repo.journal_accept("2", step("S", "two", Some(&w.app))).unwrap()));
+        w.set(mode, "safe = true");
+        let repo = w.open();
+        assert_eq!(repo.journal_replay().published, 1, "{mode}");
+        let e = &repo.journal("S").unwrap()[1];
+        assert_eq!((&e.snapshot, e.changed), (&first.snapshot, false), "{mode}");
+        assert!(repo.safe_check(true).unwrap().report.findings.is_empty(), "{mode}");
+    }
+}
+
+#[test]
+fn safe_mode_refuses_what_a_newer_mask_or_limit_would_hide() {
+    let token = secret();
+    let tail = format!("{} {token}", "x".repeat(300));
+    // (what, summary, data, attachment, the stricter rules beside safe mode; masks are on by default)
+    let none = json!({});
+    let cases = [
+        ("masked", "x", json!({ "output": token }), "", ""),
+        ("summary", token.as_str(), none.clone(), "", ""),
+        ("attached", "x", none, token.as_str(), ""),
+        ("cut", "x", json!({ "output": tail }), "", "redact = false\nmax_output_bytes = 50"),
+        ("pattern", "x", json!({ "output": token }), "", "redact_patterns = [\"gh[a-z]_[A-Za-z0-9]+\"]"),
+    ];
+    for mode in MODES {
+        for (what, summary, data, log, stricter) in &cases {
+            let w = World::new(mode);
+            w.set(mode, "redact = false");
+            let mut rec = Rec::new("tool", summary, data.clone());
+            rec.attach = vec![("log.txt".into(), log.as_bytes().to_vec())];
+            failing("publish=enospc", || {
+                queued(journal::append_step(&w.open(), StepId::Own("1"), "S", "a", rec, None).unwrap());
+            });
+            assert!(contains(&files(&w.spool()), &token), "{mode} {what}");
+            w.set(mode, &format!("{stricter}\nsafe = true"));
+            let repo = w.open();
+            let done = repo.journal_replay();
+            assert_eq!((done.published, done.dropped, done.pending), (0, 1, 0), "{mode} {what}");
+            assert_eq!(totals(&repo), (0, 1), "{mode} {what}");
+            assert!(!contains(&w.everything(), &token), "{mode} {what}");
+            let said = format!("{:?} {:?}", repo.take_journal_warnings(), repo.journal_unrecorded());
+            assert!(!said.contains(&token), "{mode} {what}: {said}");
+        }
+    }
+}
+
+#[test]
+fn the_audit_looks_into_a_queue_that_has_no_journal_yet() {
+    let token = secret();
+    for mode in MODES {
+        // in a waiting step, in the notes on lost ones, in what a stopped process left
+        for place in ["pending", "reserve", "tmp"] {
+            let w = World::new(mode);
+            w.set(mode, "redact = false");
+            let repo = w.open();
+            let text = if place == "pending" { token.as_str() } else { "fine" };
+            failing("publish=enospc", || queued(repo.journal_accept("1", step("S", text, None)).unwrap()));
+            let made = [".git/spruce/journal-local/made", ".git/spruce/journal-local/sessions"];
+            assert!(made.iter().all(|f| !w.app.join(f).exists()), "{mode}: no journal yet");
+            if place != "pending" {
+                assert!(repo.safe_check(true).unwrap().report.findings.is_empty(), "{mode}: clean so far");
+            }
+            match place {
+                "reserve" => std::fs::write(w.spool().join("reserve"), format!("{token}\n")).unwrap(),
+                "tmp" => {
+                    let d = w.spool().join("tmp/step-1-0-abc");
+                    std::fs::create_dir(&d).unwrap();
+                    std::fs::write(d.join("step"), format!("spruce step 00\n{{\"summary\":\"{token}\"")).unwrap();
+                }
+                _ => {}
+            }
+            let audit = repo.safe_check(true).unwrap();
+            let f = &audit.report.findings;
+            assert!(!f.is_empty(), "{mode} {place}");
+            assert!(mode != "local" || f.iter().all(|f| f.source.as_deref() == Some("local")), "{place}: {f:?}");
+            assert!(!format!("{:?}", audit.report).contains(&token), "{mode} {place}");
+        }
+    }
+}
+
+#[test]
+fn a_step_id_that_newer_rules_mask_is_written_as_its_hash() {
+    let (id, token) = ("HOUSE-4711", secret());
+    let stricter = "redact_patterns = [\"HOUSE-[0-9]+\"]";
+    for mode in MODES {
+        // published
+        let w = World::new(mode);
+        failing("publish=enospc", || queued(w.open().journal_accept(id, step("S", "fine", None)).unwrap()));
+        w.set(mode, stricter);
+        assert_eq!(w.open().journal_replay().published, 1, "{mode}");
+        assert!(!contains(&w.everything(), id), "{mode}");
+        // (the caller's id is still the step's)
+        w.set(mode, "");
+        recorded(w.open().journal_accept(id, step("S", "again", None)).unwrap());
+        assert_eq!(ids(&w.open(), "S").len(), 1, "{mode}");
+        // refused
+        let w = World::new(mode);
+        w.set(mode, "redact = false");
+        failing("publish=enospc", || queued(w.open().journal_accept(id, step("S", &token, None)).unwrap()));
+        w.set(mode, &format!("{stricter}\nsafe = true"));
+        let repo = w.open();
+        assert_eq!((repo.journal_replay().dropped, totals(&repo)), (1, (0, 1)), "{mode}");
+        let all = w.everything();
+        assert!(!contains(&all, id) && !contains(&all, &token), "{mode}");
+    }
+}
+
 #[test]
 #[cfg(unix)]
 fn the_queue_is_private() {

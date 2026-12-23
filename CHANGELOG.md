@@ -264,6 +264,8 @@
     has `outcome`, `id`, `reason`, `noted`, and `event` is null when the step is not in the journal (yet); `event.id`.
   - Masks, limits and safe mode hold before the first byte is written and again when a step is written later, by the rules
     of that moment. What they refuse never waits. `spruce safe check --history` looks into the queue.
+    Safe mode turned on while steps wait looks at each as it was stored, before a mask or a limit would hide a secret in
+    it, and at its snapshot also when that is the one of the step before.
   - `spruce journal prune` takes the waiting steps of a session with it (`pruned[].pending`).
 
   **What CM changes.**
