@@ -5,4 +5,12 @@ created = "2026-12-23T07:30:13Z"
 base = "b38f399f9a6036fd507e9b40f137fcb1ab647a40"
 status = "open"
 head = "bc4c7004ec5d2873f9727630407e6df0f4fad5eb"
+ready_head = "bc4c7004ec5d2873f9727630407e6df0f4fad5eb"
 external_id = "fulldoctor#01"
+
+[[revisions]]
+n = 1
+head = "bc4c7004ec5d2873f9727630407e6df0f4fad5eb"
+base = "b38f399f9a6036fd507e9b40f137fcb1ab647a40"
+time = "2026-12-23T07:30:24Z"
+desc = "d680368872c7550b"
