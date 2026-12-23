@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Full journals stay in the clone where none are sent.** With `journal.push = "none"` a fetch deleted a full journal here
+  when it was deleted on the server, for example by the cleanup `spruce doctor` gives, and left no summary; in a journal
+  repository (`mode = "remote"`) `"metadata"` did so too. The background prune took a full journal that was still on the
+  server for a backup with `push = "none"` or `records = "local"`, and deleted the one here. Both keep it now, and the
+  prune does not ask the server then (`kind`: `not_on_server`). With `push = "all"` nothing changes. Nothing changes for CM.
+
 ## 0.10.0
 
 - **`spruce verify`: an agent cannot register itself, nor be registered afterwards.** In a new project (`agent = true`, no

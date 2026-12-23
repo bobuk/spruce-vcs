@@ -721,21 +721,37 @@ impl Records {
     }
 }
 
-/// Keep the sessions of which the active source's own server does not have all at this moment, as they are here. An error:
-/// it did not answer.
-pub(crate) fn confirm(repo: &Repo, from: &Store, all: &mut [Verdict]) -> Result<()> {
+/// Keep the sessions of which the active source's own server does not have all at this moment, as they are here. `false`:
+/// it was not asked, for full journals do not go there, and all of them stay. An error: it did not answer.
+pub(crate) fn confirm(repo: &Repo, from: &Store, all: &mut [Verdict]) -> Result<bool> {
     let none = || Error::new(crate::error::NETWORK, "no_server", "there is no server that could have it");
     let mut free: Vec<&mut Verdict> = all.iter_mut().filter(|v| v.keep.is_none()).collect();
     let ask = |r: &Repo, to: &str, prefixes: &[&str]| listed(&r.git, to, prefixes);
+    let kept_here = match from {
+        Store::Local(_) => return Err(none()),
+        Store::Project => repo.local_records(),
+        Store::Remote(_) => repo.opts.local_records,
+    };
+    // a full journal that is on the server where none are sent is no backup: it is there to be taken away (`spruce doctor`)
+    let mut stay = |kind, why: &str| {
+        free.iter_mut().for_each(|v| v.stays(kind, why));
+        Ok(false)
+    };
+    if kept_here {
+        return stay("not_on_server", "records are local, and journals stay with them");
+    }
+    if from.is_project() && !repo.has_remote() {
+        return Err(none());
+    }
+    match sync::sends(repo, from, Ask::Yes) {
+        Some(Ns::Full) => {}
+        Some(Ns::Meta) => {
+            return stay("metadata_only", "only public copies of journals go to the server: this is the full one");
+        }
+        None => return stay("not_on_server", "journals are not sent to the server: this is the full one"),
+    }
     let (full, meta, records) = match from {
         Store::Local(_) => return Err(none()),
-        Store::Project if !repo.has_remote() => return Err(none()),
-        _ if sync::sends(repo, from, Ask::Yes) == Some(Ns::Meta) => {
-            // (one that is there all the same is there to be taken away: `spruce doctor`)
-            let why = "only public copies of journals go to the server: this is the full one";
-            free.iter_mut().for_each(|v| v.stays("metadata_only", why));
-            return Ok(());
-        }
         Store::Project => {
             let mut maps = ask(repo, &repo.remote, &[PREFIX, META_PREFIX, BRANCHES])?;
             let records = Records::new(repo, maps.remove(2));
@@ -747,11 +763,11 @@ pub(crate) fn confirm(repo: &Repo, from: &Store, all: &mut [Verdict]) -> Result<
             (maps.remove(0), maps.remove(0), Records::ask(repo)?)
         }
     };
-    let Some(j) = from.refs_repo(repo) else { return Ok(()) };
+    let Some(j) = from.refs_repo(repo) else { return Ok(true) };
     for v in free {
         v.keep = lacks(j, v, &full, &meta).or_else(|| records.as_ref()?.more(repo, v));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Why the journal here must not go: the server, which has the journals `full` and the metadata copies `meta`, does not
