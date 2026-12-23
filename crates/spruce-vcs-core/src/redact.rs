@@ -71,12 +71,12 @@ fn builtin() -> &'static [Rule] {
     })
 }
 
-/// `.env` lines: every `KEY=value` is a secret when the text comes from an env file.
+/// `.env` lines, also in a diff: every `KEY=value` is a secret when the text comes from an env file.
 fn env_line() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r#"(?m)^[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*["']?(?P<secret>[^\s"'#][^\r\n"']*)"#,
+            r#"(?m)^[+\-]?[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*["']?(?P<secret>[^\s"'#][^\r\n"']*)"#,
         )
         .expect("valid regex")
     })
@@ -205,10 +205,14 @@ impl Redactor {
 
 fn touches_env_file(data: &Value) -> bool {
     let input = &data["input"];
-    ["file_path", "path", "notebook_path", "command"]
-        .iter()
-        .filter_map(|k| input[*k].as_str())
-        .any(|s| env_file_re().is_match(s))
+    // every agent names its arguments its own way (Antigravity: `Path`, `CommandLine`)
+    let named =
+        ["file_path", "path", "notebook_path", "command", "absolute_path", "target_file", "Path", "CommandLine"]
+            .iter()
+            .filter_map(|k| input[*k].as_str());
+    // Codex: {"changes": {"<path>": {…}}}
+    let changed = input["changes"].as_object().into_iter().flat_map(|c| c.keys()).map(String::as_str);
+    named.chain(changed).any(|s| env_file_re().is_match(s))
 }
 
 pub fn walk_strings(v: &mut Value, f: &dyn Fn(&str) -> String) {
@@ -292,6 +296,13 @@ mod tests {
         let mut v = json!({ "input": { "file_path": "/app/main.rs" }, "output": "PORT=8080" });
         red.redact_value(&mut v);
         assert_eq!(v["output"], "PORT=8080");
+        let mut v = json!({ "input": { "changes": { "/app/.env": { "type": "update", "unified_diff": "@@ -1 +1 @@\n-PORT=8080\n+PORT=9090\n" } } } });
+        red.redact_value(&mut v);
+        let diff = &v["input"]["changes"]["/app/.env"]["unified_diff"];
+        assert_eq!(*diff, format!("@@ -1 +1 @@\n-PORT={MASK}\n+PORT={MASK}\n"));
+        let mut v = json!({ "input": { "CommandLine": "cat .env" }, "output": "PORT=8080" });
+        red.redact_value(&mut v);
+        assert_eq!(v["output"], format!("PORT={MASK}"));
     }
 
     #[test]
