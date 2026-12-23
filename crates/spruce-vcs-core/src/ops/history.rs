@@ -54,6 +54,10 @@ pub fn verify(repo: &Repo) -> Result<Out> {
             (Some(role), None) => format!("{} ({role})", l.merged_by),
             (None, _) => l.merged_by.clone(),
         };
+        let who = match (&l.landed_via, &l.sponsor) {
+            (Some(via), s) => format!("{who} [via {via}, sponsor {}]", s.as_deref().unwrap_or("none")),
+            _ => who,
+        };
         let mark = match (c.violations.iter().all(|v| v.accepted), c.violations.is_empty()) {
             (true, true) => "ok ",
             (true, false) => "ok~ ",

@@ -560,6 +560,7 @@ pub fn meta_json(repo: &Repo, m: &BranchMeta) -> Value {
         "structural": m.structural,
         "policy_override": m.policy_override,
         "landed_review": m.landed_review,
+        "agent_landing": m.agent_landing,
     })
 }
 
@@ -690,8 +691,9 @@ pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
     };
     let overrode = m.policy_override.as_ref().map(|o| format!("\nlanded over the merge policy ({})", o.human()));
     let overrode = overrode.unwrap_or_default();
+    let by_agent = m.agent_landing.as_ref().map(|a| format!("\nlanded by an agent: {}", a.human())).unwrap_or_default();
     let mut human = format!(
-        "{} — {}{}{conflicted}{overrode}\nauthor {}, created {}\n{}\n\n{}\n\nevents:\n",
+        "{} — {}{}{conflicted}{overrode}{by_agent}\nauthor {}, created {}\n{}\n\n{}\n\nevents:\n",
         m.name,
         m.status.as_str(),
         if meta::is_ready(repo, &m) { ", ready" } else { "" },

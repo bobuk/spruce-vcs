@@ -6,6 +6,7 @@
 //! recommended next commands) and print nothing.
 
 pub mod accept;
+pub mod agent_landing;
 pub mod api;
 pub mod branch_wait;
 pub mod config;
@@ -60,6 +61,7 @@ pub mod usage;
 pub mod util;
 pub mod why;
 
+pub use agent_landing::{AgentLanding, LandingMode};
 pub use api::{Adopt, MergeError, Step};
 pub use error::{Error, ErrorKind, Result};
 pub use journal_spool::StepOutcome;

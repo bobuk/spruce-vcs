@@ -2,8 +2,13 @@
 //! (and checks the marks, see `marks::verify`); `.spruce/verify.toml` accepts reviewed exceptions (`accept`). When
 //! main has no such file, its local copy in the common git dir (`<git dir>/spruce/people.toml`, `.../verify.toml`)
 //! is the policy.
+//!
+//! A landing by an agent (`spruce merge --agent`) is judged by main as it was right before it, not as it is now: what it was
+//! allowed then stays allowed, and nobody allows it later. That holds for what main has; a local people file has no past,
+//! and says what it says today.
 
 use crate::accept;
+use crate::agent_landing::{self, Rules};
 use crate::error::{Error, GENERAL, Result};
 use crate::meta::{self, Status};
 use crate::owners::{self, Change};
@@ -35,6 +40,10 @@ pub struct Landing {
     pub merged_by_source: String,
     /// `Spruce-Journal` sessions.
     pub journals: Vec<String>,
+    /// `Spruce-Landed-Via`: `agent` for a landing with `spruce merge --agent` (None: in the usual way).
+    pub landed_via: Option<String>,
+    /// `Spruce-Sponsor`: the person that agent landed for.
+    pub sponsor: Option<String>,
     /// `Spruce-Review`: the metadata commit whose reviews path owners were counted by (None: no protected file changed,
     /// or nobody asked).
     pub review: Option<String>,
@@ -47,7 +56,8 @@ pub struct Checked {
     pub landing: Landing,
     /// Role of the lander in `.spruce/people.toml` (None: not listed, or no file).
     pub role: Option<String>,
-    /// For an external agent: the person it acts for.
+    /// For an external agent, and an agent that landed with `spruce merge --agent`: the person it acts for (for the
+    /// latter by the people file of main right before the landing).
     pub on_behalf_of: Option<String>,
     pub violations: Vec<Violation>,
     /// The reason from `.spruce/verify.toml` when some of `violations` are accepted (None: none are).
@@ -104,7 +114,9 @@ pub struct Report {
 const FMT: &str = "%H%x1f%s%x1f%aI%x1f%cn <%ce>%x1f%(trailers:key=Spruce-Branch,valueonly,separator=)%x1f\
 %(trailers:key=Spruce-Head,valueonly,separator=)%x1f%(trailers:key=Spruce-Author,valueonly,separator=)%x1f\
 %(trailers:key=Spruce-Merged-By,valueonly,separator=)%x1f%(trailers:key=Spruce-Journal,valueonly,separator=%x2C)%x1f\
-%(trailers:key=Spruce-Review,valueonly,separator=%x2C)%x1e";
+%(trailers:key=Spruce-Review,valueonly,separator=%x2C)%x1f\
+%(trailers:key=Spruce-Landed-Via,valueonly,separator=%x2C)%x1f\
+%(trailers:key=Spruce-Sponsor,valueonly,separator=%x2C)%x1e";
 
 /// First-parent commits of main, newest first (`limit`: at most that many).
 pub fn log(repo: &Repo, limit: Option<usize>) -> Result<Vec<Landing>> {
@@ -130,7 +142,7 @@ fn log_from(repo: &Repo, main: &str, limit: Option<usize>) -> Result<Vec<Landing
         .filter(|r| !r.is_empty())
         .filter_map(|r| {
             let f: Vec<&str> = r.split('\x1f').collect();
-            if f.len() < 10 {
+            if f.len() < 12 {
                 return None;
             }
             let (merged_by, source) = match opt(f[7]) {
@@ -148,6 +160,8 @@ fn log_from(repo: &Repo, main: &str, limit: Option<usize>) -> Result<Vec<Landing
                 merged_by_source: source.into(),
                 journals: f[8].split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
                 review: opt(f[9]),
+                landed_via: opt(f[10]),
+                sponsor: opt(f[11]),
             })
         })
         .collect())
@@ -226,7 +240,7 @@ fn owner_violations(
             report(evidence, protected, why);
             continue;
         }
-        let judged = owners::judge(git, rules, changes, parent, Some(review))?;
+        let judged = owners::judge(git, rules, changes, parent, Some(review), &Default::default())?;
         let missing: Vec<String> = judged.into_iter().filter(|p| !p.satisfied).map(|p| p.path).collect();
         if !missing.is_empty() {
             let why =
@@ -235,6 +249,70 @@ fn owner_violations(
         }
     }
     Ok(found)
+}
+
+/// What main said right before each landing by an agent (`Spruce-Landed-Via: agent`), by its commit. With no people file
+/// on main then, the local one counts, or `now` (main's) without one: neither says what it was at that time.
+fn agent_rules(
+    repo: &Repo,
+    checked: &[Landing],
+    before: Option<&Landing>,
+    now: Option<&People>,
+) -> Result<HashMap<String, Option<Rules>>> {
+    let below = checked.iter().skip(1).chain(before).map(Some).chain([None]);
+    let by_agents: Vec<(&Landing, Option<&Landing>)> =
+        checked.iter().zip(below).filter(|(l, _)| l.landed_via.as_deref() == Some(agent_landing::METHOD)).collect();
+    let specs: Vec<String> =
+        by_agents.iter().filter_map(|(_, p)| p.as_ref()).flat_map(|p| agent_landing::files(&p.commit)).collect();
+    let mut texts = repo.git.read_many(&specs)?.into_iter();
+    let mut text = || texts.next().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
+    let mut found = HashMap::new();
+    for (l, p) in by_agents {
+        let rules = match p {
+            Some(_) => {
+                let (config, people) = (text(), text());
+                Some(Rules::of(repo, config, people)?.or_people(now))
+            }
+            None => None,
+        };
+        found.insert(l.commit.clone(), rules);
+    }
+    Ok(found)
+}
+
+/// Whether the agent of the landing `l` was allowed to make it: its role, its sponsor and what is wrong.
+fn by_agent(repo: &Repo, l: &Landing, rules: Option<&Rules>) -> (Option<String>, Option<String>, Vec<Violation>) {
+    let no = |kind: &str, why: String| violation(kind, format!("{}: {why}", l.merged_by));
+    let Some(rules) = rules else {
+        return (None, None, vec![no("agent_landed", "no main before it allowed agents to land".into())]);
+    };
+    let mut found = vec![];
+    if let Err(e) = rules.allowed(&repo.main) {
+        found.push(no("agent_landed", format!("main right before it did not let agents land ({})", e.message)));
+    }
+    if !rules.knows_people() {
+        return (None, None, found); // as for every lander
+    }
+    let agent = Some(Role::Agent.as_str().to_string());
+    match rules.registered(&people::split_ident(&l.merged_by).1) {
+        Ok(a) => {
+            let address = |s: &str| people::split_ident(s).1.to_lowercase();
+            if l.sponsor.as_deref().map(address) != Some(address(&a.sponsor)) {
+                let said = l.sponsor.as_deref().unwrap_or("nobody");
+                let why = format!("the landing names {said} as its sponsor, main right before it {}", a.sponsor);
+                found.push(no("no_sponsor", why));
+            }
+            (agent, Some(a.sponsor), found)
+        }
+        Err(e) if e.kind == crate::BlockerKind::NoSponsor => {
+            found.push(no("no_sponsor", e.message));
+            (agent, None, found)
+        }
+        Err(e) => {
+            found.push(no("unknown_lander", e.message));
+            (None, None, found)
+        }
+    }
 }
 
 /// The first few of `paths`, for a message.
@@ -336,6 +414,7 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         None => false,
     };
     let mut unowned = owner_violations(repo, checked_part, all.get(checked_part.len()), &metas)?;
+    let rules = agent_rules(repo, checked_part, all.get(checked_part.len()), people.as_ref())?;
     let mut checked = vec![];
     for l in checked_part {
         let mut v = vec![];
@@ -360,7 +439,11 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         }
         v.extend(unowned.remove(&l.commit));
         let (mut role, mut sponsor) = (None, None);
-        if let (Some(p), Some(file)) = (&people, &people_file) {
+        if let Some(then) = rules.get(&l.commit) {
+            let (r, s, found) = by_agent(repo, l, then.as_ref());
+            (role, sponsor) = (r, s);
+            v.extend(found);
+        } else if let (Some(p), Some(file)) = (&people, &people_file) {
             match p.find(&l.merged_by, None) {
                 None => v.push(violation("unknown_lander", format!("{} is not in {file}", l.merged_by))),
                 Some(who) => {
@@ -369,7 +452,11 @@ pub fn verify(repo: &Repo) -> Result<Report> {
                         Role::Person => {}
                         Role::Agent => v.push(violation(
                             "agent_landed",
-                            format!("{} is an agent: agents work on branches, people land them", l.merged_by),
+                            format!(
+                                "{} is an agent: agents work on branches, people land them (an agent only with \
+                                 `spruce merge --agent`, where main allows it)",
+                                l.merged_by
+                            ),
                         )),
                         Role::ExternalAgent => match p.sponsor(who) {
                             Some(s) => sponsor = Some(format!("{} <{}>", s.name, s.email)),

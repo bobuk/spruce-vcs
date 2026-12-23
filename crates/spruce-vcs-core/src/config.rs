@@ -59,6 +59,9 @@ fetch_fresh_secs = 5        # commands that only show things (status, log, branc
 structural = "builtin"      # source files both sides changed: builtin (merge by declarations, see `spruce merge-driver code`) | mergiraf (if installed) | off
 required_approvals = 0      # reviewers who must approve the very commit that lands (`spruce review --approve`, or on its PR);
                             # a personal config can only raise it
+agent = true                # agents registered in .spruce/people.toml (role = "agent", on_behalf_of a person there) may land
+                            # verified work with `spruce merge --agent`; false: only people land. Only main's own file
+                            # allows it, a personal config can only say false
 
 [paths]
 rules = []                  # "<class> <pattern>", first match wins, before the built-in rules (`spruce explain PATH`):
@@ -291,6 +294,7 @@ impl Config {
                 crate::safe::Policy::from_config(&Config { raw, ..Config::default() })?;
             }
             approvals = approvals.max(required_approvals(&v, name)?);
+            agent_landing(&v, name)?;
             for (section, key, list) in &mut joined {
                 let part = v.get(*section).and_then(|s| key.map_or(Some(s), |k| s.get(k)));
                 list.extend(part.and_then(|l| l.as_array()).into_iter().flatten().cloned());
@@ -359,6 +363,20 @@ pub(crate) fn required_approvals(config: &toml::Value, name: &str) -> Result<Opt
             crate::error::USAGE,
             "bad_merge_policy",
             format!("merge.required_approvals in {name} must be a whole number, 0 or more"),
+        )),
+    }
+}
+
+/// `merge.agent` of one config file (`name`): whether agents may land. Only the file on main allows it, so it is no field
+/// of [`Merge`], which has the files of this clone (see [`crate::agent_landing`]).
+pub(crate) fn agent_landing(config: &toml::Value, name: &str) -> Result<Option<bool>> {
+    match config.get("merge").and_then(|m| m.get("agent")) {
+        None => Ok(None),
+        Some(toml::Value::Boolean(on)) => Ok(Some(*on)),
+        Some(_) => Err(crate::error::Error::new(
+            crate::error::USAGE,
+            "bad_merge_policy",
+            format!("merge.agent in {name} is neither true nor false"),
         )),
     }
 }

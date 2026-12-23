@@ -51,9 +51,16 @@ pub fn agent_run(repo: &Repo, summary: Vec<String>, o: RunOpts) -> Result<Out> {
         Some(f) => crate::read_text(f)?,
         None => task.clone(),
     };
-    let started =
+    let mut started =
         branch::start_with(repo, &task, o.name, branch::Place::Worktree(None), branch::Origin::Main, o.checkout)?;
     let dir = PathBuf::from(started.data["dir"].as_str().unwrap_or_default());
+    // the agent asks again (`spruce status`) before it lands anything
+    let landing = repo.landing_mode(None)?;
+    started.human.push_str(&match landing.is_agent() {
+        true => format!("\n{}; after the project's checks the agent lands the task itself", landing.line()),
+        false => format!("\n{}; the agent stops at `spruce finish`", landing.line()),
+    });
+    started.data["landing"] = json!(landing);
     if o.no_launch {
         return Ok(started);
     }

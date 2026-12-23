@@ -599,7 +599,7 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
     // the reverse is a landing like any other; where that needs approvals, nothing of it is published to wait for them
     let required = crate::policy::required_approvals(repo, Some(&main_now));
     let mut blockers = crate::policy::blockers(&m, &Default::default(), &commit, required);
-    let owners = crate::owners::evaluate(&repo.git, &name, None, &main_now, &tree)?;
+    let owners = crate::owners::evaluate(&repo.git, &name, None, &main_now, &tree, &Default::default())?;
     blockers.extend(crate::policy::owner_blockers(repo, &m, None, &commit, owners.as_ref()));
     if !blockers.is_empty() {
         let who = match blockers.iter().any(|b| b.kind == crate::BlockerKind::MissingApprovals) {
@@ -634,6 +634,7 @@ fn reopen_reverted(repo: &Repo, m: &BranchMeta, old: &str, revert: &str, reopen:
     nm.ready_head = None;
     nm.policy_override = None;
     nm.landed_review = None;
+    nm.agent_landing = None;
     let mut ups = branch_back(repo, m, reopen);
     if reopen {
         nm.status = Status::Open;

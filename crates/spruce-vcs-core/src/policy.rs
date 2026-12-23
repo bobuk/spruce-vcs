@@ -10,6 +10,8 @@
 //!
 //! Every attempt of a landing asks again, on the metadata it is about to replace. `--override <reason>` lands past the
 //! first three and nothing else; the reason and what it bypassed stay in the record of the landing ([`PolicyOverride`]).
+//! A landing by an agent ([`crate::agent_landing`]) has to be allowed by main besides (`agent_landing_off`,
+//! `agent_not_registered`, `no_sponsor`), and nothing is let past.
 //! `Repo::branch_merged` only records a landing made elsewhere: who moves main without spruce asks
 //! [`Repo::merge_blockers`](crate::Repo::merge_blockers) first.
 
@@ -17,7 +19,7 @@ use crate::error::{Error, ErrorKind, Result, USAGE};
 use crate::meta::{BranchMeta, Status};
 use crate::owners::{PathOwners, Trouble};
 use crate::repo::Repo;
-use crate::review::{self, Review};
+use crate::review::{self, Own, Review};
 use crate::util::short;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -37,6 +39,12 @@ pub enum BlockerKind {
     MissingOwnerApprovals,
     /// The rules in `.spruce/owners` cannot be used. No override lets it past.
     InvalidOwnerRules,
+    /// Main does not let agents land (`merge.agent`). This and the two below are only about landings by an agent.
+    AgentLandingOff,
+    /// Nobody with the agent's address is registered as an agent.
+    AgentNotRegistered,
+    /// No person listed answers for the agent.
+    NoSponsor,
 }
 
 impl BlockerKind {
@@ -47,6 +55,9 @@ impl BlockerKind {
             BlockerKind::MissingApprovals => "missing_approvals",
             BlockerKind::MissingOwnerApprovals => "missing_owner_approvals",
             BlockerKind::InvalidOwnerRules => "invalid_owner_rules",
+            BlockerKind::AgentLandingOff => "agent_landing_off",
+            BlockerKind::AgentNotRegistered => "agent_not_registered",
+            BlockerKind::NoSponsor => "no_sponsor",
         }
     }
 
@@ -197,6 +208,32 @@ pub(crate) fn blockers_at(repo: &Repo, m: &BranchMeta, commit: &str, head: &str,
     blockers(m, &review::read_at(&repo.git, commit), head, required_approvals(repo, main))
 }
 
+/// [`blockers_at`], but for the approvals of `own`: they do not count, and end no change request.
+pub(crate) fn blockers_without(
+    repo: &Repo,
+    m: &BranchMeta,
+    commit: &str,
+    head: &str,
+    main: Option<&str>,
+    own: &Own,
+) -> Result<Vec<Blocker>> {
+    if own.is_nobody() {
+        return Ok(blockers_at(repo, m, commit, head, main));
+    }
+    let all = review::read_at(&repo.git, commit);
+    let left = review::without(&repo.git, commit, &all, own)?;
+    let mut found = blockers(m, &left, head, required_approvals(repo, main));
+    if left.approvals(head) < all.approvals(head) {
+        for b in found.iter_mut().filter(|b| b.kind == BlockerKind::MissingApprovals) {
+            b.message.push_str(
+                "; for a landing by an agent, approvals given as the agent, the task's author or this clone's own \
+                 identity do not count",
+            );
+        }
+    }
+    Ok(found)
+}
+
 /// Approvals a landing needs: `[merge] required_approvals` of the config this repository was opened with (the personal
 /// one can only raise it), and not less than what main's own `.spruce/config.toml` says: a branch that lowers it does
 /// not land by its own rule. A config on main that cannot be read does not count, else its fix could never land.
@@ -220,12 +257,19 @@ pub struct Standing {
 
 /// For what is shown of an open branch; nothing for another one.
 pub fn standing(repo: &Repo, m: &BranchMeta, commit: &str) -> Standing {
+    standing_without(repo, m, commit, &Own::default())
+}
+
+/// [`standing`], but for the approvals of `own`.
+pub(crate) fn standing_without(repo: &Repo, m: &BranchMeta, commit: &str, own: &Own) -> Standing {
     if m.status != Status::Open {
         return Standing::default();
     }
     let head = review::head_of(repo, m);
-    let mut blockers = blockers_at(repo, m, commit, &head, repo.main_head().as_deref());
-    let path_owners = crate::ops::merge::owners_ahead(repo, m, commit, &head)
+    let main = repo.main_head();
+    let mut blockers = blockers_without(repo, m, commit, &head, main.as_deref(), own)
+        .unwrap_or_else(|_| blockers(m, &Review::default(), &head, required_approvals(repo, main.as_deref())));
+    let path_owners = crate::ops::merge::owners_ahead(repo, m, commit, &head, own)
         .unwrap_or_else(|e| Some(PathOwners::unknown(&m.name, e.0.message)));
     blockers.extend(owner_blockers(repo, m, Some(commit), &head, path_owners.as_ref()));
     Standing { blockers, path_owners }
@@ -238,11 +282,32 @@ pub fn of_branch(repo: &Repo, m: &BranchMeta, commit: &str) -> Vec<Blocker> {
 
 /// What to run after a command left the branch `name` ready or approved: `spruce merge`, or what it still needs.
 pub(crate) fn next_steps(repo: &Repo, name: &str) -> Vec<String> {
-    let found = crate::meta::read(&repo.git, name).ok().flatten();
-    let found = found.map(|(m, commit)| of_branch(repo, &m, &commit)).unwrap_or_default();
-    match found.is_empty() {
-        true => vec![format!("spruce merge {name}   # usually done by a human")],
-        false => hints(&found),
+    let Some((m, commit)) = crate::meta::read(&repo.git, name).ok().flatten() else {
+        return vec![by_a_human(name)];
+    };
+    let found = of_branch(repo, &m, &commit);
+    let task = crate::agent_landing::Task { meta: &m, record: &commit, blockers: &found, other: vec![] };
+    let mode = crate::agent_landing::mode(repo, Some(task));
+    landing_steps(&mode, name, &review::head_of(repo, &m), &found)
+}
+
+fn by_a_human(name: &str) -> String {
+    format!("spruce merge {name}   # usually done by a human")
+}
+
+/// Who lands `name`, which is ready at `head`, with what command; or what it still needs.
+pub(crate) fn landing_steps(
+    mode: &crate::agent_landing::LandingMode,
+    name: &str,
+    head: &str,
+    found: &[Blocker],
+) -> Vec<String> {
+    if !found.is_empty() {
+        return hints(found);
+    }
+    match mode.eligible {
+        true => vec![mode.command(name, head)],
+        false => vec![by_a_human(name)],
     }
 }
 

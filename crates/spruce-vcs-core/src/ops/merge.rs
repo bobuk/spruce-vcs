@@ -1,4 +1,5 @@
 use super::cleanup_local;
+use crate::agent_landing::{self, AgentLanding};
 use crate::error::{CONFLICT, DIRTY, Error, GENERAL, Result, USAGE};
 use crate::git::Git;
 use crate::journal;
@@ -7,6 +8,7 @@ use crate::output::Out;
 use crate::owners::{self, PathOwners};
 use crate::policy::{self, PolicyOverride};
 use crate::repo::{RefUpdate, Repo};
+use crate::review::Own;
 use crate::safe::quarantine::Quarantine;
 use crate::util::{first_line, short};
 use serde_json::{Value, json};
@@ -89,6 +91,8 @@ pub struct Merged {
     pub policy_override: Option<PolicyOverride>,
     /// What path owners said to exactly this change of main; `None`: main has no `.spruce/owners`.
     pub path_owners: Option<PathOwners>,
+    /// An agent landed it (in a dry run: would), and for whom; `None`: landed in the usual way.
+    pub agent_landing: Option<AgentLanding>,
 }
 
 pub fn merge(repo: &Repo, branch: Option<String>, dry_run: bool, offline: bool) -> Result<Out> {
@@ -111,19 +115,28 @@ pub fn merge_with(
 }
 
 pub fn merge_in(repo: &Repo, name: String, opts: &MergeOpts) -> Result<Out> {
-    let (r, title, pulled) = land(repo, &name, opts)?;
+    merge_as(repo, name, opts, None)
+}
+
+/// [`merge_in`]; `agent`: the address of the registered agent that lands it (`spruce merge --agent`, see
+/// [`crate::agent_landing`]). It takes no [override](MergeOpts::override_reason), and [`MergeOpts::head`] then is what the
+/// published head must be, not another one to land.
+pub fn merge_as(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>) -> Result<Out> {
+    let (r, title, pulled) = land(repo, &name, opts, agent)?;
+    let by = |what: &str| r.agent_landing.as_ref().map(|a| format!("\n{what} by {}", a.human())).unwrap_or_default();
     let over = |what: &str| {
         let o = r.policy_override.as_ref();
         o.map(|o| format!("\n{what} the merge policy ({})", o.human())).unwrap_or_default()
     };
     let Some(squash) = r.commit.clone() else {
         let mut human = format!(
-            "{name} merges cleanly into {} ({}){}{}{}",
+            "{name} merges cleanly into {} ({}){}{}{}{}",
             repo.main,
             r.stat,
             if r.ready { ", ready" } else { ", not marked ready" },
             if r.certified { "" } else { " — uncertified (offline)" },
-            over("would override")
+            over("would override"),
+            by("would land")
         );
         for l in r.path_owners.iter().flat_map(PathOwners::lines) {
             human.push_str(&format!("\n{l}"));
@@ -132,16 +145,18 @@ pub fn merge_in(repo: &Repo, name: String, opts: &MergeOpts) -> Result<Out> {
             human,
             json!({ "mergeable": true, "certified": r.certified, "ready": r.ready, "tree": r.tree, "stat": r.stat,
                     "main": r.main_before, "head": r.head, "structural": r.structural,
-                    "policy_override": r.policy_override, "path_owners": r.path_owners }),
+                    "policy_override": r.policy_override, "path_owners": r.path_owners,
+                    "agent_landing": r.agent_landing }),
         )
-        .next(match &r.policy_override {
-            Some(_) => format!("spruce merge {name} --override \"<reason>\""),
-            None => format!("spruce merge {name}"),
+        .next(match (&r.policy_override, agent) {
+            (Some(_), _) => format!("spruce merge {name} --override \"<reason>\""),
+            (None, Some(a)) => format!("spruce merge {name} --agent {} --head {}", crate::util::sh_quote(a), r.head),
+            (None, None) => format!("spruce merge {name}"),
         }));
     };
     Ok(Out::new(
         format!(
-            "merged {name} into {} as {}: {title}{}{}{}",
+            "merged {name} into {} as {}: {title}{}{}{}{}",
             repo.main,
             short(&squash),
             if r.structural.is_empty() {
@@ -150,11 +165,13 @@ pub fn merge_in(repo: &Repo, name: String, opts: &MergeOpts) -> Result<Out> {
                 format!("\nmerged by declarations (structural merge): {}", r.structural.join(", "))
             },
             over("overrode"),
+            by("landed"),
             pulled.map(|p| p.human()).unwrap_or_default()
         ),
         json!({ "merged": name, "commit": squash, "was_ready": r.ready, "stat": r.stat, "journals": r.journals,
                 "auto_pull": r.auto_pull, "structural": r.structural, "tree": r.tree, "main_before": r.main_before,
-                "head": r.head, "policy_override": r.policy_override, "path_owners": r.path_owners }),
+                "head": r.head, "policy_override": r.policy_override, "path_owners": r.path_owners,
+                "agent_landing": r.agent_landing }),
     )
     .next("spruce start \"<summary>\""))
 }
@@ -185,6 +202,7 @@ pub(crate) fn land(
     repo: &Repo,
     name: &str,
     opts: &MergeOpts,
+    agent: Option<&str>,
 ) -> Result<(Merged, String, Option<super::autopull::Report>)> {
     if name == repo.main {
         return Err(Error::new(USAGE, "usage", "name the branch to merge into main"));
@@ -194,11 +212,63 @@ pub(crate) fn land(
     }
     check_trailers(&opts.trailers)?;
     policy::check_reason(repo, opts.override_reason.as_deref())?;
+    if agent.is_some() {
+        check_agent_opts(name, opts)?;
+    }
     let name = name.to_string();
-    repo.holding(|| land_now(repo, name, opts))
+    repo.holding(|| land_now(repo, name, opts, agent))
 }
 
-fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, String, Option<super::autopull::Report>)> {
+/// `--override` with `--agent`.
+pub fn no_agent_override(name: &str) -> Error {
+    let why = "an agent cannot land over the merge policy: only a person overrides it";
+    Error::new(USAGE, "agent_override", why).next(agent_landing::by_a_person(name))
+}
+
+/// What an agent cannot ask for.
+fn check_agent_opts(name: &str, opts: &MergeOpts) -> Result<()> {
+    if opts.override_reason.is_some() {
+        return Err(no_agent_override(name));
+    }
+    // who landed it, how and for whom is not the caller's to say
+    match opts.trailers.iter().find(|(k, _)| k.to_ascii_lowercase().starts_with("spruce-")) {
+        Some((k, _)) => Err(Error::new(USAGE, "bad_trailer", format!("a landing by an agent writes {k} itself"))),
+        None => Ok(()),
+    }
+}
+
+/// The published head is still the one the agent checked.
+fn check_head(repo: &Repo, name: &str, head: &str, opts: &MergeOpts) -> Result<()> {
+    let local = || repo.local_head(name).filter(|_| opts.local_only);
+    let Some(now) = local().or_else(|| repo.remote_head(name)).filter(|now| now != head) else { return Ok(()) };
+    let why =
+        format!("{name} is at {} now, not at {}: what was checked is not what would land", short(&now), short(head));
+    Err(Error::new(CONFLICT, "head_moved", why)
+        .data(json!({ "head": now, "expected_head": head }))
+        .next("spruce status")
+        .next("spruce finish   # after the checks passed at the new head"))
+}
+
+/// A push that ended with an error landed all the same: its answer was lost on the way. `before`: main it went onto.
+fn landed_anyway(repo: &Repo, name: &str, squash: &str, before: &str) -> bool {
+    let recorded = || meta::read(&repo.git, name).ok().flatten().and_then(|(m, _)| m.merged_as);
+    if repo.fetch().is_err() || recorded().as_deref() != Some(squash) {
+        return false;
+    }
+    if repo.is_local_main() && repo.main_head().as_deref() == Some(before) {
+        // the remote has the record; main here was put back when the answer did not come
+        let (src, expect) = (Some(squash.to_string()), Some(before.to_string()));
+        let _ = repo.update_local(&[RefUpdate { src, dst: format!("refs/heads/{}", repo.main), expect }]);
+    }
+    repo.main_head().is_some_and(|m| m == squash || repo.git.is_ancestor(squash, &m))
+}
+
+fn land_now(
+    repo: &Repo,
+    name: String,
+    opts: &MergeOpts,
+    agent: Option<&str>,
+) -> Result<(Merged, String, Option<super::autopull::Report>)> {
     let no_fetch = opts.offline || opts.local_only;
     let current = repo.current_branch().as_deref() == Some(name.as_str());
     // the PR's last word goes into the record before it lands; GitHub out of reach changes nothing
@@ -208,7 +278,7 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
         if repo.is_safe() {
             // refused for something else, the landing does not leave the PR's news in the record
             repo.fetch()?;
-            check_landings(repo, std::slice::from_ref(&name), opts)?;
+            check_landings(repo, std::slice::from_ref(&name), opts, agent)?;
         }
         crate::safe::only_refusal(crate::pr::sync_quietly(repo, gh, &name))?;
     }
@@ -235,7 +305,10 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
             None => None,
         };
         let head = head_to_land(repo, &name, opts, current)?;
-        if current && !opts.dry_run && !opts.offline && opts.head.is_none() {
+        if agent.is_some() && opts.head.is_some() {
+            check_head(repo, &name, &head, opts)?;
+        }
+        if current && !opts.dry_run && !opts.offline && (opts.head.is_none() || agent.is_some()) {
             if repo.is_dirty()? {
                 return Err(Error::new(DIRTY, "dirty", "uncommitted changes would be left out of the merge")
                     .next("spruce commit --push"));
@@ -246,11 +319,21 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
             }
         }
         let main_old = repo.main_head().ok_or_else(|| Error::new(USAGE, "no_main", "no main yet"))?;
+        // by what this very main says, which the push below replaces
+        let (by, refused) = match agent {
+            Some(a) => match agent_landing::Rules::now(repo, &repo.git, &main_old)?.check(&repo.main, a) {
+                Ok(by) => (Some(by), None),
+                Err(e) => (None, Some(e.blocker(repo, &m, &head))),
+            },
+            None => (None, None),
+        };
+        let own = by.as_ref().map(|a| Own::of(repo, &m, &old, &a.agent)).transpose()?.unwrap_or_default();
         // on the very record the landing replaces: a verdict that comes later moves it, and the push below fails
-        let mut blockers = policy::blockers_at(repo, &m, &old, &head, Some(&main_old));
+        let mut blockers: Vec<_> = refused.into_iter().collect();
+        blockers.extend(policy::blockers_without(repo, &m, &old, &head, Some(&main_old), &own)?);
         if !blockers.is_empty() && opts.override_reason.is_none() {
             // refused already: with everything there is
-            let owners = owners_ahead(repo, &m, &old, &head).unwrap_or_default();
+            let owners = owners_ahead(repo, &m, &old, &head, &own).unwrap_or_default();
             blockers.extend(policy::owner_blockers(repo, &m, Some(&old), &head, owners.as_ref()));
         }
         let policy_override = policy::settle(blockers, opts.override_reason.as_deref())?;
@@ -268,7 +351,7 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
             return Err(main_moved(&main_old, &tree, opts));
         }
         // the owners are asked about what this very merge changes on this very main
-        let path_owners = owners::evaluate(&repo.git, &name, Some(&old), &main_old, &tree)?;
+        let path_owners = owners::evaluate(&repo.git, &name, Some(&old), &main_old, &tree, &own)?;
         policy::settle(
             policy::owner_blockers(repo, &m, Some(&old), &head, path_owners.as_ref()),
             opts.override_reason.as_deref(),
@@ -289,6 +372,7 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
             auto_pull: Value::Null,
             policy_override: policy_override.clone(),
             path_owners,
+            agent_landing: by.clone(),
         };
         let title = first_line(&m.description).to_string();
         if opts.dry_run {
@@ -306,18 +390,19 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
         }
         // only sessions of the project's own journal are named in the commit
         let sessions = crate::journal_store::project_sessions(repo, &name);
-        let msg = message(repo, &m, &old, &head, &sessions, review.as_deref(), opts);
+        let msg = message(repo, &m, (&old, &head), &sessions, review.as_deref(), opts, by.as_ref());
         let squash = repo.git.commit_tree(&tree, std::slice::from_ref(&main_old), &msg)?;
         let mut nm = m.clone();
         nm.status = Status::Merged;
         nm.merged_as = Some(squash.clone());
-        nm.merged_by = Some(repo.identity_string());
+        nm.merged_by = Some(lander(repo, by.as_ref()));
         nm.head = head.clone();
         nm.parent = None;
         nm.parent_head = None;
         nm.structural = structural;
         nm.policy_override = policy_override;
         nm.landed_review = review;
+        nm.agent_landing = by;
         let new_meta = meta::write(&repo.git, &nm, &[old.clone(), head.clone()], &format!("merge {}", short(&squash)))?;
         let mut ups = vec![
             RefUpdate { src: Some(squash.clone()), dst: format!("refs/heads/{}", repo.main), expect: Some(main_old) },
@@ -338,6 +423,13 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
                 _ => {}
             }
             repo.push(&ups)
+        };
+        // an agent tries again by itself: it must not be told of a failure that was none
+        let written = match written {
+            Err(e) if agent.is_some() && !no_fetch && e.slug != "remote_moved" => {
+                if landed_anyway(repo, &name, &squash, &r.main_before) { Ok(()) } else { Err(undelivered(e, &name)) }
+            }
+            w => w,
         };
         match written {
             Ok(()) => {
@@ -372,13 +464,26 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
         .expect("retried"))
 }
 
+/// A landing by an agent that was not delivered: what it looks at before it tries again.
+fn undelivered(mut e: Error, name: &str) -> Error {
+    e.next.push(format!("spruce branch show {name}   # merged or still open? before another try"));
+    e
+}
+
+/// Who `Spruce-Merged-By` names: the agent, whatever identity it works under, else whoever runs this.
+fn lander(repo: &Repo, by: Option<&AgentLanding>) -> String {
+    by.map_or_else(|| repo.identity_string(), |a| a.agent.clone())
+}
+
 /// A branch that can land at all: open, with no files left conflicted.
 fn check_open(m: &BranchMeta) -> Result<()> {
     let name = &m.name;
     match m.status {
         Status::Open if m.conflicts.is_empty() => Ok(()),
         Status::Open => Err(meta::unresolved(m)),
-        Status::Merged => Err(Error::new(USAGE, "already_merged", format!("{name} is already merged"))),
+        Status::Merged => Err(Error::new(USAGE, "already_merged", format!("{name} is already merged"))
+            .data(json!({ "merged_as": m.merged_as, "merged_by": m.merged_by }))
+            .next(format!("spruce branch show {name}"))),
         Status::Closed => {
             Err(Error::new(USAGE, "closed", format!("{name} is closed")).next(format!("spruce branch reopen {name}")))
         }
@@ -422,7 +527,14 @@ impl Ahead {
 
 /// What path owners say to landing `head` of the task `m`, whose record is the commit `record`, on main as it is here,
 /// after the open branches it is stacked on. `None`: there are no rules, neither on main nor in the branch.
-pub(crate) fn owners_ahead(repo: &Repo, m: &BranchMeta, record: &str, head: &str) -> Result<Option<PathOwners>> {
+/// The approvals of `own` do not count.
+pub(crate) fn owners_ahead(
+    repo: &Repo,
+    m: &BranchMeta,
+    record: &str,
+    head: &str,
+    own: &Own,
+) -> Result<Option<PathOwners>> {
     let Some(main) = repo.main_head() else { return Ok(None) };
     let rules = |c: &str| Ok::<_, Error>(owners::Source::of(&repo.git, c)?.protects());
     if !rules(&main)? && !rules(head).unwrap_or(false) {
@@ -449,30 +561,42 @@ pub(crate) fn owners_ahead(repo: &Repo, m: &BranchMeta, record: &str, head: &str
         }
     }
     match tree(&ahead, m, head)? {
-        Ok(t) => owners::evaluate(ahead.q.git(), &m.name, Some(record), &ahead.main, &t),
+        Ok(t) => owners::evaluate(ahead.q.git(), &m.name, Some(record), &ahead.main, &t, own),
         Err(why) => Ok(Some(PathOwners::unknown(&m.name, why))),
     }
 }
 
 /// The merge policy allows every branch of `chain`, else what is in the way of any of them is one refusal: asked before
-/// the first of them lands, of path owners on main as the ones before would leave it. Each landing asks again.
-fn check_policy(repo: &Repo, chain: &[String], opts: &MergeOpts) -> Result<()> {
+/// the first of them lands, of path owners and of what an `agent` may do on main as the ones before would leave it. Each
+/// landing asks again. The heads that would land.
+fn check_policy(repo: &Repo, chain: &[String], opts: &MergeOpts, agent: Option<&str>) -> Result<Vec<String>> {
     let main = repo.main_head();
     let (mut found, mut stack, mut rules) = (vec![], vec![], false);
+    // (its name is the same all along: the address is)
+    let by = match (agent, &main) {
+        (Some(a), Some(main)) => agent_landing::Rules::now(repo, &repo.git, main)?.check(&repo.main, a).ok(),
+        _ => None,
+    };
     for name in chain {
         let (m, record) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
         check_open(&m)?;
         let head = head_to_land(repo, name, opts, false)?;
-        found.extend(policy::blockers_at(repo, &m, &record, &head, main.as_deref()));
+        let own = by.as_ref().map(|a| Own::of(repo, &m, &record, &a.agent)).transpose()?.unwrap_or_default();
+        found.extend(policy::blockers_without(repo, &m, &record, &head, main.as_deref(), &own)?);
         rules |= owners::Source::of(&repo.git, &head)?.protects();
-        stack.push((m, record, head));
+        stack.push((m, record, head, own));
     }
     let mut stop = None;
     if let Some(main) = main {
         let mut protected = owners::Source::of(&repo.git, &main)?.protects();
-        if protected || rules {
+        if protected || rules || agent.is_some() {
             let mut ahead = Ahead::new(repo, &main)?;
-            for (m, record, head) in &stack {
+            for (m, record, head, own) in &stack {
+                if let Some(a) = agent
+                    && let Err(e) = agent_landing::Rules::now(repo, ahead.q.git(), &ahead.main)?.check(&repo.main, a)
+                {
+                    found.push(e.blocker(repo, m, head));
+                }
                 let tree = match ahead.tree(repo, m, head) {
                     Ok(t) if t == ahead.now()? => Err(changes_nothing(repo, &m.name)),
                     t => t,
@@ -480,13 +604,13 @@ fn check_policy(repo: &Repo, chain: &[String], opts: &MergeOpts) -> Result<()> {
                 let tree = match tree {
                     Ok(t) => t,
                     // the owners of what comes after cannot be asked: with rules nothing of the stack lands, without
-                    // them it lands up to here, as it always did
+                    // them it lands up to here, as it always did (but for an agent, which lands all of it or nothing)
                     Err(e) => {
-                        stop = protected.then_some(e);
+                        stop = (protected || agent.is_some()).then_some(e);
                         break;
                     }
                 };
-                let owners = owners::evaluate(ahead.q.git(), &m.name, Some(record), &ahead.main, &tree)?;
+                let owners = owners::evaluate(ahead.q.git(), &m.name, Some(record), &ahead.main, &tree, own)?;
                 found.extend(policy::owner_blockers(repo, m, Some(record), head, owners.as_ref()));
                 ahead.land(&tree)?;
                 protected |= owners::Source::of(ahead.q.git(), &ahead.main)?.protects();
@@ -494,7 +618,8 @@ fn check_policy(repo: &Repo, chain: &[String], opts: &MergeOpts) -> Result<()> {
         }
     }
     policy::settle(found, opts.override_reason.as_deref())?;
-    stop.map_or(Ok(()), Err)
+    stop.map_or(Ok(()), Err)?;
+    Ok(stack.into_iter().map(|(_, _, head, _)| head).collect())
 }
 
 /// Safe mode: every commit `head` has over `main`, and the records of the branch (their history too), are clean. What
@@ -512,12 +637,16 @@ fn check_source(repo: &Repo, name: &str, head: &str, record: &str, main: &str) -
 /// Asked before the first of them (or the news of its PR) is written: what the last one would be refused for then
 /// refuses them all. Where a landing would stop for another reason, a conflict say, it says so itself, and what comes
 /// after it is not landed.
-fn check_landings(repo: &Repo, chain: &[String], opts: &MergeOpts) -> Result<()> {
+fn check_landings(repo: &Repo, chain: &[String], opts: &MergeOpts, agent: Option<&str>) -> Result<()> {
     let Some(before) = repo.main_head().filter(|_| repo.is_safe()) else { return Ok(()) };
     crate::journal_sync::check(repo)?;
     crate::locks::check_release(repo, chain)?;
     let q = Quarantine::new(&repo.git)?;
     let mut main = before.clone();
+    let by = match agent {
+        Some(a) => agent_landing::Rules::now(repo, &repo.git, &before)?.check(&repo.main, a).ok(),
+        None => None,
+    };
     for name in chain {
         let (m, record) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
         let current = repo.current_branch().as_deref() == Some(name.as_str());
@@ -531,7 +660,7 @@ fn check_landings(repo: &Repo, chain: &[String], opts: &MergeOpts) -> Result<()>
             merged => merged?,
         };
         let sessions = crate::journal_store::project_sessions(repo, name);
-        let msg = message(repo, &m, &record, &head, &sessions, None, opts);
+        let msg = message(repo, &m, (&record, &head), &sessions, None, opts, by.as_ref());
         main = q.git().commit_tree(&tree, &[main], &msg)?;
     }
     Ok(())
@@ -554,18 +683,24 @@ fn head_to_land(repo: &Repo, name: &str, opts: &MergeOpts, current: bool) -> Res
 }
 
 /// The message of the squash commit that lands `head` of the task `m`, whose record is the commit `record`. `review`:
-/// the record again, when path owners had a say by it ([`landing::REVIEW`](crate::landing::REVIEW)).
+/// the record again, when path owners had a say by it ([`landing::REVIEW`](crate::landing::REVIEW)). `agent`: the one that
+/// lands it.
 fn message(
     repo: &Repo,
     m: &BranchMeta,
-    record: &str,
-    head: &str,
+    (record, head): (&str, &str),
     sessions: &[String],
     review: Option<&str>,
     opts: &MergeOpts,
+    agent: Option<&AgentLanding>,
 ) -> String {
-    let by = repo.identity_string();
-    let landed = BranchMeta { ready_head: Some(head.to_string()), merged_by: Some(by.clone()), ..m.clone() };
+    let by = lander(repo, agent);
+    let landed = BranchMeta {
+        ready_head: Some(head.to_string()),
+        merged_by: Some(by.clone()),
+        agent_landing: agent.cloned(),
+        ..m.clone()
+    };
     let mut msg = format!("{}\n\n{}", m.description.trim(), meta::trailers(&landed));
     if let Some(r) = review {
         msg.push_str(&format!("{}: {r}\n", crate::landing::REVIEW));
@@ -642,23 +777,48 @@ pub fn merge_stack(repo: &Repo, name: String) -> Result<Out> {
 /// [`merge_stack`] with an [override](MergeOpts::override_reason) of the merge policy for every branch that needs one.
 pub fn merge_stack_with(repo: &Repo, name: String, override_reason: Option<String>) -> Result<Out> {
     let opts = MergeOpts { override_reason, ..MergeOpts::default() };
+    stack_as(repo, name, opts, None)
+}
+
+/// [`merge_stack`] by a registered agent (see [`merge_as`]): every branch as it is when this begins, all of them or, as far
+/// as can be known before the first, none.
+pub fn merge_stack_as_agent(repo: &Repo, name: String, agent: &str) -> Result<Out> {
+    stack_as(repo, name, MergeOpts::default(), Some(agent))
+}
+
+fn stack_as(repo: &Repo, name: String, mut opts: MergeOpts, agent: Option<&str>) -> Result<Out> {
     policy::check_reason(repo, opts.override_reason.as_deref())?;
     repo.fetch()?;
     let chain = crate::stack::chain(repo, &name)?;
     // the whole stack before the first of it lands
-    check_policy(repo, &chain, &opts)?;
-    check_landings(repo, &chain, &opts)?;
+    let heads = check_policy(repo, &chain, &opts, agent)?;
+    check_landings(repo, &chain, &opts, agent)?;
     let mut lines = vec![];
-    let mut landed = vec![];
-    for b in &chain {
-        let out = merge_in(repo, b.clone(), &opts)?;
+    let mut landed: Vec<Value> = vec![];
+    for (b, head) in chain.iter().zip(heads) {
+        if agent.is_some() {
+            opts.head = Some(head);
+        }
+        let out = merge_as(repo, b.clone(), &opts, agent).map_err(|mut e| {
+            // the ones before it are on main
+            if !landed.is_empty() {
+                if e.data.is_null() {
+                    e.data = json!({});
+                }
+                e.data["landings"] = json!(landed);
+            }
+            e
+        })?;
         lines.push(out.human.lines().next().unwrap_or_default().to_string());
         let over = &out.data["policy_override"];
         if let Ok(o) = serde_json::from_value::<PolicyOverride>(over.clone()) {
             lines.push(format!("overrode the merge policy ({})", o.human()));
         }
+        if let Ok(a) = serde_json::from_value::<AgentLanding>(out.data["agent_landing"].clone()) {
+            lines.push(format!("landed by {}", a.human()));
+        }
         landed.push(json!({ "branch": b, "commit": out.data["commit"], "policy_override": over,
-                            "path_owners": out.data["path_owners"] }));
+                            "path_owners": out.data["path_owners"], "agent_landing": out.data["agent_landing"] }));
     }
     Ok(Out::new(lines.join("\n"), json!({ "merged": chain, "landings": landed })).next("spruce start \"<summary>\""))
 }

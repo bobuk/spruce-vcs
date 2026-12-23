@@ -617,11 +617,13 @@ pub fn status(repo: &Repo) -> Result<Out> {
         for l in crate::records::lines(repo) {
             human.push_str(&format!("\n  {l}"));
         }
+        let landing = crate::agent_landing::mode(repo, None);
+        human.push_str(&format!("\n  {}", landing.line()));
         return Ok(Out::new(
             human,
             json!({ "branch": null, "head": head, "at_main": at_main, "changes": files,
                     "sparse": crate::sparse::to_json(&sparse), "records": crate::records::to_json(repo),
-                    "fetched_secs_ago": crate::fetched::secs_ago(repo, None) }),
+                    "landing": landing, "fetched_secs_ago": crate::fetched::secs_ago(repo, None) }),
         )
         .next("spruce start \"<summary>\""));
     };
@@ -658,6 +660,24 @@ pub fn status(repo: &Repo) -> Result<Out> {
     let crate::policy::Standing { mut blockers, path_owners } = match (&meta, &record) {
         (Some(m), Some(c)) => crate::policy::standing(repo, m, c),
         _ => Default::default(),
+    };
+    let landing = {
+        use crate::agent_landing::{Obstacle, Task, mode};
+        let mut other = vec![];
+        if !files.is_empty() {
+            other.push(Obstacle::new("dirty", "uncommitted changes", &["spruce commit"]));
+        }
+        if ahead > 0 {
+            other.push(Obstacle::new("unpushed", "local commits are not pushed", &["spruce finish"]));
+        }
+        match (&meta, &record) {
+            (Some(meta), Some(record)) => mode(repo, Some(Task { meta, record, blockers: &blockers, other })),
+            _ => {
+                let mut m = mode(repo, None);
+                m.block(Obstacle::new("unpublished", format!("{b} is not published"), &["spruce finish"]));
+                m
+            }
+        }
     };
     if !ready {
         blockers.clear();
@@ -719,10 +739,9 @@ pub fn status(repo: &Repo) -> Result<Out> {
         }
         if !ready {
             next.push("spruce finish".into());
-        } else if blockers.is_empty() {
-            next.push(format!("spruce merge {b}   # usually done by a human"));
         } else {
-            next.extend(crate::policy::hints(&blockers).into_iter().filter(|h| !next.contains(h)).collect::<Vec<_>>());
+            let steps = crate::policy::landing_steps(&landing, &b, head.as_deref().unwrap_or_default(), &blockers);
+            next.extend(steps.into_iter().filter(|h| !next.contains(h)).collect::<Vec<_>>());
         }
     }
 
@@ -780,6 +799,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
     for l in path_owners.iter().flat_map(crate::owners::PathOwners::lines) {
         human.push_str(&format!("  {l}\n"));
     }
+    human.push_str(&format!("  {}\n", landing.line()));
     if merging {
         human.push_str("pull in progress\n");
     }
@@ -822,6 +842,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
             "changes": files,
             "changes_requested": super::review::status_json(&requested),
             "path_owners": path_owners,
+            "landing": landing,
             "overlaps": crate::overlap::to_json(&overlaps),
             "fetched_secs_ago": crate::fetched::secs_ago(repo, Some(&b)),
             "sparse": crate::sparse::to_json(&sparse),

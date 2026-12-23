@@ -466,7 +466,42 @@ impl Repo {
         name: &str,
         opts: &crate::ops::merge::MergeOpts,
     ) -> std::result::Result<crate::ops::merge::Merged, MergeError> {
-        let go = || crate::ops::merge::land(self, name, opts).map(|(m, _, _)| m);
+        self.branch_merge_by(name, None, opts)
+    }
+
+    /// [`Repo::branch_merge`] by a registered agent, as `spruce merge --agent`: `agent` is its address, exactly as
+    /// `.spruce/people.toml` on main has it. Main has to allow it right before the landing (`[merge] agent = true`, the
+    /// agent's entry and its sponsor), and the merge policy holds as for everyone; else it is `MergeError::Policy`. The
+    /// record and the trailers name the agent, whatever identity this repository was opened with, and its sponsor.
+    ///
+    /// `override_reason` is refused (`agent_override`), as are `trailers` that begin with `Spruce-`. With `head` the
+    /// published head has to be that very commit, the one that was checked, else `head_moved`: no older one lands.
+    pub fn branch_merge_as_agent(
+        &self,
+        name: &str,
+        agent: &str,
+        opts: &crate::ops::merge::MergeOpts,
+    ) -> std::result::Result<crate::ops::merge::Merged, MergeError> {
+        self.branch_merge_by(name, Some(agent), opts)
+    }
+
+    /// Whether agents may land here, which are registered, and with `name` what is in the way of that task (what
+    /// `spruce status` has as `landing`). As this clone knows main and the task: no fetch.
+    pub fn landing_mode(&self, name: Option<&str>) -> Result<crate::agent_landing::LandingMode> {
+        let Some(name) = name else { return Ok(crate::agent_landing::mode(self, None)) };
+        let (m, record) = meta::read(&self.git, name)?.ok_or_else(|| meta::not_found(name))?;
+        let blockers = crate::policy::of_branch(self, &m, &record);
+        let task = crate::agent_landing::Task { meta: &m, record: &record, blockers: &blockers, other: vec![] };
+        Ok(crate::agent_landing::mode(self, Some(task)))
+    }
+
+    fn branch_merge_by(
+        &self,
+        name: &str,
+        agent: Option<&str>,
+        opts: &crate::ops::merge::MergeOpts,
+    ) -> std::result::Result<crate::ops::merge::Merged, MergeError> {
+        let go = || crate::ops::merge::land(self, name, opts, agent).map(|(m, _, _)| m);
         let res = if opts.dry_run {
             go()
         } else {
@@ -490,7 +525,7 @@ impl Repo {
             None => crate::review::head_of(self, &m),
         };
         let mut found = crate::policy::blockers_at(self, &m, &commit, &head, self.main_head().as_deref());
-        let owners = crate::ops::merge::owners_ahead(self, &m, &commit, &head)?;
+        let owners = crate::ops::merge::owners_ahead(self, &m, &commit, &head, &Default::default())?;
         found.extend(crate::policy::owner_blockers(self, &m, Some(&commit), &head, owners.as_ref()));
         Ok(found)
     }
