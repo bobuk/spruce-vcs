@@ -12,7 +12,7 @@ pub mod gemini;
 pub mod history;
 pub mod pi;
 
-use crate::agent::{SKILL, load_settings, save_settings};
+use crate::agent::{LANDING_NOTE, SKILL, load_settings, save_settings};
 use serde_json::{Map, Value, json};
 use spruce_vcs_core::error::{Error, Result, USAGE};
 use spruce_vcs_core::output::Out;
@@ -447,6 +447,8 @@ pub fn install(a: &Adapter, global: bool, absolute: bool) -> Result<Out> {
         human.push('\n');
         human.push_str(a.note);
     }
+    human.push('\n');
+    human.push_str(LANDING_NOTE);
     if global {
         human.push_str("\nhooks act only in repositories set up with spruce");
     }

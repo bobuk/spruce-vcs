@@ -1,5 +1,6 @@
 //! Branch metadata lives in `refs/spruce/branches/<name>`: one commit per event,
-//! tree = branch.toml + description.md (+ review.toml, see `review.rs`; pr.toml and its attachments, see `pr`),
+//! tree = branch.toml + description.md (+ review.toml, see `review.rs`; pr.toml and its attachments, see `pr`;
+//! agent_landing.toml, see `agent_landing`),
 //! parents = [previous meta, branch head].
 
 use crate::error::{Error, INTEGRITY, Result, USAGE};

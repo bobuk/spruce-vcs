@@ -170,14 +170,96 @@ pub(crate) struct Reviewer {
     pub login: Option<String>,
 }
 
+/// A name as git keeps it: it leaves these out at the ends.
+fn bare(s: &str) -> String {
+    s.trim_matches(|k: char| k.is_whitespace() || ".,:;<>\"\\'".contains(k)).to_string()
+}
+
+/// Whose word does not count for a landing by an agent: its own, that of the task's author, and what is said under the
+/// identity of the clone it lands from. An agent works under any of them, so such a word may be its own. Nobody by
+/// default.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Own {
+    names: Vec<String>,
+    /// In lower case.
+    emails: Vec<String>,
+    /// The author of the task's pull request on GitHub, in lower case.
+    login: Option<String>,
+}
+
+impl Own {
+    /// For the task `m`, whose record is the commit `record`, landed by `agent` (`Name <email>`). Nobody when nothing is
+    /// there to be left out: no approval, and no requested fix that is resolved.
+    pub(crate) fn of(repo: &Repo, m: &BranchMeta, record: &str, agent: &str) -> Result<Own> {
+        let r = read_at(&repo.git, record);
+        let approved = r.comments.iter().any(|c| c.verdict == Verdict::Approve);
+        if !approved && !r.threads.iter().any(|t| t.request_fix && t.resolved.is_some()) {
+            return Ok(Own::default());
+        }
+        let (name, email) = crate::people::split_ident(agent);
+        let here = crate::people::split_ident(&repo.identity_string()).1;
+        let first = meta::chain(&repo.git, record)?.pop().map(|w| w.email).unwrap_or_default();
+        let known = |list: Vec<String>| list.into_iter().filter(|s| !s.is_empty()).collect();
+        Ok(Own {
+            names: known(vec![bare(&name), bare(&m.author), bare(&repo.user())]),
+            emails: known(vec![email.to_lowercase(), here.to_lowercase(), first.to_lowercase()]),
+            login: crate::pr::discussion_at(repo, record).map(|d| d.author.to_lowercase()).filter(|l| !l.is_empty()),
+        })
+    }
+
+    pub(crate) fn is_nobody(&self) -> bool {
+        self.names.is_empty() && self.emails.is_empty()
+    }
+
+    pub(crate) fn is(&self, who: &Reviewer) -> bool {
+        // (a login is GitHub's word, which lets nobody approve a pull request of their own)
+        who.login.is_none()
+            && (self.names.contains(&bare(&who.name))
+                || who.email.as_ref().is_some_and(|e| self.emails.contains(&e.to_lowercase())))
+    }
+}
+
+/// `review`, of the metadata commit `record`, as it counts for a landing at `head` in which `own` have no say: without
+/// their approvals, and with a requested fix open again when one of them resolved it, or nobody can tell who did (GitHub
+/// does not always say), and the branch is still at the commit it was requested at. A new commit is an answer to it, as it
+/// is to a change request; "done" without one is not.
+pub(crate) fn without(git: &Git, record: &str, review: &Review, own: &Own, head: &str) -> Result<Review> {
+    let past = Past::of(git, record)?;
+    let from = written_in(&past, review);
+    let keep = |(i, c): (usize, &Comment)| {
+        let who = Reviewer::of(&c.author, from[i].map(|at| &past.chain[at]));
+        (c.verdict != Verdict::Approve || !own.is(&who)).then(|| c.clone())
+    };
+    let mut left = Review { comments: review.comments.iter().enumerate().filter_map(keep).collect(), threads: vec![] };
+    for t in &review.threads {
+        let mut t = t.clone();
+        if let Some(r) = t.resolved.as_ref().filter(|_| t.request_fix) {
+            let (resolved, requested) = past.resolution(&t.id, r);
+            let who = Reviewer::of(&r.author, resolved);
+            let not_theirs = match &who.login {
+                Some(l) => own.login != Some(l.to_lowercase()),
+                None => who.email.is_some() && !own.is(&who),
+            };
+            let at = match requested {
+                Some(w) => meta::read_commit(git, &w.commit)?.head,
+                None => t.anchor.commit.clone(),
+            };
+            if at == head && !not_theirs {
+                t.resolved = None;
+            }
+        }
+        left.threads.push(t);
+    }
+    Ok(left)
+}
+
 impl Reviewer {
-    fn of(c: &Comment, by: &meta::Written) -> Reviewer {
-        // git leaves these out at the ends of a name
-        let bare = |s: &str| s.trim_matches(|k: char| k.is_whitespace() || ".,:;<>\"\\'".contains(k)).to_string();
-        let own = bare(&c.author) == bare(&by.name);
-        let login = c.author.strip_prefix(SYNCED).filter(|_| !own).map(String::from);
-        let email = Some(by.email.clone()).filter(|e| own && !e.is_empty());
-        Reviewer { name: c.author.clone(), email, login }
+    /// Who signed as `author` in the metadata commit `by`; `None`: it is not known which one that was.
+    fn of(author: &str, by: Option<&meta::Written>) -> Reviewer {
+        let by = by.filter(|w| bare(author) == bare(&w.name));
+        let login = author.strip_prefix(SYNCED).filter(|_| by.is_none()).map(String::from);
+        let email = by.map(|w| w.email.clone()).filter(|e| !e.is_empty());
+        Reviewer { name: author.to_string(), email, login }
     }
 
     pub(crate) fn login_key(login: &str) -> String {
@@ -212,19 +294,46 @@ pub(crate) struct LastVerdict {
     pub parent_head: Option<String>,
 }
 
-/// The last verdict of everyone in the review of the metadata commit `record`. The commits before it say who wrote each
-/// comment and what the branch was stacked on: a comment is of the oldest one that has it.
-pub(crate) fn last_verdicts(git: &Git, record: &str) -> Result<Vec<LastVerdict>> {
-    let review = read_at(git, record);
-    if review.comments.is_empty() {
-        return Ok(vec![]);
+/// The metadata commits of a task, newest first, and the review each of them has.
+struct Past {
+    chain: Vec<meta::Written>,
+    files: Vec<Option<Vec<u8>>>,
+    read: Vec<std::cell::OnceCell<Review>>,
+}
+
+impl Past {
+    fn of(git: &Git, record: &str) -> Result<Past> {
+        let chain = meta::chain(git, record)?;
+        let files = git.read_many(&chain.iter().map(|w| format!("{}:{FILE}", w.commit)).collect::<Vec<_>>())?;
+        let read = chain.iter().map(|_| Default::default()).collect();
+        Ok(Past { chain, files, read })
     }
-    let chain = meta::chain(git, record)?;
-    let files = git.read_many(&chain.iter().map(|w| format!("{}:{FILE}", w.commit)).collect::<Vec<_>>())?;
+
+    fn review(&self, at: usize) -> &Review {
+        let text = || self.files.get(at).and_then(|f| f.as_deref()).map(String::from_utf8_lossy);
+        self.read[at].get_or_init(|| text().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default())
+    }
+
+    /// The commit that resolved the thread `id` as it is now, and the one that requested its fix: that made the thread, or
+    /// opened it again last.
+    fn resolution(&self, id: &str, now: &Resolution) -> (Option<&meta::Written>, Option<&meta::Written>) {
+        let (mut resolved, mut requested) = (None, None);
+        for (at, by) in self.chain.iter().enumerate() {
+            match self.review(at).thread(id).map(|t| &t.resolved) {
+                Some(Some(r)) if requested.is_none() && r == now => resolved = Some(by),
+                Some(None) if resolved.is_some() => requested = Some(by),
+                _ => break,
+            }
+        }
+        (resolved, requested)
+    }
+}
+
+/// The place in `past` of the commit that brought each comment of `review`: the oldest one that has it.
+fn written_in(past: &Past, review: &Review) -> Vec<Option<usize>> {
     let mut from: Vec<Option<usize>> = vec![None; review.comments.len()];
-    for (at, file) in files.iter().enumerate() {
-        let then: Review =
-            file.as_ref().and_then(|b| toml::from_str(&String::from_utf8_lossy(b)).ok()).unwrap_or_default();
+    for at in 0..past.chain.len() {
+        let then = past.review(at);
         let mut any = false;
         for (i, c) in review.comments.iter().enumerate() {
             if at.checked_sub(1) == from[i] && then.comments.get(i) == Some(c) {
@@ -236,10 +345,22 @@ pub(crate) fn last_verdicts(git: &Git, record: &str) -> Result<Vec<LastVerdict>>
             break;
         }
     }
+    from
+}
+
+/// The last verdict of everyone in the review of the metadata commit `record`. The commits before it say who wrote each
+/// comment and what the branch was stacked on.
+pub(crate) fn last_verdicts(git: &Git, record: &str) -> Result<Vec<LastVerdict>> {
+    let review = read_at(git, record);
+    if review.comments.is_empty() {
+        return Ok(vec![]);
+    }
+    let past = Past::of(git, record)?;
+    let (chain, from) = (&past.chain, written_in(&past, &review));
     let mut last: Vec<(String, usize, Reviewer)> = vec![];
     for i in review.ordered(|_| true) {
         let Some(by) = from[i].map(|at| &chain[at]) else { continue };
-        let who = Reviewer::of(&review.comments[i], by);
+        let who = Reviewer::of(&review.comments[i].author, Some(by));
         let key = who.key();
         last.retain(|(k, ..)| *k != key);
         last.push((key, i, who));

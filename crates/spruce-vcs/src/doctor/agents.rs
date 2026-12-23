@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn instructions_that_change_leave_their_hash() {
         let now = sha1_smol::Sha1::from(SKILL).digest().to_string();
-        assert_eq!(now, "ed1c742b5945eecd23e507413e3f8c325879d606", "add the old hash to OLD_SKILLS first");
+        assert_eq!(now, "078dd1357bce6d1fc0e1ec03372d4486671eb812", "add the old hash to OLD_SKILLS first");
         assert!(!OLD_SKILLS.contains(&now.as_str()));
         for command in ["spruce run", "spruce pr", "spruce sparse"] {
             assert!(SKILL.contains(command), "{command}");

@@ -601,9 +601,10 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
     // the reverse is a landing like any other; where that needs approvals or checks, nothing of it is published to wait for them
     let required = crate::policy::required_approvals(repo, Some(&main_now));
     let mut blockers = crate::policy::blockers(&m, &Default::default(), &commit, required);
-    blockers.extend(crate::policy::check_blockers(repo, &m, None, &commit, Some(&main_now)));
-    let owners = crate::owners::evaluate(&repo.git, &name, None, &main_now, &tree)?;
-    blockers.extend(crate::policy::owner_blockers(repo, &m, None, &commit, owners.as_ref()));
+    let own = crate::review::Own::default();
+    blockers.extend(crate::policy::check_blockers(repo, &m, None, &commit, Some(&main_now), &own));
+    let owners = crate::owners::evaluate(&repo.git, &name, None, &main_now, &tree, &own)?;
+    blockers.extend(crate::policy::owner_blockers(repo, &m, None, &commit, owners.as_ref(), &own));
     if !blockers.is_empty() {
         let has = |kind| blockers.iter().any(|b| b.kind == kind);
         let who = if has(crate::BlockerKind::MissingApprovals) {

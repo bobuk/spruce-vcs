@@ -72,7 +72,7 @@ pub(crate) const CLAUDE_LOCAL: &str = "settings.local.json";
 
 pub(crate) const SKILL: &str = r#"---
 name: spruce
-description: Version control in this repository goes through spruce (branch = task, checkpoints without messages, squash-merge to main by a human). Use it instead of git for commits, branches, pushes and merges.
+description: Version control in this repository goes through spruce (branch = task, checkpoints without messages, squash-merge to main by a person, or by you where the project allows it). Use it instead of git for commits, branches, pushes and merges.
 ---
 
 # spruce workflow
@@ -105,9 +105,8 @@ automatically into the git journal by hooks — you do not need to do anything f
   the declarations. If your task allows, leave those parts alone (or change them in a way that keeps the other
   task's change); otherwise go on and say so in your description: the conflict is settled at merge time.
   Check it before large edits; `spruce merge` auto-pulls main into clean worktrees, so commit often.
-- When done: `spruce finish --desc "<final description>"` (commit + push + ready).
-- Humans review in the viewer or with `spruce review`. Before finishing, check `spruce status` and
-  `spruce review`: address requested changes (they show up there), then `spruce finish` again.
+- When done, land or hand over the task as "Finishing a task" below says. `spruce finish`, `spruce push`, the end of a
+  turn and hooks never land anything.
 - Reviewers also comment on lines. `spruce status` lists the threads nobody resolved (JSON: `review_threads`), each
   with its id, the file and lines where they are now, and the text; an outdated one shows the lines as they were
   reviewed. `spruce review --thread <id>` shows one whole. Answer with
@@ -118,10 +117,10 @@ automatically into the git journal by hooks — you do not need to do anything f
 - To wait for a human after `spruce finish`, `spruce branch wait --timeout 600` blocks until the branch is merged,
   closed or reviewed (`--for main` also wakes on a move of main); exit 3 = nothing yet: rerun the
   `recommended_next_commands` wait (its `--from` keeps what happened in between).
-- Do NOT run `spruce merge` unless the user asks: humans merge.
 - Use `--json` for machine-readable output; follow `recommended_next_commands`.
 - Exit codes: 4 = uncommitted/unpushed changes, 5 = conflict (`spruce conflict status`), 6 = network, 9 = the merge
-  policy (not ready, changes requested, approvals missing): do not go round it with `--override`, tell the user.
+  policy (not ready, changes requested, approvals or checks missing, agents not allowed): never go round it with
+  `--override`.
 - `spruce journal` shows your recorded steps; `spruce restore --step N` rolls the working tree back to step N.
 - `spruce journal stats` shows how big the journals are; `spruce journal prune --dry-run` lists journals of
   merged or closed work that can go (`--remote` also deletes them on the remote).
@@ -134,7 +133,7 @@ automatically into the git journal by hooks — you do not need to do anything f
 - `spruce search <words or "a phrase">` finds earlier prompts, replies and tool calls in the journal
   (`--type prompt|message|tool|pr`, `--branch B`; `pr` searches PR discussions); use it to look up why something
   was decided before.
-- `spruce revert <task>` undoes a merged task through a new branch (a human merges it).
+- `spruce revert <task>` undoes a merged task through a new branch: check, finish and land it like any other task.
 - GitHub PRs (through the user's `gh` login): `spruce pr sync` keeps a task's PR discussion in its records;
   `spruce pr show` prints it (comment ids, line comments, CI, attachments: `--files <dir>` writes them out); a
   review that requested changes shows in `spruce review`/`spruce status` like a spruce one. Threads on lines go both
@@ -149,17 +148,78 @@ automatically into the git journal by hooks — you do not need to do anything f
 - A task that grew two unrelated changes: `spruce split <branch> --paths <files/dirs> --name <new> "<summary>"`
   moves those paths' changes into a new task; both stay open.
 - Work that builds on an unmerged task: `spruce start --on <branch> "<summary>"`. `spruce pull` follows the
-  parent; after it lands, `spruce pull` restacks onto main. `spruce merge --stack <name>` lands both (humans).
+  parent; after it lands, `spruce pull` restacks onto main. Land the parent first, then
+  pull, check and land the child; `spruce merge --stack <name>` lands both at once, only when each passed its checks.
 - After a review asked for changes, `spruce branch interdiff` shows what you changed since that review (main's
   changes left out); each `spruce finish` at a new head is a revision (`spruce branch revisions`).
 - `spruce op log` lists spruce operations that moved refs (start, commit, push, finish, merge, close, …);
   `spruce op undo [N]` puts them back (a mistaken `close`, `commit` or `push`). Undoing a merge is for humans.
 - `spruce log` lists what landed on main (task, who landed it); `spruce verify` checks main against
-  `.spruce/people.toml` (agents never land). `docs/json.md` documents the `--json` fields.
+  `.spruce/people.toml`: an agent's landing counts only when it was made with `spruce merge --agent` and main allowed it.
+  `docs/json.md` documents the `--json` fields.
 - Journal hooks exist for Claude Code, Codex, Antigravity, Pi, Cursor and Gemini CLI:
   `spruce agent install <claude|codex|antigravity|pi|cursor|gemini>` (`--global` for the user config). If your steps are missing from `spruce journal`, suggest it to the user.
 - Do not use `git commit`, `git checkout main`, `git rebase` or `git push` directly.
+
+## Finishing a task
+
+**In a CM Run** (CM started you; `CM_RUN_PGID` is set) CM's instructions win over everything here: CM owns the branch and
+its merge train lands it. Run none of the commands below and never `spruce merge`.
+
+Otherwise ask the project, for every task anew: these instructions may be installed for all your projects, and each has
+its own rule. `spruce --json status` has it in `landing`; only main's own files decide it.
+
+- `landing.mode` is `manual`: go through the steps below up to and including `spruce finish`, then stop. A person lands.
+- `landing.mode` is `agent`: go through all of them. `<email>` is the entry of `landing.agents` that is you (your vendor's
+  address, or the one your user gave you), with `eligible: true`. None is? Finish, then stop and say so.
+
+The steps, in this order:
+
+```sh
+spruce --json status                       # landing.mode, landing.agents, branch, checks.required
+spruce --json review                       # change requests, threads and comments: settle them first
+spruce commit                              # everything that is to land
+spruce --json pull                         # main as it is now; `conflicts` must be empty, else resolve them first
+spruce --json status                       # <head> is `head`; `changes` must be empty
+<description>                              # write <file>, outside the repository: what and why, the message on main
+<checks>                                   # the project's own checks, all of them, on exactly this head
+spruce --json finish --desc-file <file>    # commits nothing new: the head stays <head>
+spruce --json merge <task> --agent <email> --head <head>
+spruce --json branch show <task>           # `status` is `merged`
+spruce --json log -n 20                    # its `merged_as` is on main
+```
+
+- **Checks are yours to run**: what AGENTS.md, CLAUDE.md, the README or CI of the project say. spruce runs none for a
+  landing. A result is about one head: when `finish` says `committed` or another `head`, or anything else moved the
+  branch, it is void; begin again at `spruce commit`.
+- **Of those in `checks.required`** a landing also needs a recorded success at that head. `spruce run --check <name> --
+  <command>` runs one on a clean checkout of HEAD and records how it ended; one you ran yourself you record with
+  `spruce check record <name> --outcome success` (or `failure`). Record only what you ran, as it ended. One that only CI
+  can run is done when `checks.current` has its success at this head; until then, stop.
+- **A check fails (`failed_checks`), `conflicts` after a pull, a conflict (exit 5), `changes_requested`**: fix it, then
+  begin again at `spruce commit`: checks and `finish` too, every time. A requested fix you resolve counts for your landing
+  once something was committed for it. A request you cannot meet with a change is for a person to decide: stop.
+- **`head_moved`, `not_ready`, `missing_checks`**: the branch is not what you checked, or a result was not recorded.
+  Begin again at `spruce commit`.
+- **The delivery failed** (exit 6, `remote_rejected`, `main_moved`, a crash): look before you try again, with
+  `spruce --json branch show <task>`. `merged` (or an `already_merged` error): it has landed, do not land it again.
+  Still `open`: run the same `spruce merge` once more; when that fails too, stop.
+- **Stop and leave the task open** when an approval is missing (`missing_approvals`, `missing_owner_approvals`), agents may
+  not land (`agent_landing_off`, `agent_not_registered`, `no_sponsor`), a person has to decide, a check cannot be run
+  here, or spruce refuses for any other reason. Tell the user the reason and the next step (`message` and `next` of the
+  blocker). An unavailable check is not a passed one: record nothing for it.
+- **Never help yourself to it**: no `--override`, no `spruce review --approve` of your own work, no result of a check that
+  did not run, no fix called done that is not, no `spruce merge` without `--agent`, no edit of `merge.agent`,
+  `merge.required_checks` or `.spruce/people.toml` to let yourself in. Registering an agent and answering for it
+  (`role = "agent"`, `on_behalf_of`) is for a person to do and to land; say what is missing.
+- **Say that it landed only when the last two commands show it**, with the commit. With a local main (`main = "local"`) it
+  is on main of this clone: say so, and do not push main.
 "#;
+
+/// What an installation says about landings: the part no installation can do.
+pub(crate) const LANDING_NOTE: &str = "landing: the agent stops at `spruce finish`, unless main has `merge.agent = true` \
+     (.spruce/config.toml) and a person registered it in .spruce/people.toml (role = \"agent\", on_behalf_of = \"<their \
+     address>\"); it asks each project, `spruce status` shows it";
 
 /// The instructions earlier versions of spruce installed, by the SHA-1 of their text, oldest first. When [`SKILL`]
 /// changes, the hash it had is added here: `spruce doctor` and the reminder tell a copy nobody touched by it from one that
@@ -172,6 +232,7 @@ pub(crate) const OLD_SKILLS: &[&str] = &[
     "5b06cbae9384cd4b0ec54a62317c2b4d947795ac",
     "cd889447cd13794e03cf91b077ceb3a8fb1806e3",
     "0240683aca37cc792a91f359a9389c1d8a2eeedf",
+    "ed1c742b5945eecd23e507413e3f8c325879d606",
 ];
 
 /// `<repo>/.claude`; without a project `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
@@ -269,6 +330,8 @@ pub fn install(agent: String, local: bool, global: bool, absolute: bool) -> Resu
     if skill_written {
         human.push_str(&format!("\nskill: {}", skill.display()));
     }
+    human.push('\n');
+    human.push_str(LANDING_NOTE);
     if global {
         human
             .push_str("\nhooks act only in repositories set up with spruce; restart Claude Code (or review in /hooks)");

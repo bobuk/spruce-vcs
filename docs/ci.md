@@ -8,11 +8,17 @@
 
 `spruce verify` checks `main` against spruce's rules: every commit is a spruce landing whose branch metadata says it
 was merged as that commit, landed by someone `.spruce/people.toml` lists as a person (or an external agent acting for
-one), and every mark moved only forward. It exits 1 on violations. A hosting does not know these rules, so run it in
+one, or an agent that [main allowed to land](../README.md#landings-by-agents) right before that landing), and every mark moved only forward. It exits 1 on violations. A hosting does not know these rules, so run it in
 CI; see [Protecting main](../README.md#protecting-main) for the part the hosting can enforce.
 
 CI checkouts leave out what verify reads: they are shallow and do not fetch `refs/spruce/*` or `refs/marks/*`. Both
 recipes below fetch them first.
+
+Landings by agents are judged by the `.spruce/config.toml` and `.spruce/people.toml` of the commit before them, which is one
+more reason for the full history. CI has no local `people.toml`: without the file on `main`, verify there cannot tell
+whether the agent of a landing was registered. verify runs none of the project's checks and does not ask for their
+[results](#results-of-checks), which count before a landing: the agent runs the checks before it lands, and a CI job of
+the project on `main` is what repeats them.
 
 A public repository, and one spruce cannot tell to be private, has only anonymous copies of the branch metadata, without
 reviews ([Public repositories](../README.md#public-repositories)). CI checks its landings by them all the same, but it
@@ -147,6 +153,11 @@ personal config nor the branch itself can take one away. `--override "<why>"` le
 task's record with the reason; it does not let past [path owners](../README.md#path-owners-spruceowners). The checks that
 GitHub shows on a pull request (`spruce pr sync`) are only shown, as they were at the last sync: they never count here,
 also when they have the same name. Record the result to make it count.
+
+A [registered agent](../README.md#landings-by-agents) needs the same results to land its work, and has no `--override`. It
+runs the checks itself, `spruce run --check test -- <command>` at the commit it then names with `spruce merge --agent <email>
+--head <commit>`; the installed instructions say so, and to record nothing for a check it did not run. One that only CI
+can run and record stops the agent until the result is there.
 
 ### From a program
 

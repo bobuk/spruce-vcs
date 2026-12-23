@@ -54,6 +54,12 @@ pub(crate) fn note(repo: &Repo, branch: Option<&str>, since: u64) {
     let _ = serde_json::to_vec(&f).map(|b| crate::journal::write_atomic(&p, &b));
 }
 
+/// What was fetched may be out of date by something this clone did itself: the next command that shows the remote asks it.
+pub(crate) fn forget(repo: &Repo) {
+    let f = Fetched { url: url(repo), ..Fetched::default() };
+    let _ = serde_json::to_vec(&f).map(|b| crate::journal::write_atomic(&path(repo), &b));
+}
+
 /// Milliseconds since the last good fetch of everything or, with `branch`, of its record. `None`: there was none, or
 /// the clock was set back.
 fn age(repo: &Repo, branch: Option<&str>) -> Option<u64> {

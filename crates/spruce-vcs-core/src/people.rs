@@ -14,8 +14,9 @@
 //!
 //! [[people]]
 //! name = "Claude"
-//! email = "noreply@anthropic.com"
-//! role = "agent"                       # works on branches; landing on main is a violation
+//! email = "claude@agents.example"
+//! role = "agent"                       # works on branches; lands only by `spruce merge --agent`, where main allows it
+//! on_behalf_of = "ann@example.com"     # who answers for its landings
 //! ```
 //! An entry matches a landing by its signing key, else by email, else by name.
 
@@ -55,7 +56,7 @@ pub enum Role {
     Person,
     /// A program a person allows to land on their behalf (merge queue, CI, build robot).
     ExternalAgent,
-    /// A coding agent: works on branches, never lands.
+    /// A coding agent: works on branches; lands only as [`crate::agent_landing`] allows.
     Agent,
 }
 
@@ -78,7 +79,7 @@ pub struct Person {
     /// Key that signs this identity's commits (`%GK` of a signed commit).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signing_key: Option<String>,
-    /// For an external agent: the email (or name) of the person it acts for.
+    /// For an external agent, and an agent that lands: the email (or name) of the person it acts for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<String>,
 }

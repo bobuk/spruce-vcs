@@ -156,7 +156,8 @@ enum Cmd {
         #[arg(long, requires = "worktree")]
         full: bool,
     },
-    /// Undo a merged task (or a commit on main) through a new branch that a human merges
+    /// Undo a merged task (or a commit on main) through a new branch; it is reviewed, finished and landed like any other
+    /// task, by a person, or by an agent with `spruce merge --agent` where main allows it. Lands nothing itself
     Revert {
         /// Task branch or commit on main
         target: String,
@@ -245,7 +246,8 @@ enum Cmd {
         #[arg(long, conflicts_with = "cont")]
         abort: bool,
     },
-    /// Where you are and what to do next
+    /// Where you are, who lands here (`landing`: manual, or agent when main has `merge.agent = true`), what is in an
+    /// agent's way, and what to do next
     Status,
     /// Uncommitted changes, or with --branch everything the branch contributes
     Diff {
@@ -261,7 +263,7 @@ enum Cmd {
         #[arg(long)]
         off: bool,
     },
-    /// Commit, push, set the description and mark ready
+    /// Commit, push, set the description and mark ready. Never lands: `spruce merge` does
     Finish {
         #[arg(long)]
         desc: Option<String>,
@@ -273,7 +275,8 @@ enum Cmd {
     },
     /// Squash-merge a branch into main: marked ready at its head, with no change request open there,
     /// `merge.required_approvals` approvals, a success there of each of `merge.required_checks`, and the approvals of
-    /// path owners for the protected files it changes (.spruce/owners on main); else exit 9 (`merge_policy`), also with --dry-run
+    /// path owners for the protected files it changes (.spruce/owners on main); else exit 9 (`merge_policy`), also with
+    /// --dry-run. A person runs it, or with --agent a registered agent
     Merge {
         branch: Option<String>,
         /// Land the open branches it is stacked on first, bottom up
@@ -289,6 +292,16 @@ enum Cmd {
         /// a lock, or what safe mode refuses
         #[arg(long = "override", value_name = "REASON")]
         override_reason: Option<String>,
+        /// Land as the agent registered with exactly this address: main has `merge.agent = true` in .spruce/config.toml,
+        /// and in .spruce/people.toml the entry with role = "agent" and on_behalf_of a person there. The landing names the
+        /// agent and that person. No --override; approvals under the agent's, the author's or this clone's identity do
+        /// not count, nor does a requested fix they resolved with nothing committed since. spruce runs no checks: run the
+        /// project's first, those of `merge.required_checks` with `spruce run --check`
+        #[arg(long, value_name = "EMAIL")]
+        agent: Option<String>,
+        /// The commit the checks passed at: land only if the branch is still there (else `head_moved`, exit 5)
+        #[arg(long, value_name = "COMMIT", requires = "agent", conflicts_with = "stack")]
+        head: Option<String>,
     },
     /// GitHub pull requests of tasks, through your `gh` login: adopt, open, sync, show, reply, attach, list
     Pr {
@@ -483,8 +496,9 @@ enum Cmd {
         spec: String,
     },
     /// Check main: every commit a spruce landing with merged metadata, landed by a person or an external agent
-    /// from .spruce/people.toml, protected files (.spruce/owners) approved by their owners; and every mark: moved only forward, its ref matching its metadata, on main (exit 1
-    /// on violations; those accepted in .spruce/verify.toml on main are reported, not counted). Without these files
+    /// from .spruce/people.toml, or with `spruce merge --agent` by an agent that main allowed right before it; protected
+    /// files (.spruce/owners) approved by their owners; and every mark: moved only forward, its ref matching its metadata,
+    /// on main (exit 1 on violations; those accepted in .spruce/verify.toml on main are reported, not counted). Without these files
     /// on main, <git dir>/spruce/people.toml and verify.toml are read
     Verify,
     /// Full-text search over the agent journal: prompts, replies, tool calls (newest first)
@@ -1128,7 +1142,8 @@ enum AgentCmd {
         #[arg(long)]
         global: bool,
     },
-    /// Start a branch in a new worktree and launch the agent there with the task
+    /// Start a branch in a new worktree and launch the agent there with the task. It stops at `spruce finish`, or lands
+    /// its verified work itself where main allows it (`spruce status`, `landing`)
     Run {
         task: Vec<String>,
         #[arg(long)]
@@ -1564,20 +1579,25 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             let desc = desc.or(text_arg(desc_file)?);
             if dry_run { branch::finish_preview(repo, desc) } else { branch::finish(repo, desc) }
         }
-        Cmd::Merge { branch, stack: true, override_reason, .. } => {
+        Cmd::Merge { branch, stack: true, override_reason, agent, .. } => {
             let name = match branch {
                 Some(b) => b,
                 None => repo.require_branch()?,
             };
-            merge::merge_stack_with(repo, name, override_reason)
+            match agent {
+                Some(_) if override_reason.is_some() => Err(merge::no_agent_override(&name)),
+                Some(a) => merge::merge_stack_as_agent(repo, name, &a),
+                None => merge::merge_stack_with(repo, name, override_reason),
+            }
         }
-        Cmd::Merge { branch, dry_run, offline, override_reason, .. } => {
+        Cmd::Merge { branch, dry_run, offline, override_reason, agent, head, .. } => {
             let name = match branch {
                 Some(b) => b,
                 None => repo.require_branch()?,
             };
-            let opts = merge::MergeOpts { dry_run, offline, override_reason, gh: Some(gh()), ..Default::default() };
-            merge::merge_in(repo, name, &opts)
+            let gh = Some(gh());
+            let opts = merge::MergeOpts { dry_run, offline, override_reason, head, gh, ..Default::default() };
+            merge::merge_as(repo, name, &opts, agent.as_deref())
         }
         Cmd::Pr { cmd } => pr_cmd(repo, cmd),
         Cmd::Review {

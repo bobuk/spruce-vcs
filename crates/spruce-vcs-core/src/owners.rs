@@ -17,7 +17,7 @@
 
 use crate::error::{Error, GENERAL, Result};
 use crate::git::Git;
-use crate::review::{self, Reviewer, Verdict};
+use crate::review::{self, Own, Reviewer, Verdict};
 use crate::util::short;
 use regex::bytes::Regex;
 use serde::Serialize;
@@ -610,19 +610,22 @@ fn reviewed(git: &Git, main: &str, head: &str, parent: Option<&str>) -> Result<R
     Ok(found)
 }
 
-/// The protected ones of `changes`, made to the commit `main`, with the approvals the metadata commit `record` has.
+/// The protected ones of `changes`, made to the commit `main`, with the approvals the metadata commit `record` has, but
+/// for those of `own`.
 pub(crate) fn judge(
     git: &Git,
     rules: &Rules,
     changes: &[Change],
     main: &str,
     record: Option<&str>,
+    own: &Own,
 ) -> Result<Vec<OwnedPath>> {
     let protected: Vec<(&Change, &Rule)> = changes.iter().filter_map(|c| Some((c, c.rule(rules)?))).collect();
     let (Some(record), false) = (record, protected.is_empty()) else {
         return Ok(protected.into_iter().map(|(c, r)| owned(c, r, &[])).collect());
     };
     let approvals = review::last_verdicts(git, record)?.into_iter().filter(|v| v.verdict == Verdict::Approve);
+    let approvals = approvals.filter(|v| !own.is(&v.who));
     let mut seen: HashMap<(String, Option<String>), Reviewed> = HashMap::new();
     let mut given = vec![];
     for a in approvals.filter(|a| protected.iter().any(|(_, r)| r.owners.iter().any(|o| o.is(&a.who)))) {
@@ -670,13 +673,14 @@ fn owned(c: &Change, r: &Rule, given: &[(&Reviewer, &str, &Reviewed)]) -> OwnedP
 }
 
 /// What the owners say when `tree` lands on `main`, by the reviews in the metadata commit `record` of `branch` (`None`:
-/// nobody reviewed it). `None`: main has no rules.
+/// nobody reviewed it), but for those of `own`. `None`: main has no rules.
 pub(crate) fn evaluate(
     git: &Git,
     branch: &str,
     record: Option<&str>,
     main: &str,
     tree: &str,
+    own: &Own,
 ) -> Result<Option<PathOwners>> {
     let (on_main, after) = (Source::of(git, main)?, Source::of(git, tree)?);
     let mut trouble = None;
@@ -691,7 +695,7 @@ pub(crate) fn evaluate(
         Err(e) => return Ok(Some(PathOwners::new(branch, vec![], Some((Trouble::Main, e.to_string()))))),
     };
     let paths = match on_main.protects() {
-        true => judge(git, &rules, &changes(git, main, tree)?, main, record)?,
+        true => judge(git, &rules, &changes(git, main, tree)?, main, record, own)?,
         false => vec![],
     };
     Ok(Some(PathOwners::new(branch, paths, trouble)))

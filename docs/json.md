@@ -59,7 +59,7 @@ On a task branch:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `branch` | string or null | The current task branch; `null` when detached (then only `branch`, `head`, `at_main`, `changes`, `sparse` and `records` are given). |
+| `branch` | string or null | The current task branch; `null` when detached (then only `branch`, `head`, `at_main`, `changes`, `landing`, `sparse` and `records` are given). |
 | `head` | string or null | HEAD commit. |
 | `at_main` | bool | Detached only: HEAD is the head of main. |
 | `published` | bool | The branch is on the remote (or main is local and there is nothing to publish). |
@@ -79,6 +79,7 @@ On a task branch:
 | `review_threads` | array of object | The [threads on lines](#a-thread) nobody resolved, blocking or not. |
 | `path_owners` | object or null | What the owners of the protected files have to say to landing the branch now, also before it is ready: see [path owners](#path-owners). `null`: main has no `.spruce/owners`. |
 | `checks` | object | The [results of checks](#results-of-checks) at the commit you are on, what is missing, and the history. |
+| `landing` | object | Who lands in this project, and what is in an agent's way: see [who lands](#who-lands). |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
 | `sparse` | object or null | The worktree's sparse checkout: `cone` (bool: directories; `false`: hand-written patterns) and `paths`; `null` when it has every file. |
 | `records` | object | Where task records are kept: `mode` (`remote` or `local`) and, when local, `reason`: `config` (`records = "local"`), `remote_emptied` (a fetch found that the remote lost them, and kept the ones here), `not_published` (local before, `records` is `"remote"` now), `options` (the program asked for it); `null` with `remote`. And how many of them the remote does not have as they are here, as of the last fetch: `pending` (number: accepted for the remote, sent with the next push), `conflicts` (number: changed here and on the remote, sent only after a decision with `spruce records`), `held` (number: only in this clone on purpose, or since before spruce noted what was sent; no push of something else takes them along), and `conflicted` (array of object: one for each conflict, with `ref` (string), `here` and `remote` (string or null: the commit of each version, `null` where it was deleted)). Each record counts once, in one of the three: a task with its reviews and `pr.toml`, a mark together with the commit it points to, the lock table as a whole; a deletion that waits counts too. With `mode` `local` all are 0 and `conflicted` is empty. |
@@ -113,6 +114,29 @@ A result:
 | `link` | string or null | Where more can be read, without credentials. |
 | `output` | string | What the check printed, redacted. Only in the clone that recorded it, when it was given; not in `branch list`. |
 
+### Who lands
+
+`landing` of `status` (also detached), `init` and `agent run`. It is about [landings by agents](../README.md#landings-by-agents)
+and says what main allows, as this clone last fetched it; a landing asks again. People may land in both modes.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `landing.mode` | string | `agent`: main has `merge.agent = true`, registered agents land too. `manual`: people do; an agent stops at `spruce finish`. |
+| `landing.setting` | bool or null | `merge.agent` in `.spruce/config.toml` on main; `null`: not set, or neither `true` nor `false`. `true` with `mode` `manual`: the personal config of this clone says `false`. |
+| `landing.eligible` | bool | At least one registered agent could land this task now. Detached: a task that is ready. |
+| `landing.reason` | string or null | The `kind` of the first of `blockers`. |
+| `landing.message` | string or null | Its message, for people. |
+| `landing.agents` | array of object | The entries of `.spruce/people.toml` on main (or the local file) with `role = "agent"`. |
+| `landing.agents[].name` | string | Its name. |
+| `landing.agents[].email` | string | What `spruce merge --agent` takes. |
+| `landing.agents[].sponsor` | string or null | The person it acts for, `Name <email>`. |
+| `landing.agents[].eligible` | bool | It has a sponsor. Whether the project lets agents land is `mode`. |
+| `landing.agents[].message` | string or null | Why it is not. |
+| `landing.blockers` | array of object | Everything in the way of a landing by an agent. |
+| `landing.blockers[].kind` | string | A kind of [the merge policy](#what-the-merge-policy-refuses), or the `error.kind` the landing would end with: `dirty`, `unpushed`, `unpublished`, `parent_open`, `unresolved_conflicts`, `already_merged`, `closed`; `no_main` when main has no commit yet. |
+| `landing.blockers[].message` | string | For people. |
+| `landing.blockers[].next` | array of string | What removes it. |
+
 ## `spruce branch list [--all] [--ready]`
 
 | Field | Type | Meaning |
@@ -137,6 +161,7 @@ A result:
 | `branches[].structural` | array of string | Files its landing merged by declarations (structural merge driver). |
 | `branches[].policy_override` | object or null | Its landing was let past the merge policy (`spruce merge --override`): `reason` (string) and `bypassed` (array of string: `not_ready`, `changes_requested`, `missing_approvals`, `missing_checks`, `failed_checks`). Also in `branch show`, after the branch is gone too. |
 | `branches[].landed_review` | string or null | Its landing changed protected files (`.spruce/owners`): the commit of its metadata whose reviews counted, as in the landing's `Spruce-Review`. |
+| `branches[].agent_landing` | object or null | An agent landed it with `spruce merge --agent`: `method` (string: `agent`), `agent` and `sponsor` (string: `Name <email>`, as `.spruce/people.toml` had them). `null` for landings by people and other programs, and in older records. |
 | `branches[].split_from` | string or null | The task it was split off (`spruce split`). |
 | `branches[].parent` | string or null | The branch it is stacked on (`spruce start --on`), until restacked onto main. |
 | `online` | bool | Whether the remote was reachable, now or within `git.fetch_fresh_secs` (otherwise the list is from the last fetch). |
@@ -421,6 +446,8 @@ A group:
 | `commits[].merged_by` | string | Who landed it: `Spruce-Merged-By`, else the committer. |
 | `commits[].merged_by_source` | string | `trailer` or `committer`. |
 | `commits[].journals` | array of string | Journal sessions of the task (`Spruce-Journal`). |
+| `commits[].landed_via` | string or null | `agent`: landed by `spruce merge --agent` (`Spruce-Landed-Via`); `null` for every other landing. |
+| `commits[].sponsor` | string or null | The person the agent landed it for (`Spruce-Sponsor`), as the landing says; `spruce verify` checks it. |
 | `commits[].review` | string or null | The commit of the branch's metadata whose reviews path owners were counted by (`Spruce-Review`); `null` when the landing names none. |
 | `commits[].pr` | object or null | The GitHub PR of the task that landed it (or attached to the commit with `spruce pr attach`): the `pr` object of [`spruce pr`](#spruce-pr). |
 
@@ -439,11 +466,17 @@ below are next to `error`.
 | `verify_file` | string or null | The accepted-exceptions file read: `.spruce/verify.toml` (main's), or the absolute path of the local one (`<git common dir>/spruce/verify.toml`); null: neither. |
 | `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
 | `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool, and `paths`, array of string, in the kinds about protected files) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted), `record_pending` (bool: with a local main, a landing not on the remote's main yet whose record here is missing or still open, as a fetch left it; not a violation). |
-| `landings[].violations[].kind` | string | `no_trailers` (not a spruce landing), `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`, `no_sponsor`; and about files that `.spruce/owners` of the commit before protects, named in `paths`: `owner_approvals_missing` (the reviews the landing names lack approvals), `owner_evidence_missing` (it names none, or none of its branch, or the record here is a public copy, which has no reviews), `owner_rules_invalid` (it landed while the rules could not be used). |
+| `landings[].violations[].kind` | string | `no_trailers` (not a spruce landing), `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`, `no_sponsor` (see below); and about files that `.spruce/owners` of the commit before protects, named in `paths`: `owner_approvals_missing` (the reviews the landing names lack approvals), `owner_evidence_missing` (it names none, or none of its branch, or the record here is a public copy, which has no reviews), `owner_rules_invalid` (it landed while the rules could not be used). |
 | `marks` | array of object | Every mark, and every `refs/marks/*` without metadata, by name. |
 | `marks[].name` | string | The mark. |
 | `marks[].target` | string | The target in its `mark.toml` (for `no_meta`: what `refs/marks/<name>` points to). |
 | `marks[].violations` | array of object | `kind`, `message` and `accepted` (always `false`: marks are not accepted). Kinds: `move_not_forward` (a `move` to a commit that does not descend from the previous target), `rollback_not_back` (a `rollback` that does not go back), `silent_move` (another event changed the target), `ref_mismatch` / `ref_missing` (`refs/marks/<name>` is not the target: moved with plain git), `target_off_main`, `no_meta` (`refs/marks/<name>` without `refs/spruce/marks/<name>`). |
+
+Who may land: a landing with `landed_via` `agent` is judged by `.spruce/config.toml` and `.spruce/people.toml` of the
+commit before it (without a people file there, by the one read now): `agent_landed` when main did not allow landings by
+agents, `unknown_lander` when that agent was not registered, `no_sponsor` when no listed person answered for it or
+`sponsor` is another one. Every other landing is judged by the people file read now, and one by an `agent` is always
+`agent_landed`.
 
 ## `spruce mark`
 
@@ -623,7 +656,7 @@ error. `spruce merge NAME --dry-run` has `would_send` too.
 | `prompts`, `replies`, `output`, `snapshots` | bool | There are texts of prompts, replies of the agent, output of commands, snapshots of files. |
 | `counts` | object | Numbers of steps (`steps`) and of those with `prompts`, `replies`, `thinking`, `commands` (commands and tool input), `output`, `snapshots`, `other_text` (steps of other types with text); and of files: `transcripts` (a whole talk: `prompts`, `replies` and `output` are true with one), `attachments`. |
 
-## `spruce merge NAME`
+## `spruce merge NAME [--agent EMAIL [--head COMMIT]]`
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -639,16 +672,25 @@ error. `spruce merge NAME --dry-run` has `would_send` too.
 | `structural` | array of string | See above. |
 | `policy_override` | object or null | `--override` let it past the merge policy: `reason` and `bypassed`, as in `branch list`; `null` when nothing was in its way, also with `--override`. |
 | `path_owners` | object or null | The protected files it changed on main and who approved them: see [path owners](#path-owners). `null`: main had no `.spruce/owners`. |
+| `agent_landing` | object or null | With `--agent`: `method` (string: `agent`), `agent` and `sponsor` (string: `Name <email>`, as `.spruce/people.toml` had them). `null` without. |
 
 With `--dry-run` (nothing is written): `mergeable` (true), `certified` (bool: not `--offline`), `ready`, `tree` (the
 merged tree), `stat`, `main` (the main it was merged with), `head` (the head it would land), `structural`,
-`policy_override` (what a landing with this `--override` would record), `path_owners` (as above), `would_send` (what the
-landing would send, as in [`spruce push --dry-run`](#spruce-push---dry-run-spruce-finish---dry-run)) and `would_refuse` (null, or
-`kind` and `message` of what the landing would still be refused for: no description, uncommitted or unpushed changes;
-`would_send` is null then). With `--offline` both are null.
+`policy_override` (what a landing with this `--override` would record), `path_owners` and `agent_landing` (as above),
+`would_send` (what the landing would send, as in
+[`spruce push --dry-run`](#spruce-push---dry-run-spruce-finish---dry-run)) and `would_refuse` (null, or `kind` and
+`message` of what the landing would still be refused for: no description, uncommitted or unpushed changes; `would_send` is
+null then). With `--offline` both are null.
 A refused merge has `error.kind` `main_moved` (data: `main`, the main now; `tree` and `expected_main` /
 `expected_tree` when the library caller set them), `conflict` (data: `conflict_paths`, `certified`, `main`) or
-`parent_open` (data: `parent`), among others.
+`parent_open` (data: `parent`), among others. One of a branch that has landed is `already_merged` (exit 2; data:
+`merged_as`, `merged_by`).
+
+With `--agent` also: `agent_override` (exit 2: `--override` is not for agents), `bad_trailer` (exit 2, library: a trailer of
+the caller's that starts with `Spruce-`), and `head_moved` (exit 5; data: `head`, the branch's head now, and
+`expected_head`, the one of `--head`): check the new head, then `spruce finish` and land that. When the push did not
+get an answer spruce fetches to see whether it arrived; if it cannot tell, the error is that of the push (`network`,
+`remote_rejected`, ...) and `recommended_next_commands` has `spruce branch show NAME`: look before another try.
 
 ### What the merge policy refuses
 
@@ -658,21 +700,21 @@ when the branch lacks something at exactly the commit that would land. Nothing i
 | Field | Type | Meaning |
 |---|---|---|
 | `blockers` | array of object | Every condition that is not met; with `--stack`, those of every branch of the stack. |
-| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request, or a thread waits for a requested fix), `missing_approvals` (fewer than `merge.required_approvals` authors approve it), `missing_checks` (checks of `merge.required_checks` have no result at this commit), `failed_checks` (their last result there is a failure), `missing_owner_approvals` (owners of protected files have not approved what lands) or `invalid_owner_rules` (`.spruce/owners` on main, or the one the branch brings, cannot be used). `--override` lets all past but the last two. |
+| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request, or a thread waits for a requested fix), `missing_approvals` (fewer than `merge.required_approvals` authors approve it), `missing_checks` (checks of `merge.required_checks` have no result at this commit), `failed_checks` (their last result there is a failure), `missing_owner_approvals` (owners of protected files have not approved what lands) or `invalid_owner_rules` (`.spruce/owners` on main, or the one the branch brings, cannot be used). `--override` lets all past but these last two. And of a landing with `--agent`: `agent_landing_off` (`merge.agent` is not `true` on main, or `false` in the personal config), `agent_not_registered` (no entry with that address and `role = "agent"`, or the people file cannot be read) or `no_sponsor` (its `on_behalf_of` is missing or names no listed person). |
 | `blockers[].branch` | string | The branch. |
 | `blockers[].head` | string | The commit that would land. |
 | `blockers[].ready_head` | string or null | The commit it was marked ready at. |
-| `blockers[].approvals` | number | Authors whose last verdict at `head` is an approval. |
+| `blockers[].approvals` | number | Authors whose last verdict at `head` is an approval; with `--agent` without those that do not count for it: the agent, the task's author, the git identity here. |
 | `blockers[].required_approvals` | number | How many it takes. |
 | `blockers[].message` | string | For people. |
 | `blockers[].next` | array of string | What removes this blocker; `recommended_next_commands` has those of all. |
-| `blockers[].threads` | array of string | Only in `changes_requested`, when there are any: the ids of the threads whose requested fix is not resolved. |
+| `blockers[].threads` | array of string | Only in `changes_requested`, when there are any: the ids of the threads whose requested fix is not resolved; with `--agent` also those that the agent, the task's author, the git identity here or someone unknown resolved with nothing committed since the fix was requested. |
 | `blockers[].checks` | array of string | Only in `missing_checks` and `failed_checks`: the names of the checks. |
 | `blockers[].path_owners` | object | Only in the two kinds about path owners: see below. |
 
 A reason of `--override` that is empty or has several lines is `bad_override` (exit 2). A `merge.required_approvals` that
-is no whole number, or below 0, and a `merge.required_checks` that is no list of names, are `bad_merge_policy` (exit 2), from
-every command.
+is no whole number, or below 0, a `merge.required_checks` that is no list of names, and a `merge.agent` that is neither
+`true` nor `false`, are `bad_merge_policy` (exit 2), from every command.
 
 ### Path owners
 
@@ -701,7 +743,10 @@ every command.
 | Field | Type | Meaning |
 |---|---|---|
 | `merged` | array of string | The branches landed, bottom of the stack first. |
-| `landings` | array of object | `branch`, `commit` (its landing commit), `policy_override` and `path_owners` (as above) for each. |
+| `landings` | array of object | `branch`, `commit` (its landing commit), `policy_override`, `path_owners` and `agent_landing` (as above) for each. |
+
+With `--agent` everything that can be known is asked of the whole stack first, each branch against main as the ones below
+it leave it, and one refusal moves nothing. An error after some have landed has `landings` with those.
 
 `spruce start` reports `branch`, `base`, `head` (the first checkpoint when started from a journal step, else
 `base`), `parent` (`--on`: the branch it is stacked on) and `forked_from` (`--from-step`: `session`, `step`).

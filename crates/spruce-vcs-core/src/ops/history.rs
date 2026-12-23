@@ -1,6 +1,7 @@
 //! `spruce log` and `spruce verify`.
 
 use crate::error::{Error, GENERAL, Result};
+use crate::landing::Attributed;
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::{first_line, short};
@@ -8,7 +9,7 @@ use serde_json::json;
 
 pub fn log(repo: &Repo, n: Option<usize>) -> Result<Out> {
     repo.fetch_to_read()?;
-    let ls = repo.log(Some(n.unwrap_or(20)))?;
+    let ls = crate::landing::log_attributed(repo, Some(n.unwrap_or(20)))?;
     // the PR of each landing: its task's, or the task a PR was attached to for that commit
     let metas: Vec<_> = crate::meta::list(&repo.git).unwrap_or_default().into_iter().map(|(m, _)| m).collect();
     let pr_of = |l: &crate::landing::Landing| {
@@ -20,7 +21,8 @@ pub fn log(repo: &Repo, n: Option<usize>) -> Result<Out> {
     };
     let mut human = String::new();
     let mut rows = vec![];
-    for l in &ls {
+    for row in &ls {
+        let l = &row.landing;
         let pr = pr_of(l);
         human.push_str(&format!(
             "{} {:<40} {}{}{}\n",
@@ -30,7 +32,7 @@ pub fn log(repo: &Repo, n: Option<usize>) -> Result<Out> {
             pr.as_ref().map(|p| format!("#{} ", p.number)).unwrap_or_default(),
             l.merged_by
         ));
-        let mut v = serde_json::to_value(l)?;
+        let mut v = serde_json::to_value(row)?;
         v["pr"] = json!(pr);
         rows.push(v);
     }
@@ -45,14 +47,18 @@ pub fn log(repo: &Repo, n: Option<usize>) -> Result<Out> {
 
 pub fn verify(repo: &Repo) -> Result<Out> {
     repo.fetch_soft()?;
-    let r = repo.verify()?;
+    let (r, by) = crate::landing::verify_attributed(repo)?;
     let mut human = String::new();
-    for c in &r.checked {
+    for (c, a) in r.checked.iter().zip(&by) {
         let l = &c.landing;
         let who = match (&c.role, &c.on_behalf_of) {
             (Some(role), Some(s)) => format!("{} ({role} for {s})", l.merged_by),
             (Some(role), None) => format!("{} ({role})", l.merged_by),
             (None, _) => l.merged_by.clone(),
+        };
+        let who = match (&a.landed_via, &a.sponsor) {
+            (Some(via), s) => format!("{who} [via {via}, sponsor {}]", s.as_deref().unwrap_or("none")),
+            _ => who,
         };
         let mark = match (c.violations.iter().all(|v| v.accepted), c.violations.is_empty()) {
             (true, true) => "ok ",
@@ -94,8 +100,9 @@ pub fn verify(repo: &Repo) -> Result<Out> {
         let file = r.verify_file.as_deref().unwrap_or(crate::accept::PATH);
         human.push_str(&format!("warning: {file}: {} ({})\n", w.message, w.kind));
     }
+    let rows: Vec<_> = r.checked.iter().zip(by).map(|(landing, by)| Attributed { landing, by }).collect();
     let data = json!({ "ok": r.violations == 0, "violations": r.violations, "people": r.people,
-                       "before_spruce": r.before_spruce, "landings": r.checked, "marks": r.marks,
+                       "before_spruce": r.before_spruce, "landings": rows, "marks": r.marks,
                        "accepted": r.accepted, "warnings": r.warnings,
                        "people_file": r.people_file, "verify_file": r.verify_file });
     if r.violations > 0 {

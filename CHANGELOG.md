@@ -2,6 +2,63 @@
 
 ## Unreleased
 
+- **Registered agents land their verified work: `spruce merge <task> --agent <email>`.** Until now an agent stopped at
+  `spruce finish` and a person merged. Where main allows it, the agent now runs the project's checks, finishes, lands
+  exactly the commit it checked (`--head`), and says so once main has it. `finish`, pushes and hooks still land nothing.
+  - **On by default in new projects only.** `spruce init` writes `[merge] agent = true` into the config of a new project.
+    An existing project changes nothing: without the key people land, and `spruce status` says how to change that;
+    `agent = false` is the same without the advice. Repeated `init` and updates touch no config.
+  - **A person still has to register the agent**: in `.spruce/people.toml`, `role = "agent"`, its exact address, and
+    `on_behalf_of` a person listed there, who answers for it. spruce registers nobody and picks no sponsor.
+  - Only main right before the landing decides, again at each retry and for each branch of a `--stack`. A branch cannot
+    allow itself, a personal config can only forbid. New blockers of `merge_policy` (exit 9): `agent_landing_off`,
+    `agent_not_registered`, `no_sponsor`.
+  - The merge policy, required checks and path owners hold as for people, more strictly: no `--override`
+    (`agent_override`), approvals given as the agent, as the task's author or under the clone's git identity do not count,
+    and a requested fix one of these resolved counts only once something was committed since it was requested.
+  - `Spruce-Merged-By` and `merged_by` name the agent, also under a person's git identity; new trailers
+    `Spruce-Landed-Via: agent` and `Spruce-Sponsor`, the file `agent_landing.toml` in the task's record (`agent_landing` in
+    JSON). `spruce verify` judges such a landing by the rules main had right before it. Other landings by an `agent` are
+    `agent_landed`, as before.
+  - A landing whose push got no answer is looked up before it counts as failed, so it is not repeated.
+  - `spruce status` (also `init`, `agent run`) shows who lands and what is in an agent's way: `landing` in JSON.
+    `already_merged` now says `merged_as` and `merged_by`. JSON fields are only added (docs/json.md).
+
+  **To let agents land in an existing project**, land these yourself, then reinstall the instructions (`spruce agent
+  install <claude|codex|gemini|cursor>`, with `--global` where they are global, or `spruce doctor --fix`; the old ones
+  say never to merge):
+
+  ```toml
+  # .spruce/config.toml
+  [merge]
+  agent = true
+  ```
+
+  ```toml
+  # .spruce/people.toml, next to the person's own entry
+  [[people]]
+  name = "Claude"
+  email = "claude@agents.example"
+  role = "agent"
+  on_behalf_of = "ann@example.com"
+  ```
+
+  **What CM changes.** Nothing to go on as it is: the train lands as `external_agent`, `trailers()`, `branch_merged` and
+  `merge_blockers` work as before, and `merge.agent` does not concern it.
+  - To build: nothing. This adds no field to a public struct, so literals build as they are (`BranchMeta`, `Merged`,
+    `Landing`, `Options`, `Identity`, `Adopt`, `MergeOpts`; the new fields of `Blocker` and `config::Merge` are those of the
+    entries below), and nothing was renamed or removed. `BlockerKind` has the new variants `AgentLandingOff`,
+    `AgentNotRegistered` and `NoSponsor` (it is `non_exhaustive`).
+  - New, next to them: `Repo::branch_merge_as_agent` (gives `MergedByAgent`: `Merged` and `AgentLanding`),
+    `Repo::agent_landing(name)` (what a task's record says), `Repo::landing_mode`, `landing::log_attributed` and
+    `landing::verify_attributed` (the landings with their `Attribution`: `landed_via`, `sponsor`).
+  - `DEFAULT_CONFIG` has `agent = true`: a program that creates projects with it and does not want that changes the line.
+  - The installed instructions tell an agent in a CM Run (`CM_RUN_PGID` is set) to follow CM and land nothing. A Run that
+    does not set it has to say so in its prompt.
+  - Older versions read the new records and keep `agent_landing.toml` when they write one again (their safe mode looks at
+    such a record as at files of the project); their `verify` reports every landing by an agent. Install this version
+    everywhere, CI too, before a project turns this on.
+
 - **Results of checks are kept with the task, and a landing can require them.** `spruce run --check NAME -- CMD` runs CMD on
   a clean checkout of a commit and records how it ended; `spruce check record NAME --outcome success|failure` records what CI
   or another program ran. A result belongs to one task, one full commit id and one name; the last one counts, the others

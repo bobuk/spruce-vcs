@@ -19,4 +19,5 @@ checkpoint_on_stop = true   # checkpoint and push at the end of every agent turn
 
 [merge]
 required_approvals = 0      # reviewers who must approve the very commit that lands; a personal config can only raise it
+agent = false               # agents do not land here: people do, and CM's train on their behalf
 required_checks = []        # checks whose last result at that commit must be a success, e.g. ["test"] (docs/ci.md)

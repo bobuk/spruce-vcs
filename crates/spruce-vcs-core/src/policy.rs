@@ -13,6 +13,8 @@
 //!
 //! Every attempt of a landing asks again, on the metadata it is about to replace. `--override <reason>` lands past the
 //! first four and nothing else; the reason and what it bypassed stay in the record of the landing ([`PolicyOverride`]).
+//! A landing by an agent ([`crate::agent_landing`]) has to be allowed by main besides (`agent_landing_off`,
+//! `agent_not_registered`, `no_sponsor`), and nothing is let past.
 //! `Repo::branch_merged` only records a landing made elsewhere: who moves main without spruce asks
 //! [`Repo::merge_blockers`](crate::Repo::merge_blockers) first.
 
@@ -21,7 +23,7 @@ use crate::error::{Error, ErrorKind, Result, USAGE};
 use crate::meta::{BranchMeta, Status};
 use crate::owners::{PathOwners, Trouble};
 use crate::repo::Repo;
-use crate::review::{self, Review};
+use crate::review::{self, Own, Review};
 use crate::util::short;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -41,6 +43,12 @@ pub enum BlockerKind {
     MissingOwnerApprovals,
     /// The rules in `.spruce/owners` cannot be used. No override lets it past.
     InvalidOwnerRules,
+    /// Main does not let agents land (`merge.agent`). This and the two below are only about landings by an agent.
+    AgentLandingOff,
+    /// Nobody with the agent's address is registered as an agent.
+    AgentNotRegistered,
+    /// No person listed answers for the agent.
+    NoSponsor,
     /// Required checks have no result at the commit.
     MissingChecks,
     /// The last result of required checks at the commit is a failure.
@@ -55,6 +63,9 @@ impl BlockerKind {
             BlockerKind::MissingApprovals => "missing_approvals",
             BlockerKind::MissingOwnerApprovals => "missing_owner_approvals",
             BlockerKind::InvalidOwnerRules => "invalid_owner_rules",
+            BlockerKind::AgentLandingOff => "agent_landing_off",
+            BlockerKind::AgentNotRegistered => "agent_not_registered",
+            BlockerKind::NoSponsor => "no_sponsor",
             BlockerKind::MissingChecks => "missing_checks",
             BlockerKind::FailedChecks => "failed_checks",
         }
@@ -147,7 +158,7 @@ pub fn blockers(m: &BranchMeta, review: &Review, head: &str, required: u64) -> V
             messages.push(format!("{} requested a fix of {b} at {} ({})", t.author, t.place(), t.id));
         }
         if let [first, ..] = asked.fixes[..] {
-            next.push(format!("spruce review {b} --resolve {}   # when it is fixed", first.id));
+            next.push(resolve_hint(b, &first.id));
         }
         let threads = asked.fixes.iter().map(|t| t.id.clone()).collect();
         found.push(Blocker { threads, ..blocker(BlockerKind::ChangesRequested, messages.join("; "), &next) });
@@ -162,17 +173,33 @@ pub fn blockers(m: &BranchMeta, review: &Review, head: &str, required: u64) -> V
     found
 }
 
-/// What the path owners have against landing `m` at `head`; `commit`: its metadata commit, when it has one.
+fn resolve_hint(name: &str, thread: &str) -> String {
+    format!("spruce review {name} --resolve {thread}   # when it is fixed")
+}
+
+/// How many approve `head` by the metadata commit `commit`, not counting `own`.
+fn approvals_at(repo: &Repo, commit: Option<&str>, head: &str, own: &Own) -> u64 {
+    let Some(c) = commit else { return 0 };
+    let all = review::read_at(&repo.git, c);
+    match own.is_nobody() {
+        true => all.approvals(head),
+        false => review::without(&repo.git, c, &all, own, head).map(|r| r.approvals(head)).unwrap_or_default(),
+    }
+}
+
+/// What the path owners have against landing `m` at `head`; `commit`: its metadata commit, when it has one. `owners`
+/// were asked without `own`.
 pub(crate) fn owner_blockers(
     repo: &Repo,
     m: &BranchMeta,
     commit: Option<&str>,
     head: &str,
     owners: Option<&PathOwners>,
+    own: &Own,
 ) -> Vec<Blocker> {
     let Some(o) = owners.filter(|o| !o.satisfied) else { return vec![] };
     let b = &m.name;
-    let approvals = commit.map(|c| review::read_at(&repo.git, c).approvals(head)).unwrap_or_default();
+    let approvals = approvals_at(repo, commit, head, own);
     let required = required_approvals(repo, repo.main_head().as_deref());
     let blocker = |kind, message, next: String| Blocker {
         kind,
@@ -223,13 +250,15 @@ pub(crate) fn owner_blockers(
 }
 
 /// What the required checks have against landing `m` at `head`; `commit`: its metadata commit, when it has one. A record
-/// of checks that cannot be read has no results.
+/// of checks that cannot be read has no results. (`own` are not counted among those who approve. Results count whoever
+/// recorded them: running the checks is an agent's part of its landing.)
 pub(crate) fn check_blockers(
     repo: &Repo,
     m: &BranchMeta,
     commit: Option<&str>,
     head: &str,
     main: Option<&str>,
+    own: &Own,
 ) -> Vec<Blocker> {
     let required = required_checks(repo, main);
     if required.is_empty() {
@@ -246,7 +275,7 @@ pub(crate) fn check_blockers(
         branch: b.clone(),
         head: head.to_string(),
         ready_head: m.ready_head.clone(),
-        approvals: commit.map(|c| review::read_at(&repo.git, c).approvals(head)).unwrap_or_default(),
+        approvals: approvals_at(repo, commit, head, own),
         required_approvals: required_approvals(repo, main),
         message,
         next: names.iter().map(|n| checks::remedy(n, b)).collect(),
@@ -277,8 +306,46 @@ pub(crate) fn check_blockers(
 /// [`check_blockers`].
 pub(crate) fn blockers_at(repo: &Repo, m: &BranchMeta, commit: &str, head: &str, main: Option<&str>) -> Vec<Blocker> {
     let mut found = blockers(m, &review::read_at(&repo.git, commit), head, required_approvals(repo, main));
-    found.extend(check_blockers(repo, m, Some(commit), head, main));
+    found.extend(check_blockers(repo, m, Some(commit), head, main, &Own::default()));
     found
+}
+
+/// [`blockers_at`], but `own` have no say ([`review::without`]): their approvals do not count and end no change request,
+/// and a fix is not done because they say so.
+pub(crate) fn blockers_without(
+    repo: &Repo,
+    m: &BranchMeta,
+    commit: &str,
+    head: &str,
+    main: Option<&str>,
+    own: &Own,
+) -> Result<Vec<Blocker>> {
+    if own.is_nobody() {
+        return Ok(blockers_at(repo, m, commit, head, main));
+    }
+    const OWN: &str = "the agent, the task's author or this clone's own identity";
+    let all = review::read_at(&repo.git, commit);
+    let left = review::without(&repo.git, commit, &all, own, head)?;
+    let mut found = blockers(m, &left, head, required_approvals(repo, main));
+    let done = |id: &String| all.thread(id).is_some_and(|t| t.resolved.is_some());
+    for b in &mut found {
+        if b.kind == BlockerKind::MissingApprovals && left.approvals(head) < all.approvals(head) {
+            b.message.push_str(&format!("; for a landing by an agent, approvals given as {OWN} do not count"));
+        }
+        if let Some(id) = b.threads.iter().find(|id| done(id)) {
+            b.message.push_str(&format!(
+                "; for a landing by an agent, a fix that was resolved as {OWN}, or by someone unknown, counts once \
+                 something was committed since it was requested ({id})"
+            ));
+            let resolved: Vec<String> =
+                b.threads.iter().filter(|id| done(id)).map(|id| resolve_hint(&m.name, id)).collect();
+            for n in b.next.iter_mut().filter(|n| resolved.contains(n)) {
+                *n = format!("spruce finish   # on {}, after the fix; or a reviewer reopens and resolves {id}", m.name);
+            }
+        }
+    }
+    found.extend(check_blockers(repo, m, Some(commit), head, main, own));
+    Ok(found)
 }
 
 /// Approvals a landing needs: `[merge] required_approvals` of the config this repository was opened with (the personal
@@ -323,10 +390,28 @@ pub fn standing(repo: &Repo, m: &BranchMeta, commit: &str) -> Standing {
         return Standing::default();
     }
     let head = review::head_of(repo, m);
-    let mut blockers = blockers_at(repo, m, commit, &head, repo.main_head().as_deref());
-    let path_owners = crate::ops::merge::owners_ahead(repo, m, commit, &head)
+    let blockers = blockers_at(repo, m, commit, &head, repo.main_head().as_deref());
+    and_owners(repo, m, commit, &head, &Own::default(), blockers)
+}
+
+/// [`standing`] of an open branch for a landing in which `own` have no say ([`blockers_without`]).
+pub(crate) fn standing_without(repo: &Repo, m: &BranchMeta, commit: &str, own: &Own) -> Result<Standing> {
+    let head = review::head_of(repo, m);
+    let blockers = blockers_without(repo, m, commit, &head, repo.main_head().as_deref(), own)?;
+    Ok(and_owners(repo, m, commit, &head, own, blockers))
+}
+
+fn and_owners(
+    repo: &Repo,
+    m: &BranchMeta,
+    commit: &str,
+    head: &str,
+    own: &Own,
+    mut blockers: Vec<Blocker>,
+) -> Standing {
+    let path_owners = crate::ops::merge::owners_ahead(repo, m, commit, head, own)
         .unwrap_or_else(|e| Some(PathOwners::unknown(&m.name, e.0.message)));
-    blockers.extend(owner_blockers(repo, m, Some(commit), &head, path_owners.as_ref()));
+    blockers.extend(owner_blockers(repo, m, Some(commit), head, path_owners.as_ref(), own));
     Standing { blockers, path_owners }
 }
 
@@ -337,11 +422,32 @@ pub fn of_branch(repo: &Repo, m: &BranchMeta, commit: &str) -> Vec<Blocker> {
 
 /// What to run after a command left the branch `name` ready or approved: `spruce merge`, or what it still needs.
 pub(crate) fn next_steps(repo: &Repo, name: &str) -> Vec<String> {
-    let found = crate::meta::read(&repo.git, name).ok().flatten();
-    let found = found.map(|(m, commit)| of_branch(repo, &m, &commit)).unwrap_or_default();
-    match found.is_empty() {
-        true => vec![format!("spruce merge {name}   # usually done by a human")],
-        false => hints(&found),
+    let Some((m, commit)) = crate::meta::read(&repo.git, name).ok().flatten() else {
+        return vec![by_a_human(name)];
+    };
+    let found = of_branch(repo, &m, &commit);
+    let task = crate::agent_landing::Task { meta: &m, record: &commit, blockers: &found, other: vec![] };
+    let mode = crate::agent_landing::mode(repo, Some(task));
+    landing_steps(&mode, name, &review::head_of(repo, &m), &found)
+}
+
+fn by_a_human(name: &str) -> String {
+    format!("spruce merge {name}   # usually done by a human")
+}
+
+/// Who lands `name`, which is ready at `head`, with what command; or what it still needs.
+pub(crate) fn landing_steps(
+    mode: &crate::agent_landing::LandingMode,
+    name: &str,
+    head: &str,
+    found: &[Blocker],
+) -> Vec<String> {
+    if !found.is_empty() {
+        return hints(found);
+    }
+    match mode.eligible {
+        true => vec![mode.command(name, head)],
+        false => vec![by_a_human(name)],
     }
 }
 

@@ -1,4 +1,5 @@
-//! `spruce revert`: undo a task on main through a new task branch (agents publish, humans merge).
+//! `spruce revert`: undo a task on main through a new task branch that lands like any other (by a person, or by an
+//! agent where main allows it: see [`crate::agent_landing`]).
 
 use super::{branch, work};
 use crate::error::{CONFLICT, Error, Result, USAGE};
