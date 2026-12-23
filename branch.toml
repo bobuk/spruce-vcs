@@ -5,4 +5,12 @@ created = "2026-12-23T06:37:10Z"
 base = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
 status = "open"
 head = "50fa8694a4a513af08888c80910228ec9f27035d"
+ready_head = "50fa8694a4a513af08888c80910228ec9f27035d"
 external_id = "agentsparity#01"
+
+[[revisions]]
+n = 1
+head = "50fa8694a4a513af08888c80910228ec9f27035d"
+base = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
+time = "2026-12-23T06:37:24Z"
+desc = "0c53171d8fa6b472"
