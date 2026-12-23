@@ -5,3 +5,11 @@ created = "2026-12-23T06:36:04Z"
 base = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
 status = "open"
 head = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
+ready_head = "2e5aa38885c86a0589529e4a92ef88a5452a4c9a"
+
+[[revisions]]
+n = 1
+head = "2e5aa38885c86a0589529e4a92ef88a5452a4c9a"
+base = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
+time = "2026-12-23T06:38:14Z"
+desc = "58ffeced4d7f7aea"
