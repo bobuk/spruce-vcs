@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- **Java, Kotlin, Swift, C, C++, C# and PHP merge by declarations.** Where git's line merge of such a file conflicts,
+  `spruce merge-driver code` now merges it by functions, methods, types, imports and so on, as it did for nine languages
+  before; conflict markers, `spruce conflict explain` and the warnings while an agent edits name the declaration, with
+  the types that tell overloads apart (`method f(int)`).
+  - These seven are strict: with any syntax error in a version, an ambiguous declaration, additions whose order could
+    matter, or a result that lost or doubled something, the line merge's text, markers and exit code stand as they were.
+    The nine earlier languages merge as before.
+  - Preprocessor conditions of C, C++ and C# are scopes: declarations merge inside equal branches; nothing is expanded
+    or evaluated. A `.h` file is read as C or as C++, whichever reads all three versions.
+  - Each grammar is a cargo feature of `spruce-vcs` and `spruce-vcs-merge`, on by default: `java`, `kotlin`, `swift`, `c`,
+    `cpp`, `csharp`, `php`. README has the table of languages and the limits; `docs/langs1-report.md` real merges replayed
+    and what the grammars add to the binary and the build.
+  - `spruce init` and `spruce merge-driver install` write `.gitattributes` lines for `*.java`, `*.kt`, `*.kts`,
+    `*.swift`, `*.c`, `*.h`, `*.cc`, `*.cpp`, `*.cxx`, `*.hpp`, `*.hh`, `*.hxx`, `*.cs` and `*.php`. In an existing
+    repository run `spruce merge-driver install` once and commit the file.
+- **Fixed: the code merge driver could crash** when a conflict of the line merge lay around a whole list (seen with a Lua
+  table); such a file is now merged or left to the line merge.
+- Library `spruce-vcs-merge`: the languages are one table (`src/lang.rs`). `Lang` has seven new variants, so a `match` on it
+  without a wildcard needs arms for them. New: `PATTERNS`, `Lang::known`, `Lang::candidates`, `Lang::feature`,
+  `Lang::is_strict`.
+
+  **What CM changes.** Nothing has to change to build: no item of `spruce-vcs-core` was renamed or removed and no struct
+  got a field. `spruce-vcs-core` now depends on `spruce-vcs-merge` without its default features (tree-sitter, no grammars),
+  and `lockmerge::CODE_FILES` is its `PATTERNS`, 14 patterns longer. The train merges the new files by declarations
+  once the installed binary is this version and the tree it takes attributes from has their lines (`spruce merge-driver
+  install` adds them to `.gitattributes`).
+
 - **One merge policy for every landing: ready, no open change request, enough approvals.** `spruce merge`, `--stack`,
   `--dry-run`, the viewer's button, `Repo::branch_merge` and Python's `merge()` now ask the same of exactly the commit
   that lands, on every attempt. Before, a branch nobody had marked ready landed, and so did one with a change request.

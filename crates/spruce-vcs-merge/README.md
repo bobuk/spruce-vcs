@@ -15,7 +15,15 @@ refused, and the line merge kept, when it does not parse, keeps a line a wrong n
 lines to settle than the line merge.
 
 Languages, one cargo feature each (all on by default): `javascript` (and JSX), `typescript` (and TSX), `python`,
-`rust`, `go`, `lua`, `ruby`, `json`, `toml`.
+`rust`, `go`, `lua`, `ruby`, `json`, `toml`, `java`, `kotlin`, `swift`, `c`, `cpp`, `csharp`, `php`. `PATTERNS` are the
+file patterns of all of them; `Lang::all()` are those of this build. A `.h` file is read as C or as C++: with the one
+grammar that reads all three versions.
+
+Java, Kotlin, Swift, C, C++, C# and PHP are strict (`Lang::is_strict`): the line merge stands, byte for byte, when a
+version does not parse without an error, when a declaration, an overload or an `#if` branch is ambiguous, when the order
+of two additions could matter, or when the parsed result lost, doubled or moved something. No macro is expanded, no
+type looked up, nothing compiled. The [README of spruce](https://github.com/bobuk/spruce-vcs#code-merges-by-declarations)
+has the constructs of each language and the limits.
 
 ```rust
 use spruce_vcs_merge::{merge, How, Mode};
