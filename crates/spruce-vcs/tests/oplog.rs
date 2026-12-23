@@ -42,12 +42,16 @@ fn every_operation_is_logged_and_a_remote_merge_is_undone_by_a_revert() {
     let b = env.ok(&dir, &["branch", "show", "t1"]);
     assert_eq!(b["status"], "open", "{b:#}");
     assert_eq!(env.ok(&dir, &["verify"])["violations"], 0);
-    // it can be landed again
+    // it can be landed again, once somebody says that it is ready again
+    let (code, v) = env.spruce(&dir, &["merge", "t1"]);
+    assert_eq!((code, v["error"]["kind"].as_str()), (9, Some("merge_policy")), "{v:#}");
+    env.ok(&dir, &["switch", "t1"]);
+    env.ok(&dir, &["ready"]);
     env.ok(&dir, &["merge", "t1"]);
     assert!(env.git(&dir, &["ls-tree", "--name-only", "refs/remotes/origin/main"]).contains("t1.txt"));
     assert_eq!(env.ok(&dir, &["verify"])["violations"], 0);
     let log = ops(&env, &dir);
-    assert_eq!(log[1]["undoes"], 4);
+    assert_eq!(log.iter().find(|o| o["op"] == "undo").unwrap()["undoes"], 4);
     assert_eq!(log.iter().find(|o| o["seq"] == 4).unwrap()["undone_by"], 5);
     let (code, v) = env.spruce(&dir, &["op", "undo", "4"]);
     assert_eq!(code, 2, "already undone: {v:#}");

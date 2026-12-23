@@ -1,7 +1,8 @@
 //! `Repo::branch_merge`: the landing a program makes through the library, with its options (a given head, the main
 //! and tree it must land on, a landing with no network, no auto-pull, more trailers) and its typed errors.
 
-use spruce_vcs_core::meta::Status;
+use spruce_vcs_core::meta::{self, Status};
+use spruce_vcs_core::repo::RefUpdate;
 use spruce_vcs_core::{Adopt, Identity, Main, MergeError, MergeOpts, Options, Repo, Step};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -64,6 +65,7 @@ fn world(tmp: &Path) -> (PathBuf, PathBuf, Repo) {
     branch(&work, "task", "main", "b.txt", "b\n");
     let repo = Repo::open(&work, opts()).unwrap();
     repo.branch_adopt(Adopt { name: "task".into(), description: "Do the task".into(), ..Adopt::default() }).unwrap();
+    ready(&repo, "task");
     (work, remote, repo)
 }
 
@@ -75,6 +77,16 @@ fn move_main(work: &Path, file: &str, text: &str) -> String {
     git(work, &["commit", "-q", "-m", "main moves"]);
     git(work, &["switch", "-q", "--detach", "main"]);
     git(work, &["rev-parse", "main"])
+}
+
+/// `name` marked ready at its local head, in this clone only (the policy asks for it; no network, nothing published).
+fn ready(repo: &Repo, name: &str) {
+    let (mut m, old) = meta::read(&repo.git, name).unwrap().unwrap();
+    let head = repo.local_head(name).unwrap();
+    m.ready_head = Some(head.clone());
+    let new = meta::write(&repo.git, &m, &[old.clone(), head], "ready").unwrap();
+    let up = RefUpdate { src: Some(new), dst: meta::meta_ref(name), expect: Some(old) };
+    repo.update_local(&[up]).unwrap();
 }
 
 fn local() -> MergeOpts {
@@ -207,6 +219,7 @@ fn auto_pull_can_be_turned_off() {
     let (work, _, repo) = world(tmp.path());
     branch(&work, "task2", "main", "d.txt", "d\n");
     repo.branch_adopt(Adopt { name: "task2".into(), description: "More".into(), ..Adopt::default() }).unwrap();
+    ready(&repo, "task2");
     let side = tmp.path().join("side");
     git(&work, &["worktree", "add", "-q", "-b", "side", &side.to_string_lossy(), "main"]);
     let before = git(&side, &["rev-parse", "HEAD"]);
@@ -227,6 +240,7 @@ fn errors_are_typed() {
     assert!(matches!(&e, MergeError::Other(e) if e.slug == "bad_trailer"), "{e:?}");
     branch(&work, "same", "main", "c.txt", "c\n");
     repo.branch_adopt(Adopt { name: "same".into(), description: "Same".into(), ..Adopt::default() }).unwrap();
+    ready(&repo, "same");
     let main = move_main(&work, "b.txt", "other\n");
     let e = repo.branch_merge("task", &local()).unwrap_err();
     let MergeError::Conflict { paths, main: with } = e else { panic!("{e:?}") };
@@ -248,6 +262,7 @@ fn a_stacked_branch_is_adopted_with_its_parent_and_lands_after_it() {
     let a =
         Adopt { name: "child".into(), description: "On top".into(), parent: Some("task".into()), ..Adopt::default() };
     let m = repo.branch_adopt(a).unwrap();
+    ready(&repo, "child");
     assert_eq!(m.parent.as_deref(), Some("task"));
     assert_eq!((m.parent_head.as_deref(), m.base.as_str()), (Some(parent_head.as_str()), parent_head.as_str()));
     let e = repo.branch_merge("child", &local()).unwrap_err();

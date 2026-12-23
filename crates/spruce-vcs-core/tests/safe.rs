@@ -3455,6 +3455,7 @@ fn a_later_step_is_asked_about_what_is_rarely_wrong_too() {
     let here = |o: Options| Repo::open(&w.dir, Options { local_records: true, ..o }).unwrap();
     let off = here(opts());
     off.branch_adopt(Adopt { name: "plain".into(), description: "Plain".into(), ..Adopt::default() }).unwrap();
+    off.branch_ready("plain", Some(&head), None).unwrap();
     land(&off, "plain", &MergeOpts { head: Some(head), auto_pull: false, ..MergeOpts::default() }).unwrap();
     assert!(!git(&w.remote, &["for-each-ref"]).contains("refs/heads/plain"));
     let r = here(opts().safe());

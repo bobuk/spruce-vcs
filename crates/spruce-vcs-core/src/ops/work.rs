@@ -626,7 +626,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
         .next("spruce start \"<summary>\""));
     };
     crate::review::refresh(repo, &b);
-    let meta = meta::read(&repo.git, &b)?.map(|(m, _)| m);
+    let (meta, record) = meta::read(&repo.git, &b)?.unzip();
     let remote = repo.remote_head(&b);
     let (behind_remote, ahead) = match (&remote, &head) {
         (Some(r), Some(h)) => {
@@ -654,6 +654,11 @@ pub fn status(repo: &Repo) -> Result<Out> {
     let description = meta.as_ref().map(|m| m.description.clone()).unwrap_or_default();
     let merging = repo.merge_in_progress();
     let requested = meta.as_ref().map(|m| crate::review::open_items(repo, m)).unwrap_or_default();
+    // marked ready, but it may not land: what it waits for
+    let blockers = match (&meta, &record) {
+        (Some(m), Some(c)) if ready => crate::policy::of_branch(repo, m, c),
+        _ => vec![],
+    };
     let unresolved: Vec<Conflict> = meta.as_ref().map(|m| m.conflicts.clone()).unwrap_or_default();
     let parent = meta.as_ref().and_then(|m| crate::stack::parent(repo, m).ok().flatten());
     // locks this branch holds, and other branches' locks on files it changes (committed or not)
@@ -709,10 +714,12 @@ pub fn status(repo: &Repo) -> Result<Out> {
         if let Some(o) = overlaps.first() {
             next.push(format!("spruce branch show {}   # {}", o.branch, o.describe()));
         }
-        if ready {
+        if !ready {
+            next.push("spruce finish".into());
+        } else if blockers.is_empty() {
             next.push(format!("spruce merge {b}   # usually done by a human"));
         } else {
-            next.push("spruce finish".into());
+            next.extend(crate::policy::hints(&blockers).into_iter().filter(|h| !next.contains(h)).collect::<Vec<_>>());
         }
     }
 
@@ -763,6 +770,9 @@ pub fn status(repo: &Repo) -> Result<Out> {
     }
     if !requested.is_empty() {
         human.push_str(&super::review::status_lines(&requested));
+    }
+    for w in blockers.iter().filter(|w| w.kind == crate::policy::BlockerKind::MissingApprovals) {
+        human.push_str(&format!("  {}\n", w.message));
     }
     if merging {
         human.push_str("pull in progress\n");

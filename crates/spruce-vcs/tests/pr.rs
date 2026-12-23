@@ -163,12 +163,19 @@ fn a_pr_from_adopt_to_landing() {
     assert_eq!(v["results"][0]["author"], "lead", "{v}");
 
     // landing: a last sync, then the PR trailers
+    // GitHub's change request blocks it as one of spruce's does; and the task was never marked ready
+    let (code, v) = gh.spruce(&env, &a, &["merge", "pr-7"]);
+    let kinds: Vec<&str> = v["blockers"].as_array().unwrap().iter().map(|b| b["kind"].as_str().unwrap()).collect();
+    assert_eq!((code, kinds), (9, vec!["not_ready", "changes_requested"]), "{v:#}");
+    gh.ok(&env, &a, &["review", "pr-7", "--approve"]);
+    gh.ok(&env, &a, &["switch", "pr-7"]);
+    gh.ok(&env, &a, &["ready"]);
     let v = gh.ok(&env, &a, &["merge", "pr-7"]);
     let commit = v["commit"].as_str().unwrap().to_string();
     let msg = env.git(&a, &["log", "-1", "--format=%B", &commit]);
     assert!(msg.contains("PR: o/n#7") && msg.contains("Co-authored-by: Contributor <c@example.com>"), "{msg}");
     let calls = std::fs::read_to_string(gh.dir.join("calls.log")).unwrap();
-    assert_eq!(calls.lines().filter(|c| *c == "api repos/o/n/pulls/7").count(), 3, "adopt, its sync, the merge's sync");
+    assert_eq!(calls.lines().filter(|c| *c == "api repos/o/n/pulls/7").count(), 4, "adopt, its sync, a sync per merge");
 
     let v = gh.ok(&env, &a, &["log"]);
     assert_eq!(v["commits"][0]["pr"]["number"], 7, "{v}");

@@ -76,6 +76,9 @@ fn full_cycle_conflicts_and_journal() {
     env.ok(&b, &["push"]);
     let v = env.ok(&b, &["status"]);
     assert_eq!(v["ready"], false, "push after ready must clear ready: {v}");
+    let (code, v) = env.spruce(&b, &["merge", "c2"]);
+    assert_eq!((code, v["blockers"][0]["kind"].as_str()), (9, Some("not_ready")), "{v:#}");
+    env.ok(&b, &["ready"]);
     env.ok(&b, &["merge", "c2"]);
     env.ok(&b, &["switch", "--detach"]);
     assert_eq!(std::fs::read_to_string(b.join("README.md")).unwrap(), "line ONE from c2\nline two\n");

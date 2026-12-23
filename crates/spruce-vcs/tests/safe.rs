@@ -946,6 +946,8 @@ fn a_pull_request_is_looked_at_as_github_has_it() {
         w.ok(&["commit", "--push"]);
     }
     gh.refused(&w, &["merge", "pr-7"]);
+    w.ok(&["ready"]);
+    gh.refused(&w, &["merge", "pr-7"]);
     assert!(gh.run(&w, &["merge", "pr-7"]).code == 0, "without safe mode it lands");
 }
 

@@ -427,10 +427,12 @@ fn overview(repo: &Repo) -> Page {
         let branches = sc.spawn(|| {
             let open: Vec<&BranchMeta> = metas.iter().filter(|m| m.status == Status::Open).collect();
             let overlaps = ov::load(repo);
-            let (ready, wip): (Vec<&BranchMeta>, Vec<&BranchMeta>) = open.iter().partition(|m| meta::is_ready(repo, m));
-            // what waits for a person comes first: changes requested (the agent's turn, but someone must check), ready
-            let (asked, wip): (Vec<&BranchMeta>, Vec<&BranchMeta>) =
-                wip.into_iter().partition(|m| spruce_vcs_core::review::changes_requested(repo, m));
+            // what waits for a person comes first: ready, changes requested (the agent's turn, but someone must check;
+            // also when it was marked ready again without them)
+            let (asked, rest): (Vec<&BranchMeta>, Vec<&BranchMeta>) =
+                open.iter().partition(|m| spruce_vcs_core::review::changes_requested(repo, m));
+            let (ready, wip): (Vec<&BranchMeta>, Vec<&BranchMeta>) =
+                rest.into_iter().partition(|m| meta::is_ready(repo, m));
             let waiting: Vec<String> =
                 ready.iter().chain(asked.iter()).map(|m| branch_row(repo, m, &overlaps)).collect();
             let wip_rows: Vec<String> = wip.iter().map(|m| branch_row(repo, m, &overlaps)).collect();
@@ -616,8 +618,9 @@ fn branches(repo: &Repo, query: &str) -> Page {
 }
 
 fn branch(repo: &Repo, name: &str, query: &str) -> Page {
-    let Some((m, _)) = meta::read(&repo.git, name)? else { return Ok(None) };
+    let Some((m, commit)) = meta::read(&repo.git, name)? else { return Ok(None) };
     let head = branch_head(repo, &m);
+    let blockers = spruce_vcs_core::policy::of_branch(repo, &m, &commit);
     let title = first_line(&m.description);
     let rest: String = m.description.trim().lines().skip(1).collect::<Vec<_>>().join("\n");
 
@@ -667,10 +670,16 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
                 esc(&repo.main),
                 files.join(", ")
             ));
-        } else if meta::is_ready(repo, &m) {
+        } else if blockers.is_empty() {
             main_col.push_str(&format!(
                 "<div class=\"hint\"><span>Ready and merges cleanly</span><code>spruce merge {}</code></div>",
                 esc(&m.name)
+            ));
+        } else if meta::is_ready(repo, &m) {
+            let why: Vec<String> = blockers.iter().map(|b| esc(&b.message)).collect();
+            main_col.push_str(&format!(
+                "<div class=\"hint warn\"><span>Marked ready and merges cleanly, but {}</span></div>",
+                why.join("; ")
             ));
         } else {
             main_col.push_str("<div class=\"hint\" style=\"background:var(--surface-2);color:var(--muted)\"><span>In progress, merges cleanly</span><code>spruce finish</code></div>");
@@ -687,6 +696,12 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
             esc(&repo.main),
             short(sq)
         ));
+        if let Some(o) = &m.policy_override {
+            main_col.push_str(&format!(
+                "<div class=\"hint warn\"><span>Landed over the merge policy ({})</span></div>",
+                esc(&o.human())
+            ));
+        }
     }
     if !rest.trim().is_empty() {
         main_col.push_str(&card("Description", None, format!("<div class=\"body\">{}</div>", text(&rest))));
@@ -721,7 +736,7 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
     }
 
     // side column
-    let mut side = super::review::actions_card(repo, &m);
+    let mut side = super::review::actions_card(repo, &m, &blockers);
     let items: String = meta::events(&repo.git, &m.name)?
         .iter()
         .map(|(time, who, ev)| {

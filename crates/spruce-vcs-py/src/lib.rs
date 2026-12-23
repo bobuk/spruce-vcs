@@ -36,6 +36,7 @@ fn kind_name(k: &ErrorKind) -> &'static str {
         ErrorKind::Auth => "auth",
         ErrorKind::Uncertified => "uncertified",
         ErrorKind::Integrity => "integrity",
+        ErrorKind::MergePolicy { .. } => "merge_policy",
     }
 }
 
@@ -608,8 +609,9 @@ impl Repo {
     }
 
     /// Squash-merge a branch (default: the current one) into main, like `spruce merge`. `stack`: land the open
-    /// branches it is stacked on first. A dry run only says whether it would merge cleanly.
-    #[pyo3(signature = (branch=None, dry_run=false, offline=false, stack=false))]
+    /// branches it is stacked on first. A dry run only says whether it would land; there is none of a stack. What the
+    /// merge policy refuses raises with kind `merge_policy`; `override_reason` lands it anyway and is kept in the record.
+    #[pyo3(signature = (branch=None, dry_run=false, offline=false, stack=false, override_reason=None))]
     fn merge<'py>(
         &self,
         py: Python<'py>,
@@ -617,25 +619,34 @@ impl Repo {
         dry_run: bool,
         offline: bool,
         stack: bool,
+        override_reason: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        if stack && dry_run {
+            return Err(PyValueError::new_err("give stack or dry_run, not both"));
+        }
         let args = op_args(
             "merge",
-            &[("dry-run", switch(dry_run)), ("offline", switch(offline)), ("stack", switch(stack))],
+            &[
+                ("dry-run", switch(dry_run)),
+                ("offline", switch(offline)),
+                ("stack", switch(stack)),
+                ("override", override_reason.clone()),
+            ],
             branch.as_slice(),
         );
         let repo = &self.inner;
         let go = move || {
+            let name = match branch {
+                Some(b) => b,
+                None => repo.require_branch()?,
+            };
             if stack {
-                let name = match branch {
-                    Some(b) => b,
-                    None => repo.require_branch()?,
-                };
-                mg::merge_stack(repo, name)
+                mg::merge_stack_with(repo, name, override_reason)
             } else {
-                mg::merge(repo, branch, dry_run, offline)
+                mg::merge_in(repo, name, &mg::MergeOpts { dry_run, offline, override_reason, ..Default::default() })
             }
         };
-        if dry_run && !stack { self.run_out(py, go) } else { self.run_out(py, || repo.op("merge", &args, go)) }
+        if dry_run { self.run_out(py, go) } else { self.run_out(py, || repo.op("merge", &args, go)) }
     }
 
     /// Close branches (default: the current one) without merging, like `spruce close`.

@@ -239,7 +239,8 @@ enum Cmd {
         #[arg(long, conflicts_with = "desc")]
         desc_file: Option<PathBuf>,
     },
-    /// Squash-merge a branch into main
+    /// Squash-merge a branch into main: marked ready at its head, with no change request open there and
+    /// `merge.required_approvals` approvals; else exit 9 (`merge_policy`), also with --dry-run
     Merge {
         branch: Option<String>,
         /// Land the open branches it is stacked on first, bottom up
@@ -249,6 +250,11 @@ enum Cmd {
         dry_run: bool,
         #[arg(long, requires = "dry_run")]
         offline: bool,
+        /// Land although the merge policy (ready, no open change request, approvals) does not allow it, and keep REASON
+        /// (one line) and what was bypassed in the task's record. Nothing else is bypassed: not a conflict, a lock, or
+        /// what safe mode refuses
+        #[arg(long = "override", value_name = "REASON")]
+        override_reason: Option<String>,
     },
     /// GitHub pull requests of tasks, through your `gh` login: adopt, open, sync, show, reply, attach, list
     Pr {
@@ -260,9 +266,10 @@ enum Cmd {
         branch: Option<String>,
         #[arg(long, short = 'm')]
         comment: Option<String>,
-        /// Mark the branch "changes requested" (un-readies it until the next push or `spruce ready`)
+        /// Mark the branch "changes requested" (it cannot land until an approval, or a push and a new `spruce ready`)
         #[arg(long, conflicts_with = "approve")]
         request_changes: bool,
+        /// Approve the branch at its head; ends a change request there
         #[arg(long)]
         approve: bool,
     },
@@ -1401,14 +1408,21 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         Cmd::Diff { branch, stat, args } => work::diff(repo, branch, stat, args),
         Cmd::Ready { off } => branch::ready(repo, off),
         Cmd::Finish { desc, desc_file } => branch::finish(repo, desc.or(text_arg(desc_file)?)),
-        Cmd::Merge { branch, stack: true, .. } => {
+        Cmd::Merge { branch, stack: true, override_reason, .. } => {
             let name = match branch {
                 Some(b) => b,
                 None => repo.require_branch()?,
             };
-            merge::merge_stack(repo, name)
+            merge::merge_stack_with(repo, name, override_reason)
         }
-        Cmd::Merge { branch, dry_run, offline, .. } => merge::merge_with(repo, branch, dry_run, offline, Some(gh())),
+        Cmd::Merge { branch, dry_run, offline, override_reason, .. } => {
+            let name = match branch {
+                Some(b) => b,
+                None => repo.require_branch()?,
+            };
+            let opts = merge::MergeOpts { dry_run, offline, override_reason, gh: Some(gh()), ..Default::default() };
+            merge::merge_in(repo, name, &opts)
+        }
         Cmd::Pr { cmd } => pr_cmd(repo, cmd),
         Cmd::Review { branch, comment, request_changes, approve } => {
             review::review(repo, branch, comment, request_changes, approve)

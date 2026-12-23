@@ -1,7 +1,9 @@
 //! The library API used directly: no CLI, no process-wide state.
 
 use spruce_vcs_core::config::DEFAULT_CONFIG;
-use spruce_vcs_core::error::{CONFLICT, DIRTY, ErrorKind, GENERAL, INTEGRITY, LOCKED, NETWORK, UNCERTIFIED, USAGE};
+use spruce_vcs_core::error::{
+    CONFLICT, DIRTY, ErrorKind, GENERAL, INTEGRITY, LOCKED, MERGE_POLICY, NETWORK, UNCERTIFIED, USAGE,
+};
 use spruce_vcs_core::ops::{branch, setup, work};
 use spruce_vcs_core::{Identity, Options, Repo};
 use std::path::Path;
@@ -116,12 +118,13 @@ fn every_exit_code_has_a_kind() {
         ErrorKind::Auth,
         ErrorKind::Uncertified,
         ErrorKind::Integrity,
+        ErrorKind::MergePolicy { blockers: vec![] },
     ];
-    for code in [GENERAL, USAGE, LOCKED, DIRTY, CONFLICT, NETWORK, UNCERTIFIED, INTEGRITY] {
+    for code in [GENERAL, USAGE, LOCKED, DIRTY, CONFLICT, NETWORK, UNCERTIFIED, INTEGRITY, MERGE_POLICY] {
         assert!(kinds.iter().any(|k| k.code() == code), "exit code {code} has no error kind");
     }
     for k in &kinds {
-        assert!((1..=8).contains(&k.code()), "{k:?}");
+        assert!((1..=9).contains(&k.code()), "{k:?}");
     }
 }
 

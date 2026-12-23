@@ -596,6 +596,20 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
         description,
         ..Default::default()
     };
+    // the reverse is a landing like any other; where that needs approvals, nothing of it is published to wait for them
+    let required = crate::policy::required_approvals(repo, Some(&main_now));
+    let mut blockers = crate::policy::blockers(&m, &Default::default(), &commit, required);
+    if !blockers.is_empty() {
+        for b in &mut blockers {
+            b.next = vec![format!("spruce revert {}", short(after))];
+        }
+        let mut e = crate::policy::refusal(blockers);
+        e.message = format!(
+            "undoing operation {} changes {}, which needs {required} approval(s): revert it as a task",
+            op.seq, repo.main
+        );
+        return Err(e);
+    }
     let mc = meta::write(&repo.git, &m, std::slice::from_ref(&commit), "start")?;
     repo.push(&[
         RefUpdate { src: Some(commit.clone()), dst: format!("refs/heads/{name}"), expect: None },
@@ -614,6 +628,7 @@ fn reopen_reverted(repo: &Repo, m: &BranchMeta, old: &str, revert: &str, reopen:
     nm.merged_as = None;
     nm.merged_by = None;
     nm.ready_head = None;
+    nm.policy_override = None;
     let mut ups = branch_back(repo, m, reopen);
     if reopen {
         nm.status = Status::Open;

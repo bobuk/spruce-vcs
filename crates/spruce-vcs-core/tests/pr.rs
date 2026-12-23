@@ -7,7 +7,7 @@ use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::meta::Status;
 use spruce_vcs_core::ops::{branch, setup, work};
 use spruce_vcs_core::pr::{Gh, OpenPr, PrState};
-use spruce_vcs_core::review::Verdict;
+use spruce_vcs_core::review::{self, Verdict};
 use spruce_vcs_core::{Identity, MergeOpts, Options, Repo};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -422,6 +422,12 @@ fn after_post(f: &FakeGh, name: &str, pattern: &str, v: &Value) {
     std::fs::write(f.dir.join("posted"), format!("{name}\n{pattern}\n{v}")).unwrap();
 }
 
+/// What the merge policy asks of PR 7 after GitHub's change request: an approval, and ready again.
+fn accept(repo: &Repo, sha: &str) {
+    review::add(repo, "pr-7", Verdict::Approve, "").unwrap();
+    repo.branch_ready("pr-7", Some(sha), None).unwrap();
+}
+
 #[test]
 fn merge_syncs_last_and_adds_the_trailers() {
     let tmp = tempfile::tempdir().unwrap();
@@ -434,6 +440,7 @@ fn merge_syncs_last_and_adds_the_trailers() {
         "api --paginate repos/o/n/issues/7/comments?per_page=100",
         json!([{ "id": 102, "user": user("lead", 1), "created_at": "2026-12-03T11:00:00Z", "body": "last words" }]),
     );
+    accept(&repo, &sha);
     let r = repo.branch_merge("pr-7", &MergeOpts { gh: Some(f.gh()), ..MergeOpts::default() }).unwrap();
     let msg = git(&repo.root, &["log", "-1", "--format=%B", r.commit.as_deref().unwrap()]);
     assert!(msg.contains("\nPR: o/n#7\n"), "{msg}");
@@ -453,6 +460,7 @@ fn merge_lands_when_github_is_unreachable() {
     serve_pr7(&f, &sha);
     repo.pr_adopt(&f.gh(), 7, None, None).unwrap();
     f.fail("11-pr", "api repos/o/n/pulls/7", "error connecting to api.github.com: could not resolve host");
+    accept(&repo, &sha);
     let r = repo.branch_merge("pr-7", &MergeOpts { gh: Some(f.gh()), ..MergeOpts::default() }).unwrap();
     let msg = git(&repo.root, &["log", "-1", "--format=%B", r.commit.as_deref().unwrap()]);
     assert!(msg.contains("PR: o/n#7"), "trailers from the last sync: {msg}");
