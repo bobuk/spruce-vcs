@@ -112,6 +112,39 @@ fn doctor() -> Value {
     merge(healthy, shape(&r.json))
 }
 
+/// `status`, a refused merge, a preview and a landing where `.spruce/owners` protects a file: one owner approves what
+/// lands, another approved an older version of it.
+fn owners() -> Vec<(String, Value)> {
+    let env = Env::new();
+    let dir = env.root.join("app");
+    env.ok(&env.root, &["init", "app", "--local-main"]);
+    env.ok(&dir, &["start", "--name", "rules", "Rules"]);
+    std::fs::create_dir_all(dir.join(".spruce")).unwrap();
+    std::fs::write(dir.join(".spruce/owners"), "/a ann@example.com t@example.com approvals=2\n").unwrap();
+    env.ok(&dir, &["finish"]);
+    env.ok(&dir, &["merge", "rules"]);
+    env.ok(&dir, &["start", "--name", "t1", "Task"]);
+    let approve = |email: &str| {
+        let mut c = env.cmd(env!("CARGO_BIN_EXE_spruce"), &dir, &["review", "t1", "--approve"]);
+        c.env("GIT_CONFIG_COUNT", "1").env("GIT_CONFIG_KEY_0", "user.email").env("GIT_CONFIG_VALUE_0", email);
+        assert!(c.output().unwrap().status.success());
+    };
+    std::fs::write(dir.join("a"), "1\n").unwrap();
+    env.ok(&dir, &["finish"]);
+    approve("ann@example.com");
+    std::fs::write(dir.join("a"), "2\n").unwrap();
+    env.ok(&dir, &["finish"]);
+    approve("t@example.com");
+    let mut found = vec![("status with owners".to_string(), shape(&env.ok(&dir, &["status"])))];
+    let (code, v) = env.spruce(&dir, &["merge", "t1"]);
+    assert_eq!(code, 9, "{v:#}");
+    found.push(("merge refused".into(), shape(&v)));
+    approve("ann@example.com");
+    found.push(("merge --dry-run".into(), shape(&env.ok(&dir, &["merge", "t1", "--dry-run"]))));
+    found.push(("merge".into(), shape(&env.ok(&dir, &["merge", "t1"]))));
+    found
+}
+
 #[test]
 fn json_shapes_are_stable_and_documented() {
     let env = Env::new();
@@ -204,6 +237,7 @@ fn json_shapes_are_stable_and_documented() {
     assert_eq!(code, 8, "{v:#}");
     got.insert("safe check".into(), shape(&v));
     got.insert("doctor".into(), doctor());
+    got.extend(owners());
     got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();

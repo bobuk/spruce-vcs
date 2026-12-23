@@ -884,6 +884,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spruce-vcs-core",
+ "tempfile",
 ]
 
 [[package]]

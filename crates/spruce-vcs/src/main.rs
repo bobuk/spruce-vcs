@@ -241,8 +241,9 @@ enum Cmd {
         #[arg(long, conflicts_with = "desc")]
         desc_file: Option<PathBuf>,
     },
-    /// Squash-merge a branch into main: marked ready at its head, with no change request open there and
-    /// `merge.required_approvals` approvals; else exit 9 (`merge_policy`), also with --dry-run
+    /// Squash-merge a branch into main: marked ready at its head, with no change request open there,
+    /// `merge.required_approvals` approvals, and those of path owners for the protected files it changes
+    /// (.spruce/owners on main); else exit 9 (`merge_policy`), also with --dry-run
     Merge {
         branch: Option<String>,
         /// Land the open branches it is stacked on first, bottom up
@@ -253,8 +254,8 @@ enum Cmd {
         #[arg(long, requires = "dry_run")]
         offline: bool,
         /// Land although the merge policy (ready, no open change request, approvals) does not allow it, and keep REASON
-        /// (one line) and what was bypassed in the task's record. Nothing else is bypassed: not a conflict, a lock, or
-        /// what safe mode refuses
+        /// (one line) and what was bypassed in the task's record. Nothing else is bypassed: not path owners, a conflict,
+        /// a lock, or what safe mode refuses
         #[arg(long = "override", value_name = "REASON")]
         override_reason: Option<String>,
     },
@@ -428,7 +429,7 @@ enum Cmd {
         spec: String,
     },
     /// Check main: every commit a spruce landing with merged metadata, landed by a person or an external agent
-    /// from .spruce/people.toml; and every mark: moved only forward, its ref matching its metadata, on main (exit 1
+    /// from .spruce/people.toml, protected files (.spruce/owners) approved by their owners; and every mark: moved only forward, its ref matching its metadata, on main (exit 1
     /// on violations; those accepted in .spruce/verify.toml on main are reported, not counted). Without these files
     /// on main, <git dir>/spruce/people.toml and verify.toml are read
     Verify,

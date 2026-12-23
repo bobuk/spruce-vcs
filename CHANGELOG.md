@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- **Path owners: `.spruce/owners` on main names who must approve changes of which files.** Lines are those of CODEOWNERS
+  (the last one that matches wins, one without owners takes files out), `include .github/CODEOWNERS` takes them from
+  there, and `approvals=N` asks for more than one owner. Owners are `Name <email>`, an exact address, or `@login` of
+  reviews synced from GitHub. Nothing changes in a repository without the file; CODEOWNERS alone does nothing.
+  - Every landing asks them (`merge`, `--stack`, `--dry-run`, a local main, the viewer, Python, `Repo::branch_merge`), by
+    the rules of main right before it and about what the merge really changes there. An approval holds while the file is
+    as it was reviewed, whatever else the branch changes; another version of it, or another result of the merge, needs
+    a new one.
+  - A stack is computed whole before its first branch lands: a missing approval at its top moves nothing.
+  - What is missing is a blocker of `merge_policy` (exit 9): `missing_owner_approvals`, or `invalid_owner_rules` with the
+    file and line when the rules cannot be used, and then nothing lands. **`--override` does not let these two past.** A
+    branch that would bring unusable rules to main is refused as well.
+  - `spruce status` (before ready too), the branch's page and the refusal show each protected file, its owners, approvals
+    that count and that do not any more, and who can still approve. JSON: `path_owners`, only added (docs/json.md).
+  - A landing of protected files names the reviews it went by (`Spruce-Review`), and `spruce verify` asks them again by the
+    rules of that time: `owner_approvals_missing`, `owner_evidence_missing`, `owner_rules_invalid`, with the commit and
+    the `paths`.
+  - `spruce op undo` refuses to take a landing of protected files off the remote's main: use `spruce revert`.
+  - It is the client that enforces this: write access to `main` on the server is the way round, and `verify` shows it.
+
+  **What CM changes.** Nothing while no repository it lands in has `.spruce/owners` on main.
+  - To build: `BranchMeta` has the new field `landed_review: Option<String>`, `Merged` and `Blocker` the new field
+    `path_owners: Option<PathOwners>`, `Landing` `review: Option<String>`, `Violation` `paths: Vec<String>`: a literal
+    without `..Default::default()` needs them (`None`, empty). `BlockerKind` has the new variants
+    `MissingOwnerApprovals` and `InvalidOwnerRules`: a `match` without a wildcard needs arms. `Options`, `Identity`,
+    `Adopt` and `MergeOpts` are as they were, and nothing was renamed or removed.
+  - `Repo::merge_blockers` reports path owners too, against main as this clone has it: ask it for each branch of a Batch
+    after the ones before it are on the main it is asked about, else a change that only the Batch makes is not seen.
+  - **`Repo::branch_merged` still only records.** For a repository with owners the train adds the trailer
+    `Spruce-Review: <id of refs/spruce/branches/<name> when it asked merge_blockers>` (`landing::REVIEW`) to its landing
+    commit, next to those of `trailers()`. Without it `verify` reports `owner_evidence_missing` for protected files.
+  - Records with `landed_review` are read by older versions, which drop the field when they write the record again; the
+    trailer is what `verify` goes by. An older `spruce` asks no owners: install this version everywhere.
+
 - **Java, Kotlin, Swift, C, C++, C# and PHP merge by declarations.** Where git's line merge of such a file conflicts,
   `spruce merge-driver code` now merges it by functions, methods, types, imports and so on, as it did for nine languages
   before; conflict markers, `spruce conflict explain` and the warnings while an agent edits name the declaration, with

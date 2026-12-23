@@ -39,7 +39,7 @@ impl Quarantine {
     }
 
     /// One for work that only reads: nothing of the repository is changed, and it need not be writable.
-    pub(super) fn to_look(git: &Git) -> Result<Quarantine> {
+    pub(crate) fn to_look(git: &Git) -> Result<Quarantine> {
         let args = ["--path-format=absolute", "--git-dir", "--git-path", "objects", "--git-path", "index"];
         let found = git.run(&[&["rev-parse", "--show-object-format"], &args[..]].concat())?;
         let [format, dir, objects, index] = found.lines().collect::<Vec<_>>()[..] else {

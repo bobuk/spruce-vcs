@@ -5,13 +5,17 @@
 //! - the last verdict is not a change request (`changes_requested`);
 //! - `[merge] required_approvals` different reviewers approve it (`missing_approvals`).
 //!
-//! Every attempt of a landing asks again, on the metadata it is about to replace. `--override <reason>` lands past these
-//! three and nothing else; the reason and what it bypassed stay in the record of the landing ([`PolicyOverride`]).
+//! And of what the landing changes on main: the owners `.spruce/owners` names approve it (`missing_owner_approvals`, see
+//! [`crate::owners`]), by rules that can be used (`invalid_owner_rules`).
+//!
+//! Every attempt of a landing asks again, on the metadata it is about to replace. `--override <reason>` lands past the
+//! first three and nothing else; the reason and what it bypassed stay in the record of the landing ([`PolicyOverride`]).
 //! `Repo::branch_merged` only records a landing made elsewhere: who moves main without spruce asks
 //! [`Repo::merge_blockers`](crate::Repo::merge_blockers) first.
 
 use crate::error::{Error, ErrorKind, Result, USAGE};
 use crate::meta::{BranchMeta, Status};
+use crate::owners::{PathOwners, Trouble};
 use crate::repo::Repo;
 use crate::review::{self, Review};
 use crate::util::short;
@@ -29,6 +33,10 @@ pub enum BlockerKind {
     NotReady,
     ChangesRequested,
     MissingApprovals,
+    /// Owners of files the landing changes have not approved them. No override lets it past.
+    MissingOwnerApprovals,
+    /// The rules in `.spruce/owners` cannot be used. No override lets it past.
+    InvalidOwnerRules,
 }
 
 impl BlockerKind {
@@ -37,7 +45,14 @@ impl BlockerKind {
             BlockerKind::NotReady => "not_ready",
             BlockerKind::ChangesRequested => "changes_requested",
             BlockerKind::MissingApprovals => "missing_approvals",
+            BlockerKind::MissingOwnerApprovals => "missing_owner_approvals",
+            BlockerKind::InvalidOwnerRules => "invalid_owner_rules",
         }
+    }
+
+    /// `--override` lets it past.
+    pub fn can_override(&self) -> bool {
+        matches!(self, BlockerKind::NotReady | BlockerKind::ChangesRequested | BlockerKind::MissingApprovals)
     }
 }
 
@@ -58,6 +73,9 @@ pub struct Blocker {
     pub message: String,
     /// What removes this blocker.
     pub next: Vec<String>,
+    /// The protected files and their approvals; only of the two kinds about path owners.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_owners: Option<PathOwners>,
 }
 
 /// In the record of a landing: the policy did not allow it, and someone landed it anyway.
@@ -89,6 +107,7 @@ pub fn blockers(m: &BranchMeta, review: &Review, head: &str, required: u64) -> V
         required_approvals: required,
         message,
         next: next.to_vec(),
+        path_owners: None,
     };
     let mut found = vec![];
     if m.ready_head.as_deref() != Some(head) {
@@ -115,6 +134,64 @@ pub fn blockers(m: &BranchMeta, review: &Review, head: &str, required: u64) -> V
     found
 }
 
+/// What the path owners have against landing `m` at `head`; `commit`: its metadata commit, when it has one.
+pub(crate) fn owner_blockers(
+    repo: &Repo,
+    m: &BranchMeta,
+    commit: Option<&str>,
+    head: &str,
+    owners: Option<&PathOwners>,
+) -> Vec<Blocker> {
+    let Some(o) = owners.filter(|o| !o.satisfied) else { return vec![] };
+    let b = &m.name;
+    let approvals = commit.map(|c| review::read_at(&repo.git, c).approvals(head)).unwrap_or_default();
+    let required = required_approvals(repo, repo.main_head().as_deref());
+    let blocker = |kind, message, next: String| Blocker {
+        kind,
+        branch: b.clone(),
+        head: head.to_string(),
+        ready_head: m.ready_head.clone(),
+        approvals,
+        required_approvals: required,
+        message,
+        next: vec![next],
+        path_owners: Some(o.clone()),
+    };
+    let mut found = vec![];
+    if let (Some(t), Some(e)) = (o.trouble, &o.error) {
+        found.push(match t {
+            Trouble::Main => blocker(
+                BlockerKind::InvalidOwnerRules,
+                format!("nothing can land on {}: its path owner rules cannot be used: {e}", repo.main),
+                format!("git show {}:{}", repo.main_ref(), crate::owners::PATH),
+            ),
+            Trouble::Branch => {
+                blocker(BlockerKind::InvalidOwnerRules, e.clone(), format!("spruce finish   # on {b}, after the fix"))
+            }
+            Trouble::Unknown => blocker(
+                BlockerKind::MissingOwnerApprovals,
+                format!("whether path owners must approve {b} cannot be told: {e}"),
+                format!("spruce pull   # on {b}"),
+            ),
+        });
+    }
+    let missing = o.missing();
+    if !missing.is_empty() {
+        const NAMED: usize = 5;
+        let mut files: Vec<String> =
+            missing.iter().take(NAMED).map(|p| format!("{} ({})", p.path, p.wants())).collect();
+        if missing.len() > NAMED {
+            files.push(format!("{} more", missing.len() - NAMED));
+        }
+        found.push(blocker(
+            BlockerKind::MissingOwnerApprovals,
+            format!("{b} lacks approvals of path owners for {}", files.join(", ")),
+            format!("{}   # by an owner", o.approve_with),
+        ));
+    }
+    found
+}
+
 /// [`blockers`] with the reviews of the metadata commit `m` was read from, and the threshold of now.
 pub(crate) fn blockers_at(repo: &Repo, m: &BranchMeta, commit: &str, head: &str, main: Option<&str>) -> Vec<Blocker> {
     blockers(m, &review::read_at(&repo.git, commit), head, required_approvals(repo, main))
@@ -131,12 +208,32 @@ pub(crate) fn required_approvals(repo: &Repo, main: Option<&str>) -> u64 {
     repo.config.merge.required_approvals.max(on_main.unwrap_or(0))
 }
 
-/// For what is shown of an open branch: what keeps its published head from landing.
-pub fn of_branch(repo: &Repo, m: &BranchMeta, commit: &str) -> Vec<Blocker> {
+/// Where an open branch stands: what [`standing`] found.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Standing {
+    /// What keeps its published head from landing.
+    pub blockers: Vec<Blocker>,
+    /// What path owners say to it, also when nothing is missing; `None`: main has no `.spruce/owners`.
+    pub path_owners: Option<PathOwners>,
+}
+
+/// For what is shown of an open branch; nothing for another one.
+pub fn standing(repo: &Repo, m: &BranchMeta, commit: &str) -> Standing {
     if m.status != Status::Open {
-        return vec![];
+        return Standing::default();
     }
-    blockers_at(repo, m, commit, &review::head_of(repo, m), repo.main_head().as_deref())
+    let head = review::head_of(repo, m);
+    let mut blockers = blockers_at(repo, m, commit, &head, repo.main_head().as_deref());
+    let path_owners = crate::ops::merge::owners_ahead(repo, m, commit, &head)
+        .unwrap_or_else(|e| Some(PathOwners::unknown(&m.name, e.0.message)));
+    blockers.extend(owner_blockers(repo, m, Some(commit), &head, path_owners.as_ref()));
+    Standing { blockers, path_owners }
+}
+
+/// The blockers of [`standing`].
+pub fn of_branch(repo: &Repo, m: &BranchMeta, commit: &str) -> Vec<Blocker> {
+    standing(repo, m, commit).blockers
 }
 
 /// What to run after a command left the branch `name` ready or approved: `spruce merge`, or what it still needs.
@@ -169,10 +266,13 @@ pub(crate) fn refusal(found: Vec<Blocker>) -> Error {
     e
 }
 
-/// The landing may go on: nothing is in its way, or `reason` is given for what is (`Some`: to be recorded).
+/// The landing may go on: nothing is in its way, or `reason` is given for what is (`Some`: to be recorded). What no
+/// reason lets past is the refusal then.
 pub(crate) fn settle(found: Vec<Blocker>, reason: Option<&str>) -> Result<Option<PolicyOverride>> {
+    let firm: Vec<Blocker> = found.iter().filter(|b| !b.kind.can_override()).cloned().collect();
     match reason {
         _ if found.is_empty() => Ok(None),
+        Some(_) if !firm.is_empty() => Err(refusal(firm)),
         None => Err(refusal(found)),
         Some(r) => Ok(Some(PolicyOverride {
             reason: r.trim().to_string(),

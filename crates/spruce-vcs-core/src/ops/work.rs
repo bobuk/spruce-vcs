@@ -654,11 +654,14 @@ pub fn status(repo: &Repo) -> Result<Out> {
     let description = meta.as_ref().map(|m| m.description.clone()).unwrap_or_default();
     let merging = repo.merge_in_progress();
     let requested = meta.as_ref().map(|m| crate::review::open_items(repo, m)).unwrap_or_default();
-    // marked ready, but it may not land: what it waits for
-    let blockers = match (&meta, &record) {
-        (Some(m), Some(c)) if ready => crate::policy::of_branch(repo, m, c),
-        _ => vec![],
+    // marked ready, but it may not land: what it waits for; what path owners want is said before that too
+    let crate::policy::Standing { mut blockers, path_owners } = match (&meta, &record) {
+        (Some(m), Some(c)) => crate::policy::standing(repo, m, c),
+        _ => Default::default(),
     };
+    if !ready {
+        blockers.clear();
+    }
     let unresolved: Vec<Conflict> = meta.as_ref().map(|m| m.conflicts.clone()).unwrap_or_default();
     let parent = meta.as_ref().and_then(|m| crate::stack::parent(repo, m).ok().flatten());
     // locks this branch holds, and other branches' locks on files it changes (committed or not)
@@ -774,6 +777,9 @@ pub fn status(repo: &Repo) -> Result<Out> {
     for w in blockers.iter().filter(|w| w.kind == crate::policy::BlockerKind::MissingApprovals) {
         human.push_str(&format!("  {}\n", w.message));
     }
+    for l in path_owners.iter().flat_map(crate::owners::PathOwners::lines) {
+        human.push_str(&format!("  {l}\n"));
+    }
     if merging {
         human.push_str("pull in progress\n");
     }
@@ -815,6 +821,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
             "locks": { "held": held, "blocking": blocking },
             "changes": files,
             "changes_requested": super::review::status_json(&requested),
+            "path_owners": path_owners,
             "overlaps": crate::overlap::to_json(&overlaps),
             "fetched_secs_ago": crate::fetched::secs_ago(repo, Some(&b)),
             "sparse": crate::sparse::to_json(&sparse),

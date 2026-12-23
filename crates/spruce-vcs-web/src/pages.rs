@@ -660,7 +660,8 @@ fn branches(repo: &Repo, query: &str) -> Page {
 fn branch(repo: &Repo, name: &str, query: &str) -> Page {
     let Some((m, commit)) = meta::read(&repo.git, name)? else { return Ok(None) };
     let head = branch_head(repo, &m);
-    let blockers = spruce_vcs_core::policy::of_branch(repo, &m, &commit);
+    let standing = spruce_vcs_core::policy::standing(repo, &m, &commit);
+    let blockers = standing.blockers;
     let title = first_line(&m.description);
     let rest: String = m.description.trim().lines().skip(1).collect::<Vec<_>>().join("\n");
 
@@ -746,6 +747,7 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
     if !rest.trim().is_empty() {
         main_col.push_str(&card("Description", None, format!("<div class=\"body\">{}</div>", text(&rest))));
     }
+    main_col.push_str(&standing.path_owners.as_ref().map(super::review::owners_card).unwrap_or_default());
     main_col.push_str(&super::review::review_card(repo, &m));
     main_col.push_str(&stack_card(repo, &m));
     main_col.push_str(&locks_card(repo, &m));
