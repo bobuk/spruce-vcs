@@ -2,7 +2,8 @@
 //! (the CLI, `Repo::branch_merge`, a stack, the viewer, Python). At exactly the commit that would land:
 //!
 //! - it is marked ready (`not_ready`);
-//! - the last verdict is not a change request (`changes_requested`);
+//! - the last verdict is not a change request, and no thread on its lines waits for a requested fix
+//!   (`changes_requested`, see [`Review::requests`]);
 //! - `[merge] required_approvals` different reviewers approve it (`missing_approvals`).
 //!
 //! And of what the landing changes on main: the owners `.spruce/owners` names approve it (`missing_owner_approvals`, see
@@ -76,6 +77,9 @@ pub struct Blocker {
     /// The protected files and their approvals; only of the two kinds about path owners.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_owners: Option<PathOwners>,
+    /// The threads whose requested fix is not resolved; only of `changes_requested`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<String>,
 }
 
 /// In the record of a landing: the policy did not allow it, and someone landed it anyway.
@@ -108,6 +112,7 @@ pub fn blockers(m: &BranchMeta, review: &Review, head: &str, required: u64) -> V
         message,
         next: next.to_vec(),
         path_owners: None,
+        threads: vec![],
     };
     let mut found = vec![];
     if m.ready_head.as_deref() != Some(head) {
@@ -117,12 +122,21 @@ pub fn blockers(m: &BranchMeta, review: &Review, head: &str, required: u64) -> V
         };
         found.push(blocker(BlockerKind::NotReady, message, &[format!("spruce ready   # on {b}")]));
     }
-    if let Some(c) = review.standing_request(head) {
-        found.push(blocker(
-            BlockerKind::ChangesRequested,
-            format!("{} requested changes on {b} at {at}", c.author),
-            &[format!("spruce review {b}"), format!("spruce finish   # on {b}, after the fixes")],
-        ));
+    let asked = review.requests(head);
+    if !asked.is_empty() {
+        let (mut messages, mut next) = (vec![], vec![format!("spruce review {b}")]);
+        if let Some(c) = asked.general {
+            messages.push(format!("{} requested changes on {b} at {at}", c.author));
+            next.push(format!("spruce finish   # on {b}, after the fixes"));
+        }
+        for t in &asked.fixes {
+            messages.push(format!("{} requested a fix of {b} at {} ({})", t.author, t.place(), t.id));
+        }
+        if let [first, ..] = asked.fixes[..] {
+            next.push(format!("spruce review {b} --resolve {}   # when it is fixed", first.id));
+        }
+        let threads = asked.fixes.iter().map(|t| t.id.clone()).collect();
+        found.push(Blocker { threads, ..blocker(BlockerKind::ChangesRequested, messages.join("; "), &next) });
     }
     if approvals < required {
         found.push(blocker(
@@ -156,6 +170,7 @@ pub(crate) fn owner_blockers(
         message,
         next: vec![next],
         path_owners: Some(o.clone()),
+        threads: vec![],
     };
     let mut found = vec![];
     if let (Some(t), Some(e)) = (o.trouble, &o.error) {

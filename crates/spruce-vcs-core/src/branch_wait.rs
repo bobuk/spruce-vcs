@@ -7,7 +7,7 @@
 //! token (`--from`, printed by the previous wait), so that what happened between two waits is not missed.
 //!
 //! Events: `merged` and `closed` (the branch is in that state: also when it already was), `review` (new review
-//! comments, change requests or approvals), `ready` (the ready flag changed), `pushed` (the branch head moved),
+//! comments, change requests or approvals, and threads on lines that are new, were answered, resolved or reopened), `ready` (the ready flag changed), `pushed` (the branch head moved),
 //! `main` (main moved).
 
 use crate::error::{Error, LOCKED, NETWORK, Result, USAGE};
@@ -15,6 +15,7 @@ use crate::meta::{self, BranchMeta, Status, meta_ref};
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::review::{self, Comment};
+use crate::threads::ReviewThread;
 use crate::util::{one_line, poll, short};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -173,14 +174,15 @@ fn ready_at(m: &BranchMeta, head: Option<&str>) -> bool {
     m.status == Status::Open && head.is_some() && m.ready_head.as_deref() == head
 }
 
-/// What happened between `base` and `now` (of the events in `want`), and the review comments made since.
+/// What happened between `base` and `now` (of the events in `want`), the review comments made since, and the ids of the
+/// threads that are new or changed.
 fn happened(
     repo: &Repo,
     base: &State,
     now: &State,
     m: &BranchMeta,
     want: &[Event],
-) -> Result<(Vec<Event>, Vec<Comment>)> {
+) -> Result<(Vec<Event>, Vec<Comment>, Vec<String>)> {
     // the meta commit of the base; unknown here (a state from elsewhere that was rewritten): no review/ready events
     let old: Option<Option<BranchMeta>> = match &base.meta {
         None => Some(None),
@@ -188,21 +190,24 @@ fn happened(
     };
     let mut events = vec![];
     let mut comments = vec![];
+    let mut threads = vec![];
     for e in want {
         let hit = match e {
             Event::Merged => m.status == Status::Merged,
             Event::Closed => m.status == Status::Closed,
             Event::Review => {
                 let seen = match (&old, &base.meta) {
-                    (Some(None), _) => Some(0),
-                    (Some(Some(_)), Some(c)) => Some(review::read_at(&repo.git, c).comments.len()),
+                    (Some(None), _) => Some(Default::default()),
+                    (Some(Some(_)), Some(c)) => Some(review::read_at(&repo.git, c)),
                     _ => None,
                 };
-                let all = now.meta.as_deref().map(|c| review::read_at(&repo.git, c).comments).unwrap_or_default();
-                if let Some(n) = seen.filter(|n| all.len() > *n) {
-                    comments = all[n..].to_vec();
+                let all = now.meta.as_deref().map(|c| review::read_at(&repo.git, c)).unwrap_or_default();
+                if let Some(seen) = seen {
+                    comments = all.comments.get(seen.comments.len()..).unwrap_or_default().to_vec();
+                    let new = all.threads.iter().filter(|t| seen.thread(&t.id) != Some(t));
+                    threads = new.map(|t| t.id.clone()).collect();
                 }
-                !comments.is_empty()
+                !comments.is_empty() || !threads.is_empty()
             }
             Event::Ready => match &old {
                 Some(Some(o)) => ready_at(o, base.head.as_deref()) != ready_at(m, now.head.as_deref()),
@@ -215,7 +220,7 @@ fn happened(
             events.push(*e);
         }
     }
-    Ok((events, comments))
+    Ok((events, comments, threads))
 }
 
 fn list(want: &[Event]) -> String {
@@ -265,11 +270,11 @@ pub fn wait_cmd(
         }
         let (now, m) = observe(repo, &name)?;
         let m = m.ok_or_else(|| meta::not_found(&name))?;
-        let (events, comments) = happened(repo, &base, &now, &m, want)?;
+        let (events, comments, threads) = happened(repo, &base, &now, &m, want)?;
         last = (now.clone(), m.clone());
-        Ok((!events.is_empty()).then_some((now, m, events, comments)))
+        Ok((!events.is_empty()).then_some((now, m, events, comments, threads)))
     })?;
-    let Some((now, m, events, comments)) = found else {
+    let Some((now, m, events, comments, threads)) = found else {
         let (now, m) = last;
         let secs = timeout.unwrap_or_default().as_secs();
         return Err(Error::new(
@@ -286,6 +291,12 @@ pub fn wait_cmd(
             "main": now.main,
         }))
         .next(again(&name, &now, want)));
+    };
+    let threads: Vec<ReviewThread> = match &now.meta {
+        Some(c) if !threads.is_empty() => {
+            review::threads_at(repo, &m, c).into_iter().filter(|t| threads.contains(&t.id)).collect()
+        }
+        _ => vec![],
     };
     let mut human = vec![];
     let mut next: Vec<String> = vec![];
@@ -308,6 +319,11 @@ pub fn wait_cmd(
                     let text = if c.text.is_empty() { String::new() } else { format!(": {}", one_line(&c.text, 80)) };
                     human.push(format!("review of {name}: {} {}{text}", c.author, c.verdict.event()));
                 }
+                human.extend(threads.iter().map(|t| {
+                    let (who, text) = t.replies.last().map_or((&t.author, &t.text), |r| (&r.author, &r.text));
+                    let what = if t.blocking { "a fix requested" } else { t.state };
+                    format!("review of {name}: thread {} at {}, {what}: {who}: {}", t.id, t.place(), one_line(text, 80))
+                }));
                 next.push(format!("spruce review {name}"));
             }
             Event::Ready => {
@@ -341,6 +357,7 @@ pub fn wait_cmd(
         "event": events[0].as_str(),
         "events": events.iter().map(Event::as_str).collect::<Vec<_>>(),
         "comments": comments,
+        "threads": threads,
         "state": now.token(),
         "before": base.token(),
         "branch": crate::ops::branch::meta_json(repo, &m),

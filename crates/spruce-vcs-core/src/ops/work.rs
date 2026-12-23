@@ -653,7 +653,20 @@ pub fn status(repo: &Repo) -> Result<Out> {
     let ready = meta.as_ref().is_some_and(|m| meta::is_ready(repo, m)) && remote == head;
     let description = meta.as_ref().map(|m| m.description.clone()).unwrap_or_default();
     let merging = repo.merge_in_progress();
-    let requested = meta.as_ref().map(|m| crate::review::open_items(repo, m)).unwrap_or_default();
+    // the change request that stands, and everything requested with the fixes that threads ask for
+    let general = meta.as_ref().map(|m| crate::review::open_items(repo, m)).unwrap_or_default();
+    let requested = match (&meta, &record) {
+        (Some(m), Some(c)) => {
+            let r = crate::review::read_at(&repo.git, c);
+            super::review::requested_json(&r, m, &crate::review::head_of(repo, m))
+        }
+        _ => vec![],
+    };
+    let mut threads = match (&meta, &record) {
+        (Some(m), Some(c)) => crate::review::threads_at(repo, m, c),
+        _ => vec![],
+    };
+    threads.retain(|t| t.state == "open");
     // marked ready, but it may not land: what it waits for; what path owners want is said before that too
     let crate::policy::Standing { mut blockers, path_owners } = match (&meta, &record) {
         (Some(m), Some(c)) => crate::policy::standing(repo, m, c),
@@ -696,6 +709,8 @@ pub fn status(repo: &Repo) -> Result<Out> {
     } else {
         if !requested.is_empty() {
             next.push("spruce review   # changes requested: address them".into());
+        } else if !threads.is_empty() {
+            next.push(format!("spruce review   # {} open thread(s) on lines", threads.len()));
         }
         if !files.is_empty() {
             next.push("spruce commit".into());
@@ -771,9 +786,10 @@ pub fn status(repo: &Repo) -> Result<Out> {
             s => format!("  stacked on {} ({}): `spruce pull` restacks onto {}\n", p.name, s.as_str(), repo.main),
         });
     }
-    if !requested.is_empty() {
-        human.push_str(&super::review::status_lines(&requested));
+    if !general.is_empty() {
+        human.push_str(&super::review::status_lines(&general));
     }
+    human.push_str(&super::review::status_threads(&threads));
     for w in blockers.iter().filter(|w| w.kind == crate::policy::BlockerKind::MissingApprovals) {
         human.push_str(&format!("  {}\n", w.message));
     }
@@ -820,7 +836,8 @@ pub fn status(repo: &Repo) -> Result<Out> {
             "parent": parent.as_ref().map(|p| json!({ "name": p.name, "status": p.status.as_str() })),
             "locks": { "held": held, "blocking": blocking },
             "changes": files,
-            "changes_requested": super::review::status_json(&requested),
+            "changes_requested": requested,
+            "review_threads": threads,
             "path_owners": path_owners,
             "overlaps": crate::overlap::to_json(&overlaps),
             "fetched_secs_ago": crate::fetched::secs_ago(repo, Some(&b)),

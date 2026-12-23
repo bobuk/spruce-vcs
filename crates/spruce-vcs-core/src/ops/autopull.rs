@@ -296,7 +296,8 @@ pub fn end_of_turn(w: &Repo) -> Option<(Pulled, Option<Error>)> {
 }
 
 /// A branch that was ready at `head` is ready with main merged in too, unless a change request stands there: that one is
-/// about `head` only, and main's changes do not answer it. `commit`: the metadata commit of `m`.
+/// about `head` only, and main's changes do not answer it. (A fix requested in a thread needs no care here: it blocks at
+/// every head, whatever is marked ready.) `commit`: the metadata commit of `m`.
 fn stays_ready(w: &Repo, m: &meta::BranchMeta, commit: &str, head: &str) -> bool {
     m.status == Status::Open
         && m.ready_head.as_deref() == Some(head)

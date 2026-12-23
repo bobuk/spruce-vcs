@@ -116,12 +116,28 @@ impl Gh {
 
     /// `gh api -X POST PATH -f k=v ...`: the created object.
     pub fn api_post(&self, dir: &Path, host: &str, path: &str, fields: &[(&str, &str)]) -> Result<Value> {
+        self.api_post_typed(dir, host, path, fields, &[])
+    }
+
+    /// `api_post` with fields that go as JSON numbers or booleans (`-F`) too.
+    pub fn api_post_typed(
+        &self,
+        dir: &Path,
+        host: &str,
+        path: &str,
+        fields: &[(&str, &str)],
+        typed: &[(&str, &str)],
+    ) -> Result<Value> {
         let kv: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let tv: Vec<String> = typed.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let mut args = vec!["api", "-X", "POST"];
         Self::host_args(host, &mut args);
         args.push(path);
         for f in &kv {
             args.extend(["-f", f.as_str()]);
+        }
+        for f in &tv {
+            args.extend(["-F", f.as_str()]);
         }
         let out = self.run(dir, &args)?;
         serde_json::from_str(&out).map_err(|e| Error::new(GENERAL, "gh_output", format!("gh api {path}: {e}")))

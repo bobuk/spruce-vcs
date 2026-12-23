@@ -381,6 +381,7 @@ fn verdicts_are_counted_by_their_author_and_order() {
     let t = |n: u32| format!("2026-12-01T10:{n:02}:00.000Z");
     let review = |list: &[(&str, Verdict, &str, u32)]| Review {
         comments: list.iter().map(|(a, v, head, n)| said(a, *v, head, &t(*n))).collect(),
+        ..Review::default()
     };
     let stands = |r: &Review| r.standing_request(&h).map(|c| c.author.clone());
     // the last verdict of each author; what was said of another head does not count
