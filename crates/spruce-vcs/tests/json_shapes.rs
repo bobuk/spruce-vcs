@@ -147,6 +147,35 @@ fn owners() -> Vec<(String, Value)> {
     found
 }
 
+/// `review`, `status`, a refused landing and `branch wait` with threads on lines: one open, one that waits for a fix, one
+/// answered and resolved, one whose lines are gone.
+fn threads() -> Vec<(String, Value)> {
+    let env = Env::new();
+    let dir = env.root.join("app");
+    env.ok(&env.root, &["init", "app", "--local-main"]);
+    env.ok(&dir, &["start", "--name", "t1", "Task"]);
+    std::fs::write(dir.join("a"), "1\n2\n3\n").unwrap();
+    env.ok(&dir, &["finish"]);
+    let new = |at: &str| env.ok(&dir, &["review", "--at", at, "--comment", "Why?"]);
+    let made = shape(&new("a:1-2"));
+    let done = new("a:2")["thread"]["id"].as_str().unwrap().to_string();
+    env.ok(&dir, &["review", "--reply", &done, "--comment", "Because"]);
+    env.ok(&dir, &["review", "--resolve", &done]);
+    let before = env.ok(&dir, &["branch", "wait", "--for", "all", "--from=-.-.-", "--timeout", "5"]);
+    let fix = env.ok(&dir, &["review", "--at", "a:3", "--request-fix", "--comment", "Not so"]);
+    let wait = ["branch", "wait", "--for", "review", "--from", before["state"].as_str().unwrap(), "--timeout", "5"];
+    let mut found = vec![("branch wait with threads".to_string(), shape(&env.ok(&dir, &wait)))];
+    std::fs::write(dir.join("a"), "1\n2\n4\n").unwrap();
+    env.ok(&dir, &["finish"]);
+    let (code, v) = env.spruce(&dir, &["merge", "t1"]);
+    assert_eq!((code, &v["blockers"][0]["threads"][0]), (9, &fix["thread"]["id"]), "{v:#}");
+    found.push(("merge refused by a thread".into(), shape(&v)));
+    found.push(("status with threads".into(), shape(&env.ok(&dir, &["status"]))));
+    found.push(("review".into(), shape(&env.ok(&dir, &["review"]))));
+    found.push(("review of lines".into(), merge(made, shape(&fix))));
+    found
+}
+
 #[test]
 fn json_shapes_are_stable_and_documented() {
     let env = Env::new();
@@ -244,6 +273,7 @@ fn json_shapes_are_stable_and_documented() {
     got.insert("publication".into(), shape(&v["publication"]));
     got.insert("doctor".into(), doctor());
     got.extend(owners());
+    got.extend(threads());
     got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();

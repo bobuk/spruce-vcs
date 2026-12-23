@@ -7,8 +7,8 @@
 //! token (`--from`, printed by the previous wait), so that what happened between two waits is not missed.
 //!
 //! Events: `merged` and `closed` (the branch is in that state: also when it already was), `review` (new review
-//! comments, change requests or approvals, and threads on lines that are new, were answered, resolved or reopened), `ready` (the ready flag changed), `pushed` (the branch head moved),
-//! `main` (main moved).
+//! comments, change requests or approvals, and threads on lines that are new, were answered, resolved or reopened),
+//! `ready` (the ready flag changed), `pushed` (the branch head moved), `main` (main moved).
 
 use crate::error::{Error, LOCKED, NETWORK, Result, USAGE};
 use crate::meta::{self, BranchMeta, Status, meta_ref};
