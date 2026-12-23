@@ -17,6 +17,8 @@
 //! ...
 //! ```
 
+#![allow(dead_code)] // each of the tests uses a part of it
+
 use spruce_vcs_merge::{How, Lang};
 use std::path::PathBuf;
 

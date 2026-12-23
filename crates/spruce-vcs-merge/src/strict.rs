@@ -681,7 +681,10 @@ pub(crate) fn arrange(
     let mut at = past(&out, 0);
     for c in other {
         if let Some(i) = out.iter().position(|x| x.key == c.key) {
-            at = past(&out, i + 1);
+            // what both sides add says where the next one goes only when they add it at the same place
+            if has(b, &c.key) || (i >= at && !out[at..i].iter().any(|x| has(b, &x.key))) {
+                at = past(&out, i + 1);
+            }
         } else if !has(main, &c.key)
             && let Some(k) = kept(c)
         {
