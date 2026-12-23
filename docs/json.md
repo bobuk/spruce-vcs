@@ -289,7 +289,7 @@ snapshot is not in this clone).
 |---|---|---|
 | `filter` | object | What was asked: `branch`, `session`, `since` (string or null). |
 | `cost_is_estimate` | bool | Always `true`: list prices, or those of `[pricing]`. |
-| `total` | object | All of it: a group (below) with `scope` `total`. |
+| `total` | object | All of it: a group (below), with an empty `scope`. |
 | `by_model`, `by_branch`, `by_session` | array of object | Groups with `model`, `branch` or `session`. |
 | `unpriced_models` | array of string | Models without a price: their tokens are not in any `cost_usd`. |
 | `unmeasured_sessions` | array of string | Sessions with agent work and no token count at all. |
