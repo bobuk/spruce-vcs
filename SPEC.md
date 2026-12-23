@@ -265,7 +265,7 @@ git, если так настроен; коммит посадки и мета-�
   человек или агент, которому main это разрешил. Конфликт с более поздней работой — exit 5, маркеры в файлах этой ветки.
   Что задача отменяет, лежит в её мета-коммите: `revert.toml`, `commit = <sha>`. Подготовка ничего не меняет у отменяемой
   задачи; посадка тем же атомарным пушем дописывает ей `reverted {merged_as, reverted_by}`, как `op undo`, но не открывает
-  её: повторно открывает только `op undo`.
+  её: повторно открывает только `op undo`. Посадку, которую записал `branch_merged`, отмечает он же, отдельным пушем.
 - **branch list / wait**: `git ls-remote origin 'refs/spruce/branches/*'` — дёшево, работает на любом хостинге.
 - **ls/cat --remote**: partial fetch (`--filter=blob:none`) в кэш → `git ls-tree`/`cat-file`.
 - **mark move/rollback/follow**: мета-коммит + `refs/marks/<m>` атомарно; forward-only = `merge-base --is-ancestor`.

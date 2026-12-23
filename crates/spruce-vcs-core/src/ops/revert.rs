@@ -32,9 +32,12 @@ pub(crate) fn names(repo: &Repo, commit: &str) -> Result<(String, String)> {
     Ok((FILE.into(), repo.write_blob(text.as_bytes())?))
 }
 
-/// What the task whose record is the commit `record` reverts, if it is a revert.
+/// What the task whose record is the commit (or the ref) `record` reverts, if it is a revert. (Every landing asks: from the
+/// files of git, with no process, where they tell.)
 pub(crate) fn of(repo: &Repo, record: &str) -> Option<String> {
-    let r: Reverts = toml::from_str(&repo.git.show_file(record, FILE)?).ok()?;
+    let found = repo.git.read_commit_files(record, &[FILE], &[]).ok()??;
+    let (_, text) = found.files.into_iter().next()??;
+    let r: Reverts = toml::from_str(std::str::from_utf8(&text).ok()?).ok()?;
     Some(r.commit)
 }
 
@@ -54,6 +57,17 @@ pub(crate) fn note(repo: &Repo, commit: &str, by: &str) -> Result<Option<RefUpda
     nm.reverted.push(Reverted { merged_as: commit.into(), reverted_by: by.into() });
     let c = meta::write(&repo.git, &nm, &[old.clone(), m.head.clone()], &format!("reverted by {}", short(by)))?;
     Ok(Some(RefUpdate { src: Some(c), dst: meta_ref(&task), expect: Some(old) }))
+}
+
+/// The task `name` was landed as `by` by another program and is recorded so: when it is a revert, say so of what it reverts.
+/// The landing stands whatever happens here: a failure is a warning.
+pub(crate) fn landed(repo: &Repo, name: &str, by: &str) {
+    let Some(commit) = of(repo, &meta_ref(name)) else { return };
+    crate::pr::close::cancel(repo, &commit, by);
+    let noted = note(repo, &commit, by).and_then(|u| u.map_or(Ok(()), |u| repo.push(&[u])));
+    if let Err(e) = noted {
+        repo.journal_warning(format!("the record of what {name} reverts does not say so: {}", e.message));
+    }
 }
 
 /// All that the record `after` has new over `before` is that the task was reverted by `by`: what [`note`] writes.

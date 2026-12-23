@@ -566,6 +566,33 @@ fn an_undone_landing_and_the_next_one() {
     }
 }
 
+/// The revert is landed and recorded by another program: spruce's own landing is taken back all the same, and it is spruce
+/// that corrects its comment, when it next asks GitHub.
+#[test]
+fn a_revert_that_another_program_lands() {
+    for down in [true, false] {
+        let lab = Lab::new();
+        lab.adopt(7, FORK, "greet");
+        if down {
+            lab.hub.fault("*", "before", 99, DOWN);
+        }
+        let (squash, _) = lab.land("pr-7");
+        lab.hub.heal();
+        let revert = lab.prepare_revert("pr-7");
+        let r = git(&lab.work, &["rev-parse", &revert]);
+        git(&lab.work, &["push", "-q", "origin", &format!("{r}:main")]);
+        let writes = lab.hub.writes().len();
+        lab.repo().branch_merged(&revert, &r, None).unwrap();
+        assert_eq!(lab.hub.writes().len(), writes, "recording asks nobody");
+        let m = lab.repo().branch("pr-7").unwrap();
+        assert_eq!((m.status, &m.reverted[0].reverted_by, m.reverted.len()), (Status::Merged, &r, 1));
+        lab.task("other");
+        lab.land("other");
+        let want = if down { vec![] } else { vec![reverted(7, &squash, &r)] };
+        assert_eq!((lab.hub.comments(7), lab.hub.is_open(7)), (want, down));
+    }
+}
+
 /// The landing of a revert can be undone as before, also after the record of the task it had reverted has moved.
 #[test]
 fn a_revert_can_be_undone() {

@@ -575,7 +575,7 @@ impl Repo {
             Ok(sha)
         };
         let event = |sha: &String| format!("merged {}", crate::util::short(sha));
-        meta::change(self, name, on_main, event, |m, sha| {
+        let m = meta::change(self, name, on_main, event, |m, sha| {
             if m.status == Status::Merged && m.merged_as.as_deref() != Some(sha.as_str()) {
                 return Err(Error::new(USAGE, "already_merged", format!("{name} is already merged")));
             }
@@ -583,7 +583,11 @@ impl Repo {
             m.merged_as = Some(sha.clone());
             m.merged_by = Some(by.clone());
             Ok(())
-        })
+        })?;
+        if let Some(by) = &m.merged_as {
+            crate::ops::revert::landed(self, name, by);
+        }
+        Ok(m)
     }
 
     /// The best common ancestor of two revisions, as `git merge-base a b` prints it (`None`: none, or no such

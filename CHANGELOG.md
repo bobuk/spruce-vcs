@@ -8,8 +8,8 @@
   - What is due is kept in the clone before the push. When GitHub does not answer the landing stands, a warning names
     `spruce pr sync TASK`, and the next `spruce merge` tries again too; there is one comment however often it is tried.
   - When a `spruce revert` of the task lands, or `spruce op undo` undoes the landing, spruce's comment says so, and what still
-    waited is not closed. The reverted task now has `reverted` in its record after a landed `spruce revert` too; the task
-    of a revert has a new file `revert.toml` in its record.
+    waited is not closed. The reverted task now has `reverted` in its record after a landed `spruce revert` too, also one that
+    another program landed and recorded with `branch_merged`; the task of a revert has a new file `revert.toml` in its record.
   - New settings: `pr.close_after_merge` (default `true`) and `pr.delete_branch_after_merge` (default `false`).
   - **The source branch of a pull request stays on the remote** when its task lands. A task opened with `spruce pr open` from the
     project's own repository lost its branch before. The copy that `spruce pr adopt` makes (`pr-N`) goes as before, and so
