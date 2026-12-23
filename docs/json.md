@@ -460,23 +460,51 @@ below are next to `error`.
 |---|---|---|
 | `violations` | number | Violations of landings and marks together, not counting accepted ones. |
 | `accepted` | number | Violations of landings accepted in `.spruce/verify.toml` on main: listed, not counted. |
-| `warnings` | array of object | Stale entries of `.spruce/verify.toml`: `kind` (`accept_not_checked`: the commit is not a checked commit of main; `accept_nothing`: it has no violations; `accept_unused_kind`: it has no violation of a kind the entry lists), `commit`, `message`. Not violations. |
-| `people` | bool | `.spruce/people.toml` exists on main, or `<git common dir>/spruce/people.toml` when main has none (otherwise landers are not checked). |
-| `people_file` | string or null | The people file read: `.spruce/people.toml` (main's), or the absolute path of the local one; null: neither. |
-| `verify_file` | string or null | The accepted-exceptions file read: `.spruce/verify.toml` (main's), or the absolute path of the local one (`<git common dir>/spruce/verify.toml`); null: neither. |
+| `warnings` | array of object | Stale entries of `.spruce/verify.toml`: `kind` (`accept_not_checked`: the commit is not a checked commit of main; `accept_nothing`: it has no violations; `accept_unused_kind`: it has no violation of a kind the entry lists), and policy files of main that are not in force (`policy_not_trusted`: the commit changed the file and did not pass, so landings are judged by the version before it), `commit`, `message`. Not violations. |
+| `people` | bool | A people file is in force at the head of main: `.spruce/people.toml` of main, or `<git common dir>/spruce/people.toml` when main has none (otherwise landers are not checked). |
+| `people_file` | string or null | That file: `.spruce/people.toml` (main's), or the absolute path of the local one; null: neither. |
+| `verify_file` | string or null | The accepted-exceptions file in force: `.spruce/verify.toml` (main's), or the absolute path of the local one (`<git common dir>/spruce/verify.toml`); null: neither. |
 | `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
+| `boundary` | string or null | The commit right below the first spruce landing: the policy it had is trusted as it was. null: no landing is checked, or nothing is below it. |
 | `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool, and `paths`, array of string, in the kinds about protected files) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted), `record_pending` (bool: with a local main, a landing not on the remote's main yet whose record here is missing or still open, as a fetch left it; not a violation). |
-| `landings[].violations[].kind` | string | `no_trailers` (not a spruce landing), `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`, `no_sponsor` (see below); and about files that `.spruce/owners` of the commit before protects, named in `paths`: `owner_approvals_missing` (the reviews the landing names lack approvals), `owner_evidence_missing` (it names none, or none of its branch, or the record here is a public copy, which has no reviews), `owner_rules_invalid` (it landed while the rules could not be used). |
+| `landings[].violations[].kind` | string | `no_trailers` (not a spruce landing), `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`, `no_sponsor` (see below); and about files that `.spruce/owners` of the commit before protects, named in `paths`: `owner_approvals_missing` (the reviews the landing names lack approvals), `owner_evidence_missing` (it names none, or none of its branch, or the record here is a public copy, which has no reviews), `owner_rules_invalid` (it landed while the rules could not be used); about signatures: `signature_missing`, `signature_wrong_key`, `signature_invalid`, `signature_unavailable`, `signature_revoked` (below); `policy_malformed` (it brought a `people.toml` or `verify.toml` that cannot be used, repaired since, or landed while the one of `boundary` could not be). |
+| `landings[].signature` | object | Who signed the commit: the fields below. |
+| `landings[].signature.status` | string | `verified`, `missing`, `wrong_key`, `invalid`, `unavailable`, `revoked` or `not_authenticated` (table below). |
+| `landings[].signature.required` | bool | The lander has a `signing_key` in the policy. |
+| `landings[].signature.authenticated` | bool | The lander's own signature was verified: `true` with `verified` only. |
+| `landings[].signature.participant` | string or null | The entry of the people file the landing is judged as, `Name <email>`; null: none. |
+| `landings[].signature.format` | string or null | `ssh`, `openpgp` or `x509` (not supported), when the signature was looked at: that is, when a `signing_key` or `[github]` asks for it. |
+| `landings[].signature.fingerprint` | string or null | The full fingerprint of the key of a valid signature. |
+| `landings[].signature.signer` | string or null | `personal`: the lander's own key; `github`: a key of `[github] signing_keys`; null: no signature, or by none of these. |
+| `landings[].signature.message` | string | The same for people. |
+| `landings[].judged_by` | string or null | Where the people file in force right before the landing is from: the commit of main that brought it (or `boundary`), `local` (the local file, as it is today: it has no history), or null: there was none. |
+| `landings[].policy_change` | object or null | What the landing changed of the policy: `files` (array of string: `.spruce/people.toml`, `.spruce/verify.toml`, and `.spruce/config.toml` when `merge.agent` changed) and `trusted` (bool: it passed, so later landings are judged by the change). null: nothing. |
 | `marks` | array of object | Every mark, and every `refs/marks/*` without metadata, by name. |
 | `marks[].name` | string | The mark. |
 | `marks[].target` | string | The target in its `mark.toml` (for `no_meta`: what `refs/marks/<name>` points to). |
 | `marks[].violations` | array of object | `kind`, `message` and `accepted` (always `false`: marks are not accepted). Kinds: `move_not_forward` (a `move` to a commit that does not descend from the previous target), `rollback_not_back` (a `rollback` that does not go back), `silent_move` (another event changed the target), `ref_mismatch` / `ref_missing` (`refs/marks/<name>` is not the target: moved with plain git), `target_off_main`, `no_meta` (`refs/marks/<name>` without `refs/spruce/marks/<name>`). |
 
-Who may land: a landing with `landed_via` `agent` is judged by `.spruce/config.toml` and `.spruce/people.toml` of the
-commit before it (without a people file there, by the one read now): `agent_landed` when main did not allow landings by
-agents, `unknown_lander` when that agent was not registered, `no_sponsor` when no listed person answered for it or
-`sponsor` is another one. Every other landing is judged by the people file read now, and one by an `agent` is always
-`agent_landed`.
+Who may land: every landing is judged by the policy in force right before it (`judged_by`), which is `.spruce/people.toml`,
+`.spruce/verify.toml` and `merge.agent` as the landings before it that passed left them, not by the files read now.
+`agent_landed`: a landing by an `agent` that is not `landed_via` `agent`, or one that is while the policy did not allow it;
+`unknown_lander`: the lander, or that agent, was not listed; `no_sponsor`: no listed person answered for it, or `sponsor`
+is another one. See [How the policy changes](../README.md#how-the-policy-changes).
+
+`signature.status` and the violation it is when the lander has a `signing_key` (`required`):
+
+| `signature.status` | Violation | Meaning |
+|---|---|---|
+| `verified` | | A valid signature with the lander's own key. |
+| `missing` | `signature_missing` | The commit is not signed. |
+| `wrong_key` | `signature_wrong_key` | A valid signature with another key, which `fingerprint` names. |
+| `invalid` | `signature_invalid` | The signature does not match the commit, or cannot be parsed. |
+| `unavailable` | `signature_unavailable` | It cannot be verified here: no public key, or no `ssh-keygen` or `gpg`. |
+| `revoked` | `signature_revoked` | `signing_key = "revoked"`: no signature counts. |
+| `not_authenticated` | | No `signing_key` to ask for (`required` is `false`), or nobody listed: the name is what the commit says. Never a violation by itself. |
+
+Exit codes: 0 no violations; 1 violations; and with an `error.kind` in place of the fields above: 2 for a policy file that is
+malformed now (`bad_people`, `bad_verify_toml`), 8 for a main or a policy that is not here whole (`incomplete_history`: a
+shallow clone; `policy_unreadable`: an object is missing).
 
 ## `spruce mark`
 

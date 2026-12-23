@@ -497,7 +497,8 @@ enum Cmd {
     },
     /// Check main: every commit a spruce landing with merged metadata, landed by a person or an external agent
     /// from .spruce/people.toml, or with `spruce merge --agent` by an agent that main allowed right before it; protected
-    /// files (.spruce/owners) approved by their owners; and every mark: moved only forward, its ref matching its metadata,
+    /// files (.spruce/owners) approved by their owners; signed with the lander's own key when people.toml has their
+    /// signing_key (ssh-keygen and gpg verify it); each judged by the policy in force right before it; and every mark: moved only forward, its ref matching its metadata,
     /// on main (exit 1 on violations; those accepted in .spruce/verify.toml on main are reported, not counted). Without these files
     /// on main, <git dir>/spruce/people.toml and verify.toml are read
     Verify,

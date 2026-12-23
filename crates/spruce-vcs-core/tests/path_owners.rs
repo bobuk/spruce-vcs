@@ -1059,10 +1059,16 @@ fn verify_names_what_went_round_the_owners() {
     let texts: Vec<&str> = e.checked.iter().flat_map(|c| &c.violations).map(|v| v.message.as_str()).collect();
     assert!(texts.iter().any(|t| t.starts_with("pay/b.txt: ")), "{texts:#?}");
     let entry = format!("[[accept]]\ncommit = \"{c2}\"\nreason = \"seen\"\nkinds = [\"owner_approvals_missing\"]\n");
+    // (not when the exception itself came round spruce)
     w.outside(|d| write(d, ".spruce/verify.toml", &entry));
     w.dev().fetch().unwrap();
     let v = w.dev().verify().unwrap();
-    assert_eq!(v.accepted, 1);
+    assert_eq!((v.accepted, v.warnings[0].kind.as_str()), (0, "policy_not_trusted"));
+    w.detach();
+    w.task("accept", ".spruce/verify.toml", &format!("# seen by Dev\n{entry}"));
+    w.landed("accept");
+    let v = w.dev().verify().unwrap();
+    assert_eq!((v.accepted, v.warnings.len()), (1, 0));
 }
 
 #[test]

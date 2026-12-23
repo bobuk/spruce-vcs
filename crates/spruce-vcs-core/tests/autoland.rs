@@ -813,6 +813,15 @@ fn a_landing_is_judged_by_the_main_right_before_it() {
     let files = [(".spruce/config.toml", DEFAULT_CONFIG), (".spruce/people.toml", PEOPLE)];
     let own = w.force(&files, &format!("Let me in\n\n{}", trailers(AGENT, SPONSOR)));
     assert_eq!(kinds(&w.checked(&own)), ["no_meta", "agent_landed", "unknown_lander"]);
+    // nor does it allow what comes after it: its change of the policy did not pass, and counts for nothing
+    let next = w.force(&[("y.txt", "y")], &format!("And again\n\n{}", trailers(AGENT, SPONSOR)));
+    assert_eq!(kinds(&w.checked(&next)), ["no_meta", "agent_landed", "unknown_lander"]);
+    let warned: Vec<_> = w.verify().warnings.into_iter().map(|w| (w.kind, w.commit)).collect();
+    assert_eq!(warned, vec![("policy_not_trusted".to_string(), own); 2], "the people and merge.agent");
+    // a landing that passes takes it back, another allows it
+    w.change("back", &[(".spruce/config.toml", &config("agent = false")), (".spruce/people.toml", only_dev)]);
+    assert_eq!(w.verify().warnings, []);
+    w.change("on", &[(".spruce/config.toml", DEFAULT_CONFIG), (".spruce/people.toml", PEOPLE)]);
     // allowed from here on; but not anyone, nor for anyone
     for (by, sponsor, want) in [
         (AGENT, SPONSOR, vec!["no_meta"]),

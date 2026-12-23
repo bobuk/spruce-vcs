@@ -594,7 +594,7 @@ with its files. The cache can be deleted at any time.
 | `spruce op log [-n N]` / `spruce op show N` | The operation log of this clone: every spruce operation that moved refs (start, commit, push, pull, finish, merge, close, reopen, review, adopt, …), with each ref's commit before and after. Kept in `refs/spruce/oplog`, never pushed. The viewer shows it at `/ops`. |
 | `spruce op undo [N] [--force]` | Put back every ref operation N moved (default: the newest one not undone yet). A landing on the remote's main is refused (exit 9) when `merge.required_approvals` is above 0, `merge.required_checks` names any, or it changed files with [owners](#path-owners-spruceowners): `spruce revert` it. Refused (exit 5) when one of them moved since; `--force` puts local refs back anyway. A branch checked out in a worktree moves with it (`git reset --keep`; the worktree must be clean). Main on the remote is never rewound: undoing a merge lands a revert as its own task (`undo-op-N`) and reopens the branch, so `spruce verify` stays clean; with a local main, main is simply moved back. An undo is an operation too: undo it to redo. |
 | `spruce log [-n N]` | Commits on main, newest first (default 20): the task branch each lands, and who landed it (`Spruce-Merged-By`, else the committer). |
-| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main (else `<git dir>/spruce/people.toml`), or by an agent through [`spruce merge --agent`](#landings-by-agents) when main right before it allowed that; other landings by agents, landings by unknown identities and by external agents that act for no listed person are violations, and so are changes of protected files without their [owners](#path-owners-spruceowners). Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Violations of landings accepted in [`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) on main are reported (`ok~`) but not counted. Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
+| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main (else `<git dir>/spruce/people.toml`), or by an agent through [`spruce merge --agent`](#landings-by-agents) when main right before it allowed that; other landings by agents, landings by unknown identities and by external agents that act for no listed person are violations, so are landings that lack the [signature](#signed-landings) of a lander with a `signing_key`, and so are changes of protected files without their [owners](#path-owners-spruceowners). Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Violations of landings accepted in [`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) on main are reported (`ok~`) but not counted. Each landing is judged by the policy [as it was right before it](#how-the-policy-changes). Exit 1 on violations (the JSON lists every landing with its lander's role and signature, and every mark), 2 when the policy is malformed, 8 when main's history or policy is not here whole. Run it in CI: [docs/ci.md](docs/ci.md). |
 | `spruce why PATH:LINE [--rev REV]` | Which task, agent step and prompt produced a line (also `spruce why PATH --line N`). |
 | `spruce why PATH [--rev REV]` | Every task (and its prompts) behind a file. |
 | `spruce explain PATH` | The [path class](#path-classes) of PATH (relative to the current directory; a trailing `/` names a folder that is not there): `cache`, `local`, `hidden` or `source`, the rule that decided it (on PATH or on one of its folders) and where the rule comes from (`.spruce/config.toml` and its line, the personal config, an old key, built-in); whether git tracks or ignores it, whether a new worktree gets it and whether snapshots keep it. A rule that does not parse is an error (`bad_path_rule`). |
@@ -1023,8 +1023,9 @@ spruce journal have --prefix ticket-12- |
 
 ### Who may land: `.spruce/people.toml`
 
-`spruce verify` reads the file as main has it (a branch's copy is a proposal, not policy). An entry matches a lander
-by `signing_key`, else by email (any case), else by name:
+`spruce verify` reads the file as main has it (a branch's copy, or an edit in the worktree, is a proposal, not policy).
+The lander is who the commit says: `Spruce-Merged-By`, else the committer. The entry it is judged as is the one with
+that email (any case), else the one with that name:
 
 ```toml
 [[people]]
@@ -1045,16 +1046,17 @@ on_behalf_of = "ann@example.com"    # who answers for its landings; without it, 
 ```
 
 Any other landing by an `agent` is a violation (`agent_landed`). One through `spruce merge --agent` is judged by this file
-and `merge.agent` as main had them right before it: `agent_landed` when main did not allow agents, `unknown_lander` when no
-such agent was registered, `no_sponsor` when nobody listed answered for it or the landing names someone else. Landings by
-people and external agents are judged by the file as it is now, as always.
+and `merge.agent`: `agent_landed` when main did not allow agents, `unknown_lander` when no such agent was registered,
+`no_sponsor` when nobody listed answered for it or the landing names someone else. Every landing, by whomever, is judged by
+the policy [as it was right before it](#how-the-policy-changes), not by the one of now.
 
 When main has no `.spruce/people.toml`, verify reads `<git common dir>/spruce/people.toml` (usually
 `.git/spruce/people.toml`, shared by all worktrees, never committed) instead: a repository that keeps spruce's
 files out of its tree has its policy there. Main's file always wins when it is there; the local one is then not read.
 `people_file` in verify's JSON names the file that was read. The same holds for `verify.toml` below. The local file serves
-landings by agents too, but it has no history: verify judges all of them by what it says today, and in a clone without
-it (CI, a colleague's) nobody checks who the agent was or whom it acted for. Put the file on main where that matters.
+landings by agents too, but it has no history: verify judges by what it says today (and says so: `judged_by` is `local`),
+and in a clone without it (CI, a colleague's) nobody checks who landed. Put the file on main where that matters.
+Landings from before main's first `people.toml` are judged by the local file, or by nobody where there is none.
 `merge.agent` has no local form: agents land only where main has a `.spruce/config.toml` that says so.
 
 A program that lands a branch itself ends its commit message with `spruce branch trailers NAME --by "<identity>"`
@@ -1062,6 +1064,115 @@ and then runs `spruce branch merged NAME --commit SHA --by "<identity>"` (or cal
 `Repo::branch_merged` in the library). When main has [`.spruce/owners`](#path-owners-spruceowners), it asks
 `Repo::merge_blockers` first and adds the trailer `Spruce-Review: <commit of refs/spruce/branches/NAME it asked about>`:
 without it verify reports the protected files of the landing.
+
+#### Signed landings
+
+Names and emails in a commit are text that anyone who pushes `main` can write. Give an entry a `signing_key`, and verify
+counts a landing as theirs only when the commit on `main` is signed with that key:
+
+<!-- realsign: keys -->
+```toml
+[[people]]
+name = "Ann"
+email = "ann@example.com"
+signing_key = "SHA256:EUrc0u15bOhmLU+rZZQggRUj8o+LVxjJooNiN33BkQ8"   # an SSH key
+
+[[people]]
+name = "Bob"
+email = "bob@example.com"
+signing_key = "7D454E910DABCD116EAA78EF647DC7CEA10B42E3"             # an OpenPGP key
+
+[[people]]
+name = "Eve"
+email = "eve@example.com"
+signing_key = "revoked"                                              # had a key; may not land until there is a new one
+
+[github]
+signing_keys = ["968479A1AFF927E37D1A566BB5690EEEBB952194"]          # what GitHub signs merged pull requests with
+```
+
+- **SSH**: `SHA256:` and 43 characters, as `ssh-keygen -l -f key.pub` prints it. The signature brings the public key along:
+  there is nothing to install, and no `allowed_signers` file is read.
+- **OpenPGP**: the full fingerprint, 40 hex digits (64 for keys of version 5 and 6) without spaces, in any case: the `fpr`
+  line of `gpg --list-keys --with-colons`. The main key's stands for its signing subkeys too; a subkey's for itself alone.
+  gpg must have the public key: `gpg --import ann.asc`. The key need not be trusted there.
+- **`"revoked"`**: no signature counts. Leaving `signing_key` out is something else: then no signature is asked for.
+- Anything else (a short key id, an empty text, a key of `[github]`) makes the file malformed: `bad_people`, exit 2.
+
+`ssh-keygen` (OpenSSH 8.2 or later) and `gpg` (GnuPG 2.1 or later) verify; spruce compares the fingerprint they name. No
+network, account or git configuration is used. What the landing line and `signature.status` in the JSON say:
+
+| `signature.status` | Violation | Meaning |
+|---|---|---|
+| `verified` | | Signed with the lander's own key. |
+| `missing` | `signature_missing` | A key is required, the commit is not signed. |
+| `wrong_key` | `signature_wrong_key` | The signature is valid, by another key: somebody else's, also when they may land too, an old one, or GitHub's. |
+| `invalid` | `signature_invalid` | The signature is not of this commit, or damaged. |
+| `unavailable` | `signature_unavailable` | It cannot be verified here: gpg lacks the public key, or the program is missing. |
+| `revoked` | `signature_revoked` | The lander's key is `"revoked"`. |
+| `not_authenticated` | | The lander has no `signing_key`: who landed is what the commit says, and no signature proves it. |
+
+All of these violations end verify with exit code 1; none falls back to the name. The rules above (role, sponsor, agents,
+owners, metadata) hold next to it. `spruce merge` itself does not sign its landings: whoever has a `signing_key` lands with
+something that does, for example `git commit-tree -S` and `spruce branch merged` (below).
+
+**GitHub.** A pull request merged on GitHub's site is signed by GitHub, not by the person who pressed the button. With
+GitHub's key in `[github] signing_keys`, verify says so: `signer` is `github`. That proves that GitHub made the commit, not
+who asked for it, so it never stands for a personal key: a lander with a `signing_key` has `signature_wrong_key`. Without
+one the landing is admitted or not as before, by the name in it (GitHub's own committer is `GitHub <noreply@github.com>`),
+and is `not_authenticated, signed by GitHub`. The name alone, without that key's signature, never says GitHub.
+
+#### How the policy changes
+
+`people.toml`, `verify.toml` and `merge.agent` are one policy. verify walks `main` from its first spruce landing on, in the
+order of first parents (dates in commits play no part), and judges each landing by the policy the ones before it left:
+
+- **Where trust begins.** The policy `main` had right below the first spruce landing is trusted as it was (`boundary` in the
+  JSON), and nothing older is checked. Without files there, the first landing that brings one is judged without it: look
+  at that commit yourself.
+- **A change counts from the next landing on, and only when the landing that brings it passes.** No landing can excuse
+  itself, with a new key, a removed file or an exception. The change of a landing that did not pass counts for nothing, also
+  after `verify.toml` accepted its violations: the last trusted policy stays in force, verify warns `policy_not_trusted`,
+  and a landing that passes puts it right by changing the file. Such a landing answers for the whole file as it leaves it.
+- What the task's record says (`no_meta`, `meta_not_merged`, `meta_other_commit`) is a violation, but does not decide
+  this: anyone who can push may delete a record, and must not be able to undo a revocation with that.
+
+**Replace a key** with a landing signed with the old one; **revoke** one with a landing by somebody else who may land.
+The order, with Ann's keys A, B and C, and Bob, who has his own:
+
+<!-- realsign: rotation -->
+| Lander | `signing_key` of Ann in this landing | Signed with | `signature.status` |
+|---|---|---|---|
+| Ann | A | A | `verified` |
+| Ann | B | B | `wrong_key` |
+| Ann | B | A | `verified` |
+| Ann | B | A | `wrong_key` |
+| Ann | B | B | `verified` |
+| Bob | revoked | Bob | `verified` |
+| Ann | revoked | B | `revoked` |
+| Ann | C | C | `revoked` |
+| Bob | C | Bob | `verified` |
+| Ann | C | C | `verified` |
+
+(In the second line Ann signs with the key she is only bringing in; the change is turned down, and the third makes it.)
+What a key signed while it was in force stays right after it is replaced or revoked. If a key was stolen, look at the
+landings between the theft and the revocation yourself: they are signed with it, and `verified`. Register a second person:
+the only one who may land cannot restore their own revoked key. That a key expired or was revoked in gpg's keyring does not
+count here; only this file does.
+
+**What it does not prove.**
+
+- The policy is as strong as the weakest entry that may land. Somebody without a `signing_key` is only a name: whoever can
+  push `main` can land as them, and change anybody's key that way. Where signatures matter, give every person and
+  `external_agent` a key, let only them push `main`, and protect `.spruce/people.toml` with
+  [owners](#path-owners-spruceowners).
+- verify reports afterwards. It does not stop a push; the hosting does ([Protecting main](#protecting-main)).
+- Whoever can rewrite `main` can move the boundary: block force pushes.
+
+**What cannot be read is an error, never a pass**: a file that is malformed on `main` now (`bad_people`, `bad_verify_toml`,
+exit 2), a shallow clone whose `main` is cut off (`incomplete_history`, exit 8) and a file or folder of the policy missing in
+the clone (`policy_unreadable`, exit 8). verify does not take the local file instead. A malformed version that was
+repaired since is the violation `policy_malformed` of the landing that brought it, and was never in force.
 
 ### Accepted exceptions: `.spruce/verify.toml`
 
@@ -1077,7 +1188,8 @@ kinds = ["no_trailers"]                            # optional: only these violat
 ```
 
 Accepted violations are still listed (`ok~`, `~ kind: ...` and the reason in the human output; `accepted` in the
-JSON) but do not count: exit 0 when nothing else is wrong. An entry that accepts nothing (its commit is not a
+JSON) but do not count: exit 0 when nothing else is wrong. Signature violations can be accepted like the others, by a later
+landing that passes; [the policy the commit changed](#how-the-policy-changes) is not trusted by that. An entry that accepts nothing (its commit is not a
 checked commit of main or has no violations, or a kind it lists is not among the commit's violations) is a
 warning, not a violation. A malformed file is an error (`bad_verify_toml`, exit 2). Violations of marks cannot be
 accepted: most of them are the mark's present state, fixed by moving it with spruce.
@@ -1533,7 +1645,8 @@ spruce enforces its rules in the client. GitHub or GitLab do not know them: whoe
    [docs/ci.md](docs/ci.md).
 3. **[`.spruce/people.toml`](#who-may-land-sprucepeopletoml) on `main`**: without it verify does not check who
    landed. It takes the lander from the `Spruce-Merged-By` trailer (else the committer), text anyone who pushes
-   `main` can write: verify catches mistakes and an agent landing under its own name; step 1 stops the rest.
+   `main` can write: without a [`signing_key`](#signed-landings) for each lander, verify catches mistakes and an agent
+   landing under its own name, and step 1 stops the rest.
 
 **GitHub.** Settings → Rules → Rulesets → New branch ruleset for the default branch: *Restrict updates*, *Restrict
 deletions*, *Block force pushes*, with the people who land on the bypass list (the *Repository admin* role in a personal
@@ -1821,7 +1934,7 @@ The typed methods on `Repo` are the API for programs:
 |---|---|
 | Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`, `override_reason`; typed `Merged` / `MergeError`), `branch_merge_as_agent(name, agent, &MergeOpts)` (the same as a registered [agent](#landings-by-agents); gives `MergedByAgent`: the `Merged` and its `AgentLanding`), `agent_landing(name)` (which agent landed a task and for whom, from its record), `landing_mode(name)` (who lands here and what is in an agent's way, as `landing` of `spruce status`), `merge_blockers(name, head)` (what the [merge policy](#merge-policy), path owners and required checks included, has against landing it: ask before moving main yourself), `record_check(&NewCheck)` and `checks(name)` (results of [checks](docs/ci.md#from-a-program)), `branch_merged(name, merged_as, merged_by)` |
 | Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push`, `journal_policy` (what a push would send now, and who decided), `last_publication` and `take_publication_notices` (who can read what was sent), `journal_sources`, `journal_source(session)`, `journal_sessions_in(source)`, `take_journal_warnings`, `journal_export(&Select, have, &mut writer)`, `journal_import(&mut reader, &ImportOpts)`, `journal_have(&Select, into, &mut writer)` (`spruce_vcs_core::journal_stream`: one content at a time in memory) |
-| History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
+| History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks); `spruce_vcs_core::landing::verify_signed(&repo)` also says whose signature each has |
 | Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |
 | Worktrees | `prepare_worktree(dir, rules)` (dependencies cloned or installed per language) |
 | Reading files | `spruce_vcs_core::remote_read`: `Source::Repo(&repo)` or `Source::Remote(Remote::open(cache_root, url, git_env)?)`, then `resolve(rev)`, `ls(rev, path, recursive)`, `cat(rev, path)`; `remote_url` turns a `--remote` argument into a URL |

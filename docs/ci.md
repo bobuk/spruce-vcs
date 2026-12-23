@@ -14,9 +14,10 @@ CI; see [Protecting main](../README.md#protecting-main) for the part the hosting
 CI checkouts leave out what verify reads: they are shallow and do not fetch `refs/spruce/*` or `refs/marks/*`. Both
 recipes below fetch them first.
 
-Landings by agents are judged by the `.spruce/config.toml` and `.spruce/people.toml` of the commit before them, which is one
-more reason for the full history. CI has no local `people.toml`: without the file on `main`, verify there cannot tell
-whether the agent of a landing was registered. verify runs none of the project's checks and does not ask for their
+Every landing is judged by the policy (`.spruce/people.toml`, `.spruce/verify.toml`, `merge.agent`) that `main` had right
+before it, so verify needs the full history: in a shallow clone it stops with `incomplete_history` (exit 8) instead of
+judging by half of it. CI has no local `people.toml`: without the file on `main`, verify there cannot tell who may land.
+Landings by agents are judged by the same policy. verify runs none of the project's checks and does not ask for their
 [results](#results-of-checks), which count before a landing: the agent runs the checks before it lands, and a CI job of
 the project on `main` is what repeats them.
 
@@ -27,6 +28,43 @@ reports each one that changed files protected by [`.spruce/owners`](../README.md
 
 Pushing marks and branch metadata starts no workflow or pipeline (they are not branches), so run verify on a schedule
 as well as on pushes to `main`.
+
+### Signed landings in CI
+
+When `.spruce/people.toml` names [signing keys](../README.md#signed-landings), verify checks the signatures with
+`ssh-keygen` and `gpg`, offline. CI needs public keys only, no private one, no agent and no git configuration:
+
+- **SSH**: nothing. The public key is in the signature, and the fingerprint in `people.toml` says which one it must be.
+- **OpenPGP**: the public key of each lander who has one, in gpg's keyring. Export them once
+  (`gpg --armor --export <fingerprint> > ann.asc`) and keep them where the job can read them, for example in the
+  repository. They are no secret, and nobody gains anything by changing them: verify goes by the full fingerprint in
+  `people.toml`, so another key under Ann's name is `signature_wrong_key`, and a missing one `signature_unavailable`.
+- **GitHub**: its public key, `curl -fsSL https://github.com/web-flow.gpg -o github.asc`, saved with the others, and its
+  fingerprint under `[github]` in `people.toml`. Compare the fingerprint with the one GitHub documents.
+
+By hand, from nothing, with `$REPOSITORY` (the address to clone) and `$PUBLIC_KEYS` (a folder with the `.asc` files):
+
+<!-- realsign: clean -->
+```sh
+git clone -q "$REPOSITORY" checkout
+cd checkout
+git fetch -q --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/spruce/branches/*:refs/spruce/branches/*' \
+  '+refs/spruce/marks/*:refs/spruce/marks/*' '+refs/marks/*:refs/marks/*'
+export GNUPGHOME="$(mktemp -d)"
+gpg --batch --quiet --import "$PUBLIC_KEYS"/*.asc
+spruce verify
+```
+
+It ends with 0 when all is well, with 1 when there is a violation, with 2 when the policy on `main` is malformed
+(`bad_people`, `bad_verify_toml`), and with 8 when the history or a policy file is not here whole (`incomplete_history`,
+`policy_unreadable`). `policy_not_trusted` is a warning: a file on `main` is not the policy in force, for the landing that
+changed it did not pass. `policy_malformed` is a violation: a landing brought a file that could not be used, repaired
+since. All of them: [json.md](json.md#spruce-verify). With the action, or `ci/verify.sh`, import the keys in a step before:
+
+```yaml
+      - name: Public keys of those who sign with OpenPGP, and of GitHub
+        run: gpg --batch --import ci/keys/*.asc
+```
 
 ### GitHub Actions
 
@@ -71,7 +109,7 @@ violations.
 The work is done by two POSIX shell scripts that run in any CI with git and curl: `ci/install.sh [VERSION] [DIR]`
 installs a release, `ci/verify.sh [DIR]` fetches, verifies and writes `$GITHUB_STEP_SUMMARY` and `$GITHUB_OUTPUT`
 when they are set. `verify.sh` exits 0 without violations, 1 with violations, and with spruce's own code otherwise
-(6 when the fetch fails: a partial view would hide violations).
+(6 when the fetch fails: a partial view would hide violations; 2 and 8: [above](#signed-landings-in-ci)).
 
 ### GitLab CI
 

@@ -18,7 +18,8 @@
 //! role = "agent"                       # works on branches; lands only by `spruce merge --agent`, where main allows it
 //! on_behalf_of = "ann@example.com"     # who answers for its landings
 //! ```
-//! An entry matches a landing by its signing key, else by email, else by name.
+//! An entry matches a landing by email, else by name. With a `signing_key` it also has to be signed with that key: the
+//! formats, and `[github]`, are in [`crate::signature`].
 
 use crate::error::{Error, Result, USAGE};
 use crate::repo::Repo;
@@ -76,7 +77,7 @@ pub struct Person {
     pub name: String,
     pub email: String,
     pub role: Role,
-    /// Key that signs this identity's commits (`%GK` of a signed commit).
+    /// Key that signs this identity's landings: a full fingerprint, or `revoked` (see [`crate::signature`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signing_key: Option<String>,
     /// For an external agent, and an agent that lands: the email (or name) of the person it acts for.

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **`spruce verify` checks the signature of a landing.** With a `signing_key` in `.spruce/people.toml` (a full SSH or OpenPGP
+  fingerprint), a landing counts as that person's, program's or agent's only when the commit on `main` is signed with that
+  key; `ssh-keygen` and `gpg` verify it, offline. README, "Signed landings" and "How the policy changes".
+  - New violations, exit 1: `signature_missing`, `signature_wrong_key`, `signature_invalid`, `signature_unavailable` (no public
+    key, or no program), `signature_revoked`. Nothing falls back to the name. Without a `signing_key` admission is as before,
+    and the landing is reported as `not_authenticated`.
+  - `signing_key = "revoked"` takes a key away without a new one. `[github] signing_keys` names GitHub's keys: a pull request
+    merged there is shown as signed by GitHub, which never stands for a personal key.
+  - **Every landing is judged by the policy right before it**, not by the one of now, as landings by agents already were.
+    A change of `people.toml`, `verify.toml` or `merge.agent` counts from the next landing on, and only when the one that
+    brought it passed; else the last trusted policy stays (warning `policy_not_trusted`), also after an exception accepted that
+    landing.
+  - A shallow clone of `main` (`incomplete_history`) and a missing policy object (`policy_unreadable`) are errors, exit 8. A
+    malformed version that was repaired since is the violation `policy_malformed`.
+  - JSON only gains fields: `boundary`, and for each landing `signature`, `judged_by` and `policy_change` (docs/json.md).
+
+  **What to look at after the update.** Before, `signing_key` was read and not used: one that is no full fingerprint (a key id
+  such as `%GK` prints) is now `bad_people`, exit 2. A history can get new violations or lose some: somebody added to
+  `people.toml` after they landed was unknown then, somebody removed since was not; and a policy file that came with plain
+  git (`no_trailers`) is not in force until a landing changes it again. Accept old ones in `.spruce/verify.toml`.
+
+  **What CM changes.** Nothing to build or to call: no public struct gained a field, nothing was renamed or removed, and
+  `verify`, `verify_attributed` and `trailers` are called as before. `Violation.kind` and `Warning.kind` have the new values
+  above. New next to them: `landing::verify_signed` (gives `Verified`: the `Report`, and for each landing its `Signature`), and
+  the module `signature`. The train does not sign: leave CM's entry without a `signing_key`, or sign its landings first.
+
 - **Registered agents land their verified work: `spruce merge <task> --agent <email>`.** Until now an agent stopped at
   `spruce finish` and a person merged. Where main allows it, the agent now runs the project's checks, finishes, lands
   exactly the commit it checked (`--head`), and says so once main has it. `finish`, pushes and hooks still land nothing.

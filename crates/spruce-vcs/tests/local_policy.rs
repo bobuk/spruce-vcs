@@ -125,13 +125,19 @@ fn people_and_verify_from_the_git_dir_and_the_repository_file_wins() {
     assert!(v["error"]["message"].as_str().unwrap().contains(".git/spruce/people.toml"), "{v:#}");
     std::fs::write(&people_local, PEOPLE).unwrap();
 
-    // main's people.toml wins: it lists nobody as an agent, so Claude is now unknown and the local file is unread
+    // main's people.toml wins from the landing after it on; those before it are judged by the local file, as they were
     task(&env, &dir, "policy", ".spruce/people.toml", "[[people]]\nname = \"Tester\"\nemail = \"t@example.com\"\n");
     env.ok(&dir, &["merge", "policy"]);
     let v = env.ok(&dir, &["verify"]);
     assert_eq!(v["people_file"], ".spruce/people.toml");
-    assert_eq!(landing(&v, "Task by-agent")["role"], Value::Null);
-    assert_eq!(landing(&v, "Task by-agent")["violations"][0]["kind"], "unknown_lander");
+    let a = landing(&v, "Task by-agent");
+    assert_eq!((a["role"].as_str(), a["violations"][0]["kind"].as_str()), (Some("agent"), Some("agent_landed")));
+    assert_eq!((&a["judged_by"], &landing(&v, "Task policy")["judged_by"]), (&"local".into(), &"local".into()));
+    task(&env, &dir, "by-agent-again", "b.txt", "c");
+    spruce_as(&env, &dir, ("Claude", "agent@example.com"), &["merge", "by-agent-again"]);
+    let (_, w) = env.spruce(&dir, &["verify"]);
+    let again = landing(&w, "Task by-agent-again");
+    assert_eq!((&again["role"], &again["violations"][0]["kind"]), (&Value::Null, &"unknown_lander".into()));
     assert_eq!(v["accepted"], 2, "the local verify.toml accepts every kind: {v:#}");
 
     // main's verify.toml wins too: it accepts only the agent's commit
@@ -145,7 +151,7 @@ fn people_and_verify_from_the_git_dir_and_the_repository_file_wins() {
     env.ok(&dir, &["merge", "accepts"]);
     let (code, v) = env.spruce(&dir, &["verify"]);
     assert_eq!((code, v["verify_file"].as_str()), (1, Some(".spruce/verify.toml")), "{v:#}");
-    assert_eq!((v["violations"].as_u64(), v["accepted"].as_u64()), (Some(1), Some(1)), "{v:#}");
+    assert_eq!((v["violations"].as_u64(), v["accepted"].as_u64()), (Some(2), Some(1)), "{v:#}");
     let text = verify_text(&env, &dir);
     assert!(text.contains("   ~ accepted in .spruce/verify.toml: r"), "{text}");
 }

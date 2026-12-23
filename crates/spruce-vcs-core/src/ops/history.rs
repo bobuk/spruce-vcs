@@ -1,10 +1,11 @@
 //! `spruce log` and `spruce verify`.
 
 use crate::error::{Error, GENERAL, Result};
-use crate::landing::Attributed;
+use crate::landing::{Checked, Judged};
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::{first_line, short};
+use serde::Serialize;
 use serde_json::json;
 
 pub fn log(repo: &Repo, n: Option<usize>) -> Result<Out> {
@@ -45,11 +46,22 @@ pub fn log(repo: &Repo, n: Option<usize>) -> Result<Out> {
     ))
 }
 
+/// A landing in the JSON of `spruce verify`.
+#[derive(Serialize)]
+struct Row<'a> {
+    #[serde(flatten)]
+    checked: &'a Checked,
+    #[serde(flatten)]
+    judged: &'a Judged,
+}
+
 pub fn verify(repo: &Repo) -> Result<Out> {
     repo.fetch_soft()?;
-    let (r, by) = crate::landing::verify_attributed(repo)?;
+    let found = crate::landing::verify_signed(repo)?;
+    let (r, judged) = (&found.report, &found.judged);
     let mut human = String::new();
-    for (c, a) in r.checked.iter().zip(&by) {
+    for (c, j) in r.checked.iter().zip(judged) {
+        let a = &j.by;
         let l = &c.landing;
         let who = match (&c.role, &c.on_behalf_of) {
             (Some(role), Some(s)) => format!("{} ({role} for {s})", l.merged_by),
@@ -60,13 +72,24 @@ pub fn verify(repo: &Repo) -> Result<Out> {
             (Some(via), s) => format!("{who} [via {via}, sponsor {}]", s.as_deref().unwrap_or("none")),
             _ => who,
         };
+        // (of a lander nobody lists there is nothing to say, unless GitHub signed)
+        let s = &j.signature;
+        let signed = match (s.participant.is_some(), s.signer.as_deref()) {
+            (_, Some("github")) => format!(" [signature: {}, signed by GitHub]", s.status),
+            (true, _) => format!(" [signature: {}]", s.status),
+            (false, _) => String::new(),
+        };
         let mark = match (c.violations.iter().all(|v| v.accepted), c.violations.is_empty()) {
             (true, true) => "ok ",
             (true, false) => "ok~ ",
             (false, _) => "!! ",
         };
         let pending = if c.record_pending { " (record not published yet)" } else { "" };
-        human.push_str(&format!("{mark}{} {:<40} landed by {who}{pending}\n", short(&l.commit), first_line(&l.title)));
+        human.push_str(&format!(
+            "{mark}{} {:<40} landed by {who}{signed}{pending}\n",
+            short(&l.commit),
+            first_line(&l.title)
+        ));
         // accepted ones after the rest, `~` instead of the kind's indentation
         for v in c.violations.iter().filter(|v| !v.accepted) {
             human.push_str(&format!("     {}: {}\n", v.kind, v.message));
@@ -77,6 +100,10 @@ pub fn verify(repo: &Repo) -> Result<Out> {
         if let Some(reason) = &c.accepted {
             let file = r.verify_file.as_deref().unwrap_or(crate::accept::PATH);
             human.push_str(&format!("   ~ accepted in {file}: {reason}\n"));
+        }
+        if let Some(p) = &j.policy_change {
+            let counts = if p.trusted { "counts from here on" } else { "does not count" };
+            human.push_str(&format!("     the change of {} {counts}\n", p.files.join(", ")));
         }
     }
     for m in &r.marks {
@@ -89,22 +116,49 @@ pub fn verify(repo: &Repo) -> Result<Out> {
     if r.before_spruce > 0 {
         human.push_str(&format!("({} older commit(s) from before spruce not checked)\n", r.before_spruce));
     }
+    let local = repo.common_dir.join(crate::people::LOCAL);
+    let count = |f: &dyn Fn(&Judged) -> bool| judged.iter().filter(|j| f(j)).count();
     if !r.people {
         human.push_str(&format!(
-            "(no {} on main and no {}: landers are not checked)\n",
+            "(no {} in force on main and no {}: landers are not checked)\n",
             crate::people::PATH,
-            repo.common_dir.join(crate::people::LOCAL).display()
+            local.display()
+        ));
+    }
+    let nobody = count(&|j| j.judged_by.is_none());
+    if r.people && nobody > 0 {
+        human.push_str(&format!(
+            "({nobody} landing(s) while there was no {}: landers not checked)\n",
+            crate::people::PATH
+        ));
+    }
+    let by_local = count(&|j| j.judged_by.as_deref() == Some("local"));
+    if by_local > 0 {
+        let file = local.display();
+        human.push_str(&format!(
+            "({by_local} landing(s) judged by {file} as it is today: a local file has no history)\n"
+        ));
+    }
+    let unsigned = count(&|j| j.signature.participant.is_some() && !j.signature.required);
+    if unsigned > 0 {
+        human.push_str(&format!(
+            "({unsigned} landing(s) not_authenticated: the lander has no signing_key, so the identity is what the commit \
+             says, not authenticated by a personal signature)\n"
         ));
     }
     for w in &r.warnings {
+        if w.kind == "policy_not_trusted" {
+            human.push_str(&format!("warning: {} ({})\n", w.message, w.kind));
+            continue;
+        }
         let file = r.verify_file.as_deref().unwrap_or(crate::accept::PATH);
         human.push_str(&format!("warning: {file}: {} ({})\n", w.message, w.kind));
     }
-    let rows: Vec<_> = r.checked.iter().zip(by).map(|(landing, by)| Attributed { landing, by }).collect();
+    let rows: Vec<_> = r.checked.iter().zip(judged).map(|(checked, judged)| Row { checked, judged }).collect();
     let data = json!({ "ok": r.violations == 0, "violations": r.violations, "people": r.people,
                        "before_spruce": r.before_spruce, "landings": rows, "marks": r.marks,
                        "accepted": r.accepted, "warnings": r.warnings,
-                       "people_file": r.people_file, "verify_file": r.verify_file });
+                       "people_file": r.people_file, "verify_file": r.verify_file, "boundary": found.boundary });
     if r.violations > 0 {
         return Err(Error::new(GENERAL, "violations", format!("{} violation(s)\n{}", r.violations, human.trim_end()))
             .data(data));

@@ -10,7 +10,8 @@
 //! kinds = ["no_trailers"]                            # optional: only these kinds (default: all of them)
 //! ```
 //! Like `people.toml`, the file is read from main's tree: a branch's copy is a proposal. When main has none,
-//! `<common git dir>/spruce/verify.toml` (`LOCAL`, not in the repository, edited by hand) is read instead.
+//! `<common git dir>/spruce/verify.toml` (`LOCAL`, not in the repository, edited by hand) is read instead. `verify` takes the
+//! last version of main that a landing which passed brought (`trust.rs`): an exception cannot excuse the commit it came with.
 
 use crate::error::{Error, Result, USAGE};
 use crate::repo::Repo;

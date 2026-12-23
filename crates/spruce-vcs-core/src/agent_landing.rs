@@ -116,6 +116,27 @@ enum Setting {
     Invalid(String),
 }
 
+impl Setting {
+    /// What the config text of a commit of `main` says.
+    fn of(config: Option<&str>, main: &str) -> Setting {
+        match config.map(toml::from_str::<toml::Value>) {
+            None => Setting::Unset,
+            Some(Err(_)) => Setting::Invalid(format!("{} on {main} is not valid TOML", config::PATH)),
+            Some(Ok(v)) => match config::agent_landing(&v, config::PATH) {
+                Ok(Some(true)) => Setting::On,
+                Ok(Some(false)) => Setting::Off,
+                Ok(None) => Setting::Unset,
+                Err(e) => Setting::Invalid(e.0.message),
+            },
+        }
+    }
+}
+
+/// Two config texts say the same of whether agents land.
+pub(crate) fn same_setting(a: Option<&str>, b: Option<&str>) -> bool {
+    Setting::of(a, "main") == Setting::of(b, "main")
+}
+
 /// Why an agent may not land.
 #[derive(Clone, Debug)]
 pub(crate) struct Refused {
@@ -158,8 +179,8 @@ pub(crate) struct Rules {
     file: String,
 }
 
-/// The files [`Rules::of`] is made from, for [`Git::read_many`].
-pub(crate) fn files(commit: &str) -> [String; 2] {
+/// The files [`Rules::now`] is made from, for [`Git::read_many`].
+fn files(commit: &str) -> [String; 2] {
     [format!("{commit}:{}", config::PATH), format!("{commit}:{}", people::PATH)]
 }
 
@@ -180,34 +201,26 @@ impl Rules {
     }
 
     /// The rules of a commit with these texts of its two files.
-    pub(crate) fn of(repo: &Repo, config: Option<String>, in_main: Option<String>) -> Result<Rules> {
-        let setting = match config.as_deref().map(toml::from_str::<toml::Value>) {
-            None => Setting::Unset,
-            Some(Err(_)) => Setting::Invalid(format!("{} on {} is not valid TOML", config::PATH, repo.main)),
-            Some(Ok(v)) => match config::agent_landing(&v, config::PATH) {
-                Ok(Some(true)) => Setting::On,
-                Ok(Some(false)) => Setting::Off,
-                Ok(None) => Setting::Unset,
-                Err(e) => Setting::Invalid(e.0.message),
-            },
-        };
+    fn of(repo: &Repo, config: Option<String>, in_main: Option<String>) -> Result<Rules> {
         let found = people::policy_file(repo, in_main, people::PATH, people::LOCAL)?;
         let file = found.as_ref().map_or(people::PATH.to_string(), |(_, f)| f.clone());
         let people = found.map(|(t, f)| People::parse_file(&t, &f).map_err(|e| e.0.message)).transpose();
-        Ok(Rules { setting, people, file })
+        Ok(Rules::with(config.as_deref(), &repo.main, people, file))
+    }
+
+    /// The rules of the config text `config` and of the people of `file`.
+    pub(crate) fn with(
+        config: Option<&str>,
+        main: &str,
+        people: std::result::Result<Option<People>, String>,
+        file: String,
+    ) -> Rules {
+        Rules { setting: Setting::of(config, main), people, file }
     }
 
     /// There is a people file (or a broken one); `false`: nobody can tell who the lander is.
     pub(crate) fn knows_people(&self) -> bool {
         !matches!(self.people, Ok(None))
-    }
-
-    /// With no people file of its own: `other` instead.
-    pub(crate) fn or_people(mut self, other: Option<&People>) -> Rules {
-        if let (Ok(None), Some(p)) = (&self.people, other) {
-            self.people = Ok(Some(p.clone()));
-        }
-        self
     }
 
     /// Main lets agents land.

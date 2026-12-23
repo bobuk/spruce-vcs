@@ -229,6 +229,28 @@ fn required_checks() -> Vec<(String, Value)> {
     vec![("merge refused by checks".into(), shape(&v)), ("run --check".into(), shape(&run))]
 }
 
+/// `verify` where the policy asks for a signature: a landing that changes the policy, a commit signed with the lander's key.
+fn signed() -> Vec<(String, Value)> {
+    let env = Env::new();
+    let dir = env.root.join("app");
+    env.ok(&env.root, &["init", "app", "--local-main"]);
+    let made = env.cmd("ssh-keygen", &env.root, &["-q", "-t", "ed25519", "-N", "", "-f", "key"]).status().unwrap();
+    assert!(made.success());
+    let print = env.cmd("ssh-keygen", &env.root, &["-l", "-f", "key.pub"]).output().unwrap().stdout;
+    let print = String::from_utf8(print).unwrap().split(' ').nth(1).unwrap().to_string();
+    let me = format!("[[people]]\nname = \"Tester\"\nemail = \"t@example.com\"\nsigning_key = \"{print}\"\n");
+    env.ok(&dir, &["start", "--name", "people", "Policy"]);
+    std::fs::write(dir.join(".spruce/people.toml"), me).unwrap();
+    env.ok(&dir, &["finish"]);
+    env.ok(&dir, &["merge", "people"]);
+    env.git(&dir, &["switch", "-q", "main"]);
+    let key = format!("user.signingkey={}", env.root.join("key").display());
+    env.git(&dir, &["-c", "gpg.format=ssh", "-c", &key, "commit", "-q", "-S", "--allow-empty", "-m", "Signed"]);
+    let (code, v) = env.spruce(&dir, &["verify"]);
+    assert_eq!((code, &v["landings"][0]["signature"]["status"]), (1, &json!("verified")), "{v:#}");
+    vec![("verify with signatures".into(), shape(&v))]
+}
+
 #[test]
 fn json_shapes_are_stable_and_documented() {
     let env = Env::new();
@@ -372,6 +394,7 @@ fn json_shapes_are_stable_and_documented() {
     got.extend(threads());
     got.extend(required_checks());
     got.extend(agent_landings());
+    got.extend(signed());
     got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();

@@ -10,7 +10,10 @@
 #
 # Environment: SPRUCE (the binary, default `spruce`), SPRUCE_VERIFY_JSON (where the JSON goes, default
 # $RUNNER_TEMP/spruce-verify.json or a temporary file).
-# Exit: 0 no violations, 1 violations, anything else: spruce's own exit code (2 usage, 6 network, ...).
+# Signatures (`signing_key` in .spruce/people.toml) are verified with ssh-keygen and gpg; import the OpenPGP public keys into
+# gpg's keyring before (docs/ci.md).
+# Exit: 0 no violations, 1 violations, anything else: spruce's own exit code (2 usage or a malformed policy, 6 network,
+# 8 a history or policy that is not here whole, ...).
 set -u
 
 SPRUCE="${SPRUCE:-spruce}"
@@ -74,8 +77,8 @@ summary() {
             + (if .before_spruce > 0 then "; \(.before_spruce) older commit(s) from before spruce not checked" else "" end)
             + (if (.accepted // 0) > 0 then "; \(.accepted) violation(s) accepted in `.spruce/verify.toml`" else "" end)
             + ".",
-            (if .people then empty else "\nNo `.spruce/people.toml` on main: who landed is not checked." end),
-            ((.warnings // [])[] | "\nWarning: `.spruce/verify.toml`: \(.message | cell) (`\(.kind)`)"),
+            (if .people then empty else "\nNo `.spruce/people.toml` in force on main: who landed is not checked." end),
+            ((.warnings // [])[] | "\nWarning: \(if .kind == "policy_not_trusted" then "" else "`.spruce/verify.toml`: " end)\(.message | cell) (`\(.kind)`)"),
             ([ (.landings[] | . as $l | .violations[] | select(.accepted != true)
                 | [$l.commit[:10], ($l.title | cell), .kind, (.message | cell)]),
                (.marks[] | . as $m | .violations[] | ["mark \($m.name) at \($m.target[:10])", "", .kind, (.message | cell)]) ]

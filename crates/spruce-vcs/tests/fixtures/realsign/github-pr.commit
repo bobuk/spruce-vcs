@@ -1,0 +1,39 @@
+tree 5b6f8de140d804f19a27bdac90a964b96c8bed68
+parent 9c1c2f00c2ea855dcbc124b01451742fdabb4887
+author dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com> 1785061596 +0100
+committer GitHub <noreply@github.com> 1785061596 +0100
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ wsFcBAABCAAQBQJqZeDcCRC1aQ7uu5UhlAAAm3QQAJ49/4PT4EyPxjEDjIOHynpN
+ JcqP+ZsQmaauEQMASV7P5GZ2VgZOimVgE+wplFwjrn2fkKfeAie1c5PCyVi+TrCw
+ uIGDcrdxx02LDWmOi+dn9uaYPdm2M9ubLqkYUY5n8xMyLgpqiyEBlLI62w64qmEv
+ IWmYQyLJ417NT0KbJLP/9UbTAnvf/f+Hs1dHhuG/5OytmYSnBq9c1oFsl7vxho7J
+ 3qOQ4JfSGLfxx3PGmmi/fVAsfmeYQSb/aJQqY0wYr19BXCtzKuIzV6MwCrwout9A
+ xf08EFW06GE6NHex7NWCayord438kVtmhfNXWGr/VCFxBqXNy1q2H9Xkc6sdT6sM
+ SJB+2b6qqckY1g4ZqvvpxqQk62Y8dXQvQCRSPGmb3stYoX09UQkloUtMs9MJuK9T
+ Efvzgpkll8fgF0ZlgV6gp4rNsL+AErQcrOKbCsEiUf1bQoSj+75RmBAHShZwQ/WJ
+ WjnrofYj9v8YruLosy6N6FEZ54PJg/RqHVgAsqmQcMeOuLXcVWtDPQFHEB7S0T4K
+ 8ibkFB9sdC91mGng5ZqL11HOxnVLquvp2KEVU2YUWvbAw/OnD3PuaHtsofN6SBFg
+ q/MKFXSdPTAw+wvkDsew82d+Q5JD0r3CGct9nPF3Fw7+uXcyBN/o91pfc9GgA4DE
+ osBqVDfMp/VqdNbaTSWu
+ =5hYw
+ -----END PGP SIGNATURE-----
+ 
+
+Bump actions/checkout from 6 to 7 (#28)
+
+Bumps [actions/checkout](https://github.com/actions/checkout) from 6 to 7.
+- [Release notes](https://github.com/actions/checkout/releases)
+- [Changelog](https://github.com/actions/checkout/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/actions/checkout/compare/v6...v7)
+
+---
+updated-dependencies:
+- dependency-name: actions/checkout
+  dependency-version: '7'
+  dependency-type: direct:production
+  update-type: version-update:semver-major
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>

@@ -2011,6 +2011,7 @@
   "verify": {
     "accepted": "number",
     "before_spruce": "number",
+    "boundary": "string",
     "landings": [
       {
         "accepted": "null",
@@ -2021,13 +2022,25 @@
         "journals": [
           "string"
         ],
+        "judged_by": "null",
         "landed_via": "null",
         "merged_by": "string",
         "merged_by_source": "string",
         "on_behalf_of": "null",
+        "policy_change": "null",
         "record_pending": "bool",
         "review": "null",
         "role": "null",
+        "signature": {
+          "authenticated": "bool",
+          "fingerprint": "null",
+          "format": "null",
+          "message": "string",
+          "participant": "null",
+          "required": "bool",
+          "signer": "null",
+          "status": "string"
+        },
         "sponsor": "null",
         "time": "string",
         "title": "string",
@@ -2052,6 +2065,7 @@
   "verify by an agent": {
     "accepted": "number",
     "before_spruce": "number",
+    "boundary": "string",
     "landings": [
       {
         "accepted": "null",
@@ -2060,17 +2074,96 @@
         "commit": "string",
         "head": "string",
         "journals": [],
+        "judged_by": "null|string",
         "landed_via": "null|string",
         "merged_by": "string",
         "merged_by_source": "string",
         "on_behalf_of": "null|string",
+        "policy_change": {
+          "files": [
+            "string"
+          ],
+          "trusted": "bool"
+        },
         "record_pending": "bool",
         "review": "null",
-        "role": "string",
+        "role": "null|string",
+        "signature": {
+          "authenticated": "bool",
+          "fingerprint": "null",
+          "format": "null",
+          "message": "string",
+          "participant": "null|string",
+          "required": "bool",
+          "signer": "null",
+          "status": "string"
+        },
         "sponsor": "null|string",
         "time": "string",
         "title": "string",
         "violations": []
+      }
+    ],
+    "marks": [],
+    "ok": "bool",
+    "people": "bool",
+    "people_file": "string",
+    "recommended_next_commands": [],
+    "verify_file": "null",
+    "violations": "number",
+    "warnings": []
+  },
+  "verify with signatures": {
+    "accepted": "number",
+    "before_spruce": "number",
+    "boundary": "string",
+    "error": {
+      "code": "number",
+      "kind": "string",
+      "message": "string"
+    },
+    "landings": [
+      {
+        "accepted": "null",
+        "author": "null|string",
+        "branch": "null|string",
+        "commit": "string",
+        "head": "null|string",
+        "journals": [],
+        "judged_by": "null|string",
+        "landed_via": "null",
+        "merged_by": "string",
+        "merged_by_source": "string",
+        "on_behalf_of": "null",
+        "policy_change": {
+          "files": [
+            "string"
+          ],
+          "trusted": "bool"
+        },
+        "record_pending": "bool",
+        "review": "null",
+        "role": "null|string",
+        "signature": {
+          "authenticated": "bool",
+          "fingerprint": "null|string",
+          "format": "null|string",
+          "message": "string",
+          "participant": "null|string",
+          "required": "bool",
+          "signer": "null|string",
+          "status": "string"
+        },
+        "sponsor": "null",
+        "time": "string",
+        "title": "string",
+        "violations": [
+          {
+            "accepted": "bool",
+            "kind": "string",
+            "message": "string"
+          }
+        ]
       }
     ],
     "marks": [],

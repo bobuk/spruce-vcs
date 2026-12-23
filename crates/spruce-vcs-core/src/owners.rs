@@ -340,6 +340,12 @@ pub(crate) struct Change {
 const NOTHING: &str = "000000";
 
 impl Change {
+    /// The path, and the mode and id of what it becomes (`None`: it is deleted).
+    pub(crate) fn becomes(&self) -> (String, Option<(String, String)>) {
+        let new = (self.new.0 != NOTHING).then(|| self.new.clone());
+        (String::from_utf8_lossy(&self.path).into_owned(), new)
+    }
+
     /// The path as patterns see it: a submodule is a folder.
     fn matched(&self) -> Vec<u8> {
         let mut p = self.path.clone();
@@ -375,6 +381,26 @@ impl Change {
 
 const DIFF_TREE: [&str; 7] =
     ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none"];
+
+/// What these commits (each with its parent; none: the first one) change of the files `paths`, by commit. A folder that
+/// cannot be read is an error.
+pub(crate) fn changes_at(
+    git: &Git,
+    landings: &[(&str, Option<&str>)],
+    paths: &[&str],
+) -> Result<HashMap<String, Vec<Change>>> {
+    let mut found: HashMap<String, Vec<Change>> = HashMap::new();
+    if !landings.is_empty() {
+        let line =
+            |(c, p): &(&str, Option<&str>)| format!("{c} {}", p.unwrap_or_default()).trim_end().to_string() + "\n";
+        let input: String = landings.iter().map(line).collect();
+        let args = [&DIFF_TREE[..], &["--root", "--stdin", "--"], paths].concat();
+        for (commit, c) in parse_raw(&git.run_bytes(&args, Some(input.as_bytes()))?)? {
+            found.entry(commit).or_default().push(c);
+        }
+    }
+    Ok(found)
+}
 
 /// The changes of `git diff-tree --raw -z`, each with the commit named before it (`--stdin`), else "".
 fn parse_raw(out: &[u8]) -> Result<Vec<(String, Change)>> {
