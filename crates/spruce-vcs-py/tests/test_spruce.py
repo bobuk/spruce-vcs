@@ -196,6 +196,7 @@ def test_switch_pull_conflict(local_repo):
     (root / "lid.txt").write_text("B\n")
     repo.commit()
     assert repo.switch("a")["ok"] and (root / "lid.txt").read_text() == "A\n"
+    repo.ready()
     repo.merge("a")
     repo.switch("b")
     p = repo.pull()
