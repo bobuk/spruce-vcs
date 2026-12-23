@@ -3,9 +3,11 @@ name = "cm/agentsparity-01"
 author = "CM"
 created = "2026-12-23T06:37:10Z"
 base = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
-status = "open"
+status = "merged"
 head = "50fa8694a4a513af08888c80910228ec9f27035d"
 ready_head = "50fa8694a4a513af08888c80910228ec9f27035d"
+merged_as = "a1e978779e284641be1b871224855c358b1cf24c"
+merged_by = "CM <cm@localhost>"
 external_id = "agentsparity#01"
 
 [[revisions]]
