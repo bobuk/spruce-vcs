@@ -359,7 +359,10 @@ files out of its tree has its policy there. Main's file always wins when it is t
 `people_file` in verify's JSON names the file that was read. The same holds for `verify.toml` below. The local file serves
 landings by agents too, but it has no history: verify judges by what it says today (and says so: `judged_by` is `local`),
 and in a clone without it (CI, a colleague's) nobody checks who landed. Put the file on main where that matters.
-Landings from before main's first `people.toml` are judged by the local file, or by nobody where there is none.
+Landings from before main's first `people.toml` are judged by the local file. Where there is none, nobody judges people
+and other programs, but a landing with `spruce merge --agent` is `unknown_lander`, the one that brings the file included:
+an agent has to be registered on main before it lands. So when a project moves its list from the local file to main, verify
+in other clones reports what agents landed until then: accept those landings in `.spruce/verify.toml`.
 `merge.agent` has no local form: agents land only where main has a `.spruce/config.toml` that says so.
 
 A program that lands a branch itself ends its commit message with `spruce branch trailers NAME --by "<identity>"`
@@ -432,7 +435,8 @@ order of first parents (dates in commits play no part), and judges each landing 
 
 - **Where trust begins.** The policy `main` had right below the first spruce landing is trusted as it was (`boundary` in the
   JSON), and nothing older is checked. Without files there, the first landing that brings one is judged without it: look
-  at that commit yourself.
+  at that commit yourself. An agent cannot be the one to land it: nobody had registered it (`unknown_lander`), and its list
+  does not count.
 - **A change counts from the next landing on, and only when the landing that brings it passes.** No landing can excuse
   itself, with a new key, a removed file or an exception. The change of a landing that did not pass counts for nothing, also
   after `verify.toml` accepted its violations: the last trusted policy stays in force, verify warns `policy_not_trusted`,

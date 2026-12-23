@@ -861,6 +861,64 @@ fn a_local_people_file_has_no_past() {
     assert_eq!(w.verify().violations, 0);
 }
 
+/// On top of the commit `spruce init` made, which lets agents land and lists nobody.
+#[test]
+fn a_landing_that_registers_its_own_agent_does_not_pass() {
+    let w = World::with(Place::Remote, DEFAULT_CONFIG, "");
+    let local = w.dir.join(".git/spruce/people.toml");
+    // the agent talks its own clone into it; the record and the trailers are as spruce writes them
+    put(local.clone(), PEOPLE);
+    w.task_of("Dev", "own", None, &[(".spruce/people.toml", PEOPLE)]);
+    w.ready();
+    let own = w.agent("own").unwrap().commit.unwrap();
+    assert_eq!(kinds(&w.checked(&own)), [""; 0], "the local file is the policy where it is");
+    // any other clone has only main, which did not list the agent before this landing
+    std::fs::remove_file(&local).unwrap();
+    let v = landing::verify_signed(&w.dev()).unwrap();
+    let (c, j) = (&v.report.checked[0], &v.judged[0]);
+    assert_eq!((kinds(c), &c.role, &c.on_behalf_of), (vec!["unknown_lander"], &None, &None));
+    assert_eq!((v.report.violations, &j.judged_by), (1, &None));
+    assert_eq!((j.by.landed_via.as_deref(), j.by.sponsor.as_deref()), (Some("agent"), Some(SPONSOR)));
+    // so its list is not the policy: neither for what the agent lands next, nor when it is gone again
+    assert!(!j.policy_change.as_ref().unwrap().trusted);
+    assert_eq!(v.report.warnings.iter().map(|w| w.kind.as_str()).collect::<Vec<_>>(), ["policy_not_trusted"]);
+    w.task("next");
+    let next = w.agent("next").unwrap().commit.unwrap();
+    assert_eq!(kinds(&w.checked(&next)), ["unknown_lander"]);
+    w.task("gone");
+    std::fs::remove_file(w.dir.join(".spruce/people.toml")).unwrap();
+    w.push("Dev", &[]);
+    w.ready();
+    let gone = w.agent("gone").unwrap().commit.unwrap();
+    for sha in [&own, &next, &gone] {
+        assert_eq!(kinds(&w.checked(sha)), ["unknown_lander"]);
+    }
+    // a person lands the list: from there on the agent is known
+    w.change("people", &[(".spruce/people.toml", PEOPLE)]);
+    w.task("known");
+    let known = w.agent("known").unwrap().commit.unwrap();
+    assert_eq!(kinds(&w.checked(&known)), [""; 0]);
+    assert_eq!((w.verify().violations, w.verify().warnings), (3, vec![]));
+}
+
+#[test]
+fn a_people_file_that_comes_later_allows_nothing_from_before_it() {
+    let w = World::with(Place::Remote, DEFAULT_CONFIG, "");
+    let local = w.dir.join(".git/spruce/people.toml");
+    put(local.clone(), PEOPLE);
+    w.task("early");
+    let early = w.agent("early").unwrap().commit.unwrap();
+    std::fs::remove_file(&local).unwrap();
+    assert_eq!(w.verify().violations, 0, "main has never listed anyone: landers are not checked");
+    let people = w.change("people", &[(".spruce/people.toml", PEOPLE)]);
+    assert_eq!(kinds(&w.checked(&early)), ["unknown_lander"]);
+    // people who landed before the list are not checked, so somebody can bring it
+    assert_eq!(kinds(&w.checked(&people)), [""; 0]);
+    // where the local file still is, it speaks for the time before main's
+    put(local, PEOPLE);
+    assert_eq!(kinds(&w.checked(&early)), [""; 0]);
+}
+
 #[test]
 fn old_records_are_read_and_an_undone_landing_is_forgotten() {
     let old = "format = 1\nname = \"t1\"\nauthor = \"Dev\"\ncreated = \"2026-12-01T00:00:00Z\"\nbase = \"b\"\n\

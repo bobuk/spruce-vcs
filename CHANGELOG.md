@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`spruce verify`: an agent cannot register itself, nor be registered afterwards.** In a new project (`agent = true`, no
+  `.spruce/people.toml` yet) a landing with `spruce merge --agent` that brought the file with its own agent in it passed, and
+  its list was trusted from then on; one from before the file passed too. Both are `unknown_lander` now, unless the local
+  `people.toml` of the clone lists the agent. A list that came this way is not in force (`policy_not_trusted`) until a
+  landing that passes changes the file.
+  - A project that let agents land by a local `people.toml` and put the list on `main` later gets `unknown_lander` for those
+    landings in clones without the local file (CI): accept them in `.spruce/verify.toml`.
+  - Nothing changes for CM: its train is no `--agent`, and no public item changed.
 - **`spruce init` and `spruce setup` for a project that exists already say what its own config sends.** They answered by the
   config from before `main` was in the directory: a `journal.push`, `journal.mode` or `records = "local"` set on `main`
   was not in `publication`, nor the note about the `push = "all"` of an old template. The journal refspecs of

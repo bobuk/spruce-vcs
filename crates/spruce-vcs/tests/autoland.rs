@@ -218,6 +218,29 @@ fn refused_merged(w: &World, args: &[&str]) -> Value {
     v
 }
 
+/// In a project `spruce init` just made, by an agent that lets itself in through its clone's own people file.
+#[test]
+fn an_agent_that_registers_itself_does_not_pass_verify() {
+    let w = project("agent = true", "");
+    let local = w.app.join(".git/spruce/people.toml");
+    put(&local, PEOPLE);
+    start(&w, "own");
+    put(&w.app.join(".spruce/people.toml"), PEOPLE);
+    w.ok(&w.app, &["finish"]);
+    let own = w.ok(&w.app, &["merge", "own", "--agent", EMAIL])["commit"].clone();
+    std::fs::remove_file(&local).unwrap();
+    let (code, v) = run(&w, &["verify"]);
+    let l = &v["landings"][0];
+    assert_eq!((code, &v["violations"], &l["commit"]), (1, &j!(1), &own), "{v:#}");
+    assert_eq!((&l["violations"][0]["kind"], &l["judged_by"]), (&j!("unknown_lander"), &Value::Null), "{l:#}");
+    assert_eq!((&l["merged_by"], &l["landed_via"], &l["sponsor"]), (&j!(AGENT), &j!("agent"), &j!(SPONSOR)));
+    assert_eq!(l["policy_change"]["trusted"], false);
+    let said = text(&w, &["verify"]);
+    for part in [&format!("[via agent, sponsor {SPONSOR}]"), "unknown_lander", "policy_not_trusted"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}
+
 #[test]
 fn others_see_who_landed_only_where_records_are_private() {
     for private in [true, false] {

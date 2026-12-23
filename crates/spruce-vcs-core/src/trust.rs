@@ -172,6 +172,8 @@ pub(crate) struct Trust<'a> {
     config: Option<String>,
     /// The newest landing whose change of each file was turned down.
     refused: [Option<String>; 3],
+    /// How many landings from this one on bring a people file.
+    lists_ahead: usize,
     local: OnceCell<Local>,
 }
 
@@ -198,6 +200,7 @@ impl<'a> Trust<'a> {
             },
             config: history.config(&history.base[CONFIG]),
             refused: Default::default(),
+            lists_ahead: history.changes.values().flatten().filter(|c| brings_people(c)).count(),
             local: OnceCell::new(),
         })
     }
@@ -237,12 +240,16 @@ impl<'a> Trust<'a> {
         Some(crate::landing::violation(MALFORMED, format!("who may land could not be read: {why}")))
     }
 
-    /// What this policy says of landings by agents.
+    /// What this policy says of landings by agents. An agent has to be registered before it lands: where nobody was listed
+    /// yet, but main has a people file by now that did not pass, or gets one with this landing or later, the list is empty.
+    /// So no landing registers its own agent, and no later file allows what landed before it. (Main without one at all,
+    /// and no local file: nobody can tell who the landers are.)
     pub(crate) fn rules(&self) -> Result<Rules> {
+        let listed = self.now[PEOPLE].is_some() || self.lists_ahead > 0;
         let (people, file) = match (&self.people.said, self.judges()?) {
             (Err(e), _) => (Err(e.clone()), people::PATH),
             (_, Some(j)) => (Ok(Some(j.people.clone())), j.file),
-            (_, None) => (Ok(None), people::PATH),
+            (_, None) => (Ok(listed.then(People::default)), people::PATH),
         };
         Ok(Rules::with(self.config.as_deref(), &self.repo.main, people, file.to_string()))
     }
@@ -252,6 +259,7 @@ impl<'a> Trust<'a> {
     pub(crate) fn pass(&mut self, l: &Landing, found: &mut Vec<Violation>) -> Option<PolicyChange> {
         let changes = self.history.changes.get(&l.commit)?;
         let (mut files, mut people, mut accepts, mut config) = (vec![], None, None, None);
+        self.lists_ahead -= changes.iter().filter(|c| brings_people(c)).count();
         for (i, v) in changes {
             match *i {
                 PEOPLE => people = Some((v, said(self.history.people(v)))),
@@ -339,6 +347,10 @@ impl<'a> Trust<'a> {
             })
             .collect()
     }
+}
+
+fn brings_people((file, to): &(usize, Version)) -> bool {
+    *file == PEOPLE && to.is_some()
 }
 
 const MALFORMED: &str = "policy_malformed";

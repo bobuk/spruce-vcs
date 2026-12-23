@@ -503,7 +503,7 @@ below are next to `error`.
 | `violations` | number | Violations of landings and marks together, not counting accepted ones. |
 | `accepted` | number | Violations of landings accepted in `.spruce/verify.toml` on main: listed, not counted. |
 | `warnings` | array of object | Stale entries of `.spruce/verify.toml`: `kind` (`accept_not_checked`: the commit is not a checked commit of main; `accept_nothing`: it has no violations; `accept_unused_kind`: it has no violation of a kind the entry lists), and policy files of main that are not in force (`policy_not_trusted`: the commit changed the file and did not pass, so landings are judged by the version before it), `commit`, `message`. Not violations. |
-| `people` | bool | A people file is in force at the head of main: `.spruce/people.toml` of main, or `<git common dir>/spruce/people.toml` when main has none (otherwise landers are not checked). |
+| `people` | bool | A people file is in force at the head of main: `.spruce/people.toml` of main, or `<git common dir>/spruce/people.toml` when main has none (otherwise landers are not checked, but see `unknown_lander` below). |
 | `people_file` | string or null | That file: `.spruce/people.toml` (main's), or the absolute path of the local one; null: neither. |
 | `verify_file` | string or null | The accepted-exceptions file in force: `.spruce/verify.toml` (main's), or the absolute path of the local one (`<git common dir>/spruce/verify.toml`); null: neither. |
 | `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
@@ -530,7 +530,10 @@ Who may land: every landing is judged by the policy in force right before it (`j
 `.spruce/verify.toml` and `merge.agent` as the landings before it that passed left them, not by the files read now.
 `agent_landed`: a landing by an `agent` that is not `landed_via` `agent`, or one that is while the policy did not allow it;
 `unknown_lander`: the lander, or that agent, was not listed; `no_sponsor`: no listed person answered for it, or `sponsor`
-is another one. See [How the policy changes](teamwork.md#how-the-policy-changes).
+is another one. Where `judged_by` is null there was no list: landings by people and other programs are then not checked, but
+one that is `landed_via` `agent` is `unknown_lander` as soon as main has a `.spruce/people.toml`, brought by that very
+landing or by a later one. The file read now allows nothing from before it.
+See [How the policy changes](teamwork.md#how-the-policy-changes).
 
 `signature.status` and the violation it is when the lander has a `signing_key` (`required`):
 
