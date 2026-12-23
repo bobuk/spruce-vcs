@@ -3,9 +3,11 @@ name = "cm/publicjournal-01"
 author = "CM"
 created = "2026-12-23T06:10:56Z"
 base = "f3248dca0b5dbfcc5715e9330fe1a09795cab819"
-status = "open"
-head = "4b573eb6e0494d477d00ddb209097409d3940e23"
+status = "merged"
+head = "b165c139bf4583f21ee7668d5abc48c4721fa44c"
 ready_head = "b165c139bf4583f21ee7668d5abc48c4721fa44c"
+merged_as = "acc453d913705a3a61492b86552b597d9870d24b"
+merged_by = "CM <cm@localhost>"
 external_id = "publicjournal#01"
 
 [[revisions]]
