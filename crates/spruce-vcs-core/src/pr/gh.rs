@@ -47,7 +47,15 @@ fn gh_error(args: &[&str], stderr: &str) -> Error {
     if low.contains("gh auth login") || low.contains("not logged in") || low.contains("authentication") {
         return Error::of(ErrorKind::Auth, "gh_auth", message).next("gh auth login");
     }
-    let offline = ["could not resolve", "connection refused", "network is unreachable", "timeout", "no such host"];
+    // ("Could not resolve to a node" is GitHub's answer about something that is not there)
+    let offline = [
+        "could not resolve host",
+        "error connecting to",
+        "connection refused",
+        "network is unreachable",
+        "timeout",
+        "no such host",
+    ];
     if offline.iter().any(|w| low.contains(w)) {
         return Error::new(NETWORK, "gh_offline", message);
     }
