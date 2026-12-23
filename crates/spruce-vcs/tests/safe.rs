@@ -574,10 +574,11 @@ fn journals_beside_the_project_are_guarded_too() {
             let to = if mode == "remote" { format!("remote = \"{}\"\n", journals.display()) } else { String::new() };
             w.personal(&format!("{safe}[journal]\nmode = \"{mode}\"\n{to}push = \"all\"\n"));
         };
-        // every object, step and snapshot index of those journals (not the marks of who writes, nor why a push failed)
+        // every object, step and snapshot index of those journals (not the marks of who writes, why a push failed, nor
+        // the read cache, which any reader makes anew from the journal; `nowhere` looks into it for the secret)
         let kept = || {
             let mut all = files(&w.a.join(".git/spruce"));
-            let passing = ["writers", "push-error", "fetch-error", "FETCH_HEAD"];
+            let passing = ["writers", "push-error", "fetch-error", "FETCH_HEAD", "journal-cache"];
             all.retain(|(p, _, _)| {
                 let of = p.strip_prefix(w.a.join(".git/spruce")).unwrap().to_str().unwrap();
                 ["journal-local/", "journal-remotes/", "snapshot-"].iter().any(|d| of.starts_with(d))

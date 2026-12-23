@@ -16,13 +16,16 @@ a CM slot on its own branch, and CM's merge train lands it on `main` once the ch
 
 ## Checks
 
-The train runs them on every Batch; run them before you say you are done:
+While you work run only the tests of what you changed, by name; never the whole suite. Before you say you are done:
 
 ```sh
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
-cargo nextest run --workspace
+python3 scripts/test_changed.py
 ```
+
+The script runs the tests closest to the change, at most a tenth of all (`--part 3`: a third, `--part 1`: every test).
+The CI on GitHub runs every test.
 
 nextest (`cargo install --locked cargo-nextest`) runs every test in a process of its own, all at the same time: a test
 keeps its files in a temporary folder of its own, never in a fixed one. It does not run doc tests; CI runs them with
