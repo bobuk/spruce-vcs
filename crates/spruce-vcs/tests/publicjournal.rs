@@ -666,6 +666,98 @@ fn an_old_template_is_explained_and_left_alone() {
     assert!(r.notices()[0].contains("journals: all (set in the personal config)"), "{:?}", r.said);
 }
 
+/// The config of a project is on its `main`: a directory set up for it goes by that one from the first answer on.
+#[test]
+fn setup_of_an_existing_repository_goes_by_the_config_on_its_main() {
+    let w = world("PUBLIC");
+    let project = w.app.join(".spruce/config.toml");
+    let journal = |push, source, old| json!({ "push": push, "source": source, "generated_setting": old });
+    let (all, none) = (journal("all", "project", false), journal("none", "project", false));
+    // the config on main -> what is said of journals and records, a part of the line, whether a plain fetch brings journals
+    let cases = [
+        (
+            "[journal]\npush = \"all\"\n".to_string(),
+            all,
+            "anonymous",
+            "journals: all (set in the project config)",
+            true,
+        ),
+        ("[journal]\npush = \"none\"\n".into(), none, "anonymous", "journals: none (set in the project config)", true),
+        (
+            "[journal]\nmode = \"local\"\n".into(),
+            journal("all", "default", false),
+            "anonymous",
+            "no journals go there",
+            false,
+        ),
+        (
+            "records = \"local\"\n".into(),
+            journal("metadata", "default", false),
+            "local",
+            "journals, tasks and marks stay in this clone",
+            false,
+        ),
+        (
+            old_template(),
+            journal("metadata", "default", true),
+            "anonymous",
+            "push = \"all\" under [journal] in .git/spruce/config.toml",
+            true,
+        ),
+    ];
+    let url = w.remote.to_str().unwrap();
+    for (i, (config, journal, records, says, fetched)) in cases.iter().enumerate() {
+        std::fs::write(&project, config).unwrap();
+        w.git(&w.app, &["add", ".spruce/config.toml"]);
+        w.git(&w.app, &["commit", "-q", "-m", "Config"]);
+        w.git(&w.app, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        for command in ["init", "setup"] {
+            // a directory that is not there yet, and a repository without commits
+            let name = format!("{command}-{i}");
+            if command == "setup" {
+                w.git(&w.env.root, &["init", "-q", "-b", "main", &name]);
+            }
+            w.asked();
+            let r = w.ok(&w.env.root, &[command, &name, "--remote", url]);
+            let case = format!("{command} {config}: {:#}", r.v);
+            assert_eq!(w.asked(), [QUESTION], "{case}");
+            let dir = w.env.root.join(&name);
+            assert_eq!(&std::fs::read_to_string(dir.join(".spruce/config.toml")).unwrap(), config, "{case}");
+            let p = &r.v["publication"];
+            assert_eq!((&p["visibility"], &p["journal"]), (&json!("public"), journal), "{case}");
+            assert_eq!(p["records"], *records, "{case}");
+            assert!(p["notice"].as_str().unwrap().contains(says), "{case}");
+            let fetch = w.git(&dir, &["config", "--get-all", "remote.origin.fetch"]);
+            assert_eq!(fetch.contains("refs/spruce/journal"), *fetched, "{case} {fetch}");
+
+            // set up again, now with the config in the tree: the same answer, and one line for a person
+            let again = w.ok(&dir, &[command]);
+            assert_eq!(&again.v["publication"], p, "{case}");
+            let text = format!("{name}-text");
+            let out = w.env.cmd(env!("CARGO_BIN_EXE_spruce"), &w.env.root, &[command, &text, "--remote", url]).output();
+            let out = String::from_utf8(out.unwrap().stdout).unwrap();
+            let lines: Vec<&str> = out.lines().filter(|l| l.contains("origin is ")).collect();
+            assert!(lines.len() == 1 && lines[0].contains(says), "{case} {out}");
+        }
+    }
+}
+
+/// The address pushes go to is asked about also when the project came from another one.
+#[test]
+fn setup_of_an_existing_repository_asks_about_its_push_url() {
+    let w = world("PRIVATE");
+    w.say("other", "PUBLIC");
+    let dir = w.env.root.join("mine");
+    w.git(&w.env.root, &["init", "-q", "-b", "main", "mine"]);
+    w.git(&dir, &["remote", "add", "origin", w.remote.to_str().unwrap()]);
+    w.git(&dir, &["config", "remote.origin.pushurl", "git@github.com:fixture/other"]);
+    let r = w.ok(&dir, &["setup"]);
+    assert_eq!(w.asked(), [QUESTION.replace("remote", "other")]);
+    let p = &r.v["publication"];
+    assert_eq!((&p["visibility"], &p["repository"]), (&json!("public"), &json!("fixture/other")), "{:#}", r.v);
+    assert_eq!((&p["journal"]["push"], &p["records"]), (&json!("metadata"), &json!("anonymous")), "{:#}", r.v);
+}
+
 #[test]
 fn storage_modes_keep_their_meaning() {
     let w = world("PUBLIC");

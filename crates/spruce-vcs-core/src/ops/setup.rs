@@ -89,9 +89,9 @@ pub fn init(
             .next("spruce init --create-remote ../<name>.git"));
     }
     if has_remote {
-        configure_refspecs(&pre, &crate::journal_sync::fetch_refspecs(&pre))?;
+        note_set_up(&pre);
     }
-    let repo = Repo::open(&dir, opts)?;
+    let repo = Repo::open(&dir, opts.clone())?;
     let g = repo.git.clone();
     repo.fetch()?;
     let mut seeded = false;
@@ -133,6 +133,15 @@ pub fn init(
         seeded = true;
     }
     repo.leave_main()?;
+    // the project's config came into the tree only now, from main or from the template: what is set up and said from
+    // here on is what the next command goes by
+    let warnings = repo.take_journal_warnings();
+    let repo = Repo::open(&dir, opts)?;
+    warnings.into_iter().for_each(|w| repo.journal_warning(w));
+    let local = repo.is_local_main();
+    if has_remote {
+        configure_refspecs(&repo, &crate::journal_sync::fetch_refspecs(&repo))?;
+    }
     let url = if has_remote { Some(g.run(&["remote", "get-url", &rname])?) } else { None };
     let place = match (&url, local) {
         (Some(u), false) => format!("remote {u}"),

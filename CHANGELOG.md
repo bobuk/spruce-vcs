@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`spruce init` and `spruce setup` for a project that exists already say what its own config sends.** They answered by the
+  config from before `main` was in the directory: a `journal.push`, `journal.mode` or `records = "local"` set on `main`
+  was not in `publication`, nor the note about the `push = "all"` of an old template. The journal refspecs of
+  `remote.<name>.fetch` follow the same config. Nothing changes for CM.
 - **Journals of finished tasks go away by themselves, and the history stays.** `status`, `start`, `commit` and `serve`
   hand a `spruce journal prune --auto` to the background, at most once an hour per clone. It takes sessions whose tasks
   are all merged or closed, 30 days after the last event or the end of the last task.
