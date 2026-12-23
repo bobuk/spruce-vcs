@@ -52,17 +52,6 @@ pub const LANGS2: [Tested; 9] = [
     (Lang::R, "r", "R/a.R"),
 ];
 
-/// A comment in this language.
-pub fn comment(lang: Lang, text: &str) -> String {
-    match lang {
-        Lang::Elixir | Lang::Bash | Lang::R => format!("# {text}\n"),
-        Lang::Zig => format!("// {text}\n"),
-        Lang::Haskell => format!("{{- {text} -}}\n"),
-        Lang::Markdown => format!("<!-- {text} -->\n"),
-        _ => format!("/* {text} */\n"),
-    }
-}
-
 /// The names of the languages in the table that merge under the strict rules, in its order.
 pub fn strict() -> Vec<&'static str> {
     Lang::known().into_iter().filter(|l| l.is_strict()).map(Lang::name).collect()

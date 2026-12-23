@@ -611,7 +611,7 @@ class A {
 }
 
 ## a comment below an indented body is the next declaration's
-covers: comments, edits, additions, indentation
+covers: trivia, compatible, additions, indentation
 @@ base
 class Cart {
   def total(a: Int): Int =
