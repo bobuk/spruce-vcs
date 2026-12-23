@@ -147,6 +147,38 @@ fn access_to_the_folders() {
         r.is(id, "repository", "blocker/checked/not_writable");
         mode(&dir, 0o755);
     }
+    // what cannot be read, and a file where a folder has to be
+    let spruce = w.app.join(".git/spruce");
+    mode(&spruce, 0o333);
+    let r = w.doctor();
+    mode(&spruce, 0o755);
+    let c = r.is("access.spruce", "repository", "blocker/checked/not_readable");
+    assert_eq!(c["commands"], json!([format!("ls -ld {}", spruce.display())]));
+    for (id, dir) in [
+        ("access.worktree", w.app.clone()),
+        ("access.git", w.app.join(".git/refs")),
+        ("access.journal", w.app.join(".git/objects")),
+    ] {
+        mode(&dir, 0o333);
+        let r = w.doctor();
+        mode(&dir, 0o755);
+        assert_eq!(r.is(id, "repository", "blocker/checked/not_readable")["path"], dir.to_str().unwrap());
+    }
+    let own = w.root.join("own tmp");
+    std::fs::create_dir(&own).unwrap();
+    w.set("TMPDIR", own.to_str().unwrap());
+    for (rights, want) in [(0o333, "blocker/checked/not_readable"), (0o555, "blocker/checked/not_writable")] {
+        mode(&own, rights);
+        let r = w.doctor();
+        mode(&own, 0o755);
+        assert_eq!((r.is("access.temp", "machine", want)["path"].as_str(), r.code), (own.to_str(), 1));
+    }
+    let file = w.root.join("file");
+    std::fs::write(&file, SECRET).unwrap();
+    w.set("TMPDIR", file.to_str().unwrap());
+    let r = w.doctor();
+    let c = r.is("access.temp", "machine", "blocker/checked/not_a_directory");
+    assert_eq!((r.code, &c["commands"]), (1, &json!([format!("ls -ld {}", file.display())])));
     let gone = w.root.join("no such tmp");
     w.set("TMPDIR", gone.to_str().unwrap());
     let r = w.doctor();
@@ -206,6 +238,81 @@ fn a_broken_repository_is_not_none() {
 
     w.set("GIT_DIR", w.root.join("nowhere").to_str().unwrap());
     w.doctor_in(&w.root).is("repository", "", "blocker/checked/damaged");
+}
+
+#[test]
+fn a_repository_of_another_user() {
+    let mut w = World::new();
+    w.set("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    let r = w.doctor();
+    let c = r.is("repository", "", "blocker/checked/other_owner").clone();
+    assert_eq!(c["commands"], json!([format!("git config --global --add safe.directory {}", w.app.display())]));
+    assert_eq!(r.code, 1);
+    // trusting it is the person's to do
+    let config = read(&w.root.join("gitconfig"));
+    w.fix().is("repository", "", "blocker/checked/other_owner");
+    assert_eq!(read(&w.root.join("gitconfig")), config);
+    w.follow(&w.root, &c);
+    w.doctor().is("repository", "", "ok/checked/open");
+}
+
+/// What only this clone knows of its tasks: all sent, kept back, not sent yet, and changed on both sides.
+#[test]
+fn records_that_others_do_not_have() {
+    const ID: &str = "repository.metadata";
+    const T1: &str = "refs/spruce/branches/t1";
+    let w = World::new();
+    // a private repository on a host: records go there as they are
+    on_a_host(&w);
+    let bare = w.root.join("r.git").display().to_string();
+    w.fake(
+        "ssh",
+        &ssh(&format!(
+            "case \"$*\" in *receive-pack*) exec git receive-pack '{bare}';; esac\nexec git upload-pack '{bare}'"
+        )),
+    );
+    w.fake("gh", PRIVATE);
+    let adopt = |name: &str, more: &[&str]| {
+        w.git(&w.app, &["branch", name, "origin/main"]);
+        w.ok(&w.app, &[&["branch", "adopt", name, "--desc", SECRET], more].concat());
+    };
+    // as another program changes a record
+    let edit = |text: &str| {
+        let new = w.git(&w.app, &["commit-tree", "-p", T1, "-m", text, &format!("{T1}^{{tree}}")]);
+        w.git(&w.app, &["update-ref", T1, &new]);
+    };
+    let looks = |want: &str, command: &str| {
+        let before = state_of(&w);
+        let r = w.doctor();
+        r.is(ID, "", want);
+        assert_eq!((r.code, r.commands(ID, "")), (0, vec![command.to_string()]));
+        w.fix().is(ID, "", want);
+        assert_eq!(state_of(&w), before, "neither doctor nor --fix sends or decides anything");
+        r
+    };
+    adopt("t1", &["--push"]);
+    w.doctor().is(ID, "", "ok/checked/sent");
+    adopt("t2", &[]);
+    looks("warning/checked/held", "spruce records");
+    w.git(&w.app, &["update-ref", "-d", "refs/spruce/branches/t2"]);
+    w.doctor().is(ID, "", "ok/checked/sent");
+
+    w.git(&w.app, &["switch", "-q", "t1"]);
+    edit("ours");
+    let r = looks("warning/checked/unsent", "spruce push");
+    w.follow(&w.app, r.check(ID, ""));
+    w.doctor().is(ID, "", "ok/checked/sent");
+
+    // (every command asks the remote anew)
+    personal(&w, "[git]\nfetch_fresh_secs = 0\n");
+    w.ok(&w.root, &["clone", "git@github.com:o/r.git", "mate"]);
+    let mate = w.root.join("mate");
+    w.git(&mate, &["switch", "-q", "-c", "t1", "origin/t1"]);
+    w.ok(&mate, &["desc", "theirs"]);
+    edit("ours again");
+    w.ok(&w.app, &["branch", "list"]);
+    let r = looks("warning/checked/conflict", "spruce records");
+    assert_eq!((&r.json["records"]["conflicts"], &r.json["records"]["pending"]), (&json!(1), &json!(0)));
 }
 
 #[test]
@@ -272,6 +379,12 @@ fn drivers_and_the_rules_that_ask_for_them() {
         w.fix().is(&id, "", "warning/checked/other_version");
         w.follow(&w.app, &c);
         w.doctor().is(&id, "", "ok/checked/installed");
+        // one that says nothing of itself
+        write_program(&other.join("spruce"), "echo S3NT1NEL; exit 1");
+        set(&format!("{key}.driver"), &format!("'{quoted}' merge-driver {kind} %O %A %B %P"));
+        let r = w.fix();
+        r.is(&id, "", "warning/incomplete/unknown");
+        assert_eq!((r.code, r.repair(&id, "repository")["outcome"].as_str()), (0, Some("skipped")));
         // one that is not there
         set(&format!("{key}.driver"), &format!("'/no/such/spruce' merge-driver {kind} %O %A %B %P"));
         let r = w.doctor();
@@ -538,6 +651,52 @@ fn in_each_place((a, config, skill, event): (&str, &str, &str, &str)) {
     w.no_agent_was_started();
 }
 
+/// A configuration without anything of spruce's that cannot be read: told, left alone, and in nobody's way.
+#[test]
+fn a_broken_configuration_of_somebody_else() {
+    for (a, config, ..) in AGENTS {
+        let w = World::new().with_agents();
+        let config = w.home.join(config);
+        put(&config, "{\n  \"token\": S3NT1NEL\n}");
+        let r = w.fix();
+        let id = format!("agent.{a}.hooks");
+        let c = r.is(&id, "global", "warning/checked/malformed");
+        assert!(c["reason"].as_str().unwrap().contains("(line 2, column "), "{c:#}");
+        assert_eq!((c["path"].as_str(), r.code), (config.to_str(), 0));
+        assert_eq!(r.commands(&id, "global"), [format!("spruce agent install {a} --global")]);
+        assert_eq!(r.repair(&id, "global")["outcome"], "skipped");
+        assert_eq!(read(&config), "{\n  \"token\": S3NT1NEL\n}");
+    }
+}
+
+/// Instructions from before `run`, `pr` and `sparse`, those of this version, and a copy somebody changed: doctor tells
+/// them apart for every agent in every place, and --fix brings the commands to the old ones only.
+#[test]
+fn old_instructions_lack_what_came_after_them() {
+    const LATER: [&str; 3] = ["spruce run", "spruce pr", "spruce sparse"];
+    assert!(LATER.iter().all(|c| !OLD.contains(c)));
+    let w = World::new().with_agents();
+    for (a, _, skill, _) in AGENTS {
+        for (scope, flag, base) in places(&w) {
+            install(&w, a, flag);
+            let (id, skill) = (format!("agent.{a}.instructions"), base.join(skill));
+            let edited = read(&skill).replace("spruce sparse", SECRET);
+            w.doctor().is(&id, scope, "ok/checked/current");
+            std::fs::write(&skill, &edited).unwrap();
+            w.fix().is(&id, scope, "warning/checked/changed");
+            assert_eq!(read(&skill), edited, "{a} {scope}");
+            std::fs::write(&skill, OLD).unwrap();
+            let r = w.doctor();
+            r.is(&id, scope, "warning/checked/old");
+            assert_eq!(r.commands(&id, scope), ["spruce doctor --fix"]);
+            w.fix().is(&id, scope, "ok/checked/current");
+            let now = read(&skill);
+            assert!(LATER.iter().all(|c| now.contains(c)), "{a} {scope}");
+            w.ok(&w.app, &[&["agent", "uninstall", a][..], &flag.split_whitespace().collect::<Vec<_>>()].concat());
+        }
+    }
+}
+
 fn read_if(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok()
 }
@@ -596,6 +755,14 @@ fn homes_given_by_the_environment_and_programs_by_path() {
     r.is("agent.gemini.command", "project", "ok/checked/available");
     let c = r.is("agent.cursor.command", "project", "warning/checked/other_version");
     assert_eq!((c["path"].as_str(), &c["commands"]), (other.to_str(), &json!(["command -v spruce"])));
+    // one that does not say which it is
+    w.fake("spruce", "echo S3NT1NEL; exit 1");
+    let r = w.doctor();
+    r.is("agent.cursor.command", "project", "warning/incomplete/unknown");
+    assert_eq!(
+        (r.code, r.commands("agent.cursor.command", "project")),
+        (0, vec![format!("{} --version", other.display())])
+    );
     std::fs::remove_file(&other).unwrap();
     let r = w.doctor();
     assert_eq!(r.code, 1);
@@ -629,7 +796,11 @@ fn fix_puts_back_what_was_installed_and_nothing_else() {
         before.push((a, event, config, skill, v));
     }
     let (refs, status) = (state_of(&w), w.git(&w.app, &["status", "--porcelain"]));
+    let mut other = w.cmd("sleep", &w.app).arg("60").spawn().unwrap();
     let r = w.fix();
+    assert!(other.try_wait().unwrap().is_none(), "a process of somebody else was stopped");
+    other.kill().unwrap();
+    other.wait().unwrap();
     assert_eq!((r.code, &r.json["fixed"]), (0, &json!(true)), "{:#}", r.json["checks"]);
     for (a, event, config, skill, old) in &before {
         r.is(&format!("agent.{a}.hooks"), "global", "ok/checked/complete");
@@ -1156,12 +1327,106 @@ fn a_journal_repository_of_its_own() {
         r.is("journal.delivery", "", "ok/checked/never_sent");
         assert_eq!(r.code, i32::from(want.starts_with("blocker")));
     }
+    // git's config leads the address to another place than the one that is set
+    remote("https://github.com/o/journal");
+    w.git(&w.app, &["config", "url./elsewhere/S3NT1NEL.insteadOf", "https://github.com/o/journal"]);
+    let r = w.doctor();
+    r.is("journal.mode", "", "blocker/checked/remote_substituted");
+    r.is("journal.delivery", "", "ok/checked/never_sent");
+    r.is("remote.journal", "", "-/not_applicable/not_applicable");
+    assert_eq!((r.code, r.commands("journal.mode", "")), (1, vec!["spruce journal sources".to_string()]));
+    w.git(&w.app, &["config", "--remove-section", "url./elsewhere/S3NT1NEL"]);
     // only the person says where journals go
     personal(&w, "");
     put(&w.app.join(".spruce/config.toml"), "[journal]\nmode = \"remote\"\nremote = \"git@github.com:o/x.git\"\n");
     let r = w.doctor();
     let why = r.is("journal.mode", "", "blocker/checked/bad_remote")["reason"].as_str().unwrap().to_string();
     assert!(why.contains("only taken from your own settings"), "{why}");
+}
+
+/// The journal's own repository is asked as the project's is, and each answer is told of it alone.
+#[test]
+fn what_is_said_of_the_journal_repository() {
+    let mut w = World::new();
+    personal(&w, "[journal]\nmode = \"remote\"\nremote = \"git@github.com:o/journal.git\"\n");
+    w.fake("gh", PRIVATE);
+    for (says, want, code) in [
+        ("ssh: Could not resolve hostname x", "blocker/checked/offline", 6),
+        ("Host key verification failed.", "blocker/checked/host_key", 6),
+        ("fatal: '/x' does not appear to be a git repository", "blocker/checked/missing", 1),
+        ("ssh: connect to host x port 22: Connection timed out", "warning/incomplete/timeout", 0),
+    ] {
+        w.fake("ssh", &ssh(&format!("echo \"{says} S3NT1NEL\" >&2; exit 255")));
+        let r = w.doctor();
+        r.is("remote.journal", "", want);
+        r.is("remote.project", "", "ok/checked/reachable");
+        assert_eq!(r.code, code, "{says}");
+    }
+    w.fake("ssh", &ssh("echo 'Permission denied (publickey).' >&2; exit 255"));
+    w.set("SSH_AUTH_SOCK", "/home/x/.1password/agent.sock");
+    w.doctor().is("remote.journal", "", "warning/incomplete/may_ask");
+    for (gh, want) in [
+        ("echo 'gh: Not Found (HTTP 404) S3NT1NEL' >&2; exit 1", "warning/incomplete/unknown"),
+        ("echo 'please run: gh auth login' >&2; exit 4", "warning/incomplete/no_login"),
+        ("", "warning/incomplete/no_provider"),
+        ("sleep 60", "warning/incomplete/timeout"),
+    ] {
+        if gh.is_empty() {
+            std::fs::remove_file(w.bin.join("gh")).unwrap();
+        } else {
+            w.fake("gh", gh);
+        }
+        if gh == "sleep 60" {
+            w.set("SPRUCE_TEST_DOCTOR", "probe_ms=4000;round_ms=60000");
+        }
+        let r = w.report(&w.app, &["--json", "doctor"]);
+        r.is("visibility.journal", "", want);
+        r.is("journal.delivery", "", "warning/incomplete/unknown");
+    }
+}
+
+/// Both remotes in the way at once: only the network and the login make 6, another blocker beside them 1.
+#[test]
+fn blockers_of_two_remotes() {
+    let w = World::new();
+    on_a_host(&w);
+    w.fake("gh", PRIVATE);
+    personal(&w, "[journal]\nmode = \"remote\"\nremote = \"git@github.com:o/journal.git\"\n");
+    let offline = "echo 'ssh: Could not resolve hostname x' >&2; exit 255";
+    for (journal, want, code) in [
+        ("Permission denied (publickey).", "blocker/checked/not_authorized", 6),
+        ("ERROR: Repository not found.", "blocker/checked/missing_or_denied", 1),
+        ("S3NT1NEL", "warning/incomplete/unknown", 6),
+    ] {
+        w.fake("ssh", &ssh(&format!("case \"$*\" in *o/journal*) echo '{journal}' >&2; exit 255;; esac\n{offline}")));
+        let r = w.doctor();
+        r.is("remote.project", "", "blocker/checked/offline");
+        r.is("remote.journal", "", want);
+        let kind = if code == 6 { "doctor_network" } else { "doctor_blocked" };
+        assert_eq!((r.code, r.json["error"]["kind"].as_str()), (code, Some(kind)), "{journal}");
+    }
+}
+
+#[test]
+fn room_the_journals_take() {
+    let w = World::new();
+    let ok = "ok/checked/measured";
+    w.ok(&w.app, &["journal", "record", "--session", "s1", "--type", "note", "--no-snapshot"]);
+    w.doctor().is("journal.space", "", ok);
+    for (config, want, commands) in [
+        ("prune_max_bytes = 1", "warning/checked/over_limit", vec!["spruce journal prune --auto --dry-run"]),
+        ("prune_max_bytes = 1073741824", ok, vec![]),
+        ("prune_max_bytes = \"S3NT1NEL\"", "warning/checked/bad_settings", vec![]),
+        ("prune_after = \"S3NT1NEL\"", "warning/checked/bad_settings", vec![]),
+    ] {
+        personal(&w, &format!("[journal]\n{config}\n"));
+        let before = state_of(&w);
+        let r = w.doctor();
+        r.is("journal.space", "", want);
+        assert_eq!((r.code, r.commands("journal.space", "")), (0, commands.iter().map(|c| c.to_string()).collect()));
+        w.fix().is("journal.space", "", want);
+        assert_eq!(state_of(&w), before, "{config}: nothing is pruned");
+    }
 }
 
 /// Lines of a Claude Code transcript.
@@ -1172,8 +1437,11 @@ fn line(kind: &str, id: &str, text: &str) -> String {
     json!({ "type": kind, "uuid": id, "timestamp": "2026-12-20T10:00:00Z", "message": message }).to_string() + "\n"
 }
 
+/// A step told to spruce as Claude Code tells it. Never the end of a turn: that leaves a process behind
+/// (`agent flush --delay 3`) which writes to the journal seconds later, in the middle of what the test looks at.
 fn hook(w: &World, payload: Value) {
     use std::io::Write;
+    assert_ne!(payload["hook_event_name"], "Stop", "its late flush would race with the test");
     let mut c = w.cmd(SPRUCE, &w.app).args(["agent", "hook", "claude"]).stdin(Stdio::piped()).spawn().unwrap();
     c.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
     assert!(c.wait().unwrap().success());
@@ -1199,8 +1467,6 @@ fn steps_that_wait_are_missing_and_were_not_sent_are_three_counts() {
     };
     hook(&w, ev("SessionStart", json!({ "source": "startup" })));
     hook(&w, ev("UserPromptSubmit", json!({ "prompt": "One" })));
-    // (not the end of a turn: what that leaves behind reads the transcript again seconds later, and would record what has
-    // to be missing below)
     hook(&w, ev("SessionEnd", json!({ "reason": "other" })));
     w.ok(&w.app, &["journal", "resync", "--all"]);
     let (base, r) = counts(&w);
@@ -1243,6 +1509,14 @@ fn steps_that_wait_are_missing_and_were_not_sent_are_three_counts() {
     }
     w.ok(&w.app, &["status"]);
     assert_eq!(counts(&w).0[0], 0);
+    // one that could not even wait is lost: told, and none of the counts
+    w.set("SPRUCE_TEST_JOURNAL", "queue=enospc;publish=enospc");
+    w.spruce(&w.app, &["journal", "record", "--session", "s2", "--type", "note", "--no-snapshot"]);
+    w.env.clear();
+    let (now, r) = counts(&w);
+    assert_eq!(now[..4], [0, 0, 0, 0]);
+    let c = r.is("journal.queue", "", "warning/checked/skipped");
+    assert_eq!((&c["commands"], &r.json["unrecorded"][0]["skipped"]), (&json!(["spruce journal"]), &json!(1)));
 
     // what is in the journal and was not sent; the push sends it
     let before = counts(&w).0[4];
@@ -1326,6 +1600,11 @@ fn keys_of_gpg() {
     for format in ["x509", "S3NT1NEL"] {
         signing(&format!("{ON}[gpg]\n\tformat = {format}\n")).doctor().is("signing", "", "warning/incomplete/unknown");
     }
+    // a store that does not answer
+    let mut w = signing(ON);
+    w.fake("gpg", "sleep 60");
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=1500;round_ms=60000");
+    w.report(&w.app, &["--json", "doctor"]).is("signing", "", "warning/incomplete/timeout");
     // a key that is set and not needed is in nobody's way
     let w = signing("[user]\n\tsigningkey = S3NT1NEL\n");
     w.fake("gpg", "exit 2");
@@ -1370,6 +1649,20 @@ fn keys_of_ssh() {
         if want.ends_with("locked") {
             assert_eq!(r.commands("signing", ""), [format!("ssh-add {}", w.home.join("k").display())]);
         }
+    }
+}
+
+/// Without `user.signingkey` git finds the key in other ways, which are not run.
+#[test]
+fn a_key_nobody_names() {
+    let on = "[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n";
+    signing(on).doctor().is("signing", "", "blocker/checked/missing");
+    let w = signing(&format!("{on}[gpg \"ssh\"]\n\tdefaultKeyCommand = touch S3NT1NEL-ran\n"));
+    w.doctor().is("signing", "", "warning/incomplete/unknown");
+    assert!(!w.app.join("S3NT1NEL-ran").exists());
+    // no signing at all, and one that is switched off
+    for config in ["", "[commit]\n\tgpgsign = false\n"] {
+        signing(config).doctor().is("signing", "", "ok/checked/unconfigured");
     }
 }
 
@@ -1432,6 +1725,40 @@ fn a_git_that_hangs_holds_nothing_up() {
     r.is("git.version", "", "warning/incomplete/timeout");
     r.is("repository", "", "warning/incomplete/timeout");
     r.is("spruce.path", "", "ok/checked/same");
+    assert_eq!(r.code, 0);
+}
+
+/// A git that hangs, or fails, only for some questions: exactly their checks are not finished.
+#[test]
+fn a_git_that_hangs_at_some_questions() {
+    let mut w = World::new();
+    let git = w.bin.join("git").canonicalize().unwrap();
+    // (spruce asks git for its folder and starts the one there: that is this one too)
+    let here = format!("[ \"$*\" != --exec-path ] || {{ echo '{}'; exit; }}", w.bin.display());
+    let on = |what: &str, then: &str| {
+        w.fake("git", &format!("{here}\ncase \" $* \" in {what}) {then};; esac\nexec '{}' \"$@\"", git.display()));
+    };
+    on("*' ls-files '*", "echo S3NT1NEL >&2; exit 128");
+    let r = w.doctor();
+    r.is("paths.secrets", "", "warning/incomplete/unknown");
+    r.is("repository.metadata", "", "ok/checked/sent");
+    on("*' check-attr '*|*'merge\\.spruce-'*|*' ls-files '*|*' for-each-ref '*|*' cat-file '*", "sleep 60");
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=4000;round_ms=60000");
+    let r = w.report(&w.app, &["--json", "doctor"]);
+    for id in [
+        "journal.transcripts",
+        "journal.unsent",
+        "attributes",
+        "driver.lock",
+        "driver.code",
+        "paths.secrets",
+        "repository.metadata",
+        "journal.queue",
+    ] {
+        r.is(id, "", "warning/incomplete/timeout");
+    }
+    r.is("repository", "", "ok/checked/open");
+    r.is("remote.project", "", "ok/checked/reachable");
     assert_eq!(r.code, 0);
 }
 

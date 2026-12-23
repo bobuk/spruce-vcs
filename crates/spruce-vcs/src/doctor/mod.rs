@@ -883,6 +883,95 @@ fn part_of(name: &str) -> Value {
 mod tests {
     use super::*;
 
+    /// An open repository set up with spruce, of which nothing else was found out.
+    fn only_opened() -> Facts {
+        let repo = json!({
+            "root": "/x", "git_dir": "/x/.git", "common_dir": "/x/.git", "spruce": true, "remote": "origin",
+            "has_remote": true, "fetch_urls": ["git@h:o/r"], "push_urls": ["git@h:o/r"],
+            "journal": { "enabled": true, "push": "all",
+                         "active": { "mode": "remote", "dir": "/x/.git/j", "url": "git@h:o/j" } },
+        });
+        Facts { place: Place::Open(repo), ..Facts::default() }
+    }
+
+    /// What no probe answered in time is told as that by every check, and never as good.
+    #[test]
+    fn nothing_that_was_not_found_out_is_fine() {
+        let f = only_opened();
+        let checks = judge(&f);
+        let mut late: Vec<&str> = checks.iter().filter(|c| c.outcome == "timeout").map(|c| c.id.as_str()).collect();
+        late.sort();
+        let want = [
+            "access.git",
+            "access.journal",
+            "access.spruce",
+            "access.temp",
+            "access.worktree",
+            "attributes",
+            "disk.git",
+            "disk.journal",
+            "disk.worktree",
+            "driver.code",
+            "driver.lock",
+            "fsmonitor",
+            "git.version",
+            "journal.queue",
+            "journal.space",
+            "journal.transcripts",
+            "journal.unsent",
+            "paths.secrets",
+            "publications",
+            "remote.journal",
+            "remote.project",
+            "repository.metadata",
+            "signing",
+            "visibility.journal",
+            "visibility.project",
+        ];
+        assert_eq!(late, want);
+        for c in checks.iter().filter(|c| c.outcome == "timeout") {
+            assert_eq!((c.severity, c.status), (Severity::Warning, Status::Incomplete), "{c:?}");
+        }
+        assert_eq!(exit_code(&checks), 0);
+        // the text and the JSON have each of them
+        let out = report(&f, &checks, &[], false);
+        for (c, v) in checks.iter().zip(out.data["checks"].as_array().unwrap()) {
+            assert!(out.human.contains(&format!("{} [{}] {}", c.id, c.scope, c.outcome)), "{c:?}");
+            assert_eq!((v["id"].as_str(), v["outcome"].as_str()), (Some(c.id.as_str()), Some(c.outcome)));
+        }
+    }
+
+    /// What no test can make a machine do: a file system that does not say its room, a reason of the core that has no
+    /// words here, daemons where there are none.
+    #[test]
+    fn answers_machines_seldom_give() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let mut f = only_opened();
+        let find = |f: &Facts, id: &str| judge(f).into_iter().find(|c| c.id == id).unwrap();
+        for name in ["worktree", "git", "spruce", "journal"] {
+            f.volumes.insert(name, machine::Volume::default());
+            if name != "spruce" {
+                let c = find(&f, &format!("disk.{name}"));
+                assert_eq!((c.outcome, c.status, c.commands.len()), ("unknown", Status::Incomplete, 1), "{name}");
+            }
+            // a file where the folder has to be
+            f.volumes.insert(name, machine::volume(name, std::slice::from_ref(&file)));
+            let c = find(&f, &format!("access.{name}"));
+            assert_eq!((c.outcome, c.severity, c.path), ("not_a_directory", Severity::Blocker, Some(file.clone())));
+        }
+        let Place::Open(repo) = &mut f.place else { unreachable!() };
+        (repo["journal"]["active"], repo["journal"]["problem"]) = (Value::Null, json!("SECRET"));
+        let c = find(&f, "journal.mode");
+        assert_eq!((c.outcome, c.severity), ("unusable", Severity::Blocker));
+        assert!(!c.reason.contains("SECRET") && c.commands.len() == 1, "{c:?}");
+        f.daemons = Some(daemons_part(vec![]));
+        let c = find(&f, "fsmonitor");
+        let want = if cfg!(target_os = "macos") { "none_leaked" } else { "not_applicable" };
+        assert_eq!((c.outcome, c.severity), (want, Severity::Ok));
+    }
+
     #[test]
     fn exit_codes_of_mixed_blockers() {
         let net = || Check::blocker("remote.project", "repository", "offline", "x").because(Cause::Network);
