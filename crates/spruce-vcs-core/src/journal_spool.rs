@@ -145,7 +145,8 @@ pub struct Loss {
 #[non_exhaustive]
 pub struct Counts {
     pub source: String,
-    /// New sessions are recorded here.
+    /// New sessions are recorded here (in JSON, `spruce journal sources` says it).
+    #[serde(skip)]
     pub active: bool,
     /// Steps that wait to be published.
     pub pending: usize,
@@ -772,12 +773,13 @@ fn drain(
             Some(ev) => Ok(ev),
             None => repo.holding(|| {
                 let step = if checked { step.clone() } else { recheck(repo, store, step.clone())? };
-                publish(repo, store, &step, tip.take())
+                let ev = publish(repo, store, &step, tip.take())?;
+                fault("published")?;
+                Ok(ev)
             }),
         };
         match done {
             Ok(ev) => {
-                fault("published")?;
                 out.published += 1;
                 // (a file that stays is found to be published by the next one who looks)
                 if std::fs::remove_file(&path).is_ok() && !checked {
