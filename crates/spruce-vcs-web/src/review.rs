@@ -30,6 +30,14 @@ struct Flash {
     text: String,
     paths: Vec<String>,
     next: Vec<String>,
+    /// What the visitor wrote, when it was refused.
+    draft: String,
+}
+
+impl Flash {
+    fn ok(text: String) -> Flash {
+        Flash { ok: true, text, paths: vec![], next: vec![], draft: String::new() }
+    }
 }
 
 static SERVER: OnceLock<Server> = OnceLock::new();
@@ -86,7 +94,8 @@ pub fn post(root: &Path, path: &str, access: Access, body: &[u8]) -> Resp {
     }
     // `/branch/<name>/<action>`; the name may span several segments when its `/` was not encoded
     let [b, name @ .., action] = segs.as_slice() else { return refuse(404, "not found") };
-    if b != "branch" || name.is_empty() || !["review", "merge", "close", "reopen"].contains(&action.as_str()) {
+    if b != "branch" || name.is_empty() || !["review", "thread", "merge", "close", "reopen"].contains(&action.as_str())
+    {
         return refuse(404, "not found");
     }
     let name = &name.join("/");
@@ -94,6 +103,15 @@ pub fn post(root: &Path, path: &str, access: Access, body: &[u8]) -> Resp {
         Ok(r) => r,
         Err(e) => return refuse(500, &e.message),
     };
+    if action == "thread" {
+        let done = super::threads::post(&repo, name, &f);
+        let mut flash = done.result.map_or_else(flash_err, Flash::ok);
+        flash.draft = done.draft;
+        let query = if done.query.is_empty() { String::new() } else { format!("&{}", done.query) };
+        let to = stash(srv, flash, &format!("/branch/{}", enc(name)));
+        let location = Some(format!("{to}{query}#{}", done.fragment));
+        return Resp { status: 303, body: String::new(), location };
+    }
     let field = |k: &str| f.get(k).map(|s| s.trim().to_string()).unwrap_or_default();
     let op_args = vec!["(viewer)".to_string(), action.clone(), name.clone()];
     let res = repo.op(action, &op_args, || match action.as_str() {
@@ -118,10 +136,7 @@ pub fn post(root: &Path, path: &str, access: Access, body: &[u8]) -> Resp {
         "reopen" => branch_cmd::reopen_in(&repo, name.clone()).map(|o| o.human),
         _ => Err(Error::new(spruce_vcs_core::error::USAGE, "not_found", "not found")),
     });
-    let flash = match res {
-        Ok(t) => Flash { ok: true, text: t, paths: vec![], next: vec![] },
-        Err(e) => flash_err(e),
-    };
+    let flash = res.map_or_else(flash_err, Flash::ok);
     Resp { status: 303, body: String::new(), location: Some(stash(srv, flash, &format!("/branch/{}", enc(name)))) }
 }
 
@@ -154,11 +169,7 @@ fn fork_step(srv: &Server, root: &Path, session: &str, step: &str, f: &HashMap<S
             Resp {
                 status: 303,
                 body: String::new(),
-                location: Some(stash(
-                    srv,
-                    Flash { ok: true, text, paths: vec![], next: vec![] },
-                    &format!("/branch/{}", enc(&name)),
-                )),
+                location: Some(stash(srv, Flash::ok(text), &format!("/branch/{}", enc(&name)))),
             }
         }
         Err(e) => {
@@ -202,20 +213,24 @@ fn flash_err(e: Error) -> Flash {
         .map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect())
         .unwrap_or_default();
     let e = *e.0;
-    Flash { ok: false, text: e.message, paths, next: e.next }
+    Flash { ok: false, text: e.message, paths, next: e.next, draft: String::new() }
 }
 
 // ---------- rendering ----------
 
+fn flash_of(query: &str) -> Option<Flash> {
+    let id = super::html::qparam(query, "flash").filter(|_| auth::current().act)?;
+    SERVER.get().and_then(|s| s.flashes.lock().ok().and_then(|m| m.get(&id).cloned()))
+}
+
+/// The text of a thread that was refused, to write on.
+pub fn draft(query: &str) -> String {
+    flash_of(query).map(|f| f.draft).unwrap_or_default()
+}
+
 /// The outcome of the last action, if the page was reached through its redirect.
 pub fn flash(query: &str) -> String {
-    if !auth::current().act {
-        return String::new();
-    }
-    let Some(id) = super::html::qparam(query, "flash") else { return String::new() };
-    let Some(f) = SERVER.get().and_then(|s| s.flashes.lock().ok().and_then(|m| m.get(&id).cloned())) else {
-        return String::new();
-    };
+    let Some(f) = flash_of(query) else { return String::new() };
     let mut s =
         format!("<div class=\"hint flash{}\" role=\"status\"><span>{}", if f.ok { "" } else { " warn" }, esc(&f.text));
     if !f.paths.is_empty() {
@@ -234,7 +249,7 @@ pub fn pill_for(repo: &Repo, m: &BranchMeta) -> String {
     if review::changes_requested(repo, m) { pill("warn", "changes requested") } else { String::new() }
 }
 
-fn hidden_token() -> String {
+pub(super) fn hidden_token() -> String {
     format!("<input type=\"hidden\" name=\"token\" value=\"{}\">", esc(token()))
 }
 
@@ -266,6 +281,16 @@ pub fn review_card(repo: &Repo, m: &BranchMeta) -> String {
         inner.push_str(&format!(
             "<div class=\"hint warn\"><span>{} requested changes; open until an approval or the next push</span></div>",
             esc(&c.author)
+        ));
+    }
+    let fixes = r.requests(&head).fixes;
+    if m.status == Status::Open && !fixes.is_empty() {
+        let links: Vec<String> =
+            fixes.iter().map(|t| format!("<a href=\"?thread={0}#{0}\">{1}</a>", enc(&t.id), esc(&t.place()))).collect();
+        inner.push_str(&format!(
+            "<div class=\"hint warn\"><span>{} requested fix(es) on lines, open until resolved: {}</span></div>",
+            fixes.len(),
+            links.join(", ")
         ));
     }
     if r.comments.is_empty() {

@@ -6,6 +6,7 @@ use crate::journal_sync::Along;
 use crate::meta::{self, BranchMeta, Conflict, Status, meta_ref};
 use crate::output::Out;
 use crate::repo::{RefUpdate, Repo};
+use crate::safe::quarantine::Quarantine;
 use crate::safe::{quarantine, stage};
 use crate::util::{first_line, short};
 use serde_json::json;
@@ -165,15 +166,18 @@ pub(crate) fn publish(repo: &Repo, force: bool, fetched: bool, changes: &[Change
     }
 }
 
-fn publish_now(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> Result<(Out, BranchMeta)> {
+/// The task that is checked out, when it can be pushed.
+pub(crate) fn open_task(repo: &Repo) -> Result<String> {
     let b = repo.require_branch()?;
-    if repo.merge_in_progress() {
-        return Err(merge_in_progress_err());
-    }
-    if !fetched {
-        repo.fetch()?;
-    }
-    let head = repo.head().ok_or_else(|| Error::new(USAGE, "no_commits", "nothing to push"))?;
+    if repo.merge_in_progress() { Err(merge_in_progress_err()) } else { Ok(b) }
+}
+
+pub(crate) fn no_commits() -> Error {
+    Error::new(USAGE, "no_commits", "nothing to push")
+}
+
+/// What a push of the task `b` at `head`, with `changes` of its record, sends. After a fetch; no ref moves.
+pub(crate) fn plan(repo: &Repo, b: String, head: String, force: bool, changes: &[Change]) -> Result<Planned> {
     let remote = repo.remote_head(&b);
     let mut ups = vec![];
     // the record, its commit on the remote and the one it will have
@@ -210,6 +214,24 @@ fn publish_now(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> R
     if old.as_ref() != Some(&commit) || crate::record_sync::waits(repo, &meta_ref(&b)) {
         ups.push(RefUpdate { src: Some(commit), dst: meta_ref(&b), expect: old });
     }
+    Ok(Planned { branch: b, head, record: m, ups })
+}
+
+/// What a push of a task sends: its branch, its record as it will be, and the updates of both that the remote needs.
+pub(crate) struct Planned {
+    pub branch: String,
+    pub head: String,
+    pub record: BranchMeta,
+    pub ups: Vec<RefUpdate>,
+}
+
+fn publish_now(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> Result<(Out, BranchMeta)> {
+    let b = open_task(repo)?;
+    if !fetched {
+        repo.fetch()?;
+    }
+    let head = repo.head().ok_or_else(no_commits)?;
+    let Planned { branch: b, head, record: m, ups } = plan(repo, b, head, force, changes)?;
     let pushed = !ups.is_empty();
     check_sent(repo, &ups, m.pr.as_ref(), &b, &head)?;
     let along = if pushed { Some(Along::prepare(repo)?).filter(|a| !a.refs.is_empty()) } else { None };
@@ -249,6 +271,51 @@ fn publish_now(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> R
 
 pub fn push(repo: &Repo, force: bool) -> Result<Out> {
     push_in(repo, force)
+}
+
+/// `spruce push --dry-run`: who would get what from [`push`] now. Fetches; nothing is sent.
+pub fn push_preview(repo: &Repo, force: bool) -> Result<Out> {
+    let b = open_task(repo)?;
+    repo.fetch()?;
+    let q = Quarantine::new(&repo.git)?;
+    let look = repo.aside(&q);
+    let head = repo.head().ok_or_else(no_commits)?;
+    let p = plan(&look, b, head, force, &[])?;
+    let dirty = repo.is_dirty()?;
+    let mut sent = crate::preview::of_task(&look, &p, force)?;
+    if dirty {
+        sent.note("uncommitted changes are not part of it");
+    }
+    let data = json!({ "dry_run": true, "branch": p.branch, "head": p.head, "uncommitted_changes": dirty,
+                       "would_send": sent.json() });
+    Ok(Out::new(
+        format!("push of {} at {} (dry run, nothing was sent)\n{}", p.branch, short(&p.head), sent.human()),
+        data,
+    )
+    .next(if force { "spruce push --force" } else { "spruce push" }))
+}
+
+/// The commit [`commit_in`] would make now of everything in the worktree, written by `look`; `None`: nothing changed.
+/// Hooks of the repository do not run.
+pub(crate) fn would_commit(look: &Repo, q: &Quarantine) -> Result<Option<String>> {
+    let index = q.folder().join("index-to-look");
+    match std::fs::copy(look.git_dir.join("index"), &index) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let git = look.git.with_env("GIT_INDEX_FILE", &index.to_string_lossy());
+    git.run(&["add", "-A", "--sparse"])?;
+    let files = git.run(&["diff", "--cached", "--name-only", "--no-renames"])?;
+    let files: Vec<String> = files.lines().filter(|l| !l.is_empty()).map(String::from).collect();
+    if files.is_empty() {
+        return Ok(None);
+    }
+    if let Some(b) = look.current_branch() {
+        crate::locks::check(look, &b, &files)?;
+    }
+    let tree = git.run(&["write-tree"])?;
+    let parents: Vec<String> = look.head().into_iter().collect();
+    look.git.commit_tree(&tree, &parents, &look.config.checkpoint.message).map(Some)
 }
 
 pub fn conflict_err(paths: Vec<String>) -> Error {
@@ -657,7 +724,20 @@ pub fn status(repo: &Repo) -> Result<Out> {
     let ready = meta.as_ref().is_some_and(|m| meta::is_ready(repo, m)) && remote == head;
     let description = meta.as_ref().map(|m| m.description.clone()).unwrap_or_default();
     let merging = repo.merge_in_progress();
-    let requested = meta.as_ref().map(|m| crate::review::open_items(repo, m)).unwrap_or_default();
+    // the change request that stands, and everything requested with the fixes that threads ask for
+    let general = meta.as_ref().map(|m| crate::review::open_items(repo, m)).unwrap_or_default();
+    let requested = match (&meta, &record) {
+        (Some(m), Some(c)) => {
+            let r = crate::review::read_at(&repo.git, c);
+            super::review::requested_json(&r, m, &crate::review::head_of(repo, m))
+        }
+        _ => vec![],
+    };
+    let mut threads = match (&meta, &record) {
+        (Some(m), Some(c)) => crate::review::threads_at(repo, m, c),
+        _ => vec![],
+    };
+    threads.retain(|t| t.state == "open");
     // marked ready, but it may not land: what it waits for; what path owners want is said before that too
     let crate::policy::Standing { mut blockers, path_owners } = match (&meta, &record) {
         (Some(m), Some(c)) => crate::policy::standing(repo, m, c),
@@ -700,6 +780,8 @@ pub fn status(repo: &Repo) -> Result<Out> {
     } else {
         if !requested.is_empty() {
             next.push("spruce review   # changes requested: address them".into());
+        } else if !threads.is_empty() {
+            next.push(format!("spruce review   # {} open thread(s) on lines", threads.len()));
         }
         if !files.is_empty() {
             next.push("spruce commit".into());
@@ -775,9 +857,10 @@ pub fn status(repo: &Repo) -> Result<Out> {
             s => format!("  stacked on {} ({}): `spruce pull` restacks onto {}\n", p.name, s.as_str(), repo.main),
         });
     }
-    if !requested.is_empty() {
-        human.push_str(&super::review::status_lines(&requested));
+    if !general.is_empty() {
+        human.push_str(&super::review::status_lines(&general));
     }
+    human.push_str(&super::review::status_threads(&threads));
     for w in blockers.iter().filter(|w| w.kind == crate::policy::BlockerKind::MissingApprovals) {
         human.push_str(&format!("  {}\n", w.message));
     }
@@ -824,7 +907,8 @@ pub fn status(repo: &Repo) -> Result<Out> {
             "parent": parent.as_ref().map(|p| json!({ "name": p.name, "status": p.status.as_str() })),
             "locks": { "held": held, "blocking": blocking },
             "changes": files,
-            "changes_requested": super::review::status_json(&requested),
+            "changes_requested": requested,
+            "review_threads": threads,
             "path_owners": path_owners,
             "overlaps": crate::overlap::to_json(&overlaps),
             "fetched_secs_ago": crate::fetched::secs_ago(repo, Some(&b)),

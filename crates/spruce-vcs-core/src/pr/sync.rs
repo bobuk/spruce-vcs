@@ -1,5 +1,6 @@
 //! `pr sync`: GitHub's view of a PR, merged into the task's `pr.toml` (only what is new, keyed by GitHub ids),
-//! attachments downloaded into blobs, and verdicts turned into spruce review comments.
+//! attachments downloaded into blobs, and verdicts turned into spruce review comments. Then the threads on lines that
+//! GitHub lacks go there (`threads.rs`).
 
 use super::data::{self, Attachment, Discussion, PrCheck};
 use super::{FILE, FILE_PREFIX, Gh, PrRef, PrSynced};
@@ -25,7 +26,9 @@ pub(crate) struct Fetched {
     pub pr: Value,
     comments: Vec<Value>,
     reviews: Vec<Value>,
-    line_comments: Vec<Value>,
+    pub line_comments: Vec<Value>,
+    /// `None`: GitHub did not say.
+    pub threads: Option<Vec<super::threads::Remote>>,
     events: Vec<Value>,
     commits: Vec<Value>,
     checks: Vec<PrCheck>,
@@ -67,6 +70,7 @@ pub(crate) fn fetch(repo: &Repo, gh: &Gh, pr: &PrRef) -> Result<Fetched> {
         .and_then(|d| d["repository"]["pullRequest"]["reviewDecision"].as_str().map(String::from));
     Ok(Fetched {
         review_decision,
+        threads: super::threads::fetch(repo, gh, pr),
         comments: pages(format!("{base}/issues/{n}/comments?per_page=100"))?,
         reviews: pages(format!("{base}/pulls/{n}/reviews?per_page=100"))?,
         line_comments: pages(format!("{base}/pulls/{n}/comments?per_page=100"))?,
@@ -230,7 +234,7 @@ fn merge(d: &mut Discussion, f: &Fetched, pr: &PrRef, red: &Redactor, n: &mut Pr
         }
     }
     for mut c in f.line_comments.iter().filter_map(data::line_comment_of) {
-        c.body = red.redact(&c.body);
+        c.body = red.redact(&super::threads::unmarked(&c.body));
         n.line_comments += upsert(&mut d.line_comments, c.clone(), |x| x.id == c.id) as usize;
     }
     for e in f.events.iter().filter_map(data::event_of) {
@@ -275,7 +279,7 @@ fn verdicts(reviews: &[data::PrReview]) -> Vec<Comment> {
         .collect()
 }
 
-fn read_blob(repo: &Repo, files: &[(String, String)], name: &str) -> Option<String> {
+pub(super) fn read_blob(repo: &Repo, files: &[(String, String)], name: &str) -> Option<String> {
     let (_, id) = files.iter().find(|(n, _)| n == name)?;
     let b = repo.git.read_many(std::slice::from_ref(id)).ok()?.pop()??;
     Some(String::from_utf8_lossy(&b).into_owned())
@@ -330,11 +334,19 @@ pub(crate) fn sync(repo: &Repo, gh: &Gh, branch: &str) -> Result<PrSynced> {
     let (m, commit) = meta::read(&repo.git, branch)?.ok_or_else(|| meta::not_found(branch))?;
     let pr = m.pr.ok_or_else(|| no_pr(branch))?;
     let news = news(repo, gh, &pr, super::discussion_at(repo, &commit).as_ref())?;
-    keep(repo, branch, &pr, news)
+    exchange(repo, gh, branch, &pr, news)
+}
+
+/// Keep the news, then send the threads GitHub lacks.
+pub(crate) fn exchange(repo: &Repo, gh: &Gh, branch: &str, pr: &PrRef, news: News) -> Result<PrSynced> {
+    let mut n = keep(repo, branch, pr, news)?;
+    super::threads::publish(repo, gh, branch, &mut n)?;
+    n.changes_requested = review::changes_requested(repo, &repo.branch(branch)?);
+    Ok(n)
 }
 
 /// Put the news of `pr` in the record of the task `branch`.
-pub(crate) fn keep(repo: &Repo, branch: &str, pr: &PrRef, news: News) -> Result<PrSynced> {
+fn keep(repo: &Repo, branch: &str, pr: &PrRef, news: News) -> Result<PrSynced> {
     let News { said: f, downloads, .. } = news;
     let red = Redactor::new(&repo.config.journal.redact_patterns)?;
     let mut blobs = vec![];
@@ -364,14 +376,11 @@ pub(crate) fn keep(repo: &Repo, branch: &str, pr: &PrRef, news: News) -> Result<
                 }
                 upsert(&mut d.files, a.clone(), |x| x.url == a.url);
             }
-            let text = toml::to_string(&d)?;
-            repo.check_record(FILE, text.as_bytes(), "")?;
-            let mut files = vec![(FILE.to_string(), repo.write_blob(text.as_bytes())?)];
-            files.extend(blobs.iter().filter(|(p, _)| !carried.iter().any(|(c, _)| c == p)).cloned());
+            let mut r: Review =
+                read_blob(repo, carried, review::FILE).and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+            let mut reviewed = super::threads::import(repo, m, &mut d, &mut r, &f, &red, &mut n);
             let new = verdicts(&new_reviews);
             if !new.is_empty() {
-                let mut r: Review =
-                    read_blob(repo, carried, review::FILE).and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
                 let known = r.comments.len();
                 r.comments.extend(new.iter().cloned());
                 // a new change request on the head as it is now takes back "ready", as `spruce review` does
@@ -379,10 +388,17 @@ pub(crate) fn keep(repo: &Repo, branch: &str, pr: &PrRef, news: News) -> Result<
                 if r.open_request(m, &head).is_some_and(|i| i >= known) {
                     m.ready_head = None;
                 }
+                n.verdicts = new.len();
+                reviewed = true;
+            }
+            let text = toml::to_string(&d)?;
+            repo.check_record(FILE, text.as_bytes(), "")?;
+            let mut files = vec![(FILE.to_string(), repo.write_blob(text.as_bytes())?)];
+            files.extend(blobs.iter().filter(|(p, _)| !carried.iter().any(|(c, _)| c == p)).cloned());
+            if reviewed {
                 let text = toml::to_string(&r)?;
                 repo.check_record(review::FILE, text.as_bytes(), "")?;
                 files.push((review::FILE.to_string(), repo.write_blob(text.as_bytes())?));
-                n.verdicts = new.len();
             }
             n.pr = pr.clone();
             m.pr = Some(pr);

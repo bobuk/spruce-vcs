@@ -211,6 +211,9 @@ enum Cmd {
     Push {
         #[arg(short, long)]
         force: bool,
+        /// Send nothing: show who would get what (branches, commits, records, journals and what is in them)
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Merge main (and the remote branch) into the current branch
     Pull {
@@ -241,6 +244,9 @@ enum Cmd {
         desc: Option<String>,
         #[arg(long, conflicts_with = "desc")]
         desc_file: Option<PathBuf>,
+        /// Commit and send nothing: show who would get what, as `push --dry-run` does
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Squash-merge a branch into main: marked ready at its head, with no change request open there,
     /// `merge.required_approvals` approvals, and those of path owners for the protected files it changes
@@ -250,6 +256,7 @@ enum Cmd {
         /// Land the open branches it is stacked on first, bottom up
         #[arg(long, conflicts_with = "dry_run")]
         stack: bool,
+        /// Land nothing: say whether it would, and show who would get what
         #[arg(long)]
         dry_run: bool,
         #[arg(long, requires = "dry_run")]
@@ -265,17 +272,40 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PrCmd,
     },
-    /// Review comments of a branch; with --comment add one (optionally requesting changes or approving)
+    /// The review of a branch, threads on lines included; with --comment add a comment (optionally requesting changes or
+    /// approving), or with --at, --reply, --resolve talk about lines of its diff
     Review {
         branch: Option<String>,
-        #[arg(long, short = 'm')]
+        /// What to say
+        #[arg(long, short = 'm', value_name = "TEXT")]
         comment: Option<String>,
         /// Mark the branch "changes requested" (it cannot land until an approval, or a push and a new `spruce ready`)
         #[arg(long, conflicts_with = "approve")]
         request_changes: bool,
-        /// Approve the branch at its head; ends a change request there
+        /// Approve the branch at its head; ends a change request there, but not the fixes requested in threads
         #[arg(long)]
         approve: bool,
+        /// Start a thread on lines of the branch's diff: PATH:LINE or PATH:FIRST-LAST, with --comment
+        #[arg(long, value_name = "PATH:LINES", conflicts_with_all = ["request_changes", "approve"])]
+        at: Option<String>,
+        /// Count the lines of --at in the file as the branch has it (new), or as it was before (old: deleted lines)
+        #[arg(long, value_name = "SIDE", requires = "at", default_value = "new", value_parser = ["new", "old"])]
+        side: String,
+        /// The branch cannot land until the thread is resolved, whatever is pushed or approved meanwhile
+        #[arg(long, requires = "at")]
+        request_fix: bool,
+        /// Answer in a thread, with --comment
+        #[arg(long, value_name = "THREAD", conflicts_with_all = ["request_changes", "approve", "at"])]
+        reply: Option<String>,
+        /// Resolve a thread; --comment is its last reply
+        #[arg(long, value_name = "THREAD", conflicts_with_all = ["request_changes", "approve", "at", "reply"])]
+        resolve: Option<String>,
+        /// Open a resolved thread again
+        #[arg(long, value_name = "THREAD", conflicts_with_all = ["request_changes", "approve", "at", "reply", "resolve"])]
+        reopen: Option<String>,
+        /// Show one thread
+        #[arg(long, value_name = "THREAD", conflicts_with_all = ["comment", "request_changes", "approve", "at", "reply", "resolve", "reopen"])]
+        thread: Option<String>,
     },
     /// Close branches without merging (they can be reopened)
     Close {
@@ -1261,16 +1291,18 @@ fn op_name(cmd: &Cmd) -> Option<&'static str> {
         Cmd::Worktree { cmd: Some(WorktreeCmd::Prune { dry_run: false, auto: false, .. }) } => "worktree prune",
         Cmd::Commit { .. } => "commit",
         Cmd::Desc { text, file, .. } if !text.is_empty() || file.is_some() => "desc",
-        Cmd::Push { .. } => "push",
+        Cmd::Push { dry_run: false, .. } => "push",
         Cmd::Pull { .. } => "pull",
         Cmd::Resolve { .. } => "resolve",
         Cmd::Split { .. } => "split",
         Cmd::Lock { .. } => "lock",
         Cmd::Unlock { .. } => "unlock",
         Cmd::Ready { .. } => "ready",
-        Cmd::Finish { .. } => "finish",
+        Cmd::Finish { dry_run: false, .. } => "finish",
         Cmd::Merge { dry_run: false, .. } => "merge",
-        Cmd::Review { comment, request_changes, approve, .. } if comment.is_some() || *request_changes || *approve => {
+        Cmd::Review { comment, request_changes, approve, resolve, reopen, .. }
+            if comment.is_some() || *request_changes || *approve || resolve.is_some() || reopen.is_some() =>
+        {
             "review"
         }
         Cmd::Close { .. } => "close",
@@ -1310,6 +1342,14 @@ fn tells_people(cmd: &Cmd) -> bool {
                 ),
                 ..
             }
+    )
+}
+
+/// The command shows what a push would send: the steps that wait are not written by it, or the push would send more.
+fn previews(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Push { dry_run: true, .. } | Cmd::Finish { dry_run: true, .. } | Cmd::Merge { dry_run: true, .. }
     )
 }
 
@@ -1460,12 +1500,16 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         },
         Cmd::Commit { paths, push, no_verify } => work::commit(repo, paths, push, no_verify),
         Cmd::Desc { text, file, append } => branch::desc(repo, text, text_arg(file)?, append),
-        Cmd::Push { force } => work::push(repo, force),
+        Cmd::Push { force, dry_run: true } => work::push_preview(repo, force),
+        Cmd::Push { force, .. } => work::push(repo, force),
         Cmd::Pull { cont, abort } => work::pull(repo, cont, abort),
         Cmd::Status => work::status(repo),
         Cmd::Diff { branch, stat, args } => work::diff(repo, branch, stat, args),
         Cmd::Ready { off } => branch::ready(repo, off),
-        Cmd::Finish { desc, desc_file } => branch::finish(repo, desc.or(text_arg(desc_file)?)),
+        Cmd::Finish { desc, desc_file, dry_run } => {
+            let desc = desc.or(text_arg(desc_file)?);
+            if dry_run { branch::finish_preview(repo, desc) } else { branch::finish(repo, desc) }
+        }
         Cmd::Merge { branch, stack: true, override_reason, .. } => {
             let name = match branch {
                 Some(b) => b,
@@ -1482,8 +1526,26 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             merge::merge_in(repo, name, &opts)
         }
         Cmd::Pr { cmd } => pr_cmd(repo, cmd),
-        Cmd::Review { branch, comment, request_changes, approve } => {
-            review::review(repo, branch, comment, request_changes, approve)
+        Cmd::Review {
+            branch,
+            comment,
+            request_changes,
+            approve,
+            at,
+            side,
+            request_fix,
+            reply,
+            resolve,
+            reopen,
+            thread,
+        } => {
+            let side = spruce_vcs_core::Side::parse(&side).unwrap_or_default();
+            let on = review::OnLines { at, side, request_fix, reply, resolve, reopen, thread };
+            let lines = [&on.at, &on.reply, &on.resolve, &on.reopen, &on.thread].iter().any(|o| o.is_some());
+            match lines {
+                true => review::on_lines(repo, branch, comment, on),
+                false => review::review(repo, branch, comment, request_changes, approve),
+            }
         }
         Cmd::Close { names, reason } => branch::close(repo, names, reason),
         Cmd::Branch { cmd } => match cmd.unwrap_or(BranchCmd::List { all: false, ready: false }) {
@@ -1984,9 +2046,9 @@ fn main() {
     }
     // `mark follow --json` prints one JSON line per event: its result is one line too
     let lines = cli.json && matches!(&cli.cmd, Cmd::Mark { cmd: Some(MarkCmd::Follow { .. }) });
-    let contents = prints_contents(&cli.cmd);
+    let (contents, previews) = (prints_contents(&cli.cmd), previews(&cli.cmd));
     let result = run(cli.cmd).map(|out| if contents { out } else { safe::shown_out(out) }).map_err(safe::shown_error);
-    if result.is_ok() {
+    if result.is_ok() && !previews {
         write_waiting();
     }
     // a stuck fsmonitor daemon spruce stopped on the way

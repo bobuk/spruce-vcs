@@ -102,6 +102,17 @@ pub fn after_merge(repo: &Repo, merged: &str) -> Report {
     r
 }
 
+/// The branches [`after_merge`] of `merged` may push: published, and checked out in another worktree.
+pub(crate) fn published(repo: &Repo, merged: &str) -> Vec<String> {
+    let open = |b: &String| {
+        let m = meta::read(&repo.git, b).ok().flatten();
+        m.is_none_or(|(m, _)| m.status == Status::Open && m.parent.is_none())
+    };
+    let all = worktree::all(repo).into_iter().filter_map(|w| w.branch);
+    let others = all.filter(|b| b != merged && *b != repo.main && repo.has_remote() && repo.remote_head(b).is_some());
+    others.filter(open).collect()
+}
+
 /// What became of pulling main into one worktree.
 pub enum Pulled {
     /// It had main already.
@@ -300,7 +311,8 @@ pub fn end_of_turn(w: &Repo) -> Option<(Pulled, Option<Error>)> {
 }
 
 /// A branch that was ready at `head` is ready with main merged in too, unless a change request stands there: that one is
-/// about `head` only, and main's changes do not answer it. `commit`: the metadata commit of `m`.
+/// about `head` only, and main's changes do not answer it. (A fix requested in a thread needs no care here: it blocks at
+/// every head, whatever is marked ready.) `commit`: the metadata commit of `m`.
 fn stays_ready(w: &Repo, m: &meta::BranchMeta, commit: &str, head: &str) -> bool {
     m.status == Status::Open
         && m.ready_head.as_deref() == Some(head)

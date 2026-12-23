@@ -143,13 +143,13 @@ pub struct Destination {
 
 /// Asked now; no push goes by this answer.
 pub fn destination(repo: &Repo, until: Instant) -> Destination {
-    let to = visibility::ask(repo, visibility::urls(repo), Some(until));
+    let to = visibility::ask(repo, visibility::urls(repo, &repo.remote), Some(until));
     Destination { json: visibility::json(repo, &to), line: visibility::line(repo, &to), late: to.is_late() }
 }
 
 /// What the project's remote has: each push URL is asked now, all at once.
 pub fn servers(repo: &Repo, until: Instant) -> Vec<Server> {
-    let (git, urls) = (&repo.git, visibility::urls(repo));
+    let (git, urls) = (&repo.git, visibility::urls(repo, &repo.remote));
     let found: Vec<_> = std::thread::scope(|s| {
         let asked: Vec<_> = urls.iter().map(|u| s.spawn(move || look(git, u, until))).collect();
         asked.into_iter().map(|a| a.join().unwrap_or(Ok(None))).collect()

@@ -29,6 +29,77 @@
     "online": "bool",
     "recommended_next_commands": []
   },
+  "branch wait with threads": {
+    "before": "string",
+    "branch": {
+      "author": "string",
+      "closed_reason": "null",
+      "conflicts": [],
+      "created": "string",
+      "description": "string",
+      "external_id": "null",
+      "forked_from": "null",
+      "head": "string",
+      "landed_review": "null",
+      "merged_as": "null",
+      "merged_by": "null",
+      "name": "string",
+      "parent": "null",
+      "policy_override": "null",
+      "ready": "bool",
+      "revisions": "number",
+      "split_from": "null",
+      "status": "string",
+      "structural": []
+    },
+    "comments": [],
+    "event": "string",
+    "events": [
+      "string"
+    ],
+    "main": "string",
+    "name": "string",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "state": "string",
+    "threads": [
+      {
+        "author": "string",
+        "blocking": "bool",
+        "current": {
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "start_line": "number"
+        },
+        "github": "null",
+        "id": "string",
+        "original": {
+          "after": [],
+          "base": "string",
+          "before": [
+            "string"
+          ],
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "snippet": "string",
+          "start_line": "number"
+        },
+        "outdated": "bool",
+        "replies": [],
+        "request_fix": "bool",
+        "resolved": "null",
+        "state": "string",
+        "text": "string",
+        "time": "string"
+      }
+    ]
+  },
   "doctor": {
     "checks": [
       {
@@ -171,6 +242,130 @@
         "source": "string"
       }
     ]
+  },
+  "finish --dry-run": {
+    "branch": "string",
+    "description": "string",
+    "dry_run": "bool",
+    "head": "string",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "would_commit": "bool",
+    "would_send": {
+      "destinations": [
+        {
+          "branches": [
+            {
+              "change": "string",
+              "commit_count": "number",
+              "commits": [
+                {
+                  "id": "string",
+                  "summary": "string"
+                }
+              ],
+              "first": "bool",
+              "from": "string",
+              "name": "string",
+              "ref": "string",
+              "to": "string"
+            }
+          ],
+          "bytes": {
+            "code_and_records": "number",
+            "journals": "number",
+            "total": "number"
+          },
+          "first_public": {
+            "new_kinds": [
+              "string"
+            ],
+            "refs": [
+              "string"
+            ]
+          },
+          "journals": {
+            "contains": {
+              "counts": {
+                "attachments": "number",
+                "commands": "number",
+                "other_text": "number",
+                "output": "number",
+                "prompts": "number",
+                "replies": "number",
+                "snapshots": "number",
+                "steps": "number",
+                "thinking": "number",
+                "transcripts": "number"
+              },
+              "output": "bool",
+              "prompts": "bool",
+              "replies": "bool",
+              "snapshots": "bool"
+            },
+            "kind": "string",
+            "refused": [],
+            "sessions": [
+              {
+                "contains": {
+                  "counts": {
+                    "attachments": "number",
+                    "commands": "number",
+                    "other_text": "number",
+                    "output": "number",
+                    "prompts": "number",
+                    "replies": "number",
+                    "snapshots": "number",
+                    "steps": "number",
+                    "thinking": "number",
+                    "transcripts": "number"
+                  },
+                  "output": "bool",
+                  "prompts": "bool",
+                  "replies": "bool",
+                  "snapshots": "bool"
+                },
+                "first": "bool",
+                "from": "null",
+                "ref": "string",
+                "session": "string",
+                "to": "string"
+              }
+            ]
+          },
+          "push_urls": [
+            "string"
+          ],
+          "reason": "string",
+          "records": [
+            {
+              "change": "string",
+              "copy_of": "string",
+              "files": [
+                "string"
+              ],
+              "first": "bool",
+              "from": "string",
+              "kind": "string",
+              "name": "string",
+              "ref": "string",
+              "to": "string"
+            }
+          ],
+          "remote": "string",
+          "repository": "null",
+          "role": "string",
+          "visibility": "string"
+        }
+      ],
+      "journals_error": "null",
+      "journals_stay": "null",
+      "notes": [
+        "string"
+      ]
+    }
   },
   "journal list": {
     "events": [
@@ -489,7 +684,16 @@
     ],
     "stat": "string",
     "structural": [],
-    "tree": "string"
+    "tree": "string",
+    "would_refuse": "null",
+    "would_send": {
+      "destinations": [],
+      "journals_error": "null",
+      "journals_stay": "string",
+      "notes": [
+        "string"
+      ]
+    }
   },
   "merge refused": {
     "blockers": [
@@ -548,6 +752,34 @@
       "string"
     ]
   },
+  "merge refused by a thread": {
+    "blockers": [
+      {
+        "approvals": "number",
+        "branch": "string",
+        "head": "string",
+        "kind": "string",
+        "message": "string",
+        "next": [
+          "string"
+        ],
+        "ready_head": "string",
+        "required_approvals": "number",
+        "threads": [
+          "string"
+        ]
+      }
+    ],
+    "error": {
+      "code": "number",
+      "kind": "string",
+      "message": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ]
+  },
   "op log": {
     "ok": "bool",
     "ops": [
@@ -592,6 +824,212 @@
     "remote": "string",
     "repository": "null",
     "visibility": "string"
+  },
+  "push --dry-run": {
+    "branch": "string",
+    "dry_run": "bool",
+    "head": "string",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "uncommitted_changes": "bool",
+    "would_send": {
+      "destinations": [
+        {
+          "branches": [],
+          "bytes": {
+            "code_and_records": "number",
+            "journals": "number",
+            "total": "number"
+          },
+          "first_public": {
+            "new_kinds": [
+              "string"
+            ],
+            "refs": [
+              "string"
+            ]
+          },
+          "journals": {
+            "contains": {
+              "counts": {
+                "attachments": "number",
+                "commands": "number",
+                "other_text": "number",
+                "output": "number",
+                "prompts": "number",
+                "replies": "number",
+                "snapshots": "number",
+                "steps": "number",
+                "thinking": "number",
+                "transcripts": "number"
+              },
+              "output": "bool",
+              "prompts": "bool",
+              "replies": "bool",
+              "snapshots": "bool"
+            },
+            "kind": "string",
+            "refused": [],
+            "sessions": [
+              {
+                "contains": {
+                  "counts": {
+                    "attachments": "number",
+                    "commands": "number",
+                    "other_text": "number",
+                    "output": "number",
+                    "prompts": "number",
+                    "replies": "number",
+                    "snapshots": "number",
+                    "steps": "number",
+                    "thinking": "number",
+                    "transcripts": "number"
+                  },
+                  "output": "bool",
+                  "prompts": "bool",
+                  "replies": "bool",
+                  "snapshots": "bool"
+                },
+                "first": "bool",
+                "from": "null",
+                "ref": "string",
+                "session": "string",
+                "to": "string"
+              }
+            ]
+          },
+          "push_urls": [
+            "string"
+          ],
+          "reason": "string",
+          "records": [],
+          "remote": "string",
+          "repository": "null",
+          "role": "string",
+          "visibility": "string"
+        }
+      ],
+      "journals_error": "null",
+      "journals_stay": "null",
+      "notes": [
+        "string"
+      ]
+    }
+  },
+  "review": {
+    "branch": "string",
+    "changes_requested": "bool",
+    "comments": [],
+    "fetched_secs_ago": "null",
+    "ok": "bool",
+    "open": [
+      {
+        "author": "string",
+        "head": "string",
+        "text": "string",
+        "thread": "string",
+        "time": "string",
+        "verdict": "string"
+      }
+    ],
+    "recommended_next_commands": [
+      "string"
+    ],
+    "status": "string",
+    "threads": [
+      {
+        "author": "string",
+        "blocking": "bool",
+        "current": {
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "start_line": "number"
+        },
+        "github": "null",
+        "id": "string",
+        "original": {
+          "after": [
+            "string"
+          ],
+          "base": "string",
+          "before": [
+            "string"
+          ],
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "snippet": "string",
+          "start_line": "number"
+        },
+        "outdated": "bool",
+        "replies": [
+          {
+            "author": "string",
+            "github": "null",
+            "id": "string",
+            "text": "string",
+            "time": "string"
+          }
+        ],
+        "request_fix": "bool",
+        "resolved": {
+          "author": "string",
+          "time": "string"
+        },
+        "state": "string",
+        "text": "string",
+        "time": "string"
+      }
+    ]
+  },
+  "review of lines": {
+    "branch": "string",
+    "changes_requested": "bool",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "status": "string",
+    "thread": {
+      "author": "string",
+      "blocking": "bool",
+      "current": {
+        "commit": "string",
+        "end_line": "number",
+        "path": "string",
+        "side": "string",
+        "start_line": "number"
+      },
+      "github": "null",
+      "id": "string",
+      "original": {
+        "after": [
+          "string"
+        ],
+        "base": "string",
+        "before": [
+          "string"
+        ],
+        "commit": "string",
+        "end_line": "number",
+        "path": "string",
+        "side": "string",
+        "snippet": "string",
+        "start_line": "number"
+      },
+      "outdated": "bool",
+      "replies": [],
+      "request_fix": "bool",
+      "resolved": "null",
+      "state": "string",
+      "text": "string",
+      "time": "string"
+    }
   },
   "safe check": {
     "error": {
@@ -664,6 +1102,7 @@
       "pending": "number",
       "reason": "null"
     },
+    "review_threads": [],
     "sparse": "null",
     "status": "string",
     "unresolved_conflicts": []
@@ -732,6 +1171,90 @@
       "pending": "number",
       "reason": "null"
     },
+    "review_threads": [],
+    "sparse": "null",
+    "status": "string",
+    "unresolved_conflicts": []
+  },
+  "status with threads": {
+    "ahead": "number",
+    "behind_main": "number",
+    "behind_remote": "number",
+    "branch": "string",
+    "changes": [],
+    "changes_requested": [
+      {
+        "author": "string",
+        "head": "string",
+        "text": "string",
+        "thread": "string",
+        "time": "string",
+        "verdict": "string"
+      }
+    ],
+    "conflicts": [],
+    "description": "string",
+    "fetched_secs_ago": "null",
+    "head": "string",
+    "locks": {
+      "blocking": [],
+      "held": []
+    },
+    "merge_in_progress": "bool",
+    "ok": "bool",
+    "overlaps": [],
+    "parent": "null",
+    "path_owners": "null",
+    "published": "bool",
+    "ready": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "records": {
+      "conflicted": [],
+      "conflicts": "number",
+      "held": "number",
+      "mode": "string",
+      "pending": "number",
+      "reason": "null"
+    },
+    "review_threads": [
+      {
+        "author": "string",
+        "blocking": "bool",
+        "current": {
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "start_line": "number"
+        },
+        "github": "null",
+        "id": "string",
+        "original": {
+          "after": [
+            "string"
+          ],
+          "base": "string",
+          "before": [
+            "string"
+          ],
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "snippet": "string",
+          "start_line": "number"
+        },
+        "outdated": "bool",
+        "replies": [],
+        "request_fix": "bool",
+        "resolved": "null",
+        "state": "string",
+        "text": "string",
+        "time": "string"
+      }
+    ],
     "sparse": "null",
     "status": "string",
     "unresolved_conflicts": []

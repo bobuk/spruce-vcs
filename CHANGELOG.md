@@ -23,6 +23,51 @@
     Machine whose `spruce` is older merges those files as git does.
   - `spruce-vcs-core` turns on no grammar by itself, as before: a program that wants them names the features.
 
+- **`spruce push --dry-run` shows who would get what before anything is sent**; `finish --dry-run` is new too, and
+  `merge --dry-run` now says it as well. For each address: whether the public can read it (`gh` is asked about github.com),
+  branches with their commits, task records, marks and locks, journals and the size. Of the journals it says whether they
+  have texts of prompts, replies of the agent, output of commands and snapshots of files, read from the commits that would
+  go and not from the settings. What a public place, or one nobody can tell about, gets for the first time is set apart.
+  Where public copies go (below), they are what is shown: under the names they have there, with the name of the record or
+  session here next to it. No ref and no object changes; the one file a dry run may leave is the clone's key of these names,
+  `.git/spruce/anonymous.key`, which the first push would make. A push that would be refused is refused with the same
+  error. JSON: `would_send` (docs/json.md). `merge --stack` still has no dry run.
+  - Python: `push(dry_run=True)` and `finish(dry_run=True)`.
+
+  **What CM changes.** Nothing to build: `Options`, `Identity` and `Adopt` are as they were, and nothing was renamed or
+  removed. To show it before a first send, run `spruce --json push --dry-run`, or call the new `ops::work::push_preview` and
+  `ops::branch::finish_preview` (`Out::data`); new module `preview`. A `merge --dry-run` that is not `--offline`
+  gained `would_send` and `would_refuse`, and may wait up to 5 seconds for `gh`.
+
+- **Comments on lines of a branch's diff, in threads.** `spruce review --at PATH:LINE[-LAST] [--side old|new] --comment …`
+  starts one on added, deleted or unchanged lines; `--reply ID`, `--resolve ID`, `--reopen ID` answer, resolve and open it
+  again, `--thread ID` shows it. The viewer does the same with a click on a line number, and the library with
+  `Repo::review_comment`, `review_reply`, `review_resolve`, `review_reopen`, `review_thread(s)`.
+  - A thread stays on its lines: through changes around them, renames and moves. Lines that are gone or could be in two
+    places make it outdated: it shows the commit, the lines and the text it was made on.
+  - **`--request-fix` keeps the branch from landing until the thread is resolved.** A push, `spruce ready`, an approval or a
+    reply does not end it. Other threads never block. General change requests go by the rules they had. It is the same
+    blocker, `changes_requested`, everywhere: the merge policy, `status`, `review`, the viewer, `pr list`, `pr show`, `pr sync`.
+  - `spruce status` lists the threads nobody resolved, and `spruce branch wait` wakes on new, answered, resolved and reopened
+    ones. The instructions for agents say how to answer; `spruce doctor --fix` updates installed copies.
+  - **`spruce pr sync` exchanges threads with the pull request**, both ways, through your `gh`: lines, side, replies, authors,
+    resolution. Until now it only read. Sent are threads of a task with a PR, redacted, and nothing else of a review; a
+    message whose answer got lost is not sent twice; what GitHub refuses stays here with the reason.
+  - The viewer's diffs are unified or side by side, in colours, and come in parts instead of being cut at 2,000,000 bytes.
+  - JSON only gained fields: `threads`, `review_threads`, `blockers[].threads` and those of `pr sync` and `pr show`
+    ([docs/json.md](docs/json.md)).
+  - `gh` without a connection (`error connecting to …`) is a network error now (exit 6).
+
+  **What CM changes.**
+  - To build: new public fields, so a literal without `..Default::default()` needs them: `Review.threads`,
+    `Blocker.threads`, `PrSynced.{threads, sent, unsent, changes_requested}`, `Discussion.threads`,
+    `LineComment.{start_line, original_start_line, start_side}` (all empty, `None` or `false`). `Options`, `Identity`,
+    `Adopt` and `MergeOpts` are as they were, and nothing was renamed or removed.
+  - `Repo::merge_blockers` and `Repo::branch_merge` refuse a branch with an unresolved requested fix; `Blocker.threads` has
+    the ids. A new push of the Worker does not end that: somebody resolves the thread.
+  - **Update every Machine.** An older spruce ignores the threads (its landing does not see a requested fix), and drops them
+    from `review.toml` when it adds a review comment to the task.
+
 - **A public repository gets short metadata of agents' work, and nothing people or agents wrote.** Before each publication
   spruce looks at where the push really goes (push URLs included) and asks the installed `gh` whether that very repository
   on github.com is private. Public or unknown (no `gh`, an error, a timeout, another host, a folder) is one thing:

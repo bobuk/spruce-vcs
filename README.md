@@ -286,6 +286,7 @@ spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
 | `spruce desc [TEXT...] [--file F] [--append]` | Show or set the branch description (the future commit message on main). |
 | `spruce diff [--branch] [--stat] [-- GIT-DIFF-ARGS]` | Uncommitted changes; with `--branch` everything the branch contributes relative to `main`. |
 | `spruce push [-f]` | Publish the branch and its metadata. |
+| `spruce push --dry-run` | Send nothing and show who would get what: each address (and whether the public can read it), branches and commits, records, journals and the size. Of the journals it says whether they have prompt texts, replies of the agent, output of commands and snapshots of files, read from the very commits that would go, not from the settings. What a public place (or one nobody can tell about) gets for the first time is set apart; where it gets anonymous copies ([Public repositories](#public-repositories)), those are what is shown. `finish --dry-run` and `merge --dry-run` show the same; `--json` has it as `would_send` ([docs/json.md](docs/json.md)). Hooks do not run. |
 | `spruce start --from-step N [--session S] "<summary>"` | Start a task from the working tree of a journal step (the last snapshot at or before step N; session: the current one): the first checkpoint is that snapshot, on the main commit the step's branch was based on. The metadata keeps `forked_from` (session, step); the viewer links back to the step, and a step page has a "Start a branch from here" form (creates the branch without checking it out; not in `--read-only`). |
 | `spruce start --on BRANCH "<summary>"` | Stack a task on another open one: it starts at that branch's head and its diff (CLI, viewer) is against it. `spruce pull` follows the parent while it is open (not main). Merging it while the parent is open is refused (`parent_open`); `spruce merge --stack NAME` lands the parent(s), then it. Once the parent landed (or was closed), `spruce pull` restacks it: only its own changes are replayed onto main (conflicts are recorded as with any pull); `spruce merge` also lands only its own changes even without a restack. The viewer shows the stack on the branch pages. |
 | `spruce pull [--continue \| --abort]` | Merge `main` (and the remote copy of the branch) into the current branch. A conflict does not stop the work: the merge is committed with conflict markers in the files and the conflicts are recorded in the branch metadata (`conflicts`: path and the base/ours/theirs blobs). The branch shows as `conflicted` until they are resolved; `finish`, `ready`, `merge` and another `pull` refuse (exit 5, `unresolved_conflicts`). `--continue`/`--abort` finish a merge left in progress by older spruce versions. |
@@ -304,7 +305,7 @@ spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
 | `spruce restore --step N [--session ID] [PATHS...]` | Roll the whole working tree back to the snapshot after journal step N; with PATHS, only them, exactly (files under them the snapshot lacks are removed; ignored files stay). The tree as it was is recorded as a step first, so it can be undone the same way. |
 | `spruce undo --step N[..M] [--session ID] [--dry-run]` | Undo exactly what step N (or steps N..M) did and keep everything after it (3-way merge; exit code 5 leaves conflict markers). The undo is journaled, so it can be undone too. |
 | `spruce switch [NAME] [--detach]` | Switch to a branch (fetching it if needed), print the current one, or `--detach` to look at `main`. |
-| `spruce finish [--desc TEXT \| --desc-file F]` | Commit, push, set the description and mark ready — the last command of a task. |
+| `spruce finish [--desc TEXT \| --desc-file F] [--dry-run]` | Commit, push, set the description and mark ready — the last command of a task. `--dry-run`: do none of it, show who would get what. |
 | `spruce ready [--off]` | Mark the branch ready to merge at its current head (or clear the flag). |
 
 ### Review and merge (humans)
@@ -312,10 +313,12 @@ spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
 | Command | What it does |
 |---|---|
 | `spruce branch list [--all] [--ready]` | Open branches (`--all`: also merged and closed) with status, ready flag, description and overlaps with other branches. `spruce branch` alone lists too. |
-| `spruce review [BRANCH]` | Review comments of a branch. |
+| `spruce review [BRANCH] [--thread ID]` | The review of a branch: comments, verdicts and [threads on lines](#threads-on-lines); `--thread` shows one thread. |
 | `spruce review [BRANCH] -m TEXT [--request-changes \| --approve]` | Comment on a branch; `--request-changes` marks it "changes requested" and un-readies it: it cannot land until a later `--approve`, or a push and a new `spruce ready`. The viewer's branch page does the same with buttons. |
+| `spruce review [BRANCH] --at PATH:LINE[-LAST] [--side new\|old] [--request-fix] -m TEXT` | Start a [thread on lines](#threads-on-lines) of the branch's diff. With `--request-fix` the branch cannot land until the thread is resolved. |
+| `spruce review [BRANCH] --reply ID -m TEXT`, `--resolve ID [-m TEXT]`, `--reopen ID [-m TEXT]` | Answer in a thread, resolve it, open it again. |
 | `spruce branch show [NAME]` | One branch: metadata, description, diffstat against `main` and its event log. |
-| `spruce merge BRANCH --dry-run [--offline]` | Check that the branch may land (the same [merge policy](#merge-policy)) and merges cleanly into `main`, and show the stat; `--offline` skips the fetch. |
+| `spruce merge BRANCH --dry-run [--offline]` | Check that the branch may land (the same [merge policy](#merge-policy)) and merges cleanly into `main`, and show the stat and who would get what (as `push --dry-run`); `--offline` skips the fetch and says nothing of what would be sent. |
 | `spruce merge [BRANCH]` | Squash-merge into `main` with one atomic push; closes the branch. Refuses what the [merge policy](#merge-policy) does not allow (exit 9) and branches without a description. Then merges the new `main` into clean worktrees of other open branches when that merges cleanly (`worktree.auto_pull`). |
 | `spruce merge [BRANCH] --override REASON [--stack \| --dry-run]` | Land although the merge policy does not allow it; the reason (one line) and what was bypassed stay in the task's record. |
 | `spruce close NAMES... [--reason TEXT]` | Close branches without merging. |
@@ -323,13 +326,39 @@ spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
 | `spruce branch adopt NAME [--base REV] [--desc TEXT \| --desc-file F] [--external-id ID] [--push]` | Track a branch another program made: writes only its spruce metadata (base, description, `external_id`, an `adopt` event). No worktree, nothing checked out, nothing pushed unless `--push` (with main on the remote, unpublished metadata is dropped by the next fetch). |
 | `spruce branch revisions [NAME]` | Revisions of a task (like patchsets): every `finish` / `ready` at a new head records revision N (head, its base on main, time, a hash of the description). The last reviewed one is marked. |
 | `spruce branch interdiff [NAME] [--from A] [--to B] [--stat]` | What changed between two revisions (a number, `reviewed`, `head` or a commit). Default: the head of the last review (changes requested / approved), else the previous revision → the current head. When main moved in between, A's own changes are first replayed onto B's base, so main's changes don't show. The viewer's branch page lists revisions and "changes since the last review". |
-| `spruce branch wait [NAME] [--for EVENTS] [--timeout SECS] [--interval SECS] [--from STATE]` | Block until something happens to a branch (default: the current one), then print it. Events, comma-separated: `merged`, `closed` (the branch is in that state, also when it already was), `review` (a new comment, change request or approval), `ready` (the ready flag changed), `pushed` (the branch head moved), `main` (main moved), `all`; default `merged,closed,review`. Every `--interval` seconds (default 5) one `git ls-remote` asks for the branch, its metadata and main; it fetches only when one of them changed. The comparison is with what this clone saw before the call, or with `--from STATE`: the `state` an earlier wait printed, so nothing that happened between two waits is missed. Exit 3 (`timeout`) after `--timeout` seconds: retry with the `--from` it recommends. For agents after `spruce finish`. Library: `spruce_vcs_core::branch_wait`. |
+| `spruce branch wait [NAME] [--for EVENTS] [--timeout SECS] [--interval SECS] [--from STATE]` | Block until something happens to a branch (default: the current one), then print it. Events, comma-separated: `merged`, `closed` (the branch is in that state, also when it already was), `review` (a new comment, change request or approval; a thread on lines that is new, answered, resolved or reopened), `ready` (the ready flag changed), `pushed` (the branch head moved), `main` (main moved), `all`; default `merged,closed,review`. Every `--interval` seconds (default 5) one `git ls-remote` asks for the branch, its metadata and main; it fetches only when one of them changed. The comparison is with what this clone saw before the call, or with `--from STATE`: the `state` an earlier wait printed, so nothing that happened between two waits is missed. Exit 3 (`timeout`) after `--timeout` seconds: retry with the `--from` it recommends. For agents after `spruce finish`. Library: `spruce_vcs_core::branch_wait`. |
 | `spruce branch trailers NAME [--by "Name <email>"]` | Print the trailers a landing commit made by another program should end with: `Spruce-Branch`, `Spruce-Head`, `Spruce-Author`, `Spruce-Merged-By`. Library: `spruce_vcs_core::trailers(&BranchMeta)`. |
 | `spruce branch merged NAME --commit SHA [--by "Name <email>"]` | Record that another program landed the branch on main as `SHA`: status `merged`, `merged_as`, `merged_by` (default: you). The commit must be on main. |
 | `spruce revert TARGET [--name NAME]` | Undo a merged task (branch name) or a commit on `main` through a new branch that a human merges. |
 | `spruce serve [--port 7420] [--bind 127.0.0.1] [--open] [--fetch-interval 30] [--read-only] [--public-read] [--public-url URL]` | Start the web viewer for this repository (one per repository; prints the URL if it already runs). `--port 0` takes any free port; with `--json` the URL, port and pid are printed as one JSON line as soon as it listens. `--read-only` serves pages only: no review, merge or close actions, no background fetch. `--public-url https://host[:port]` (default: none) names the HTTPS reverse proxy through which one can log in from the network, `--public-read` (default: off) lets the network read without a login ([the viewer from the network](#the-viewer-from-the-network)). The theme follows the system; the button at the top right switches auto → light → dark and is remembered in a cookie. |
 | `spruce serve status` | Whether a viewer is running for this repository. |
 | `spruce serve stop` | Stop it. |
+
+### Threads on lines
+
+A comment can be about lines of a branch's diff, and answered there:
+
+```sh
+spruce review --at src/main.rs:10-12 --comment "Why twice?"
+spruce review --at src/main.rs:8 --side old --request-fix --comment "This check has to stay"
+spruce review --reply <id> --comment "It is back, in parse()"
+spruce review --resolve <id>
+```
+
+Lines count in the file as the branch has it (`--side new`, the default: added and unchanged lines), or as it was before
+(`--side old`: deleted and unchanged ones). A range is in one file and on one side. The viewer does the same with a click on
+a line number, and [GitHub PRs](#github-pull-requests) of a task take part with `spruce pr sync`.
+
+- **A thread stays on its lines.** Each read looks up where they are now: through insertions and deletions around them,
+  renames, and moves of the block with its text. Lines that changed or are gone, or could be in two places, make the thread
+  `outdated`: it shows the commit, the lines and the text it was made on, and can be answered as before.
+- **`--request-fix` blocks the landing** (`changes_requested` in the [merge policy](#merge-policy)) until that thread is
+  resolved. A push, `spruce ready`, an approval, a reply, or lines that are gone do not end it. Every other thread never
+  blocks. Anybody who can review can resolve; who did is kept.
+- `spruce status` lists the threads nobody resolved, with their ids and where they are, so an agent finds them.
+- Threads are kept in `review.toml` with the rest of the review, and travel with it: a remote that is
+  [public or unknown](#public-repositories) does not get them. A spruce before this version drops them from the record when it
+  adds a review comment to the task: update all machines.
 
 ### Merge policy
 
@@ -338,7 +367,8 @@ spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
 
 - it is marked ready (`not_ready`): `spruce ready` or `spruce finish` on the branch;
 - the last verdict on it is not a change request (`changes_requested`). A comment or another `spruce ready` does not end
-  a request; a later approval does, and so does a push, after which the branch needs `spruce ready` again;
+  a request; a later approval does, and so does a push, after which the branch needs `spruce ready` again. Beside it,
+  every [thread that requests a fix](#threads-on-lines) has to be resolved: an approval or a push does not do that;
 - `merge.required_approvals` different reviewers approve it (`missing_approvals`; default 0). The last verdict of each
   counts, reviews synced from the task's PR too. The number is the highest of the project's config in the work tree,
   the one on `main`, and the personal one: neither a personal config nor the branch itself can lower it;
@@ -425,11 +455,21 @@ Through your `gh` login (spruce stores no token); nothing else in spruce needs G
 |---|---|
 | `spruce pr adopt N [--remote R] [--name NAME]` | PR N becomes task `pr-N` (its head fetched, adopted and published like `branch adopt`), its discussion synced. |
 | `spruce pr open [TASK] [--remote R] [--title T] [--body B \| --body-file F] [--draft] [--base B]` | Push the task to remote R (default origin), or, when you cannot push there, to your fork (`gh repo fork` once; pushed by URL in the remote's scheme, no remote added; an existing `fork` remote is used), and open a PR; title and body default to the description, the body ends with `made with spruce`. Only code is pushed, never the journal. Later `spruce push` keeps the PR's branch up to date. When the task's remote refuses records, the PR is recorded locally. |
-| `spruce pr sync [TASK]` | Keep the PR's discussion in the task's records (`pr.toml` next to `review.toml`, pushed with them): body, comments, reviews, line comments, labels/assignments/review requests, CI checks, commit authors, and attachments (images and files from the texts, up to 10 MiB each and 50 MiB per task; others kept as links). Only what is new. Text is redacted. A GitHub review that requests changes (or approves) is a spruce review comment by `github:@login`. |
+| `spruce pr sync [TASK]` | Keep the PR's discussion in the task's records (`pr.toml` next to `review.toml`, pushed with them): body, comments, reviews, line comments, labels/assignments/review requests, CI checks, commit authors, and attachments (images and files from the texts, up to 10 MiB each and 50 MiB per task; others kept as links). Only what is new. Text is redacted. A GitHub review that requests changes (or approves) is a spruce review comment by `github:@login`. [Threads on lines](#threads-on-lines) go both ways: see below. |
 | `spruce pr show [TASK\|COMMIT] [--files DIR]` | The discussion in order, with comment ids and attachments; `--files` writes the attachments into DIR. |
 | `spruce pr reply [TASK] [--to ID] --body TEXT` | Comment on the PR, or reply to comment ID (in its thread for a line comment); then sync. |
 | `spruce pr attach COMMIT N\|URL` | Keep a PR's discussion for a commit landed before or outside `spruce pr` (in the task that landed it, else a new merged task `pr-N`). |
 | `spruce pr list` | Open tasks with a PR and its state as last synced. |
+
+**Threads on lines and the PR.** `spruce pr sync` (and `pr reply`, which syncs) brings threads of the PR into the task's
+review, with their lines, side, replies, authors (`github:@login`) and resolution, and then sends the task's own: threads,
+replies, and what was resolved or reopened, through your `gh`. This is the only thing of a review that is ever sent; general
+comments, verdicts and everything of a task without a PR stay in spruce. A sent message names its author and says whether it
+requests a fix, is redacted like the journal, and ends with an invisible mark (`<!-- spruce:<id> -->`). By that mark a sync
+finds a message whose answer from GitHub got lost, instead of sending it twice. Who comments on GitHub cannot request a
+fix there: a GitHub review that requests changes blocks as before. GitHub takes only lines that its diff shows: a thread it
+refuses stays in spruce with the reason (`not sent` in the output, `unsent` in the JSON) and is tried again when the PR's head
+changes; after other errors, at the next sync.
 
 `spruce merge` of a task with a PR syncs it once more (not offline; a GitHub that cannot be reached does not stop
 the landing; `merge --stack` does not sync: run `spruce pr sync` first) and adds `PR: owner/name#N` and one `Co-authored-by` per author of the PR's commits. `spruce why`,
@@ -1405,7 +1445,7 @@ the remote is fetched every 30 s (`--fetch-interval`, `0` = never). One viewer r
 `spruce serve status` / `spruce serve stop` manage it.
 
 Links that stay valid, for tools to point at: `/branch/<name>`, `/journal/<session>`, `/journal/<session>/<n>`,
-`/why/<path>?line=<n>`, `/commit/<sha>`, `/mark/<name>` (older `/session/…` and `/why?path=…` links still work). The `--json` output of
+`/why/<path>?line=<n>`, `/commit/<sha>`, `/mark/<name>`, `/branch/<name>?thread=<id>` (older `/session/…` and `/why?path=…` links still work). The `--json` output of
 `status`, `branch list`, `journal`, `log`, `why` and `serve` is documented field by field in
 [docs/json.md](docs/json.md); fields are only ever added.
 
@@ -1413,7 +1453,9 @@ Links that stay valid, for tools to point at: `/branch/<name>`, `/journal/<sessi
   agent currently working in each.
 - **Branches** (`/branches`, `/branch/<name>`) — the review page of a task: status, description, the prompts behind it,
   the agent's steps, overlaps with other branches, review comments and the diff against `main`, with buttons to
-  merge, comment, request changes, close and reopen. Forms are protected by a per-server token and a check that the
+  merge, comment, request changes, close and reopen. The diff is unified or side by side, in colours; a click on a line
+  number starts a [thread](#threads-on-lines) there, a second one makes it a range; threads stand under their lines with
+  forms to reply and resolve. A large diff comes in parts, with a link to the next one: nothing is left out. Forms are protected by a per-server token and a check that the
   request comes from a page of this very server (`Origin`, or `Referer` when there is none); the server listens on
   127.0.0.1 by default.
 - **History** (`/history`, `/commit/<sha>`) — `main` as a list of tasks, with links from trailers to the branch and

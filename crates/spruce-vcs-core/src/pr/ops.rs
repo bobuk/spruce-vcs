@@ -72,7 +72,7 @@ fn news_first(repo: &Repo, gh: &Gh, pr: &PrRef, task: Option<&str>) -> Result<Op
 /// The sync at the end, with the news when they were asked for first.
 fn sync_with(repo: &Repo, gh: &Gh, name: &str, pr: &PrRef, news: Option<sync::News>) -> Result<()> {
     match news {
-        Some(news) => sync::keep(repo, name, pr, news),
+        Some(news) => sync::exchange(repo, gh, name, pr, news),
         None => sync::sync(repo, gh, name),
     }
     .map(|_| ())

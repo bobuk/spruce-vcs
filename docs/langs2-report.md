@@ -229,6 +229,7 @@ first, is always right. None was found, so there is none, for any file of the tw
 - Measured revision: `e29147f7ff1864aa5b5fb2aada814306270d87f9` (branch `cm/langs2-01`)
 - What was measured is what landed as long as `git rev-parse <landing>:crates/spruce-vcs-merge/src` gives
   `cabeb92c718fe21d99219585c8e807390d022e1e`: later commits of the branch change documents and tests only.
+  Afterwards `main` was merged into the branch: the code of other tickets it brought is in neither build
 
 Each run is one clean release build in a target directory that did not exist before, from an export of the revision:
 

@@ -1,6 +1,8 @@
+use super::diff::{self, Place, diff};
 use super::graph::{self, Opts};
-use super::html::{ago, diff, diffstat, enc, esc, json_block, page, pill, qparam, text};
+use super::html::{ago, diffstat, enc, esc, json_block, page, pill, qparam, text};
 use super::overlap::{self as ov, Overlaps};
+use super::threads::Comments;
 use serde_json::Value;
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::journal::{self, Event};
@@ -23,7 +25,7 @@ pub fn route(repo: &Repo, segs: &[String], query: &str) -> Page {
         ["branches"] => branches(repo, query),
         // a branch name may hold `/` (`cm/t1`): links encode it as %2F, a typed path takes the rest of the segments
         ["branch", rest @ ..] if !rest.is_empty() => branch(repo, &rest.join("/"), query),
-        ["commit", sha] => commit(repo, sha),
+        ["commit", sha] => commit(repo, sha, query),
         ["journal"] => sessions(repo),
         ["journal", id] | ["session", id] => session(repo, id),
         ["journal", id, n] | ["session", id, n] => step(repo, id, n, query),
@@ -155,13 +157,10 @@ fn merge_base(repo: &Repo, head: &str) -> Option<String> {
     repo.main_head().and_then(|mh| repo.git.run(&["merge-base", &mh, head]).ok())
 }
 
-/// What the branch contributes: diff base for its changes.
-fn contribution(repo: &Repo, m: &BranchMeta) -> Option<(String, String)> {
-    if let Some(sq) = &m.merged_as {
-        return repo.git.rev(&format!("{sq}^")).map(|p| (p, sq.clone()));
-    }
-    let head = branch_head(repo, m);
-    spruce_vcs_core::stack::diff_base(repo, m, &head).map(|b| (b, head))
+/// The diff between two commits, whatever the git config says.
+fn diff_of(repo: &Repo, from: &str, to: &str) -> Result<String> {
+    let args = [&spruce_vcs_core::threads::DIFF[..], &[from, to, "--"]].concat();
+    Ok(String::from_utf8_lossy(&repo.git.run_bytes(&args, None)?).into_owned())
 }
 
 /// The stack around a branch: what it is stacked on, and the open branches stacked on it.
@@ -365,7 +364,8 @@ fn conflicts_card(m: &BranchMeta) -> String {
 
 fn branch_row(repo: &Repo, m: &BranchMeta, overlaps: &Overlaps) -> String {
     let title = first_line(&m.description);
-    let stat = contribution(repo, m).map(|(a, b)| diffstat(&shortstat(repo, &a, &b))).unwrap_or_default();
+    let stat =
+        spruce_vcs_core::threads::range(repo, m).map(|(a, b)| diffstat(&shortstat(repo, &a, &b))).unwrap_or_default();
     format!(
         "<a class=\"row\" href=\"/branch/{}\"><div class=\"title\">{}</div>\
          <div class=\"sub\"><code>{}</code><span>{}</span><span>{}</span>{}</div>\
@@ -749,6 +749,16 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
     }
     main_col.push_str(&standing.path_owners.as_ref().map(super::review::owners_card).unwrap_or_default());
     main_col.push_str(&super::review::review_card(repo, &m));
+    // the diff first: the card of the threads links to those that stand in it
+    let range = spruce_vcs_core::threads::range(repo, &m);
+    let threads = spruce_vcs_core::review::threads_at(repo, &m, &commit);
+    let to = range.as_ref().map(|(_, to)| to.as_str()).unwrap_or("");
+    let comments = Comments::new(&m, &threads, to, query);
+    let changes = match &range {
+        Some((from, to)) => diff::render(&diff_of(repo, from, to)?, Place::new(query), Some(&comments)),
+        None => "<div class=\"card\"><div class=\"note\">No diff available.</div></div>".to_string(),
+    };
+    main_col.push_str(&comments.card());
     main_col.push_str(&stack_card(repo, &m));
     main_col.push_str(&locks_card(repo, &m));
     main_col.push_str(&revisions_card(repo, &m));
@@ -766,16 +776,14 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
                     esc(&side(&d.to)),
                     if d.rebased { " <span class=\"faint\">(main's changes left out)</span>" } else { "" }
                 ));
-                main_col.push_str(&diff(&d.diff));
+                main_col.push_str(&diff(&d.diff, Place { query, param: "ichunk", id: "interdiff" }));
             }
             Err(e) => main_col.push_str(&format!("<div class=\"hint warn\"><span>{}</span></div>", esc(&e.message))),
         }
     }
-    main_col.push_str("<h2 style=\"margin-top:4px\">Changes</h2>");
-    match contribution(repo, &m) {
-        Some((a, b)) => main_col.push_str(&diff(&repo.git.run(&["diff", "-M", "--no-color", &a, &b])?)),
-        None => main_col.push_str("<div class=\"card\"><div class=\"note\">No diff available.</div></div>"),
-    }
+    main_col.push_str(&format!("<h2 style=\"margin-top:4px\">Changes</h2>{}", comments.hint()));
+    main_col.push_str(&comments.form_elsewhere(&Place::new(query)));
+    main_col.push_str(&changes);
 
     // side column
     let mut side = super::review::actions_card(repo, &m, &blockers);
@@ -843,13 +851,13 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
     layout(repo, "Branches", &m.name, body)
 }
 
-fn commit(repo: &Repo, sha: &str) -> Page {
+fn commit(repo: &Repo, sha: &str, query: &str) -> Page {
     let Some(full) = resolve(repo, sha) else { return Ok(None) };
     let Some(c) = log(repo, &["-n", "1", &full])?.into_iter().next() else { return Ok(None) };
     let (desc, trailers) = strip_trailers(&c.body);
     let parent = repo.git.rev(&format!("{full}^"));
     let raw = match &parent {
-        Some(p) => repo.git.run(&["diff", "-M", "--no-color", p, &full])?,
+        Some(p) => diff_of(repo, p, &full)?,
         None => repo.git.run(&["diff-tree", "-p", "-M", "--root", "--no-color", "--no-commit-id", &full])?,
     };
     let mut line = format!("<code>{}</code><span>{}</span><span>{}</span>", short(&full), esc(&c.author), ago(&c.time));
@@ -879,7 +887,7 @@ fn commit(repo: &Repo, sha: &str) -> Page {
     if !desc.is_empty() {
         body.push_str(&card("Description", None, format!("<div class=\"body\">{}</div>", text(&desc))));
     }
-    body.push_str(&diff(&raw));
+    body.push_str(&diff(&raw, Place::new(query)));
     body.push_str("</div>");
     layout(repo, "History", &c.subject, body)
 }
@@ -1042,7 +1050,7 @@ fn step(repo: &Repo, id: &str, step: &str, query: &str) -> Page {
             "<h2>Working tree after this step <a href=\"/tree/{snap}\" style=\"text-transform:none;letter-spacing:0\">browse</a></h2>"
         ));
         match changes {
-            Some(Ok(d)) if d.from.is_some() => body.push_str(&diff(&d.diff)),
+            Some(Ok(d)) if d.from.is_some() => body.push_str(&diff(&d.diff, Place::new(query))),
             Some(Err(e)) => {
                 body.push_str(&format!("<div class=\"card\"><div class=\"note\">{}</div></div>", esc(&e.message)))
             }

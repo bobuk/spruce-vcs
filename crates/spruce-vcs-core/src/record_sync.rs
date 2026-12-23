@@ -851,6 +851,19 @@ pub(crate) fn deliver(repo: &Repo) -> Result<(Vec<String>, Option<Error>)> {
     Ok((taken, failed))
 }
 
+/// What [`deliver`] would send after a push of `with`.
+pub(crate) fn would_deliver(repo: &Repo, with: &[RefUpdate]) -> Result<Vec<RefUpdate>> {
+    let sent: BTreeSet<String> = with.iter().filter(|u| is_record(&u.dst)).map(|u| unit_of(&u.dst).0).collect();
+    let mut found = vec![];
+    for w in left(repo)?.pending.iter().filter(|w| w.there.is_some() && !sent.contains(&w.unit)) {
+        let ups = updates_of(w);
+        if repo.check_sent(&ups).is_ok() {
+            found.extend(ups);
+        }
+    }
+    Ok(found)
+}
+
 /// Push `updates`, each with its lease: which of them the remote has now, as what, and what went wrong with others.
 fn send(repo: &Repo, updates: &[&RefUpdate], atomic: bool) -> (Vec<usize>, Vec<Sent>, Option<Error>) {
     let wire = match outgoing(repo, updates) {
