@@ -888,6 +888,137 @@ class A {
     record Point(int x) {}
 }
 
+## a method given two other signatures
+covers: overloads, unsafe
+how: conflict
+note: changed otherwise or removed
+@@ base
+class A {
+    void a() { }
+
+    void f(int x) { run(x); }
+}
+@@ ours
+class A {
+    void a() { }
+
+    void f(long x) { run(x); }
+}
+@@ theirs
+class A {
+    void a() { }
+
+    void f(char x) { run(x); }
+}
+
+## a method given another signature by ours and removed by theirs
+covers: delete-edit, unsafe
+how: conflict
+note: changed otherwise or removed
+@@ base
+class A {
+    void a() { }
+
+    void f(int x) { run(x); }
+}
+@@ ours
+class A {
+    void a() { }
+
+    void f(long x) { run(x); }
+}
+@@ theirs
+class A {
+    void a() { }
+}
+
+## a field removed by ours that a constructor added by theirs sets
+covers: unsafe
+how: conflict
+note: takes field parent out
+@@ base
+class A {
+    Node parent;
+    Runner runner;
+}
+@@ ours
+class A {
+    final Runner runner;
+}
+@@ theirs
+class A {
+    Node parent;
+    Runner runner;
+
+    A(Node parent) {
+        this.parent = parent;
+    }
+}
+
+## an import removed by ours that a method added by theirs needs
+covers: imports, unsafe
+how: conflict
+note: takes import java.util.List; out
+@@ base
+import java.util.List;
+import java.util.Map;
+
+class A {
+    Map<String, String> m;
+}
+@@ ours
+import java.util.Map;
+
+class A {
+    Map<String, String> m;
+}
+@@ theirs
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+class A {
+    Map<String, String> m;
+
+    List<String> names() { return List.of(); }
+}
+
+## imports put together to one with a star by ours, and one of them used by theirs
+covers: imports
+how: structural
+@@ base
+import java.util.List;
+import java.util.Map;
+
+class A {
+    Map<String, String> m;
+}
+@@ ours
+import java.util.*;
+
+class A {
+    Map<String, String> m;
+}
+@@ theirs
+import java.util.List;
+import java.util.Map;
+import org.junit.Test;
+
+class A {
+    Map<String, String> m;
+
+    List<String> names() { return List.of(); }
+}
+@@ expected
+import java.util.*;
+import org.junit.Test;
+
+class A {
+    Map<String, String> m;
+
+    List<String> names() { return List.of(); }
+}
+
 ## changes git merges by itself
 covers: text
 how: text

@@ -6,7 +6,12 @@
 //! - every declaration of a list has a name of its own, or its namesakes line up in all three ([`unambiguous`]);
 //! - every order one side gives and the other did not change is kept, and nothing is put next to something it could
 //!   depend on in an order nobody wrote ([`arrange`]);
-//! - two sides did not give one name to two things ([`arrange`], [`crossed`]);
+//! - what both sides add at one place does not hang on the order: no condition, macro or value on one side that a
+//!   `#define`, `#undef` or `#include` of the other could change ([`apart`]);
+//! - nowhere in the file does one side begin to ask for a macro that the other defines, undefines or removes
+//!   ([`macros_hold`]);
+//! - two sides did not give one name to two things ([`arrange`], [`crossed`]), nor two signatures to one declaration
+//!   ([`edited_signatures`]), and neither uses a name the other took out ([`names_hold`]);
 //! - after parsing the result again, every declaration and comment is there once, in its scope, as the side that
 //!   changed it wrote it ([`preserved`]).
 
@@ -673,6 +678,154 @@ fn simple(key: &str) -> &str {
     name.rsplit([' ', '.', ':', '>']).next().unwrap_or(name)
 }
 
+/// The name a declaration takes among those of its list; `None` for one that is known by something else, or by the
+/// name of another (a constructor, an extension).
+fn declares(c: &Chunk) -> Option<&str> {
+    const OTHERS: [&str; 11] = [
+        "constructor",
+        "init",
+        "extension",
+        "impl",
+        "instance",
+        "operator",
+        "indexer",
+        "namespace",
+        "package",
+        "module",
+        "case",
+    ];
+    if c.anon || label(c) || import(c) || c.key.starts_with('#') || c.key.starts_with(RUN) {
+        return None;
+    }
+    let key = plain(&c.key);
+    let (word, _) = key.split_once(' ')?;
+    let name = simple(key).trim_start_matches('$');
+    (!OTHERS.contains(&word) && !key.contains("operator") && words(name).contains(name)).then_some(name)
+}
+
+/// A declaration one side gave another signature is a removed one and a new one, by their keys. The other side removing
+/// it, or giving it a third signature, is no agreement to remove it.
+pub(crate) fn edited_signatures(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), String> {
+    let has = |l: &[Chunk], k: &str| l.iter().any(|c| c.key == k);
+    let named = |c: &&Chunk| !c.anon && !label(c) && !import(c) && !c.key.starts_with('#') && !c.key.starts_with(RUN);
+    let word = |c: &Chunk| c.key.split([' ', '(']).next().unwrap_or("").to_string();
+    let alike = |x: &Chunk, y: &Chunk| word(x) == word(y) && simple(&x.key) == simple(&y.key);
+    for z in b.iter().filter(named).filter(|z| !has(o, &z.key) && !has(t, &z.key)) {
+        // of several with this name, only one that keeps the body is known to be it
+        let alone = b.iter().filter(named).filter(|c| alike(c, z)).count() == 1;
+        let became = |l: &[Chunk]| -> Vec<String> {
+            let new = l.iter().filter(named).filter(|c| !has(b, &c.key) && alike(c, z));
+            new.filter(|c| alone || share(&z.body.render(), &c.body.render()) >= 0.5).map(|c| c.key.clone()).collect()
+        };
+        if became(o) != became(t) {
+            return Err(format!("{} was changed on one side, and changed otherwise or removed on the other", z.key));
+        }
+    }
+    Ok(())
+}
+
+/// The words of some code, without those of its comments as far as a line tells.
+fn code_words(code: &str) -> HashSet<&str> {
+    let comment = |l: &str| ["/*", "* ", "*/", "# ", "--"].iter().any(|c| l.starts_with(c));
+    let lines = code.lines().map(str::trim).filter(|l| !comment(l) && *l != "*");
+    lines.flat_map(|l| words(l.split("//").next().unwrap_or(l))).collect()
+}
+
+/// The code without the names PHP writes in full: `\A` is not the `A` that `use B\A` brings.
+fn unqualified(code: &str) -> String {
+    let mut parts = code.split('\\');
+    let first = parts.next().unwrap_or("").to_string();
+    parts.fold(first, |s, p| s + " " + p.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_'))
+}
+
+/// Whether a declaration, or one inside it, takes this name.
+fn holds_name(c: &Chunk, name: &str) -> bool {
+    let inside = |m: &[Chunk]| m.iter().any(|c| holds_name(c, name));
+    declares(c) == Some(name) || matches!(&c.body, Body::Container { members, .. } if inside(members))
+}
+
+/// The name an import brings: its last one, when it says which.
+fn brings(c: &Chunk) -> Option<String> {
+    let include = matches!(kind(c), Kind::Include);
+    (import(c) && !include && !c.body.render().contains(['*', '{'])).then(|| path(c).pop()).flatten()
+}
+
+/// `import a.*`: it brings types it does not name. (So do a C# namespace, a Swift module and an `#include`, but most
+/// types are not from the one a side takes out, and nothing in the file tells.)
+fn opens(c: &Chunk) -> bool {
+    let text = c.body.render();
+    import(c) && !matches!(kind(c), Kind::Include) && text.contains('*') && !text.contains(" static ")
+}
+
+/// What the merge puts together has to go together, as far as the names in it tell:
+///
+/// - what one side wrote does not name a declaration or an import the other took out;
+/// - nor does it bring the name of a type when the other took out an `import a.*` that could be where it is from;
+/// - a name that is new on both sides is not a declaration on one and something else (a parameter, a call) on the
+///   other.
+fn names_hold(b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) -> Result<(), String> {
+    let map = |l| -> HashMap<&str, &Chunk> { <[Chunk]>::iter(l).map(|c: &Chunk| (c.key.as_str(), c)).collect() };
+    let (mb, mo, mt) = (map(b), map(o), map(t));
+    let declared: HashSet<&str> = out.iter().filter_map(declares).collect();
+    let imported: HashSet<String> = out.iter().filter_map(brings).collect();
+    // `import a.*` in place of `import a.B`
+    let all_of = |z: &Chunk| {
+        let from = path(z);
+        out.iter().any(|c| import(c) && c.body.render().contains('*') && from.starts_with(&path(c)))
+    };
+    // the names of a side's declarations to look for in what is not that side's: (name, the declaration, taken out)
+    let wanted = |x: &HashMap<&str, &Chunk>, y: &HashMap<&str, &Chunk>| -> Vec<(String, String, bool)> {
+        let gone = || b.iter().filter(|z| !x.contains_key(z.key.as_str()));
+        let imports = gone().filter_map(|z| Some((brings(z)?, z))).filter(|(n, z)| !imported.contains(n) && !all_of(z));
+        let imports: Vec<_> = imports.map(|(n, z)| (n, squash(&z.body.render()), true)).collect();
+        let gone = gone().filter_map(|z| Some((declares(z)?, z, true))).filter(|(n, ..)| !declared.contains(n));
+        let new = out.iter().filter(|c| x.contains_key(c.key.as_str()) && !y.contains_key(c.key.as_str()));
+        let new = new.filter(|c| !mb.contains_key(c.key.as_str())).filter_map(|c| Some((declares(c)?, c, false)));
+        gone.chain(new).map(|(n, c, gone)| (n.to_string(), c.key.clone(), gone)).chain(imports).collect()
+    };
+    let known = |name: &str| b.iter().any(|z| code_words(&z.body.render()).contains(name));
+    for (x, y) in [(&mo, &mt), (&mt, &mo)] {
+        let names = wanted(x, y);
+        let closed = b.iter().find(|z| opens(z) && !x.contains_key(z.key.as_str()) && !all_of(z));
+        if names.is_empty() && closed.is_none() {
+            continue;
+        }
+        let texts: Vec<String> = x.values().filter(|_| closed.is_some()).map(|c| c.body.render()).collect();
+        let seen: HashSet<&str> = texts.iter().flat_map(|t| words(t)).collect();
+        for c in out.iter().filter(|c| !import(c)) {
+            let (text, own) = (c.body.render(), x.get(c.key.as_str()).map(|c| c.body.render()).unwrap_or_default());
+            if text == own || text.contains("<<<<<<< ") {
+                continue;
+            }
+            let short = [unqualified(&text), unqualified(&own)];
+            let [short, own_short] = [code_words(&short[0]), code_words(&short[1])];
+            let (all, own) = (code_words(&text), code_words(&own));
+            let unknown =
+                |w: &&&str| w.starts_with(char::is_uppercase) && !seen.contains(**w) && !imported.contains(**w);
+            if let Some(z) = closed
+                && let Some(name) = all.iter().filter(unknown).filter(|w| !holds_name(c, w)).min()
+            {
+                let z = squash(&z.body.render());
+                return Err(format!("one side takes {z} out, and the other brings {name} in {}", c.key));
+            }
+            for (name, key, gone) in &names {
+                let name = name.as_str();
+                let (all, own) = if key.starts_with("use ") { (&short, &own_short) } else { (&all, &own) };
+                if !all.contains(name) || own.contains(name) || holds_name(c, name) {
+                    continue;
+                }
+                if *gone {
+                    return Err(format!("one side takes {key} out, and the other uses {name} in {}", c.key));
+                }
+                if !known(name) {
+                    return Err(format!("one side adds {key}, and {name} is another new name in {}", c.key));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The signature of a chunk's text and the rest.
 fn parts(c: &Chunk) -> [String; 3] {
     let body = c.body.render();
@@ -791,6 +944,7 @@ pub(crate) fn arrange(
     one_value(b, o, t)?;
     apart(s, b, o, t, &out)?;
     one_name(b, o, t, &out)?;
+    names_hold(b, o, t, &out)?;
     Ok(out)
 }
 
@@ -877,8 +1031,116 @@ fn kind(c: &Chunk) -> Kind<'_> {
     }
 }
 
-/// Whether two declarations can stand in either order: ours adds one and theirs the other at the same place.
-fn independent(x: &Chunk, y: &Chunk) -> bool {
+/// What a declaration, or a part of it, is to the preprocessor.
+enum Part {
+    Include,
+    /// `#define` (with its number, when it has one) or `#undef` of a name.
+    Set {
+        name: String,
+        define: bool,
+        number: Option<String>,
+    },
+    /// The condition of a branch, by its key.
+    Ask(String),
+    Directive,
+    /// Code, by its words.
+    Code(HashSet<String>),
+}
+
+/// The parts of a declaration: those of a branch are its condition and its members', and those of code are its words
+/// and the directives inside it.
+fn dissect(s: &Strict, c: &Chunk) -> Vec<Part> {
+    /// The directives among the members of `c`, or on the lines of its text. A `#pragma` in there is part of the code.
+    fn inside(c: &Chunk, out: &mut Vec<Part>) {
+        if let Body::Container { members, .. } = &c.body {
+            if conditional(&c.key) {
+                out.push(Part::Ask(plain(&c.key).to_string()));
+            }
+            return members.iter().for_each(|m| inside(m, out));
+        }
+        let text = c.body.render().replace("\\\n", " ");
+        for l in text.lines().filter_map(|l| l.trim_start().strip_prefix('#')) {
+            let l = l.trim_start();
+            let (word, rest) = l.split_at(l.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(l.len()));
+            let name =
+                || rest.trim().split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("").to_string();
+            match word {
+                "define" | "undef" => out.push(Part::Set { name: name(), define: word == "define", number: None }),
+                "include" | "include_next" | "import" => out.push(Part::Include),
+                w if w.starts_with("if") || w.starts_with("el") => out.push(Part::Ask(format!("#{w} {}", rest.trim()))),
+                _ => {}
+            }
+        }
+    }
+    let set = |name: &str, define| vec![Part::Set { name: name.to_string(), define, number: number(c) }];
+    match kind(c) {
+        Kind::Include => vec![Part::Include],
+        Kind::Directive => vec![Part::Directive],
+        Kind::Define(n) => set(n, true),
+        Kind::Undef(n) => set(n, false),
+        Kind::Branch(members) => {
+            let mut out = vec![Part::Ask(plain(&c.key).to_string())];
+            out.extend(members.iter().flat_map(|m| dissect(s, m)));
+            out
+        }
+        Kind::Plain => {
+            let mut out = vec![Part::Code(words(&c.text()).into_iter().map(String::from).collect())];
+            if s.macros {
+                inside(c, &mut out);
+            }
+            out
+        }
+    }
+}
+
+/// Whether what the condition `ask` comes to can depend on whether `name` is defined (`None`: on any name, as behind
+/// an `#include`). A name that is asked for its value can be defined by way of any other.
+fn hangs_on(ask: &str, name: Option<&str>) -> bool {
+    let (word, condition) = ask.split_once(' ').unwrap_or((ask, ""));
+    let mut names = condition
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| w.starts_with(|c: char| c.is_alphabetic() || c == '_'));
+    let Some(name) = name else { return names.next().is_some() };
+    let mut asked = matches!(word, "#ifdef" | "#ifndef" | "#elifdef" | "#elifndef");
+    names.any(|w| {
+        if w == "defined" {
+            asked = true;
+            return false;
+        }
+        let by_value = !std::mem::replace(&mut asked, false);
+        by_value || w == name
+    })
+}
+
+fn parts_apart(x: &Part, y: &Part) -> bool {
+    match (x, y) {
+        (Part::Directive, _) | (_, Part::Directive) => false,
+        (Part::Include, Part::Set { .. }) | (Part::Set { .. }, Part::Include) => false,
+        (Part::Include, Part::Ask(a)) | (Part::Ask(a), Part::Include) => !hangs_on(a, None),
+        (Part::Set { name, .. }, Part::Ask(a)) | (Part::Ask(a), Part::Set { name, .. }) => !hangs_on(a, Some(name)),
+        (Part::Set { name, .. }, Part::Code(w)) | (Part::Code(w), Part::Set { name, .. }) => !w.contains(name),
+        (Part::Set { name: a, define: da, number: na }, Part::Set { name: b, define: db, number: nb }) => match da & db
+        {
+            // two new constants with one number: each side took the next free one
+            true => a != b && (na.is_none() || na != nb),
+            false => a != b || da == db,
+        },
+        _ => true,
+    }
+}
+
+/// Whether two declarations can stand in either order, as far as it is about what runs and what is counted (in
+/// branches too).
+fn statements_apart(x: &Chunk, y: &Chunk) -> bool {
+    // the first condition that holds is the one that counts
+    if x.key.starts_with("#el") && y.key.starts_with("#el") {
+        return false;
+    }
+    match (kind(x), kind(y)) {
+        (Kind::Branch(m), _) => return m.iter().all(|c| statements_apart(c, y)),
+        (_, Kind::Branch(m)) => return m.iter().all(|c| statements_apart(x, c)),
+        _ => {}
+    }
     if (x.anon && runs_too(y)) || (y.anon && runs_too(x)) {
         return false;
     }
@@ -888,21 +1150,7 @@ fn independent(x: &Chunk, y: &Chunk) -> bool {
         let value = text.split_once('=').map(|(_, v)| squash(v.trim_end().trim_end_matches(';')));
         value.filter(|_| c.key.starts_with("case "))
     };
-    if case(x).is_some() && case(x) == case(y) {
-        return false;
-    }
-    match (kind(x), kind(y)) {
-        (Kind::Branch(m), _) => m.iter().all(|c| independent(c, y)),
-        (_, Kind::Branch(m)) => m.iter().all(|c| independent(x, c)),
-        (Kind::Directive, _) | (_, Kind::Directive) => false,
-        (Kind::Include, Kind::Define(_) | Kind::Undef(_)) | (Kind::Define(_) | Kind::Undef(_), Kind::Include) => false,
-        // two new constants with one number: each side took the next free one
-        (Kind::Define(a), Kind::Define(b)) => a != b && (number(x).is_none() || number(x) != number(y)),
-        (Kind::Define(a), Kind::Undef(b)) | (Kind::Undef(a), Kind::Define(b)) => a != b,
-        (Kind::Define(a) | Kind::Undef(a), Kind::Plain) => !words(&y.text()).contains(a),
-        (Kind::Plain, Kind::Define(b) | Kind::Undef(b)) => !words(&x.text()).contains(b),
-        _ => true,
-    }
+    case(x).is_none() || case(x) != case(y)
 }
 
 /// The value of an object-like macro.
@@ -941,19 +1189,230 @@ fn one_value(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), String> {
     Ok(())
 }
 
+/// What the macros defined in these lists name in their turn.
+fn named_by_macros(lists: [&[Chunk]; 3]) -> HashMap<String, HashSet<String>> {
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    for c in lists.into_iter().flatten() {
+        if let Kind::Define(name) = kind(c) {
+            out.entry(name.to_string()).or_default().extend(words(&c.body.render()).into_iter().map(String::from));
+        }
+    }
+    out
+}
+
 /// What ours and theirs add between the same two declarations stands in an order nobody wrote: fine only for what
-/// does not depend on it.
+/// does not depend on it. (A macro one side adds or removes, and the other asks for anywhere: [`macros_hold`].)
 fn apart(s: &Strict, b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) -> Result<(), String> {
-    let independent = |x: &Chunk, y: &Chunk| independent(x, y) && (s.apart)(&added(x), &added(y));
     let keys = |l: &[Chunk]| -> HashSet<String> { l.iter().map(|c| c.key.clone()).collect() };
     let (kb, ko, kt) = (keys(b), keys(o), keys(t));
+    let macros = named_by_macros([b, o, t]);
+    let parts = |c: &Chunk| {
+        let mut parts = dissect(s, c);
+        for p in &mut parts {
+            if let Part::Code(words) = p {
+                let mut next: Vec<String> = words.iter().cloned().collect();
+                while let Some(w) = next.pop() {
+                    next.extend(macros.get(&w).into_iter().flatten().filter(|n| words.insert((*n).clone())).cloned());
+                }
+            }
+        }
+        parts
+    };
+    let clear = |x: &[Part], y: &[Part]| x.iter().all(|x| y.iter().all(|y| parts_apart(x, y)));
+    let new = |l: &[Chunk], k: &HashSet<String>| -> Vec<Chunk> {
+        l.iter().filter(|c| k.contains(&c.key) && !kb.contains(&c.key)).cloned().collect()
+    };
     for between in out.split(|c| ko.contains(&c.key) && kt.contains(&c.key)) {
-        let new = |k: &HashSet<String>| {
-            between.iter().filter(|c| k.contains(&c.key) && !kb.contains(&c.key)).collect::<Vec<_>>()
-        };
-        for x in new(&ko) {
-            if let Some(y) = new(&kt).into_iter().find(|y| !independent(x, y)) {
+        let (ours, theirs) = (new(between, &ko), new(between, &kt));
+        if ours.is_empty() || theirs.is_empty() {
+            continue;
+        }
+        let theirs: Vec<(Added, &Chunk, Vec<Part>)> = theirs.iter().map(|y| (added(y), y, parts(y))).collect();
+        for x in &ours {
+            let (a, px) = (added(x), parts(x));
+            if let Some((_, y, _)) =
+                theirs.iter().find(|(b, y, py)| !(statements_apart(x, y) && clear(&px, py) && (s.apart)(&a, b)))
+            {
                 return Err(format!("both sides add at one place, and the order of {} and {} matters", x.key, y.key));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The code without its comments and the text of its strings, and with every directive on one line.
+fn bare(code: &str) -> String {
+    let code = code.replace("\\\n", " ");
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code.as_str();
+    while let Some(c) = rest.chars().next() {
+        // the word a quote stands behind: `1'000` is a number, `R"(` starts a raw string
+        let word = out.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+        let skipped = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            comment.find("*/").map_or(rest.len(), |i| i + 4)
+        } else if c == '"' && ["R", "LR", "uR", "UR", "u8R"].contains(&word) {
+            let open = rest.find('(').unwrap_or(rest.len());
+            let close = format!("){}\"", &rest[1..open.max(1)]);
+            rest.find(&close).map_or(rest.len(), |i| i + close.len())
+        } else if c == '"' || c == '\'' && !word.starts_with(|c: char| c.is_ascii_digit()) {
+            let mut escaped = false;
+            let end = rest.char_indices().skip(1).find(|(_, x)| {
+                let end = *x == '\n' || *x == c && !escaped;
+                escaped = *x == '\\' && !escaped;
+                end
+            });
+            end.map_or(rest.len(), |(i, x)| if x == '\n' { i } else { i + 1 })
+        } else {
+            0
+        };
+        // a comment of several lines leaves the line it is in as one
+        out.push(if skipped > 0 { ' ' } else { c });
+        rest = &rest[if skipped > 0 { skipped } else { c.len_utf8() }..];
+    }
+    out
+}
+
+/// What the preprocessor finds in one declaration, or in the first or last line of one that holds others.
+#[derive(Default)]
+struct Asked {
+    /// Names whose value counts: those of the code, and of an `#if`.
+    values: HashSet<String>,
+    /// Names asked only for whether they are defined.
+    defined: HashSet<String>,
+    /// `#define` (with the parameters) and `#undef`, by name.
+    sets: HashSet<(String, String)>,
+}
+
+/// The macros of one version of a file.
+#[derive(Default)]
+struct Macros {
+    /// Each declaration by the keys of what it is in and its own.
+    places: std::collections::BTreeMap<Vec<String>, Asked>,
+    /// What the text of each macro names.
+    bodies: HashMap<String, HashSet<String>>,
+}
+
+impl Macros {
+    /// `code`: whether macros are put into code too, not only asked for by conditions.
+    fn of(f: &File, code: bool) -> Macros {
+        let mut m = Macros::default();
+        let mut path = vec![];
+        m.read(&f.header, &[String::new()], code);
+        m.list(&f.members, &mut path, code);
+        m.read(&f.footer, &[String::new()], code);
+        m
+    }
+
+    fn list(&mut self, members: &[Chunk], path: &mut Vec<String>, code: bool) {
+        for c in members {
+            path.push(c.key.clone());
+            match &c.body {
+                Body::Leaf(_) => self.read(&c.text(), path, code),
+                Body::Container { header, members, footer } => {
+                    self.read(&format!("{}{header}", c.prefix), path, code);
+                    self.list(members, path, code);
+                    self.read(footer, path, code);
+                }
+            }
+            path.pop();
+        }
+    }
+
+    fn read(&mut self, text: &str, path: &[String], code: bool) {
+        let own = |s: &str| words(s).into_iter().map(String::from).collect::<Vec<_>>();
+        let at = self.places.entry(path.to_vec()).or_default();
+        for l in bare(text).lines().map(str::trim_start) {
+            let Some(l) = l.strip_prefix('#') else {
+                if code {
+                    at.values.extend(own(l));
+                }
+                continue;
+            };
+            let l = l.trim_start();
+            let end = |s: &str| s.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(s.len());
+            let (word, rest) = l.split_at(end(l));
+            let rest = rest.trim();
+            match word {
+                "define" | "undef" => {
+                    let (name, body) = rest.split_at(end(rest));
+                    let parameters =
+                        if body.starts_with('(') { &body[..body.find(')').map_or(0, |i| i + 1)] } else { "" };
+                    at.sets.insert((name.to_string(), format!("#{word} {name}{}", parameters.replace(' ', ""))));
+                    at.values.insert(name.to_string());
+                    at.values.extend(own(body));
+                    self.bodies.entry(name.to_string()).or_default().extend(own(body));
+                }
+                "ifdef" | "ifndef" | "elifdef" | "elifndef" => at.defined.extend(own(rest)),
+                "if" | "elif" => {
+                    let mut asked = false;
+                    let names = rest.split(|c: char| !c.is_alphanumeric() && c != '_');
+                    for w in names.filter(|w| w.starts_with(|c: char| c.is_alphabetic() || c == '_')) {
+                        match (w, std::mem::take(&mut asked)) {
+                            ("defined", _) => asked = true,
+                            (w, true) => drop(at.defined.insert(w.to_string())),
+                            (w, false) => drop(at.values.insert(w.to_string())),
+                        }
+                    }
+                }
+                _ => at.values.extend(own(rest)),
+            }
+        }
+    }
+
+    /// Where each name is defined and undefined.
+    fn sets(&self) -> HashMap<&str, HashSet<(&[String], &str)>> {
+        let mut out: HashMap<&str, HashSet<(&[String], &str)>> = HashMap::new();
+        for (path, a) in &self.places {
+            for (name, set) in &a.sets {
+                out.entry(name).or_default().insert((path, set));
+            }
+        }
+        out
+    }
+
+    /// Whether the value of `name` counts at this place, also by way of the file's other macros, and whether it is
+    /// asked for at all.
+    fn asks(&self, at: Option<&Asked>, name: &str) -> (bool, bool) {
+        let Some(at) = at else { return (false, false) };
+        let mut seen: HashSet<&str> = at.values.iter().map(String::as_str).collect();
+        let mut next: Vec<&str> = seen.iter().copied().collect();
+        while let Some(w) = next.pop() {
+            next.extend(self.bodies.get(w).into_iter().flatten().map(String::as_str).filter(|n| seen.insert(n)));
+        }
+        let value = seen.contains(name);
+        (value, value || at.defined.contains(name))
+    }
+}
+
+/// A macro that one side defines, undefines, gives other parameters or no longer has says something else where the
+/// other side begins to ask for it, at whatever place: in code that was there, in a branch, in another macro.
+/// `merged`: the merged text, parsed again; with conflicts, once for each way of settling them. What only one of them
+/// asks for is inside a conflict, for a person to see.
+pub(crate) fn macros_hold(lang: Lang, [b, o, t]: [&File; 3], merged: &[File]) -> Result<(), String> {
+    let Some(s) = lang.strict().filter(|s| s.macros || lang == Lang::CSharp) else { return Ok(()) };
+    let [b, o, t] = [b, o, t].map(|f| Macros::of(f, s.macros));
+    let merged: Vec<Macros> = merged.iter().map(|f| Macros::of(f, s.macros)).collect();
+    let Some(m) = merged.first() else { return Ok(()) };
+    let [sb, so, st] = [&b, &o, &t].map(Macros::sets);
+    for (side, x, y) in [(&o, &so, &st), (&t, &st, &so)] {
+        let mut names: Vec<&str> = sb.keys().chain(x.keys()).copied().collect();
+        names.sort();
+        names.dedup();
+        for name in names.into_iter().filter(|n| x.get(n) != sb.get(n) && x.get(n) != y.get(n)) {
+            for path in m.places.keys() {
+                let own = side.asks(side.places.get(path), name);
+                let begins = |m: &Macros| {
+                    let now = m.asks(m.places.get(path), name);
+                    now.0 && !own.0 || now.1 && !own.1
+                };
+                if merged.iter().all(begins) {
+                    let place = path.last().filter(|p| !p.is_empty()).map_or("the file's start or end", String::as_str);
+                    return Err(format!(
+                        "one side changes where {name} is defined, and {place} of the other asks for it"
+                    ));
+                }
             }
         }
     }

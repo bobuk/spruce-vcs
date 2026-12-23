@@ -147,20 +147,14 @@ fn merge_with(
         },
         Mode::Builtin => {}
     }
-    let langs = Lang::candidates(path);
-    if langs.is_empty() {
+    if Lang::of(path).is_none() {
         return conflict("no grammar for this file".into());
     }
     let (Ok(b), Ok(o), Ok(t)) = (std::str::from_utf8(base), std::str::from_utf8(ours), std::str::from_utf8(theirs))
     else {
         return conflict("not UTF-8".into());
     };
-    // a `.h` file: the grammar that reads all three versions
-    let lang = match langs[..] {
-        [one] => Ok(one),
-        _ => strict::choose(&langs, [b, o, t]),
-    };
-    match lang.and_then(|lang| structural_with(lang, b, o, t, early)) {
+    match Lang::of_versions(path, b, o, t).and_then(|lang| structural_with(lang, b, o, t, early)) {
         Ok((s, conflicts)) if conflicts.is_empty() => Outcome::new(How::Structural, s.into_bytes(), None),
         // a conflict kept to whole declarations can be larger than the line merge's: then the line merge is clearer
         Ok((s, conflicts)) if marked_lines(s.as_bytes()) > marked_lines(&text) => conflict(format!(
@@ -311,6 +305,7 @@ fn structural_with(
     std::thread::scope(|sc| -> Result<(), String> {
         let ends: &[char] = if lang.is_strict() { &[',', ';'] } else { &[','] };
         let counted = sc.spawn(|| miscounted(ends, base, ours, theirs, &variants));
+        let mut merged = vec![];
         for (i, v) in variants.iter().enumerate() {
             // in JSON, taking one side of a conflict can leave a comma missing or one too many where it meets the
             // merged rest: trivial to put right while settling it, so not held against the merge
@@ -323,7 +318,9 @@ fn structural_with(
                 if after > 0 {
                     return Err(format!("the merged file does not parse ({after} syntax errors)"));
                 }
-                strict::preserved(lang, [&fb, &fo, &ft], &file(lang, &v, &tree), &moved)?;
+                let m = file(lang, &v, &tree);
+                strict::preserved(lang, [&fb, &fo, &ft], &m, &moved)?;
+                merged.push(m);
                 continue;
             }
             // parsed again from the tree of the side it is closest to: only what changed is read anew
@@ -341,6 +338,7 @@ fn structural_with(
                 return Err(format!("the merged file does not parse ({after} syntax errors)"));
             }
         }
+        strict::macros_hold(lang, [&fb, &fo, &ft], &merged)?;
         if let Some(line) = counted.join().unwrap_or_else(|e| std::panic::resume_unwind(e)) {
             return Err(format!("the merge would keep {line:?} a wrong number of times"));
         }
@@ -1279,6 +1277,7 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], cx: &mut Merging) -> Result
     if cx.strict.is_some() {
         strict::unambiguous(b, o, t)?;
         strict::edited_imports(b, o, t)?;
+        strict::edited_signatures(b, o, t)?;
     }
     let find = |l: &[Chunk], k: &str| l.iter().position(|c| c.key == k);
     // declarations one side moved (renamed, or extracted into a new one) while the other changed them in place

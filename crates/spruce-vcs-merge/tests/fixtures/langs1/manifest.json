@@ -91,7 +91,6 @@
       "merge": "8f5138693fb8dba2635995edc236b0b168363f09",
       "path": "retrofit/src/main/java/retrofit/http/client/Response.java",
       "how": "conflict",
-      "verdict": null,
       "reproduce": [
         "git clone --bare https://github.com/square/retrofit repo.git",
         "git -C repo.git show 6824525a728ce9f5054e50b7d599000f5c02ba6a:retrofit/src/main/java/retrofit/http/client/Response.java > base.java",
@@ -217,13 +216,33 @@
       "merge": "e179d32bf14d4b019c56d3863725fb077c60a227",
       "path": "src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt",
       "how": "partial",
-      "verdict": null,
       "reproduce": [
         "git clone --bare https://github.com/JetBrains/Exposed repo.git",
         "git -C repo.git show 69ffa6ce82d5b178f5a19dc5020b5b971604af3e:src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt > base.kt",
         "git -C repo.git show 24fe4b4674e9ccd84504b0eb4f14e7823cfedfa7:src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt > ours.kt",
         "git -C repo.git show 6e1988913c6d8677d34dca991979474180e158da:src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt > theirs.kt",
         "git -C repo.git show e179d32bf14d4b019c56d3863725fb077c60a227:src/main/kotlin/org/jetbrains/exposed/dao/IdTable.kt > committed.kt",
+        "git merge-file -p --diff3 ours.kt base.kt theirs.kt"
+      ]
+    },
+    {
+      "dir": "kotlin/exposed-vendor-default",
+      "language": "kotlin",
+      "repository": "https://github.com/JetBrains/Exposed",
+      "license": "Apache-2.0",
+      "license_file": "licenses/JetBrains-Exposed.txt",
+      "base": "b38f6ad0701af3547b9a9e3ac243d5f459764e98",
+      "ours": "bb0597cdb3386478c330fde26ad9a2db75f9c701",
+      "theirs": "a8f0c8c32359efb0a2da552f6cc13c004177592e",
+      "merge": "4809aa61f1dd66306208d70cd19ab0d9313ad4f7",
+      "path": "src/main/kotlin/org/jetbrains/exposed/sql/vendors/Default.kt",
+      "how": "conflict",
+      "reproduce": [
+        "git clone --bare https://github.com/JetBrains/Exposed repo.git",
+        "git -C repo.git show b38f6ad0701af3547b9a9e3ac243d5f459764e98:src/main/kotlin/org/jetbrains/exposed/sql/vendors/Default.kt > base.kt",
+        "git -C repo.git show bb0597cdb3386478c330fde26ad9a2db75f9c701:src/main/kotlin/org/jetbrains/exposed/sql/vendors/Default.kt > ours.kt",
+        "git -C repo.git show a8f0c8c32359efb0a2da552f6cc13c004177592e:src/main/kotlin/org/jetbrains/exposed/sql/vendors/Default.kt > theirs.kt",
+        "git -C repo.git show 4809aa61f1dd66306208d70cd19ab0d9313ad4f7:src/main/kotlin/org/jetbrains/exposed/sql/vendors/Default.kt > committed.kt",
         "git merge-file -p --diff3 ours.kt base.kt theirs.kt"
       ]
     },
@@ -343,7 +362,6 @@
       "merge": "9bfd5b8f9f53f6bb67951bfca2cea95f584f43bf",
       "path": "Sources/Vapor/Core/Abort.swift",
       "how": "partial",
-      "verdict": null,
       "reproduce": [
         "git clone --bare https://github.com/vapor/vapor repo.git",
         "git -C repo.git show 208102530dd445fa4f158b05607b20069c642d8f:Sources/Vapor/Core/Abort.swift > base.swift",
@@ -443,7 +461,6 @@
       "merge": "270112f7312f724e46ae34649dfce3ec43b697e0",
       "path": "py/objcell.c",
       "how": "partial",
-      "verdict": null,
       "reproduce": [
         "git clone --bare https://github.com/micropython/micropython repo.git",
         "git -C repo.git show 880ce2d7fabc127b4bca7b6f2ea8b82d0977045f:py/objcell.c > base.c",
@@ -543,7 +560,6 @@
       "merge": "46066ede17c8d91f8f38828e0f66394455548bfd",
       "path": "include/internal/catch_version.cpp",
       "how": "partial",
-      "verdict": null,
       "reproduce": [
         "git clone --bare https://github.com/catchorg/Catch2 repo.git",
         "git -C repo.git show 08147a23f923103c87d1eac3dc30a9ecc4a753c4:include/internal/catch_version.cpp > base.cpp",
@@ -551,6 +567,53 @@
         "git -C repo.git show 69817831780b9b833c792d8c8ccd60f9b279c343:include/internal/catch_version.cpp > theirs.cpp",
         "git -C repo.git show 46066ede17c8d91f8f38828e0f66394455548bfd:include/internal/catch_version.cpp > committed.cpp",
         "git merge-file -p --diff3 ours.cpp base.cpp theirs.cpp"
+      ]
+    },
+    {
+      "dir": "cpp/h2o-h2olog-json-header",
+      "language": "cpp",
+      "repository": "https://github.com/h2o/h2o",
+      "license": "MIT",
+      "license_file": "licenses/h2o-h2o.txt",
+      "base": "f5d372bc67805c03a51192849776401ded66403c",
+      "ours": "271ea1c091ff7aec229d3447d91d14751180ea36",
+      "theirs": "323aa13a6f0f959139950cba3ee5fd3252728899",
+      "merge": "8af0238efb46a6748516e2176622c89d45f6caac",
+      "path": "src/h2olog/json.h",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct, and a `.h` file that only the C++ grammar reads. Ours renames the type of one overload to quicly_address_t, theirs adds an overload for const void * on the line below it. The result has both; the commit kept the old type name, which ours had replaced."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/h2o/h2o repo.git",
+        "git -C repo.git show f5d372bc67805c03a51192849776401ded66403c:src/h2olog/json.h > base.h",
+        "git -C repo.git show 271ea1c091ff7aec229d3447d91d14751180ea36:src/h2olog/json.h > ours.h",
+        "git -C repo.git show 323aa13a6f0f959139950cba3ee5fd3252728899:src/h2olog/json.h > theirs.h",
+        "git -C repo.git show 8af0238efb46a6748516e2176622c89d45f6caac:src/h2olog/json.h > committed.h",
+        "git merge-file -p --diff3 ours.h base.h theirs.h"
+      ]
+    },
+    {
+      "dir": "cpp/catch2-impl-reporters",
+      "language": "cpp",
+      "repository": "https://github.com/catchorg/Catch2",
+      "license": "BSL-1.0",
+      "license_file": "licenses/catchorg-Catch2.txt",
+      "base": "fc32165d48f0a46a60ac02e0e52f8c89adafd8be",
+      "ours": "d7f754dc4934efb898e6d70e66d19302cf9a5a4b",
+      "theirs": "af05ccfe5d9096e203f63e5cde07e6767f532334",
+      "merge": "cf2678dce6256a4d89d9912e541fde1968f4ebdd",
+      "path": "include/internal/catch_impl.hpp",
+      "how": "conflict",
+      "reproduce": [
+        "git clone --bare https://github.com/catchorg/Catch2 repo.git",
+        "git -C repo.git show fc32165d48f0a46a60ac02e0e52f8c89adafd8be:include/internal/catch_impl.hpp > base.hpp",
+        "git -C repo.git show d7f754dc4934efb898e6d70e66d19302cf9a5a4b:include/internal/catch_impl.hpp > ours.hpp",
+        "git -C repo.git show af05ccfe5d9096e203f63e5cde07e6767f532334:include/internal/catch_impl.hpp > theirs.hpp",
+        "git -C repo.git show cf2678dce6256a4d89d9912e541fde1968f4ebdd:include/internal/catch_impl.hpp > committed.hpp",
+        "git merge-file -p --diff3 ours.hpp base.hpp theirs.hpp"
       ]
     },
     {
@@ -643,7 +706,6 @@
       "merge": "01c6a1396759084a2d413a4ba426dc81edca6eb9",
       "path": "Dapper.Tests.Performance/Benchmarks.Soma.cs",
       "how": "partial",
-      "verdict": null,
       "reproduce": [
         "git clone --bare https://github.com/DapperLib/Dapper repo.git",
         "git -C repo.git show a46354a2e2cee94410f92669a6d8f4bc0affcd18:Dapper.Tests.Performance/Benchmarks.Soma.cs > base.cs",
@@ -769,13 +831,33 @@
       "merge": "2759090bb3cb2b0b6d855b1ca8c88001936a5396",
       "path": "Tests/Fixtures/Style/SymfonyStyle/command/command_21.php",
       "how": "partial",
-      "verdict": null,
       "reproduce": [
         "git clone --bare https://github.com/symfony/console repo.git",
         "git -C repo.git show 0f758dfab4608cac6a342b7e7f80cb84c9cc98ca:Tests/Fixtures/Style/SymfonyStyle/command/command_21.php > base.php",
         "git -C repo.git show d7bca2fe05241dc7732d0c8b6d551b879f5d0a7d:Tests/Fixtures/Style/SymfonyStyle/command/command_21.php > ours.php",
         "git -C repo.git show 051e66585a23a244bc669a12f125e533e51b2500:Tests/Fixtures/Style/SymfonyStyle/command/command_21.php > theirs.php",
         "git -C repo.git show 2759090bb3cb2b0b6d855b1ca8c88001936a5396:Tests/Fixtures/Style/SymfonyStyle/command/command_21.php > committed.php",
+        "git merge-file -p --diff3 ours.php base.php theirs.php"
+      ]
+    },
+    {
+      "dir": "php/symfony-rate-limit-listener",
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "license": "MIT",
+      "license_file": "licenses/symfony-http-kernel.txt",
+      "base": "de6983dfd1f4b8baff7204c81c927301f5ff2b73",
+      "ours": "7d852a36344df33eb360dc75d1df2cc170f8f88f",
+      "theirs": "606755a8e3546a13239bdac5491376be269a17be",
+      "merge": "2a0ef3b7edf105dd2f859dcd5e89ac1294acd3ae",
+      "path": "EventListener/RateLimitAttributeListener.php",
+      "how": "conflict",
+      "reproduce": [
+        "git clone --bare https://github.com/symfony/http-kernel repo.git",
+        "git -C repo.git show de6983dfd1f4b8baff7204c81c927301f5ff2b73:EventListener/RateLimitAttributeListener.php > base.php",
+        "git -C repo.git show 7d852a36344df33eb360dc75d1df2cc170f8f88f:EventListener/RateLimitAttributeListener.php > ours.php",
+        "git -C repo.git show 606755a8e3546a13239bdac5491376be269a17be:EventListener/RateLimitAttributeListener.php > theirs.php",
+        "git -C repo.git show 2a0ef3b7edf105dd2f859dcd5e89ac1294acd3ae:EventListener/RateLimitAttributeListener.php > committed.php",
         "git merge-file -p --diff3 ours.php base.php theirs.php"
       ]
     }

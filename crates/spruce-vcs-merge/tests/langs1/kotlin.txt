@@ -629,6 +629,36 @@ class Point
 fun a() {}
 object Point
 
+## an import of a whole package divided up by ours, and a type of it that theirs brings
+covers: imports, unsafe
+how: conflict
+note: one side takes import java.util.* out, and the other brings
+@@ base
+import java.sql.ResultSet
+import java.util.*
+
+class A {
+    val m = HashMap<String, ResultSet>()
+}
+@@ ours
+import java.sql.ResultSet
+import java.util.HashMap
+
+class A {
+    val m = HashMap<String, ResultSet>()
+}
+@@ theirs
+import java.nio.ByteBuffer
+import java.sql.ResultSet
+import java.util.*
+import java.util.concurrent.Callable
+
+class A {
+    val m = HashMap<String, ResultSet>()
+
+    fun id(value: UUID): Any = value
+}
+
 ## changes git merges by itself
 covers: text
 how: text

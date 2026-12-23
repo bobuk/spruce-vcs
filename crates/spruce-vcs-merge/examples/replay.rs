@@ -7,8 +7,9 @@
 //! `... -- <repo> spruce` replays a spruce repository's own merges instead: every squash merge on HEAD (its parent
 //! and the task's head, from the `Spruce-Head` trailer) and every merge inside the tasks (`spruce pull`).
 //!
-//! `--lang NAME` (may repeat) looks only at files of these languages. `--dump DIR` writes every conflicted file as a
-//! case: `DIR/<merge>-<n>/{base,ours,theirs,committed,result}.<ext>` with a `case.json` that says where it is from.
+//! `--lang NAME` (may repeat) looks only at files of these languages; a `.h` file is of the one, C or C++, that the merge
+//! reads it as. `--at REV` starts at that commit instead of HEAD. `--dump DIR` writes every conflicted file as a case:
+//! `DIR/<merge>-<n>/{base,ours,theirs,committed,result}.<ext>` with a `case.json` that says where it is from.
 //! At the end a table per language compares the line merge and the merge by declarations on exactly the same files.
 //!
 //! `... -- --recorded tests/fixtures/langs1/manifest.json` (or that of `langs2`) scores recorded cases instead, with no
@@ -17,7 +18,7 @@
 #[path = "../tests/support/replay_report.rs"]
 mod replay_report;
 
-use replay_report::{Case, Totals, score, table};
+use replay_report::{Case, Totals, score, selected, table};
 use spruce_vcs_merge::{How, Lang, Mode, line_merge, marked_lines as marked, merge};
 use std::process::Command;
 
@@ -91,6 +92,7 @@ fn main() {
         return recorded(&m);
     }
     let dump = option("--dump");
+    let at = option("--at").unwrap_or_else(|| "HEAD".into());
     let only: Vec<String> = std::iter::from_fn(|| option("--lang")).collect();
     let mut totals: std::collections::BTreeMap<&str, Totals> = Default::default();
     let repo = &args[1];
@@ -98,7 +100,7 @@ fn main() {
         spruce_merges(repo)
     } else {
         let max: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3000);
-        let (_, out) = git(repo, &["rev-list", "--merges", "--parents", "-n", &max.to_string(), "HEAD"]).unwrap();
+        let (_, out) = git(repo, &["rev-list", "--merges", "--parents", "-n", &max.to_string(), &at]).unwrap();
         String::from_utf8_lossy(&out).to_string()
     };
     let (mut n_merges, mut files, mut resolved, mut parses, mut same, mut same_ws) = (0, 0, 0, 0, 0, 0);
@@ -130,19 +132,22 @@ fn main() {
         let mut paths: Vec<&str> = text.lines().skip(1).filter(|l| !l.is_empty()).collect();
         paths.dedup();
         for path in paths {
-            if !only.is_empty() && !Lang::of(path).is_some_and(|l| only.iter().any(|x| x == l.name())) {
+            // (a `.h` file can be two languages: which one, its text says)
+            let candidates = Lang::candidates(path);
+            if !only.is_empty() && !candidates.iter().any(|l| only.iter().any(|x| x == l.name())) {
                 continue;
             }
-            let Some(lang) = Lang::of(path) else {
+            if candidates.is_empty() {
                 println!("other {} {path}", &m[..10]);
                 let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().into_owned());
                 *others
                     .entry(ext.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string()))
                     .or_default() += 1;
                 continue;
-            };
+            }
             let (Some(o), Some(t)) = (show(repo, a, path), show(repo, b, path)) else { continue };
             let bb = show(repo, &base, path).unwrap_or_default();
+            let Some(lang) = selected(&only, path, [&bb, &o, &t]) else { continue };
             files += 1;
             let committed = show(repo, m, path);
             let case = Case { path, base: &bb, ours: &o, theirs: &t, committed: committed.as_deref() };

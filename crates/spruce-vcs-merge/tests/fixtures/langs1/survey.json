@@ -1,0 +1,1040 @@
+{
+  "about": "The conflicted files of the merges of these repositories, merged again by declarations, and a verdict on every clean result that differs from the commit.",
+  "newest_merges": {
+    "c": null,
+    "cpp": null,
+    "csharp": 200,
+    "java": 200,
+    "kotlin": 200,
+    "php": 200,
+    "swift": 200
+  },
+  "repositories": [
+    {
+      "repository": "https://github.com/Alamofire/Alamofire",
+      "head": "e2b7fd322870326a017e5612c99d66862e4256d2"
+    },
+    {
+      "repository": "https://github.com/App-vNext/Polly",
+      "head": "2f2627dd1dc7e28d3112aef375ad55f4152c45fb"
+    },
+    {
+      "repository": "https://github.com/AutoMapper/AutoMapper",
+      "head": "6fb123e235695267d63355a5871773c206db200b"
+    },
+    {
+      "repository": "https://github.com/catchorg/Catch2",
+      "head": "9c7ea64c7c322ad7c4b6c0f493c0cfd1567d0a63"
+    },
+    {
+      "repository": "https://github.com/composer/composer",
+      "head": "d188823570c1b64623d06a411133076d1ddf38d1"
+    },
+    {
+      "repository": "https://github.com/DapperLib/Dapper",
+      "head": "03e41f4fdb7f11c961bf30ce3455725cafa94190"
+    },
+    {
+      "repository": "https://github.com/fmtlib/fmt",
+      "head": "3c181ab82609f552097c3b2eabab3a3fa8067fb7"
+    },
+    {
+      "repository": "https://github.com/gabime/spdlog",
+      "head": "c8143c8df9ba3c3034be0e8f7b0a48409d1914d1"
+    },
+    {
+      "repository": "https://github.com/google/gson",
+      "head": "e44a74aa314719656369f5f6773fe0d358f8a8cd"
+    },
+    {
+      "repository": "https://github.com/h2o/h2o",
+      "head": "52a347613224200d184b8272815bc5fa8cdd5878"
+    },
+    {
+      "repository": "https://github.com/Humanizr/Humanizer",
+      "head": "5e6ccbdd2236e395e5d87230779ddd4b1ab6f46c"
+    },
+    {
+      "repository": "https://github.com/JetBrains/Exposed",
+      "head": "6e282810f94495f863b75f51dc0dcd9d56a32573"
+    },
+    {
+      "repository": "https://github.com/jqlang/jq",
+      "head": "5971d496f989aaa88538b61db498e9b4790fe1d2"
+    },
+    {
+      "repository": "https://github.com/junit-team/junit-framework",
+      "head": "01f63284ed8040bfb22e746a00c25a5a34c59039"
+    },
+    {
+      "repository": "https://github.com/Kotlin/kotlinx.coroutines",
+      "head": "c4b492a719ab8e944c183cb7f00d8ba494fc2715"
+    },
+    {
+      "repository": "https://github.com/ktorio/ktor",
+      "head": "fbe0e560cc27500d1bdd9211d02eb25cec065655"
+    },
+    {
+      "repository": "https://github.com/libuv/libuv",
+      "head": "284d9408390769d08e26eabcf2760e508f3d6152"
+    },
+    {
+      "repository": "https://github.com/micropython/micropython",
+      "head": "1befe939e149fee32bcdafd8e0a85b7888320817"
+    },
+    {
+      "repository": "https://github.com/mockito/mockito",
+      "head": "9549ac3d532af6a6f4d577887a4e976783ccb209"
+    },
+    {
+      "repository": "https://github.com/NLog/NLog",
+      "head": "4314494f797bc89f5f0446bed3e67c32236cf9a1"
+    },
+    {
+      "repository": "https://github.com/onevcat/Kingfisher",
+      "head": "cc82a37d97fb340b72253fffa74d2c92de6e3b79"
+    },
+    {
+      "repository": "https://github.com/Quick/Nimble",
+      "head": "727f75d91a0f7501d08d938966d17e6728b76a2a"
+    },
+    {
+      "repository": "https://github.com/raysan5/raylib",
+      "head": "1bae02e469cd7f25651ab4c545fa09acf0256a20"
+    },
+    {
+      "repository": "https://github.com/ReactiveX/RxJava",
+      "head": "220375d4b0ee71256f68e4bb72a62f45cca6a218"
+    },
+    {
+      "repository": "https://github.com/ReactiveX/RxSwift",
+      "head": "3e33f90c1bcd3cdea25bdb49bd4a594a50c3ab84"
+    },
+    {
+      "repository": "https://github.com/realm/SwiftLint",
+      "head": "66325df4e254e98ea5d4c717dd44ec70ab524a97"
+    },
+    {
+      "repository": "https://github.com/sebastianbergmann/phpunit",
+      "head": "231d30d20cceb738863435e68f49db044262b356"
+    },
+    {
+      "repository": "https://github.com/serilog/serilog",
+      "head": "f951c20cbccf2154eb09920437bd95e8b37f75c0"
+    },
+    {
+      "repository": "https://github.com/SFML/SFML",
+      "head": "e4bea241d624a882a7c8fb2886d42e89c78b3a3b"
+    },
+    {
+      "repository": "https://github.com/spring-projects/spring-security",
+      "head": "c09e55a6924e876aafd0c8802a9503da303f0fcb"
+    },
+    {
+      "repository": "https://github.com/square/kotlinpoet",
+      "head": "8d0b4530f7b628cad9f454be1ffc84126a00c24b"
+    },
+    {
+      "repository": "https://github.com/square/okio",
+      "head": "da3a9d72d2cdca98833d5007770de94cd6e0ed8e"
+    },
+    {
+      "repository": "https://github.com/square/retrofit",
+      "head": "15c73375c1bd118fcb8ddab24b77c95585b13269"
+    },
+    {
+      "repository": "https://github.com/symfony/console",
+      "head": "7ff1310b2fb970ccc6aa8951d0bb0fce22d0b369"
+    },
+    {
+      "repository": "https://github.com/symfony/http-foundation",
+      "head": "80e67440881b53f628a6cb2146af6f3caaacaecd"
+    },
+    {
+      "repository": "https://github.com/symfony/http-kernel",
+      "head": "4707faa4aad2b60a946913ece33f81adcb29a17c"
+    },
+    {
+      "repository": "https://github.com/Tencent/rapidjson",
+      "head": "297637bc0a0f00dc504dbc1a47ebdaa577f8ae19"
+    },
+    {
+      "repository": "https://github.com/twigphp/Twig",
+      "head": "141d3d9cddb936e4fc744ac2f73c5aa948c55d8e"
+    },
+    {
+      "repository": "https://github.com/vapor/vapor",
+      "head": "7bb6ad2c83fd7e9b2f68306c2255dd0e5e14f7f0"
+    },
+    {
+      "repository": "https://github.com/yhirose/cpp-httplib",
+      "head": "3b6db5bb2f300abd2684409f7ba1139763c1ed1a"
+    }
+  ],
+  "totals": [
+    {
+      "language": "c",
+      "files": 542,
+      "headers": 133,
+      "clean": 16,
+      "same": 7,
+      "partial": 139,
+      "kept": 387,
+      "unparsed": 320
+    },
+    {
+      "language": "cpp",
+      "files": 286,
+      "headers": 60,
+      "clean": 12,
+      "same": 4,
+      "partial": 69,
+      "kept": 205,
+      "unparsed": 131
+    },
+    {
+      "language": "csharp",
+      "files": 103,
+      "headers": 0,
+      "clean": 14,
+      "same": 6,
+      "partial": 33,
+      "kept": 56,
+      "unparsed": 32
+    },
+    {
+      "language": "java",
+      "files": 36,
+      "headers": 0,
+      "clean": 12,
+      "same": 7,
+      "partial": 10,
+      "kept": 14,
+      "unparsed": 0
+    },
+    {
+      "language": "kotlin",
+      "files": 131,
+      "headers": 0,
+      "clean": 22,
+      "same": 12,
+      "partial": 65,
+      "kept": 44,
+      "unparsed": 20
+    },
+    {
+      "language": "php",
+      "files": 389,
+      "headers": 0,
+      "clean": 91,
+      "same": 50,
+      "partial": 220,
+      "kept": 78,
+      "unparsed": 9
+    },
+    {
+      "language": "swift",
+      "files": 195,
+      "headers": 0,
+      "clean": 11,
+      "same": 4,
+      "partial": 67,
+      "kept": 117,
+      "unparsed": 48
+    }
+  ],
+  "differences": [
+    {
+      "language": "c",
+      "repository": "https://github.com/catchorg/Catch2",
+      "merge": "2e87f8e3287dd9ee61257554898027c64d1727cc",
+      "path": "include/internal/catch_platform.h",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours adds an `#elif` for Linux after the Windows branch, theirs indents that branch and adds defines to it. Both are kept; the commit moved the Linux branch to the front and indented it by hand."
+    },
+    {
+      "language": "c",
+      "repository": "https://github.com/h2o/h2o",
+      "merge": "89951ea2394b8472551b0dbc6bbad34ecf66ffa5",
+      "path": "include/h2o/socket/evloop.h",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds a field to the same struct at the same place. Ours stands first here, theirs in the commit."
+    },
+    {
+      "language": "c",
+      "repository": "https://github.com/h2o/h2o",
+      "merge": "b8300313b35ea41db277a8b3a2722b1338512c5d",
+      "path": "lib/common/url.c",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours adds h2o_url_copy and theirs another function next to it. Both are there once; the commit has the two in the other order."
+    },
+    {
+      "language": "c",
+      "repository": "https://github.com/h2o/h2o",
+      "merge": "0bac7c45f90bbf77eab762b139a27aa0f3248830",
+      "path": "lib/handler/mruby/http_request.c",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Ours sends the chunks in two places, once under a condition on `bytes_inflight`; the result has that. theirs renames that field to `inflight` in other files, so the commit had to change the condition by hand, which no merge of one file can know."
+    },
+    {
+      "language": "c",
+      "repository": "https://github.com/jqlang/jq",
+      "merge": "fe33150b7f2950b90d710937ecb72522ca202dca",
+      "path": "c/builtin.c",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours makes function_list static, theirs adds functions to it. The result has both; the commit dropped `static`."
+    },
+    {
+      "language": "c",
+      "repository": "https://github.com/jqlang/jq",
+      "merge": "c7725a8d4d905ff105b576fe351c245edd47d66f",
+      "path": "execute.c",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours includes jq_parser.h instead of parser.h, theirs changes other parts. The result has the new header; the commit kept the old one."
+    },
+    {
+      "language": "c",
+      "repository": "https://github.com/micropython/micropython",
+      "merge": "c53b408f28942bfc5b64fee86ac89a339dc06e3f",
+      "path": "py/argcheck.c",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds a function, written without NORETURN; ours adds NORETURN to the others. The result has the function as theirs wrote it; the commit put NORETURN there by hand."
+    },
+    {
+      "language": "c",
+      "repository": "https://github.com/micropython/micropython",
+      "merge": "97209d38e17a0f3cb2a2d3f03d726fd322b4808f",
+      "path": "py/objcomplex.c",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours moves complex_type up, theirs changes its last field. The result has it once, moved and changed; the commit rewrote it with designated initialisers."
+    },
+    {
+      "language": "c",
+      "repository": "https://github.com/micropython/micropython",
+      "merge": "d71cd86dc1b1a95ab1cbe82e4b205407a5fa1199",
+      "path": "stm/usb.h",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds one prototype between the same two. The commit has them in the other order, which means nothing for prototypes."
+    },
+    {
+      "language": "cpp",
+      "repository": "https://github.com/SFML/SFML",
+      "merge": "a5dbe59f07a9f168c9c3c10b0aee49f082247fab",
+      "path": "include/SFML/Window/Vulkan.hpp",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs adds `#include <cstddef>` and ours changes the class. The result has the include; the commit left it out."
+    },
+    {
+      "language": "cpp",
+      "repository": "https://github.com/SFML/SFML",
+      "merge": "dc9d794722b76dff5818e035f11bfee6ee4ca65c",
+      "path": "src/SFML/Window/DRM/DRMContext.hpp",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds members that use Uint32, ours changes the ones that were there. The result has them as theirs wrote them; the commit renamed the type to std::uint32_t and formatted them anew."
+    },
+    {
+      "language": "cpp",
+      "repository": "https://github.com/SFML/SFML",
+      "merge": "a5dbe59f07a9f168c9c3c10b0aee49f082247fab",
+      "path": "src/SFML/Window/EglContext.hpp",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only the indentation of one `#include` inside a condition is different from the commit."
+    },
+    {
+      "language": "cpp",
+      "repository": "https://github.com/SFML/SFML",
+      "merge": "d9f8df9ca0c43540327a2cdde4e18aaaaee6cbfc",
+      "path": "src/SFML/Window/Keyboard.cpp",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same includes; InputImpl.hpp stands at another line than in the commit, which sorted them by hand."
+    },
+    {
+      "language": "cpp",
+      "repository": "https://github.com/fmtlib/fmt",
+      "merge": "b3cc9c056754926425916bd03aee913582d4b4a2",
+      "path": "test/chrono-test.cc",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only a blank line is different from the commit."
+    },
+    {
+      "language": "cpp",
+      "repository": "https://github.com/fmtlib/fmt",
+      "merge": "b00053247ceb7fc3d95bbdc9b250ddaa4436313d",
+      "path": "test/format-impl-test.cc",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours adds a comment and the include of printf.cc, theirs the include of printf.h. The result has both; the commit left out ours'."
+    },
+    {
+      "language": "cpp",
+      "repository": "https://github.com/fmtlib/fmt",
+      "merge": "3f4839ce3d72f197cca62a43df3e92080524cf31",
+      "path": "test/ostream-test.cc",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Both sides remove a macro and add one include and one test alike, ours changes other tests. All of it is there once; the only difference is that the file ends without a line break, as theirs has it."
+    },
+    {
+      "language": "cpp",
+      "repository": "https://github.com/h2o/h2o",
+      "merge": "8af0238efb46a6748516e2176622c89d45f6caac",
+      "path": "src/h2olog/json.h",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours renames the type of one overload, theirs adds an overload below it. The result has both; the commit kept the old type name."
+    },
+    {
+      "language": "csharp",
+      "repository": "https://github.com/AutoMapper/AutoMapper",
+      "merge": "75b8a0beccc0f99d49e3a5a4bcf7136e4aa935be",
+      "path": "src/AutoMapper/Mappers/FromStringDictionaryMapper.cs",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours corrects the name MapDynamicMehod to MapDynamicMethod where it is declared and used. The result has it corrected in all places; the commit went back to the misspelled one."
+    },
+    {
+      "language": "csharp",
+      "repository": "https://github.com/DapperLib/Dapper",
+      "merge": "bbbe18d5c112d075469ee73699ead9bfdc5327bf",
+      "path": "DapperTests NET45/Tests.cs",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same tokens of both sides; the commit in addition formatted some lines by hand."
+    },
+    {
+      "language": "csharp",
+      "repository": "https://github.com/DapperLib/Dapper",
+      "merge": "5db1de6566633a8ac63c98f95e18733b11049d82",
+      "path": "tests/Dapper.Tests/Providers/SqliteTests.cs",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "All three versions end their lines with CR LF and so does the result; the commit has LF only."
+    },
+    {
+      "language": "csharp",
+      "repository": "https://github.com/Humanizr/Humanizer",
+      "merge": "73c504304e36edb88f00bd2a442adb34f04e772b",
+      "path": "src/Humanizer.Tests/TruncatorTests.cs",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Both sides add test data. The result keeps the display names as they were written; the commit numbered them anew by hand."
+    },
+    {
+      "language": "csharp",
+      "repository": "https://github.com/Humanizr/Humanizer",
+      "merge": "314bf35dbea8f08c547159566d57675c7e8154b0",
+      "path": "src/Humanizer/InflectorExtensions.cs",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours adds ToPossessive with the `using Humanizer;` it needs, theirs changes other methods. The result has both; the commit wrote the method anew."
+    },
+    {
+      "language": "csharp",
+      "repository": "https://github.com/NLog/NLog",
+      "merge": "27b190e6299d8fcc985cc2d04f00563e63dae04e",
+      "path": "src/NLog/MessageTemplates/ValueFormatter.cs",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only a blank line is different from the commit."
+    },
+    {
+      "language": "csharp",
+      "repository": "https://github.com/NLog/NLog",
+      "merge": "1b15d59f3e7812b49302d382181b2af0396dc067",
+      "path": "tests/NLog.UnitTests/Layouts/JsonLayoutTests.cs",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds tests that set IncludeAllProperties, ours changes other places. All are kept as written; the commit in addition renamed the property in them, marked two as obsolete and shortened a message by hand."
+    },
+    {
+      "language": "csharp",
+      "repository": "https://github.com/NLog/NLog",
+      "merge": "f3a8d5c86ddd33b8e394a8e8210da5170482eef6",
+      "path": "tests/NLog.UnitTests/Targets/AsyncTaskTargetTest.cs",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds tests at the same place. The commit has AsyncTaskTarget_FlushWhenBlocked at another place among them."
+    },
+    {
+      "language": "java",
+      "repository": "https://github.com/junit-team/junit-framework",
+      "merge": "b70debfb8d209166eb995b006e8e12a63e045873",
+      "path": "junit-commons/src/main/java/org/junit/gen5/commons/util/ReflectionUtils.java",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours adds findInnerClasses and imports java.util.*, theirs adds findMethod with its checks. Both are there once; the commit placed them elsewhere."
+    },
+    {
+      "language": "java",
+      "repository": "https://github.com/junit-team/junit-framework",
+      "merge": "bfdad831842f3e839ee64e3103434b87316cbd2c",
+      "path": "junit-engine-api/src/main/java/org/junit/gen5/engine/AbstractTestDescriptor.java",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours adds getChildren, theirs setSource and getSource. All three are there; the commit in addition made getChildren return an unmodifiable set."
+    },
+    {
+      "language": "java",
+      "repository": "https://github.com/junit-team/junit-framework",
+      "merge": "c1cf37266268ce655b0c46b68e8f4bd25d6cbd98",
+      "path": "junit5-engine/src/main/java/org/junit/gen5/engine/junit5/descriptor/MethodTestDescriptor.java",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours removes a static import together with the only call that used it. The result is without both; the commit kept the import, unused."
+    },
+    {
+      "language": "java",
+      "repository": "https://github.com/mockito/mockito",
+      "merge": "8bc21ed691955e3a6c11a2758a5efe86f2af4a9c",
+      "path": "src/main/java/org/mockito/internal/creation/bytebuddy/MockMethodAdvice.java",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs removes the import of Modifier, whose last use it removes too. The result is without it; the commit kept it and sorted the imports."
+    },
+    {
+      "language": "java",
+      "repository": "https://github.com/mockito/mockito",
+      "merge": "6965164a7c8392c2020343b0cb6f5a585d7e8935",
+      "path": "src/main/java/org/mockito/internal/handler/MockHandlerImpl.java",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same lines; one static import and a blank line stand at another place than in the commit."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/JetBrains/Exposed",
+      "merge": "a93cb8443cada0dab8f6d389c600c35a3d2de8ec",
+      "path": "exposed/src/main/kotlin/org/jetbrains/exposed/sql/Database.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs adds useNestedTransactions and the import of the transactions package. Both are kept; the commit has the import at another line."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/JetBrains/Exposed",
+      "merge": "9c38f237c5700bcaa8549be41a3a41b81cba8363",
+      "path": "src/main/kotlin/org/jetbrains/exposed/sql/Database.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only the blanks on an empty line, which both sides have, are different from the commit."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/JetBrains/Exposed",
+      "merge": "4809aa61f1dd66306208d70cd19ab0d9313ad4f7",
+      "path": "src/test/kotlin/org/jetbrains/exposed/sql/tests/DatabaseTestsBase.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs replaces star imports by single ones, ours changes functions that use nothing else of those packages. The result has the single imports; the commit kept the stars."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/Kotlin/kotlinx.coroutines",
+      "merge": "1e0a2f0ad358c49d97602ee01ecf76602721fa4f",
+      "path": "common/kotlinx-coroutines-core-common/src/JobSupport.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs adds cancel() next to what ours changes. The result has it as theirs wrote it; the commit gave it a new comment by hand."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/Kotlin/kotlinx.coroutines",
+      "merge": "1e0a2f0ad358c49d97602ee01ecf76602721fa4f",
+      "path": "common/kotlinx-coroutines-core-common/src/channels/Broadcast.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs adds an override of cancel(), ours changes other members. The result keeps it; the commit dropped it."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/Kotlin/kotlinx.coroutines",
+      "merge": "4df1d61ef7bf43042ef5748c2a74032844b845bc",
+      "path": "core/kotlinx-coroutines-core/test/guide/test/TestUtil.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only a blank line is different from the commit."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/ktorio/ktor",
+      "merge": "bb73cb1d5040d0d96a6ac2873833de4102ed8e17",
+      "path": "ktor-client/ktor-client-webrtc/js/src/io/ktor/client/webrtc/browser/LibDom.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours makes a property a `val` and adds a companion object, theirs changes other lines. The result has ours' form; the commit went back to `var`."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/ktorio/ktor",
+      "merge": "39c7ae0769b5a1fc8008cc0f2ec0a5573d0d2902",
+      "path": "ktor-server/ktor-server-core/jvm/src/io/ktor/server/engine/DefaultTransformJvm.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The result keeps three imports that both sides have; the commit removed them, for nothing uses them."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/ktorio/ktor",
+      "merge": "69ed967bbfa4cb1369b99e5348a46a463648eac9",
+      "path": "ktor-server/ktor-server-netty/jvm/test/io/ktor/tests/server/netty/NettySpecificTest.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs imports NettyHttp1Handler alone instead of the whole package. The result has that import; the commit kept the star and sorted the lines."
+    },
+    {
+      "language": "kotlin",
+      "repository": "https://github.com/ktorio/ktor",
+      "merge": "39c7ae0769b5a1fc8008cc0f2ec0a5573d0d2902",
+      "path": "ktor-server/ktor-server-plugins/ktor-server-openapi/jvm/test/io/ktor/server/plugins/openapi/OpenAPITest.kt",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs' star imports stand next to single ones of ours. A name imported both ways is the same name; the commit sorted the imports and removed the single ones."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/composer/composer",
+      "merge": "928e19e63720947dc4189d587f6b20a47ac64a00",
+      "path": "tests/Composer/Test/Util/AuthHelperTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds tests with the declarations as they were at its time, ours modernises the others. All are kept; the commit adapted the new tests by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/sebastianbergmann/phpunit",
+      "merge": "021daf07829264ab920250b1e6d6fa34df58a9b2",
+      "path": "src/Framework/Assert/Functions.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of the event facade stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/sebastianbergmann/phpunit",
+      "merge": "cf04db9b1edf06c9a501e6f5f9d10d92c33dd415",
+      "path": "src/Runner/Phpt/TestCase.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of NestedTestRunGuard stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/sebastianbergmann/phpunit",
+      "merge": "258d49179b99d38f3113caa75e2a5c1f91307b89",
+      "path": "src/Runner/ShutdownHandler.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds a static property to the class. Both are there; the commit has $details at the other place."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/sebastianbergmann/phpunit",
+      "merge": "9ceafcbdfeaf951fd2eda39327600dfc29ede154",
+      "path": "tests/_files/TestWithHookMethodsPrioritizedTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Ours writes the attribute with the named argument `priority:`, theirs adds a method. The result has both; the commit dropped the name of the argument."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/sebastianbergmann/phpunit",
+      "merge": "69de467eda3032f2fe773c97dd77ab14c333b7e7",
+      "path": "tests/unit/Metadata/Parser/AttributeParserTestCase.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of CounterexampleFormatterTest stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/sebastianbergmann/phpunit",
+      "merge": "258d49179b99d38f3113caa75e2a5c1f91307b89",
+      "path": "tests/unit/TextUI/Command/Commands/ShowEffectiveConfigurationCommandTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs' expected lines about the PHAR and its test name are kept next to ours' new test; the commit left them out and named the test otherwise by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/sebastianbergmann/phpunit",
+      "merge": "258d49179b99d38f3113caa75e2a5c1f91307b89",
+      "path": "tests/unit/TextUI/Configuration/Cli/BuilderTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of CpuCoreCounter stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/sebastianbergmann/phpunit",
+      "merge": "25a7fd01c9238b8b96b02e54bc9aa78cba59aaa7",
+      "path": "tests/unit/Util/PHP/JobRunnerTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Ours adds tests of the server variables, theirs others. All are there as written; the commit left out testDoesNotForwardServerVariablesThatAreNotEnvironmentVariables and adapted others by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "e69f154b4e11df2e4b70a8549f53e17791af0f74",
+      "path": "Command/CompleteCommand.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds setApplication with a default of null, ours changes other lines. The result has it as written; the commit took the default and func_get_args() out by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "ce04862843e1c242910263891befb6427b25f0c2",
+      "path": "Formatter/OutputFormatter.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only a blank line is different from the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "ac3d93e8c4afb9f7dd14bd3223977621ed15b18a",
+      "path": "Tests/ApplicationTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds a test with an annotation, ours turns the annotations it knows into attributes. The new test keeps its annotation; the commit turned it into an attribute by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "d20ac71e245ed88473658ad2d401662143515e51",
+      "path": "Tests/ApplicationTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs' new tests are kept as written, with annotations; the commit turned these into attributes and added one more test by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "aba6f6101ccba61033d2938490931278ab91508b",
+      "path": "Tests/Command/InvokableCommandTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds tests for map input at the end of the class. All are there once; the commit has the three of one side after the others."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "c590bff72b3b2bc90c9ff9bbe76e663cf6dc34ee",
+      "path": "Tests/Command/InvokableCommandTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of ServiceLocator stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "1a0df7e4e6aebdfc543d84b57b2f25ff9f7be348",
+      "path": "Tests/Helper/OutputWrapperTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds a test at the same place; testWrapReplacesMalformedUtf8 stands before the other here and after it in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "40406d898380eacb7f1aa485597ee63cdaa4e50a",
+      "path": "Tests/Helper/OutputWrapperTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds a test; testWrapReplacesMalformedUtf8 has another neighbour than in the commit, with the same lines."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "5f4a8b57d4d7d7febb8ce20f3633d2b5d68061c7",
+      "path": "Tests/Helper/OutputWrapperTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds a test; testWrapKeepsTheWholeMessageOfMalformedUtf8 stands at another place than in the commit, with the same lines."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "224fcc742f6f9ad0e33bf3d524779131849722ec",
+      "path": "Tests/Style/SymfonyStyleTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of TreeHelper stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/console",
+      "merge": "c155fbd5b7e80b896f8ce628f9da614a0c0d8588",
+      "path": "Tests/Tester/CommandTesterTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Two `use` lines and the helper createDisplayConfigurationCommand stand at another place than in the commit; the lines are the same."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-foundation",
+      "merge": "0e3459b9f9a1b8b90dfebe23f6ca066018750a5c",
+      "path": "RequestMatcher.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Ours adds a trigger_deprecation call, theirs a `use` line below it, which PHP allows. Both are kept; the commit in addition wrote a backslash before sprintf."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-foundation",
+      "merge": "5848722989ba263dd9c35b93bd79c902d58eda69",
+      "path": "Tests/BinaryFileResponseTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds a test with an annotation where ours has attributes. It is kept as written; the commit turned the annotation into an attribute by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-foundation",
+      "merge": "7969fd958021f695104e9990e41fced8f3bfac6e",
+      "path": "Tests/File/UploadedFileTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Ours turns annotations into attributes, theirs adds a test for uploaded files. The new test keeps its annotation, which the commit turned into an attribute by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-foundation",
+      "merge": "09f049a29042f1b4f369926fdff7da38a9ecce19",
+      "path": "Tests/FileBagTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Ours turns the annotations of the class into attributes, theirs adds a test for the file bag. The new one keeps its annotation; the commit turned it into an attribute."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-foundation",
+      "merge": "fd087d43a4f723090e3675bb20bed43bd0e9c702",
+      "path": "Tests/RequestMatcher/PortRequestMatcherTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Ours turns the annotation of the first test into an attribute, theirs adds a second test. It keeps its annotation; the commit turned it into an attribute by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "ca370cd45cd51506d41a51ebacd12430f58a4f3a",
+      "path": "HttpCache/ResponseCacheStrategy.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds the property $vary without a type, ours gives the others types. Both are there; the commit gave the new one the type `array` by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "a3d97218274bec062a02272d759aee873618b1e6",
+      "path": "Tests/Controller/ArgumentResolver/RequestPayloadValueResolverTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of DecoderInterface stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "ade4d2fbd1c4c21d70bd455a075c5b83069dd5ea",
+      "path": "Tests/Controller/ArgumentResolver/RequestPayloadValueResolverTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of ExtraAttributesException stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "a45b8eb8601843db1251242d312a86f855af2a92",
+      "path": "Tests/DataCollector/EventDataCollectorTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds a test; testResetAndLateCollectReleaseCurrentRequest stands at another place than in the commit, with the same lines."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "1ef3d56e7090b86eb33fafac120bcc6e0688d6af",
+      "path": "Tests/DependencyInjection/ControllerArgumentValueResolverPassTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of the query parameter resolver stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "5f6400c86b8110cb60a5b75a84efcc6c4ba10bd1",
+      "path": "Tests/Event/ControllerEventTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds a test; the one of the lazy controller's attributes stands at another place than in the commit, with the same lines."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "b10679782c1a6d4ae43903b000b6e45a6e05dcfe",
+      "path": "Tests/EventListener/CacheAttributeListenerTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds tests with annotations where ours has attributes. They are kept as written; the commit turned the annotations into attributes by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "c8441a0055c09e10117714b6583dbf91a9300ecc",
+      "path": "Tests/EventListener/CacheAttributeListenerTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Both sides' tests are kept as written; the commit rewrote some and added others for IsSignatureValid by hand, which neither side has."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "e50f8b17c5be53b9c041621cc5af0b30d6b937de",
+      "path": "Tests/EventListener/CacheAttributeListenerTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; the one of EventDispatcher stands at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "4beb2295f179eee65018468bd96f1bfc7aeab082",
+      "path": "Tests/EventListener/ProfilerListenerTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same `use` lines; two of the data collectors stand at another line than in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "2a0ef3b7edf105dd2f859dcd5e89ac1294acd3ae",
+      "path": "Tests/EventListener/RateLimitAttributeListenerTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The tests of both sides are there once; the commit has one more, written while merging."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "b6c93be69829b2e67adb0f2c5c7af713085452e9",
+      "path": "Tests/HttpCache/HttpCacheTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs' new cache test keeps its annotation where ours has attributes; the commit turned it into an attribute by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "08a484058ce4b7a809b43ca451a58b1168b65b1a",
+      "path": "Tests/KernelTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Both sides' changes are there; the commit in addition took the last arguments of one HttpCache definition out by hand."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "8b22062de9c989638a5729b567f795aaa919eacd",
+      "path": "Tests/KernelTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs adds a test and the class it uses. The result keeps both; the commit left them out."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "ad829c205a285db2c40c81ee43ac687252b783d1",
+      "path": "Tests/KernelTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds classes at the end of the file; DuplicateNameBundleA and B stand before the others here and after them in the commit."
+    },
+    {
+      "language": "php",
+      "repository": "https://github.com/symfony/http-kernel",
+      "merge": "d2578f32ad42681fbdaec1ca79877bbb0efaad2f",
+      "path": "Tests/UriSignerTest.php",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Theirs adds eleven tests for the branch 5.4. The result keeps them; the commit left them out."
+    },
+    {
+      "language": "swift",
+      "repository": "https://github.com/ReactiveX/RxSwift",
+      "merge": "7fbdb0261059ba0029801a39ac9638406dbd9f89",
+      "path": "RxCocoa/Common/Observable+Bind.swift",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only blank space is different from the commit."
+    },
+    {
+      "language": "swift",
+      "repository": "https://github.com/ReactiveX/RxSwift",
+      "merge": "c21fbada8b93a884097dba712bdafe2ce2c68989",
+      "path": "RxCocoa/Deprecated.swift",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "The same functions; assignedProxyFor and currentDelegateFor stand at another place than in the commit."
+    },
+    {
+      "language": "swift",
+      "repository": "https://github.com/ReactiveX/RxSwift",
+      "merge": "cfb8b1558ae5fa117521f1c0cb1a110479d395c1",
+      "path": "Tests/RxCocoaTests/UICollectionView+RxTests.swift",
+      "verdict": "correct",
+      "adapted_by_hand": true,
+      "why": "Theirs adds tests in the Swift syntax of its time, ours translates the ones it knows. The result has the new tests as written; the commit translated them to Swift 3 by hand."
+    },
+    {
+      "language": "swift",
+      "repository": "https://github.com/onevcat/Kingfisher",
+      "merge": "d260ed0d9cfd08288cd95953e628e86cfb1bfaa3",
+      "path": "Tests/KingfisherTests/ImageBinderTests.swift",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only blank space is different from the commit."
+    },
+    {
+      "language": "swift",
+      "repository": "https://github.com/onevcat/Kingfisher",
+      "merge": "67fbcddf5266d3dd9402d8c1bd33875cf4ba678f",
+      "path": "Tests/KingfisherTests/KingfisherOptionsInfoTests.swift",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Each side adds a test; testBorderOptionSetter stands at another place than in the commit, with the same lines."
+    },
+    {
+      "language": "swift",
+      "repository": "https://github.com/vapor/vapor",
+      "merge": "498018846f98fdf2154de6da0a7824e8de7729fd",
+      "path": "Sources/Vapor/Deprecated.swift",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only blank space is different from the commit."
+    },
+    {
+      "language": "swift",
+      "repository": "https://github.com/vapor/vapor",
+      "merge": "394ec9ea7214a96745509b855b576ce28af54d61",
+      "path": "Sources/Vapor/Engine/Client.swift",
+      "verdict": "correct",
+      "adapted_by_hand": false,
+      "why": "Only blank space is different from the commit."
+    }
+  ]
+}

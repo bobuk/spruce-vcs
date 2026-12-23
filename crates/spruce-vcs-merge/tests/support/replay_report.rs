@@ -17,6 +17,7 @@ pub struct Case<'a> {
 /// What became of one case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scored {
+    /// The name of [`language`].
     pub lang: &'static str,
     pub how: How,
     pub note: Option<String>,
@@ -44,25 +45,51 @@ fn conflicts(text: &[u8]) -> usize {
     hunks(&String::from_utf8_lossy(text)).len()
 }
 
-/// Whether one of the versions does not parse with any grammar of this build for the path.
-fn unparsed(path: &str, versions: [&[u8]; 3]) -> bool {
-    let reads = |lang: Lang| {
-        let mut p = tree_sitter::Parser::new();
-        let Some(g) = lang.grammar() else { return false };
-        // the grammar of Markdown takes a last line without its line end for an error; the merge does not
-        let text = |v: &[u8]| match lang {
-            Lang::Markdown if !v.ends_with(b"\n") => [v, b"\n"].concat(),
-            _ => v.to_vec(),
-        };
-        p.set_language(&g).is_ok()
-            && versions.iter().all(|v| p.parse(text(v), None).is_some_and(|t| !t.root_node().has_error()))
+/// How many syntax errors the three versions have together, read with the grammar of `lang`.
+fn syntax_errors(lang: Lang, versions: [&[u8]; 3]) -> usize {
+    fn count(n: tree_sitter::Node) -> usize {
+        if !n.has_error() {
+            return 0;
+        }
+        let inside: usize = (0..n.child_count()).filter_map(|i| n.child(i)).map(count).sum();
+        inside + usize::from(n.is_error() || n.is_missing())
+    }
+    let mut p = tree_sitter::Parser::new();
+    p.set_language(&lang.grammar().expect("a candidate has its grammar")).unwrap();
+    // the grammar of Markdown takes a last line without its line end for an error; the merge does not
+    let text = |v: &[u8]| match lang {
+        Lang::Markdown if !v.ends_with(b"\n") => [v, b"\n"].concat(),
+        _ => v.to_vec(),
     };
-    !Lang::candidates(path).into_iter().any(reads)
+    versions.iter().map(|v| p.parse(text(v), None).map_or(1, |t| count(t.root_node()))).sum()
+}
+
+/// The language a file counts for: the one the merge reads its three versions as. A `.h` file that no grammar reads
+/// whole, or that C and C++ read in two ways, is not merged; it counts for the grammar that finds the fewest errors in
+/// it, C when they find as many.
+pub fn language(path: &str, versions: [&[u8]; 3]) -> Option<Lang> {
+    let candidates = Lang::candidates(path);
+    if let [] | [_] = candidates[..] {
+        return candidates.first().copied();
+    }
+    if let [Ok(b), Ok(o), Ok(t)] = versions.map(std::str::from_utf8)
+        && let Ok(lang) = Lang::of_versions(path, b, o, t)
+    {
+        return Some(lang);
+    }
+    candidates.into_iter().min_by_key(|l| syntax_errors(*l, versions))
+}
+
+/// [`language`], when it is one of those asked for (`--lang`; none: all of them).
+#[allow(dead_code)] // not every program with this module picks languages
+pub fn selected(only: &[String], path: &str, versions: [&[u8]; 3]) -> Option<Lang> {
+    language(path, versions).filter(|l| only.is_empty() || only.iter().any(|x| x == l.name()))
 }
 
 /// Merge one case both ways; `None` when git's line merge has no conflict in it or no grammar knows the file.
 pub fn score(c: &Case) -> Option<Scored> {
-    let lang = Lang::of(c.path)?;
+    let versions = [c.base, c.ours, c.theirs];
+    let lang = language(c.path, versions)?;
     let (line, clean) = line_merge(c.base, c.ours, c.theirs).ok()?;
     if clean {
         return None;
@@ -75,7 +102,7 @@ pub fn score(c: &Case) -> Option<Scored> {
         note: r.note.clone(),
         line_conflicts,
         conflicts: if r.clean() { 0 } else { conflicts(&r.text) },
-        parse_failure: unparsed(c.path, [c.base, c.ours, c.theirs]),
+        parse_failure: Lang::candidates(c.path).into_iter().all(|l| syntax_errors(l, versions) > 0),
         same: r.how == How::Structural && c.committed == Some(&r.text[..]),
         text: r.text,
     })

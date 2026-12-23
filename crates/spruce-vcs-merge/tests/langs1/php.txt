@@ -747,6 +747,83 @@ class A {
     function getname() { return 1; }
 }
 
+## a property added by theirs that ours declares in the constructor
+covers: unsafe
+how: conflict
+note: is another new name
+@@ base
+<?php
+
+class A
+{
+    public function __construct(private int $a) {}
+}
+@@ ours
+<?php
+
+class A
+{
+    public function __construct(private int $a, private ?int $size = null) {}
+}
+@@ theirs
+<?php
+
+class A
+{
+    private ?int $size = null;
+    public function __construct(private int $a) {}
+}
+
+## an import that ours writes in full instead, and theirs uses once more
+covers: imports, unsafe
+how: conflict
+note: the other uses Reader
+@@ base
+<?php
+
+use Lib\Reader;
+use Lib\Writer;
+
+class A
+{
+    public function one($x)
+    {
+        return new Reader($x);
+    }
+}
+@@ ours
+<?php
+
+use Lib\Writer;
+
+class A
+{
+    public function one($x)
+    {
+        return new \Lib\Reader($x);
+    }
+
+    public function ours() {}
+}
+@@ theirs
+<?php
+
+use Lib\Reader;
+use Lib\Writer;
+
+class A
+{
+    public function one($x)
+    {
+        return new Reader($x);
+    }
+
+    public function theirs($x)
+    {
+        return new Reader($x);
+    }
+}
+
 ## changes git merges by itself
 covers: text
 how: text

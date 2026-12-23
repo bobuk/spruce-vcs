@@ -1106,8 +1106,11 @@ byte with its markers and exit code, when
 - it is not clear which declaration is which: two of the same signature in one scope, declarations both sides moved in
   different ways, one name given to two things;
 - both sides add something at one place and its order could matter: an `#include` next to a `#define` or `#undef`, a
-  macro next to code that uses it, two new constants or enum cases of one value, a statement next to a field. Anything
-  else added at one place is kept from both sides, ours first;
+  macro next to code or a condition that asks for it, two new constants or enum cases of one value, a statement next to a
+  field. Anything else added at one place is kept from both sides, ours first;
+- the names of the two sides do not go together: one side removes a declaration, an import or a macro that the other
+  begins to use, gives a declaration another signature that the other side removes or changes too, or adds a name that
+  is something else on the other side;
 - an import was edited on one side and edited otherwise or removed on the other, or a side each changed one of several
   constants (`#define`) that stand together, such as the parts of a version;
 - what runs from top to bottom would come from both sides at one place: commands of a script, Scala values, module
@@ -1116,13 +1119,21 @@ byte with its markers and exit code, when
 
 What a merge by declarations does not see in these languages: whether the merged program compiles or means the same.
 Nothing is compiled, no type is looked up and nothing is formatted, so an import both sides need for different
-reasons may stay unused, and additions may stand in another order than a person would have chosen.
+reasons may stay unused, and additions may stand in another order than a person would have chosen. Names are compared as
+words of this one file: what another file declares, and what an `#include`, a C# namespace or a Swift module brings, is
+not known.
 
 **Preprocessor (C, C++, C#).** No macro is expanded and no condition evaluated. `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#else` and `#endif` are scopes: when the conditions are the same in all versions, declarations merge inside
 the branch they are in, at any depth, and the same name in two branches is two declarations. A `#define` of several lines is one
 declaration. A changed condition, a directive that opens or closes in the middle of a declaration, or an addition whose
-place among `#include`, `#define` and `#undef` is not given makes the line merge stand. So does text that only parses
+place among `#include`, `#define` and `#undef` is not given makes the line merge stand. An `#if` with all its branches counts
+there by what it asks and what it holds: next to a `#define X` or `#undef X` of the other side it is refused when its
+condition asks `defined X` or for the value of any macro, or when code in it uses `X`, also by way of other macros of
+the file, and it is refused next to an `#include`, even when its branches are empty. Two conditions, or conditions and
+macros that have nothing to do with each other, are both kept. At any place of the file: when one side adds or
+removes a `#define X` or `#undef X`, or changes its parameters, and the other begins to ask for `X`, in code or a
+condition that was there too, the line merge stands. A macro of another file that is defined by way of `X` is not seen. So does text that only parses
 once macros are expanded: a macro in place of a keyword or a brace, and `extern "C" {` opened and closed in two
 `#ifdef __cplusplus` blocks. In such C and C++ code (in projects we tried, 18 to 75 % of the files) the merge is git's.
 

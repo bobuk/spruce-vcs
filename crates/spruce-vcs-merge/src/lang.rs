@@ -115,6 +115,8 @@ pub(crate) struct Strict {
     pub cluster: fn(Node, &[u8]) -> Option<String>,
     /// Whether what ours and theirs add at one place can stand in either order, beyond what holds for every language.
     pub apart: fn(&Added, &Added) -> bool,
+    /// A preprocessor reads `#define`, `#undef` and `#include` wherever a line starts with them, inside a body too.
+    pub macros: bool,
 }
 
 /// A declaration or statement one side adds.
@@ -133,6 +135,7 @@ const STRICT: Strict = Strict {
     flat: &[],
     cluster: |_, _| None,
     apart: |_, _| true,
+    macros: false,
 };
 
 /// One language, all of it.
@@ -429,7 +432,7 @@ const SPECS: [Spec; 26] = [
         order_free: &["enumerator_list"],
         header: directive_header,
         // what a C or C++ declaration means can depend on what stands before it: nothing here is free
-        strict: Some(Strict { free: &[], slot: c_slot, list_end: &[], misread: not_c, ..STRICT }),
+        strict: Some(Strict { free: &[], slot: c_slot, list_end: &[], misread: not_c, macros: true, ..STRICT }),
     },
     Spec {
         lang: Lang::Cpp,
@@ -443,7 +446,7 @@ const SPECS: [Spec; 26] = [
         import_key: whole,
         order_free: &["enumerator_list"],
         header: directive_header,
-        strict: Some(Strict { free: &[], slot: c_slot, list_end: &[], misread: |_| false, ..STRICT }),
+        strict: Some(Strict { free: &[], slot: c_slot, list_end: &[], misread: |_| false, macros: true, ..STRICT }),
     },
     Spec {
         lang: Lang::CSharp,
@@ -806,6 +809,16 @@ impl Lang {
     /// [`Lang::candidates`]; [`crate::merge`] looks at the three versions to choose.
     pub fn of(path: &str) -> Option<Lang> {
         Lang::candidates(path).first().copied()
+    }
+
+    /// The language [`crate::merge`] reads the three versions of a file as: of a path that can be several (`.h`), the
+    /// one whose grammar reads all three. An error says why there is none; the merge is git's then.
+    pub fn of_versions(path: &str, base: &str, ours: &str, theirs: &str) -> Result<Lang, String> {
+        match Lang::candidates(path)[..] {
+            [] => Err("no grammar for this file".into()),
+            [one] => Ok(one),
+            ref several => crate::strict::choose(several, [base, ours, theirs]),
+        }
     }
 
     pub fn name(self) -> &'static str {

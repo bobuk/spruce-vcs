@@ -114,7 +114,7 @@ for package in $packages; do
     if [ "$package" = spruce-vcs ]; then
       tests="--test langs1_driver --test langs2_driver"
     else
-      tests="--test langs1_contract --test langs1 --test langs1_properties --test langs1_replay"
+      tests="--test langs1_contract --test langs1 --test langs1_preprocessor --test langs1_properties --test langs1_replay"
       tests="$tests --test langs2_contract --test langs2 --test langs2_properties --test langs2_replay"
     fi
     export LANGS1_FEATURES=$features

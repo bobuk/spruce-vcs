@@ -845,6 +845,470 @@ static inline int ours(int x) { int new = x; return new; }
 int a(int x);
 namespace n { int theirs(); }
 
+## a macro defined by ours where theirs adds a branch that asks for it
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#define FOO 1
+
+int z;
+@@ theirs
+int a;
+
+#ifdef FOO
+int x;
+#endif
+
+int z;
+
+## a branch added by ours where theirs undefines what it asks for
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#ifdef FOO
+int x;
+#endif
+
+int z;
+@@ theirs
+int a;
+
+#undef FOO
+
+int z;
+
+## a branch added by ours where theirs adds an include
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#ifdef FOO
+int x;
+#endif
+
+int z;
+@@ theirs
+int a;
+
+#include "config.h"
+
+int z;
+
+## an empty branch and a macro it asks for
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#ifdef FOO
+#endif
+
+int z;
+@@ theirs
+int a;
+
+#define FOO 1
+
+int z;
+
+## an empty branch and a pragma
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#ifndef FOO
+#endif
+
+int z;
+@@ theirs
+int a;
+
+#pragma once
+
+int z;
+
+## a nested condition and a macro it asks for
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#ifdef BAR
+#  if defined(FOO)
+int x;
+#  endif
+#endif
+
+int z;
+@@ theirs
+int a;
+
+#define FOO 1
+
+int z;
+
+## an #elif and a macro it asks for
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#ifdef BAR
+int x;
+#elif defined(FOO)
+int y;
+#endif
+
+int z;
+@@ theirs
+int a;
+
+#define FOO 1
+
+int z;
+
+## a value asked for, which any macro can be a part of
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#if BAR > 1
+int x;
+#endif
+
+int z;
+@@ theirs
+int a;
+
+#define FOO 1
+
+int z;
+
+## a macro asked for inside a function
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#define FOO 1
+
+int z;
+@@ theirs
+int a;
+
+int f(void)
+{
+#ifdef FOO
+    return 1;
+#endif
+    return 2;
+}
+
+int z;
+
+## a macro defined inside a function
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+int f(void)
+{
+#define FOO 1
+    return FOO;
+}
+
+int z;
+@@ theirs
+int a;
+
+#ifdef FOO
+int x;
+#endif
+
+int z;
+
+## a macro defined by ours where theirs adds a branch that asks for another one
+covers: conditions, order, additions
+how: structural
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#define FOO 1
+
+int z;
+@@ theirs
+int a;
+
+#ifdef BAR
+int x;
+#endif
+
+int z;
+@@ expected
+int a;
+
+#define FOO 1
+
+#ifdef BAR
+int x;
+#endif
+
+int z;
+
+## two include guards
+covers: conditions, order, additions
+how: structural
+@@ base
+int a;
+
+int z;
+@@ ours
+int a;
+
+#ifndef A_H
+#define A_H
+int x;
+#endif
+
+int z;
+@@ theirs
+int a;
+
+#ifndef B_H
+#define B_H
+int y;
+#endif
+
+int z;
+@@ expected
+int a;
+
+#ifndef A_H
+#define A_H
+int x;
+#endif
+
+#ifndef B_H
+#define B_H
+int y;
+#endif
+
+int z;
+
+## an #elif added by each side: the first that holds counts
+covers: conditions, order, unsafe
+how: conflict
+note: matters
+@@ base
+#ifdef A
+int a;
+#endif
+@@ ours
+#ifdef A
+int a;
+#elif defined(B)
+int b;
+#endif
+@@ theirs
+#ifdef A
+int a;
+#elif defined(C)
+int c;
+#endif
+
+## an #else added by ours, a member in front of it by theirs
+covers: conditions, additions
+how: structural
+@@ base
+#ifdef A
+int a;
+#endif
+@@ ours
+#ifdef A
+int a;
+#else
+int b;
+#endif
+@@ theirs
+#ifdef A
+int a;
+int c;
+#endif
+@@ expected
+#ifdef A
+int a;
+int c;
+#else
+int b;
+#endif
+
+## a macro removed by ours that a branch added by theirs asks for
+covers: conditions, unsafe
+how: conflict
+note: asks for it
+@@ base
+int a;
+#define FOO 1
+int z;
+@@ ours
+int a;
+int z;
+@@ theirs
+int a;
+#define FOO 1
+#ifdef FOO
+int x;
+#endif
+int z;
+
+## a macro used by way of another one
+covers: macro, order, unsafe
+how: conflict
+note: matters
+@@ base
+#define SIZE LIMIT
+
+int z;
+@@ ours
+#define SIZE LIMIT
+#define LIMIT 8
+
+int z;
+@@ theirs
+#define SIZE LIMIT
+int x[SIZE];
+
+int z;
+
+## one function put under two conditions
+covers: conditions, unsafe
+how: conflict
+note: a wrong number of times
+@@ base
+int f(void) { return 1; }
+int z;
+@@ ours
+#ifdef A
+int f(void) { return 1; }
+#endif
+int z;
+@@ theirs
+#ifdef B
+int f(void) { return 1; }
+#endif
+int z;
+
+## a destructor made a template by theirs and removed by ours
+covers: delete-edit, unsafe
+how: conflict
+note: changed otherwise or removed
+@@ base
+A::~A() {}
+B::~B() {}
+int z;
+@@ ours
+A::~A() {}
+int z;
+@@ theirs
+A::~A() {}
+template <typename T>
+B<T>::~B() {}
+int z;
+
+## a macro removed by ours that theirs puts into a method that was there
+covers: macro, unsafe
+how: conflict
+note: asks for it
+@@ base
+#define FOO 1
+struct A { int f() { return 0; } };
+@@ ours
+struct A { int f() { return 0; } };
+@@ theirs
+#define FOO 1
+struct A { int f() { return FOO; } };
+
+## a macro removed inside a namespace by ours that theirs begins to use in it
+covers: macro, unsafe
+how: conflict
+note: asks for it
+@@ base
+namespace n {
+#define FOO 1
+int x = 0;
+}
+@@ ours
+namespace n {
+int x = 0;
+}
+@@ theirs
+namespace n {
+#define FOO 1
+int x = FOO;
+}
+
 ## changes git merges by itself
 covers: text
 how: text

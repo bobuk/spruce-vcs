@@ -104,6 +104,9 @@ impl Set {
             assert!(!clean, "{dir}: git merges it");
             let r = self.score(c);
             assert_eq!(r.how.as_str(), s(c, "how"), "{dir}: {:?}", r.note);
+            if known.len() == Lang::known().len() {
+                assert_eq!(r.lang, s(c, "language"), "{dir}: the language it counts for");
+            }
             let text = String::from_utf8_lossy(&r.text);
             let expected = self.version(c, "expected");
             assert_eq!(expected.is_some(), r.differs() || r.how == How::Partial, "{dir}: expected");

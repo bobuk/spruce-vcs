@@ -28,6 +28,20 @@
   - A `spruce` before this version on a Machine keeps the file `checks.toml` when it writes a task's record, but does not
     ask for required checks when it lands.
 
+- **Fewer unsafe merges by declarations in the strict languages** (Java to R). Where one of these holds, git's line merge
+  now stands; before, some of them merged clean:
+  - C and C++: one side adds an `#if`, `#ifdef`, `#ifndef` or `#elif`, with or without anything in it, where the other
+    adds a `#define`, `#undef` or `#include` its condition or its code can depend on, also by way of other macros of the
+    file; or, anywhere in the file, one side defines, undefines or removes a macro, or changes its parameters, and the other
+    begins to ask for it, in a declaration or a branch that was there too.
+  - One side removes a declaration or an import that the other begins to use, gives a declaration another signature that
+    the other removes or changes otherwise, or adds a name that is something else on the other side.
+  - `examples/replay.rs` counts a `.h` file, and picks it for `--lang`, as the language the merge reads it as; it was C
+    always. New: `--at REV`. `docs/langs1-report.md` has a verdict on every clean result of 40 histories that differs from
+    the commit.
+
+  **What CM changes.** Nothing. `Lang::of_versions` of `spruce-vcs-merge` is new; nothing was renamed or removed.
+
 - **Scala, Dart, Elixir, Zig, Bash, Markdown, HCL (Terraform), Haskell and R merge by declarations**, as strict
   languages: git's line merge stands, byte for byte, wherever a version does not parse, a declaration is ambiguous or an
   order could matter. Markdown merges by sections, so a `CHANGELOG.md` keeps its versions and entries in their order.
