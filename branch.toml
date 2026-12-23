@@ -3,9 +3,11 @@ name = "cm/langs2-01"
 author = "CM"
 created = "2026-12-23T11:23:39Z"
 base = "8f213980548600e0be8030650bce4ccf1bc2b523"
-status = "open"
+status = "merged"
 head = "54a2b71089e25fe44e2ada68ebd03883dfe6c329"
 ready_head = "54a2b71089e25fe44e2ada68ebd03883dfe6c329"
+merged_as = "46c66cb63388569649254bd9e5127e98a9454f2d"
+merged_by = "CM <cm@localhost>"
 external_id = "langs2#01"
 
 [[revisions]]
