@@ -204,6 +204,15 @@ pub fn verify(repo: &Repo) -> Result<Report> {
     let (people_file, verify_file) = (people_file.map(|(_, f)| f), verify_file.map(|(_, f)| f));
     let metas: std::collections::HashMap<String, meta::BranchMeta> =
         meta::list(&repo.git)?.into_iter().map(|(m, _)| (m.name.clone(), m)).collect();
+    // a record that only came as a public copy has another name: it is the one that says it landed as this commit
+    let copies: std::collections::HashMap<&str, &meta::BranchMeta> = metas
+        .values()
+        .filter(|m| crate::anonymous::is_id(crate::anonymous::Kind::Task, &m.name))
+        .flat_map(|m| {
+            let as_was = m.reverted.iter().map(|r| r.merged_as.as_str());
+            m.merged_as.as_deref().into_iter().chain(as_was).map(move |c| (c, m))
+        })
+        .collect();
     // newest first; everything after the oldest spruce landing is checked
     let first = all.iter().rposition(|l| l.branch.is_some());
     let (checked_part, before) = match first {
@@ -226,7 +235,7 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         let mut pending = false;
         match &l.branch {
             None => v.push(violation("no_trailers", "a commit on main that is not a spruce landing".into())),
-            Some(b) => match metas.get(b) {
+            Some(b) => match metas.get(b).or_else(|| copies.get(l.commit.as_str()).copied()) {
                 None if local_only(&l.commit) => pending = true,
                 None => v.push(violation("no_meta", format!("no metadata for branch {b}"))),
                 // a landing that was reverted later (`spruce op undo`): the branch was reopened or closed since

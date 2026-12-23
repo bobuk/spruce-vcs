@@ -206,6 +206,7 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
         crate::safe::only_refusal(crate::pr::sync_quietly(repo, gh, &name))?;
     }
     let mut last = None;
+    let _publication = repo.publication();
     for _ in 0..3 {
         if !no_fetch {
             repo.fetch()?;

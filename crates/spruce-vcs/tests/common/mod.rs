@@ -12,6 +12,25 @@ pub struct Env {
     pub gitconfig: PathBuf,
 }
 
+/// Git config that makes the bare repositories under `root` private ones on GitHub, as far as a push can tell: it goes to
+/// `git@github.com:fixture/<path>`, which is that folder, and `gh` ([`path_with_gh`]) says that it is private. So full
+/// records and journals are exchanged, which nothing else than a private destination gets.
+pub fn private_remotes(root: &Path) -> String {
+    let ssh = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/ssh.sh");
+    format!(
+        "[url \"git@github.com:fixture/\"]\n\tpushInsteadOf = {root}/\n[core]\n\tsshCommand = \"sh '{ssh}' '{root}'\"\n\
+         [ssh]\n\tvariant = simple\n",
+        root = root.display(),
+        ssh = ssh.display()
+    )
+}
+
+/// `PATH` with the `gh` of the tests first (`common/bin/gh`).
+pub fn path_with_gh() -> String {
+    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/bin");
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
+}
+
 impl Env {
     pub fn new() -> Env {
         let tmp = tempfile::tempdir().unwrap();
@@ -21,7 +40,11 @@ impl Env {
             &gitconfig,
             // no fsmonitor daemon in test repositories: spruce turns it on for worktrees (macOS) unless it is set,
             // and parallel fetches block on a daemon's IPC socket
-            "[user]\n\tname = Tester\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tfsmonitor = false\n",
+            format!(
+                "[user]\n\tname = Tester\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\t\
+                 fsmonitor = false\n{}",
+                private_remotes(&root)
+            ),
         )
         .unwrap();
         Env { _tmp: tmp, root, gitconfig }
@@ -33,6 +56,7 @@ impl Env {
             .args(args)
             .env("GIT_CONFIG_GLOBAL", &self.gitconfig)
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("PATH", path_with_gh())
             .env("HOME", &self.root);
         c
     }

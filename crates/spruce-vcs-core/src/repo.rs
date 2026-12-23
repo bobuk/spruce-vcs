@@ -63,6 +63,16 @@ pub struct Repo {
     completing: bool,
     /// Whether this clone keeps its records to itself (see [`crate::records`]).
     pub(crate) records: crate::records::State,
+    /// Who set `journal.push`, as it was when the repository was opened.
+    pub(crate) push_choice: crate::config::PushChoice,
+    /// Publications running now, by thread: how deep, and what is known of the destination (see `visibility.rs`).
+    pub(crate) publications: std::sync::Mutex<
+        std::collections::HashMap<std::thread::ThreadId, (usize, Option<crate::visibility::Destination>)>,
+    >,
+    /// For [`Repo::take_publication_notices`].
+    pub(crate) notices: std::sync::Mutex<Vec<String>>,
+    /// For [`Repo::last_publication`].
+    pub(crate) published: std::sync::Mutex<Option<serde_json::Value>>,
 }
 
 /// Who acts: written as author and committer of every commit spruce makes.
@@ -118,7 +128,8 @@ pub struct Options {
     pub identity: Option<Identity>,
     /// Extra environment for every git command, e.g. `GIT_SSH_COMMAND`.
     pub git_env: Vec<(String, String)>,
-    /// Journal push policy; `None`: `journal.push` from `.spruce/config.toml` (the CLI does this).
+    /// Journal push policy; `None`: `journal.push` of the personal config, else of `.spruce/config.toml`, else by who
+    /// can read the destination: `all` for a private repository, `metadata` for any other (the CLI does this).
     pub journal_push: Option<JournalPush>,
     /// Where main lives; `None`: `main = "remote" | "local"` from `.spruce/config.toml` (default remote), with the
     /// names from git config `spruce.remote` / `spruce.main` (default `origin`, `main`).
@@ -295,6 +306,10 @@ impl Repo {
         if let Some(p) = opts.journal_push {
             config.journal.push = p.as_str().into();
         }
+        let push_choice = crate::config::PushChoice {
+            loaded: config.journal.push.clone(),
+            ..crate::config::PushChoice::read(&root, &common_dir)
+        };
         let records = crate::records::State::read(&config, &common_dir)?;
         let cwd = opts.cwd.clone().unwrap_or_else(|| root.clone());
         let mut git = git.with_timeout(config.git.timeout());
@@ -331,6 +346,10 @@ impl Repo {
             journal_warnings: std::sync::Mutex::new(vec![]),
             completing: false,
             records,
+            push_choice,
+            publications: Default::default(),
+            notices: Default::default(),
+            published: Default::default(),
         };
         // before anything is said or written here: a plain `git fetch --prune` must not delete records any more
         crate::records::stop_mirroring(&repo);
@@ -376,6 +395,10 @@ impl Repo {
             journal_warnings: std::sync::Mutex::new(vec![]),
             completing: self.completing,
             records: Default::default(),
+            push_choice: self.push_choice.clone(),
+            publications: Default::default(),
+            notices: Default::default(),
+            published: Default::default(),
         }
     }
 
@@ -923,7 +946,11 @@ impl Repo {
     /// and one that was not taken is an error. Fetch before: what the remote has must be known.
     ///
     /// `updates` of a record that waits replace what waited. One that both sides changed is refused (`record_conflict`).
+    ///
+    /// Records go as they are only to a repository known to be private; anywhere else public copies go in their place,
+    /// under other names (README, "Public repositories"). Who can read the destination is asked once for each call.
     pub fn push(&self, updates: &[RefUpdate]) -> Result<()> {
+        let _publication = self.publication();
         if updates.is_empty() {
             self.records.refresh(&self.common_dir);
             return crate::record_sync::deliver(self)?.1.map_or(Ok(()), Err);
@@ -948,6 +975,7 @@ impl Repo {
     /// checking their lease, so two writers that made byte-identical commits (same author, content and second, as
     /// two `mark create` of one name) would both win.
     pub(crate) fn push_new(&self, updates: &[RefUpdate]) -> Result<()> {
+        let _publication = self.publication();
         self.push_with(updates, true)?;
         self.deliver();
         Ok(())
@@ -1048,21 +1076,20 @@ impl Repo {
         if updates.is_empty() {
             return Ok(());
         }
+        // what goes out: as public copies, records that others could read there
+        let wire = crate::record_public::outgoing(self, &updates.iter().collect::<Vec<_>>())?;
+        if wire.is_empty() && journals.is_empty() {
+            let _ = crate::record_sync::confirm(self, &updates.iter().collect::<Vec<_>>(), &wire, false);
+            return Ok(()); // (deletions of what the remote does not have)
+        }
         // `push_new` needs the refs that were already up to date: `--porcelain` lists them (`--quiet` hides them)
         let mode = if new { "--porcelain" } else { "--quiet" };
         let mut args: Vec<String> = vec!["push".into(), "--atomic".into(), mode.into(), self.remote.clone()];
-        for (u, lease) in updates.iter().zip(crate::record_sync::leases(self, updates)) {
-            args.push(format!("--force-with-lease={}:{}", u.dst, lease.unwrap_or_default()));
-        }
+        args.extend(wire.iter().map(crate::record_public::Sent::lease));
         // no `+` on the refspecs: a matching lease alone allows a non-fast-forward update or a delete, while a
         // forced refspec lets two racing pushes that leased the same value both succeed (the later one silently
         // overwrites the earlier: measured with git 2.50 on a local remote)
-        for u in updates {
-            args.push(match &u.src {
-                Some(s) => format!("{s}:{}", u.dst),
-                None => format!(":{}", u.dst),
-            });
-        }
+        args.extend(wire.iter().map(crate::record_public::Sent::spec));
         // (no lease: only a fast-forward or a new ref)
         args.extend(journals.iter().map(|(r, c)| format!("{c}:{r}")));
         let out = self.git.vetted().run_owned(&args).map_err(|mut e| {
@@ -1084,7 +1111,7 @@ impl Repo {
             .map(|(_, d)| d)
             .collect();
         if new
-            && updates.iter().all(|u| uptodate.contains(&u.dst.as_str()))
+            && wire.iter().all(|w| uptodate.contains(&w.dst.as_str()))
             && let Some(u) = updates.iter().find(|u| u.expect.is_none())
         {
             return Err(Error::of(
@@ -1100,9 +1127,9 @@ impl Repo {
         }
         // the remote has the update: that is the result. The local copy can fail to follow when another command
         // in this clone holds the ref's lock (a concurrent fetch); it is a cache, the next fetch fixes it
-        let (records, updates): (Vec<&RefUpdate>, Vec<&RefUpdate>) =
-            updates.iter().partition(|u| crate::record_sync::is_record(&u.dst));
-        let _ = crate::record_sync::confirm(self, &records, false);
+        let all: Vec<&RefUpdate> = updates.iter().collect();
+        let _ = crate::record_sync::confirm(self, &all, &wire, false);
+        let updates: Vec<&RefUpdate> = all.into_iter().filter(|u| !crate::record_sync::is_record(&u.dst)).collect();
         if updates.is_empty() {
             return Ok(());
         }

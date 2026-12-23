@@ -25,7 +25,12 @@ mode = "normal"             # where journals are kept:
                             #           exchange it with the private repository `remote` names, never with the project's
 # remote = "git@github.com:<you>/<private-journal>.git"
 #                           # only read from the personal .git/spruce/config.toml: an absolute path, SSH or HTTPS
-push = "all"                # all | metadata (events without tool output, thinking, transcript, snapshots) | none
+# push = "all"              # what goes to the project's remote. Not set: all when it is a private repository on github.com
+                            # (asked from `gh` before every push), metadata when it is public or nobody can tell.
+                            #   all:      full journals: prompts, tool output, transcripts, snapshots
+                            #   metadata: which steps there were and when, under anonymous names, and nothing they said
+                            #   none:     nothing
+                            # set it in the personal config, for yourself, rather than here, for everyone
 fetch = "all"               # all | none: fetch teammates' journals (whatever they push) on every fetch and clone
 snapshots = true            # snapshot the working tree after each step (enables `spruce restore --step N`)
 # folders never snapshotted unless committed (on top of .gitignore); the default list:
@@ -234,7 +239,9 @@ impl Default for Journal {
 
 impl Config {
     /// Repo config (`.spruce/config.toml` in the worktree) overlaid with personal config
-    /// (`<common git dir>/spruce/config.toml`). `journal.remote` counts only in the personal one: whoever can change
+    /// (`<common git dir>/spruce/config.toml`). `journal.push` is `all` when neither sets it; what a push really sends
+    /// then depends on who can read the destination ([`Repo::journal_policy`](crate::Repo::journal_policy)).
+    /// `journal.remote` counts only in the personal one: whoever can change
     /// the project's files must not choose where a person's journals go.
     pub fn load(root: &Path, common_dir: &Path) -> Result<Config> {
         Config::load_with(root, common_dir, false)
@@ -348,6 +355,57 @@ impl Config {
             None => Ok(T::default()),
         }
     }
+}
+
+/// Who set `journal.push`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PushChoice {
+    /// [`PushChoice::PERSONAL`], [`PushChoice::PROJECT`] or empty: nobody.
+    pub source: &'static str,
+    /// The project's config has the line `spruce init` wrote up to 0.9: it is not taken for a choice.
+    pub template: bool,
+    /// The value in [`Config`] when it was loaded: another one later is a choice of the program.
+    pub loaded: String,
+}
+
+/// The first line of every config `spruce init` wrote.
+const TEMPLATE_HEAD: &str =
+    "# spruce configuration. Personal overrides go to .git/spruce/config.toml (not committed).";
+/// How the comment of the generated `push = "all"` began.
+const TEMPLATE_PUSH: &str = "# all | metadata";
+
+impl PushChoice {
+    pub(crate) const PERSONAL: &str = "personal";
+    pub(crate) const PROJECT: &str = "project";
+
+    /// Read from the files [`Config::load`] reads (which has refused those that cannot be read).
+    pub(crate) fn read(root: &Path, common_dir: &Path) -> PushChoice {
+        let value = |p: std::path::PathBuf| {
+            let text = std::fs::read_to_string(p).ok()?;
+            let v: toml::Table = toml::from_str(&text).ok()?;
+            Some((v.get("journal")?.get("push")?.as_str()?.to_string(), text))
+        };
+        if value(common_dir.join("spruce/config.toml")).is_some() {
+            return PushChoice { source: PushChoice::PERSONAL, ..Default::default() };
+        }
+        match value(root.join(PATH)) {
+            Some((v, text)) if v == "all" && generated_push(&text) => {
+                PushChoice { template: true, ..Default::default() }
+            }
+            Some(_) => PushChoice { source: PushChoice::PROJECT, ..Default::default() },
+            None => PushChoice::default(),
+        }
+    }
+}
+
+/// `push = "all"` of this config is the one `spruce init` wrote, not a person's: by its comment, and when that is gone, by
+/// the file's first line. (When in doubt nobody chose it: that publishes less, and a person is told how to choose.)
+fn generated_push(text: &str) -> bool {
+    let line = text.lines().map(str::trim).find(|l| {
+        l.strip_prefix("push").is_some_and(|r| r.trim_start().strip_prefix('=').is_some_and(|v| v.contains("all")))
+    });
+    let commented = line.is_some_and(|l| l.contains(TEMPLATE_PUSH));
+    commented || text.trim_start_matches('\u{feff}').lines().next().is_some_and(|l| l.trim() == TEMPLATE_HEAD)
 }
 
 /// `merge.required_approvals` of one config file (`name`): a whole number, 0 or more.
@@ -496,5 +554,25 @@ impl Stamp {
         let fine = self.mtime_ns % 1_000_000_000 != 0;
         let margin: i128 = if fine { 20_000_000 } else { 2_000_000_000 };
         self.mtime_ns.max(self.ctime_ns) + margin < read
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_new_template_chooses_nothing_and_the_old_line_is_no_choice() {
+        let c: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
+        assert_eq!(c.journal.push, "all", "the value of the library stays");
+        let set: toml::Table = toml::from_str(DEFAULT_CONFIG).unwrap();
+        assert!(set["journal"].get("push").is_none());
+        assert_eq!(DEFAULT_CONFIG.lines().next(), Some(TEMPLATE_HEAD));
+
+        let old = "push = \"all\"                # all | metadata (events without tool output) | none\n";
+        assert!(generated_push(&format!("[journal]\n{old}")));
+        assert!(generated_push(&format!("{TEMPLATE_HEAD}\n\n[journal]\npush = \"all\"\n")), "in doubt: no choice");
+        assert!(!generated_push("[journal]\npush = \"all\"\n"));
+        assert!(!generated_push("[journal]\npush = \"all\"   # we want them all\n"));
     }
 }

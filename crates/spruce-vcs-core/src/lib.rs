@@ -6,6 +6,7 @@
 //! recommended next commands) and print nothing.
 
 pub mod accept;
+mod anonymous;
 pub mod api;
 pub mod branch_wait;
 pub mod config;
@@ -41,6 +42,7 @@ pub mod people;
 pub mod policy;
 pub mod pr;
 pub mod prepare;
+mod record_public;
 mod record_sync;
 pub mod records;
 pub mod redact;
@@ -56,6 +58,7 @@ pub mod sparse;
 pub mod stack;
 pub mod usage;
 pub mod util;
+pub mod visibility;
 pub mod why;
 
 pub use api::{Adopt, MergeError, Step};
@@ -66,3 +69,4 @@ pub use ops::merge::{MergeOpts, Merged};
 pub use output::Out;
 pub use policy::{Blocker, BlockerKind, PolicyOverride};
 pub use repo::{Identity, JournalPush, Main, MainMode, Options, Repo};
+pub use visibility::{Destination, Visibility};

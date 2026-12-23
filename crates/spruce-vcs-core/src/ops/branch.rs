@@ -460,6 +460,7 @@ fn close_one(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> 
 
 fn close_now(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> {
     let mut last = None;
+    let _publication = repo.publication();
     for _ in 0..3 {
         repo.fetch()?;
         let (mut m, old) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
