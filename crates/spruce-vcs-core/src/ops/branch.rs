@@ -426,6 +426,8 @@ fn set_ready(repo: &Repo, m: &mut BranchMeta, head: &str, new_desc: Option<&str>
 }
 
 pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
+    // (what safe mode asks before is part of the publication)
+    let _publication = repo.publication();
     let b = repo.require_branch()?;
     if repo.merge_in_progress() {
         return Err(Error::new(CONFLICT, "merge_in_progress", "a pull is in progress").next("spruce pull --continue"));

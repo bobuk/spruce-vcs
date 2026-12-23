@@ -541,7 +541,20 @@ impl Repo {
         let (to_remote, here): (Vec<RefUpdate>, Vec<RefUpdate>) =
             updates.iter().map(RefUpdate::copy).partition(|u| self.goes_to_remote(u));
         crate::safe::history::publish(self, None, &here, "ref update")?;
-        crate::safe::history::publish(self, Some(&self.remote), &to_remote, "push")
+        self.check_sent(&to_remote)
+    }
+
+    /// Safe mode: what a push of `updates` sends may be published. Records that go as public copies are looked at as
+    /// that: their full text stays here.
+    pub(crate) fn check_sent(&self, updates: &[RefUpdate]) -> Result<()> {
+        if !self.is_safe() || updates.is_empty() {
+            return Ok(());
+        }
+        self.looking(|| {
+            let wire = crate::record_public::outgoing(self, &updates.iter().collect::<Vec<_>>())?;
+            let sent = wire.into_iter().map(|w| RefUpdate { src: w.src, dst: w.dst, expect: None });
+            crate::safe::history::publish(self, Some(&self.remote), &sent.collect::<Vec<_>>(), "push")
+        })
     }
 
     /// Safe mode: a tree someone else made may go into a commit.
@@ -1067,7 +1080,7 @@ impl Repo {
     /// `spruce records publish`: records this clone kept to itself go to the remote, each only if it still has there
     /// what `expect` says. All of them are checked before the first goes.
     pub(crate) fn push_records(&self, updates: &[RefUpdate]) -> Result<()> {
-        crate::safe::history::publish(self, Some(&self.remote), updates, "push")?;
+        self.check_sent(updates)?;
         // (a command line has a limit)
         updates.chunks(400).try_for_each(|some| self.push_remote(some, &[], false))
     }

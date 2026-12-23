@@ -591,7 +591,8 @@ fn the_first_that_chooses_decides() {
     let at = |push: &str| format!("[journal]\npush = \"{push}\"\n");
     // (project config, personal config, options) -> (policy where it is public, where it is private, who chose)
     let by_default = ("metadata", "all", "default");
-    let cases: Vec<(String, String, Option<JournalPush>, (&str, &str, &str))> = vec![
+    type Case = (String, String, Option<JournalPush>, (&'static str, &'static str, &'static str));
+    let cases: Vec<Case> = vec![
         (new.clone(), String::new(), None, by_default),
         (old_template(), String::new(), None, by_default),
         // the comment is gone, or the head is: still what init wrote
@@ -933,18 +934,16 @@ fn nothing_a_person_wrote_or_is_reaches_a_public_or_unknown_remote() {
         assert_eq!(kinds, ["message", "other", "prompt", "session.end", "tool"], "no reasoning");
 
         // here everything is as it was, after a fetch too
-        for dir in [&w.app] {
-            r.fetch().unwrap();
-            assert_eq!(kinds_here(&w, dir), 1);
-            let m = r.branch("NAME-CANARY-task").unwrap();
-            assert_eq!(
-                (m.external_id.as_deref(), m.description.trim()),
-                (Some("FIELD-CANARY-external"), "TALK-CANARY description")
-            );
-            assert_eq!(review::read(&r.git, "NAME-CANARY-task").comments.len(), 2);
-            assert_eq!(r.mark("NAME-CANARY-mark").unwrap().paused_reason.as_deref(), Some("TALK-CANARY paused"));
-            assert!(r.journal("NAME-CANARY-1").unwrap().iter().any(|e| e.data.to_string().contains("OUTPUT-CANARY")));
-        }
+        r.fetch().unwrap();
+        assert_eq!(kinds_here(&w, &w.app), 1);
+        let m = r.branch("NAME-CANARY-task").unwrap();
+        assert_eq!(
+            (m.external_id.as_deref(), m.description.trim()),
+            (Some("FIELD-CANARY-external"), "TALK-CANARY description")
+        );
+        assert_eq!(review::read(&r.git, "NAME-CANARY-task").comments.len(), 2);
+        assert_eq!(r.mark("NAME-CANARY-mark").unwrap().paused_reason.as_deref(), Some("TALK-CANARY paused"));
+        assert!(r.journal("NAME-CANARY-1").unwrap().iter().any(|e| e.data.to_string().contains("OUTPUT-CANARY")));
         // a landing: ordinary commits are the project's, as they always were
         let on = w.git(&w.remote, &["log", "-1", "--format=%an <%ae>", "NAME-CANARY-task"]);
         assert_eq!(on, format!("ACCOUNT-CANARY <{MAIL}>"));
@@ -1096,6 +1095,56 @@ fn another_clone_reads_statuses_marks_and_history() {
 }
 
 #[test]
+fn undone_closed_and_deleted_there_as_here() {
+    let w = world("PUBLIC");
+    w.some_work(&w.app);
+    let copy = |prefix: &str, file: &str| {
+        let r = w.under(&w.remote, prefix).remove(0);
+        toml::from_str::<toml::Value>(&w.git(&w.remote, &["show", &format!("{r}:{file}")])).unwrap()
+    };
+    // a landing and a move of the mark, and the move taken back
+    w.ok(&w.app, &["finish", "--desc", "TALK-CANARY done"]);
+    w.ok(&w.app, &["merge", "NAME-CANARY-task"]);
+    let (old, new) = (w.git(&w.remote, &["rev-parse", "main~1"]), w.git(&w.remote, &["rev-parse", "main"]));
+    let target = || w.refs(&w.remote, &["refs/marks"]).into_values().next().unwrap();
+    assert_eq!(target(), old);
+    w.ok(&w.app, &["mark", "move", "NAME-CANARY-mark"]);
+    assert_eq!(target(), new);
+    w.ok(&w.app, &["op", "undo"]);
+    assert_eq!(
+        (target(), copy("refs/spruce/marks", "mark.toml")["target"].as_str()),
+        (old.clone(), Some(old.as_str()))
+    );
+    let v = w.ok(&w.app, &["mark", "show", "NAME-CANARY-mark"]).v;
+    assert_eq!(v["mark"]["target"], json!(old), "{v:#}");
+
+    // the landing is checked as well in a clone that has only copies
+    let mate = w.mate("mate");
+    let landings = |dir: &Path| {
+        let v = w.run(dir, &["verify"]).v;
+        let all = v["landings"].as_array().unwrap_or_else(|| panic!("{v:#}")).clone();
+        all.iter().map(|l| (l["commit"].clone(), l["violations"].clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(landings(&mate), landings(&w.app));
+    assert_eq!(landings(&mate).len(), 1);
+
+    // closed with a reason, reopened by nobody; the mark deleted
+    w.ok(&w.app, &["start", "--name", "NAME-CANARY-two", "TALK-CANARY"]);
+    w.ok(&w.app, &["close", "NAME-CANARY-two", "--reason", "TALK-CANARY"]);
+    let r = w.open(&mate);
+    r.fetch().unwrap();
+    let mut states: Vec<Status> = r.branch_list().unwrap().iter().map(|m| m.status).collect();
+    states.sort_by_key(|s| s.as_str());
+    assert_eq!(states, [Status::Closed, Status::Merged]);
+    w.ok(&w.app, &["mark", "delete", "NAME-CANARY-mark"]);
+    assert!(kinds(&w.service(&w.remote)).iter().all(|k| !k.contains("marks")), "{:?}", w.service(&w.remote));
+    r.fetch().unwrap();
+    assert!(r.marks().unwrap().is_empty());
+    w.assert_no_canary(&w.remote);
+    assert_copies(&w, &w.remote);
+}
+
+#[test]
 fn full_records_survive_a_fetch_from_a_server_that_only_has_copies() {
     let w = world("PRIVATE");
     w.some_work(&w.app);
@@ -1144,7 +1193,13 @@ fn safe_mode_refuses_before_anything_is_published() {
     w.env.ok(&w.app, &["start", "--name", "t1", "TALK-CANARY"]);
     w.record(&w.app, "s1", "PROMPT-CANARY");
     std::fs::write(w.app.join("a.txt"), "a\n").unwrap();
+    // (a word it would refuse, written without it: it is in the record here, not in the copy that goes)
+    let secret = ["ghp", "_0123456789abcdefghijABCDEFGHIJ0123"].concat();
+    w.ok(&w.app, &["desc", &format!("TALK-CANARY {secret}")]);
+    w.asked();
     w.ok(&w.app, &["--safe", "commit", "--push"]);
+    assert_eq!(w.asked(), [QUESTION], "looking first is part of the publication");
+    assert!(!w.raw(&w.remote).contains(&secret));
     assert_eq!(w.under(&w.remote, "refs/spruce/journal-meta").len(), 1);
     w.assert_no_canary(&w.remote);
     assert_copies(&w, &w.remote);
@@ -1279,7 +1334,7 @@ fn doctor_tells_apart_what_is_published() {
         "1 full journal(s)",
         "3 old metadata journal(s)",
         "1 metadata journal(s)",
-        "1 anonymous task record(s)",
+        "1 anonymous task(s)",
         command,
         "does not guarantee",
         "clones",

@@ -99,6 +99,8 @@ fn check_sent(repo: &Repo, ups: &[RefUpdate], pr: Option<&crate::pr::PrRef>, b: 
 }
 
 pub fn commit(repo: &Repo, paths: Vec<String>, push: bool, no_verify: bool) -> Result<Out> {
+    // (what safe mode asks before is part of the publication)
+    let _publication = repo.publication();
     check_rest(repo, push)?;
     let Some(sha) = commit_in(repo, &paths, no_verify)? else {
         return Ok(Out::new("nothing to commit", json!({ "committed": false })));

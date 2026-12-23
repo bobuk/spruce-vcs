@@ -821,7 +821,7 @@ pub(crate) fn deliver(repo: &Repo) -> Result<(Vec<String>, Option<Error>)> {
     let mut together: Vec<(String, RefUpdate)> = vec![];
     for w in waiting.iter().filter(|w| w.there.is_some()) {
         let mut ups = updates_of(w);
-        if let Err(e) = crate::safe::history::publish(repo, Some(&repo.remote), &ups, "push") {
+        if let Err(e) = repo.check_sent(&ups) {
             failed = failed.or(Some(e));
             continue;
         }
