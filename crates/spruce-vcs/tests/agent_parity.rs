@@ -1,6 +1,6 @@
 //! Codex, Antigravity, Pi and Cursor as far as Claude Code: sessions recorded from the real clients (see
 //! `fixtures/agent_parity/README.md`) are played back as they went, with the history growing under the hooks. What the
-//! README promises of each agent is `capabilities.json`, checked here against both.
+//! reference (docs/privacy.md) promises of each agent is `capabilities.json`, checked here against both.
 mod common;
 use common::*;
 use std::collections::HashSet;
@@ -965,17 +965,17 @@ fn antigravity_gets_a_named_hook_next_to_others() {
 
 // ---- what is promised ----
 
-/// The rows of the README's table of agents: (what, one cell for each agent).
+/// The rows of the table of agents in docs/privacy.md: (what, one cell for each agent).
 fn table() -> Vec<(String, Vec<String>)> {
-    let readme = include_str!("../../../README.md");
-    let part = readme.split("### What is recorded of each agent").nth(1).expect("the README has the table");
+    let page = include_str!("../../../docs/privacy.md");
+    let part = page.split("\n## What is recorded of each agent\n").nth(1).expect("the page has the table");
     let cells = |l: &str| -> Vec<String> { l.trim_matches('|').split('|').map(|c| c.trim().to_string()).collect() };
     let rows = part.lines().skip_while(|l| !l.starts_with('|')).take_while(|l| l.starts_with('|')).map(cells);
     rows.map(|mut c| (c.remove(0), c)).collect()
 }
 
 #[test]
-fn the_readme_says_what_the_tests_expect() {
+fn the_reference_says_what_the_tests_expect() {
     let (rows, caps) = (table(), capabilities());
     let row =
         |name: &str| rows.iter().find(|(r, _)| r.to_lowercase() == name).unwrap_or_else(|| panic!("no row {name}"));

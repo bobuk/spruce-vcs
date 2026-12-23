@@ -1,5 +1,5 @@
 //! What has to agree with the table of languages (`src/lang.rs`): the file patterns, the cargo features of this
-//! crate and of `spruce-vcs`, what this very build recognizes, the README, and the evidence in
+//! crate and of `spruce-vcs`, what this very build recognizes, docs/configuration.md, and the evidence in
 //! `docs/langs1-report.md`.
 
 #[path = "support/report.rs"]
@@ -108,9 +108,9 @@ fn each_grammar_is_a_feature_of_both_crates_and_a_default() {
 }
 
 #[test]
-fn the_readme_table_has_every_language() {
-    let readme = repo("README.md");
-    let rows = table(&readme, "| Language | Files | Merged by declarations | Cargo feature | Limits |");
+fn the_table_of_the_reference_has_every_language() {
+    let reference = repo("docs/configuration.md");
+    let rows = table(&reference, "| Language | Files | Merged by declarations | Cargo feature | Limits |");
     let ticked = |cell: &str| -> Vec<String> {
         cell.split('`').skip(1).step_by(2).map(String::from).collect() // the parts in backticks
     };

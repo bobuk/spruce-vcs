@@ -87,11 +87,13 @@ fn install_script_is_valid_sh() {
     assert_eq!(out.status.code(), Some(2), "unknown arguments must fail before building anything");
 }
 
-/// The README command reference must keep up with the CLI: every visible subcommand is documented.
+/// The command reference must keep up with the CLI: every visible subcommand is documented.
 #[test]
-fn readme_documents_every_command() {
+fn the_reference_has_every_command() {
     let env = Env::new();
-    let readme = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md")).unwrap();
+    let page =
+        |f: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs").join(f)).unwrap();
+    let reference = page("commands.md") + &page("github.md");
     let commands = |args: &[&str]| -> Vec<String> {
         let (code, help, _) = raw(&env, args);
         assert_eq!(code, 0);
@@ -110,7 +112,7 @@ fn readme_documents_every_command() {
         let mut names = vec![format!("spruce {c}")];
         let sub = commands(&[c, "--help"]);
         names.extend(sub.iter().map(|s| format!("spruce {c} {s}")));
-        missing.extend(names.into_iter().filter(|n| !readme.contains(n.as_str())));
+        missing.extend(names.into_iter().filter(|n| !reference.contains(n.as_str())));
     }
-    assert!(missing.is_empty(), "README.md does not document: {missing:?} (add them to the command reference)");
+    assert!(missing.is_empty(), "docs/commands.md does not have: {missing:?}");
 }

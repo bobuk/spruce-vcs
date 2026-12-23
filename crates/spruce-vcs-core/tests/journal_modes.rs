@@ -425,7 +425,7 @@ fn examples(text: &str) -> Vec<(String, String)> {
 fn documented_configurations_do_what_they_say() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut seen = vec![];
-    for doc in ["README.md", "SPEC.md", "crates/spruce-vcs-core/README.md"] {
+    for doc in ["docs/privacy.md", "docs/configuration.md", "SPEC.md", "crates/spruce-vcs-core/README.md"] {
         let text = std::fs::read_to_string(root.join(doc)).unwrap();
         let found = examples(&text);
         assert!(!found.is_empty(), "{doc} has no journal example");
@@ -464,7 +464,7 @@ fn documented_configurations_do_what_they_say() {
             seen.push(format!("{doc} {mode}"));
         }
     }
-    for want in ["README.md normal", "README.md local", "README.md remote"] {
+    for want in ["docs/privacy.md normal", "docs/privacy.md local", "docs/privacy.md remote"] {
         assert!(seen.iter().any(|s| s == want), "no example of {want}: {seen:?}");
     }
     // the template `spruce init` writes is the normal mode, and its commented-out destination is a valid one

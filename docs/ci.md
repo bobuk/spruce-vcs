@@ -8,8 +8,8 @@
 
 `spruce verify` checks `main` against spruce's rules: every commit is a spruce landing whose branch metadata says it
 was merged as that commit, landed by someone `.spruce/people.toml` lists as a person (or an external agent acting for
-one, or an agent that [main allowed to land](../README.md#landings-by-agents) right before that landing), and every mark moved only forward. It exits 1 on violations. A hosting does not know these rules, so run it in
-CI; see [Protecting main](../README.md#protecting-main) for the part the hosting can enforce.
+one, or an agent that [main allowed to land](teamwork.md#landings-by-agents) right before that landing), and every mark moved only forward. It exits 1 on violations. A hosting does not know these rules, so run it in
+CI; see [Protecting main](teamwork.md#protecting-main) for the part the hosting can enforce.
 
 CI checkouts leave out what verify reads: they are shallow and do not fetch `refs/spruce/*` or `refs/marks/*`. Both
 recipes below fetch them first.
@@ -22,8 +22,8 @@ Landings by agents are judged by the same policy. verify runs none of the projec
 the project on `main` is what repeats them.
 
 A public repository, and one spruce cannot tell to be private, has only anonymous copies of the branch metadata, without
-reviews ([Public repositories](../README.md#public-repositories)). CI checks its landings by them all the same, but it
-reports each one that changed files protected by [`.spruce/owners`](../README.md#path-owners-spruceowners) as
+reviews ([Public repositories](privacy.md#public-repositories)). CI checks its landings by them all the same, but it
+reports each one that changed files protected by [`.spruce/owners`](teamwork.md#path-owners-spruceowners) as
 `owner_evidence_missing`. The clone that landed them has the reviews: verify those there.
 
 Pushing marks and branch metadata starts no workflow or pipeline (they are not branches), so run verify on a schedule
@@ -31,7 +31,7 @@ as well as on pushes to `main`.
 
 ### Signed landings in CI
 
-When `.spruce/people.toml` names [signing keys](../README.md#signed-landings), verify checks the signatures with
+When `.spruce/people.toml` names [signing keys](teamwork.md#signed-landings), verify checks the signatures with
 `ssh-keygen` and `gpg`, offline. CI needs public keys only, no private one, no agent and no git configuration:
 
 - **SSH**: nothing. The public key is in the signature, and the fingerprint in `people.toml` says which one it must be.
@@ -86,9 +86,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # optional: the action deepens a shallow clone itself
-      - uses: bobuk/spruce-vcs@v0.3.0 # a release tag (or a commit sha)
+      - uses: bobuk/spruce-vcs@v0.9.2 # a release tag (or a commit sha)
         with:
-          version: latest # or a spruce version: 0.2.0
+          version: latest # or the number of a release
 ```
 
 The action (`action.yml` at the root of this repository) installs the spruce release for the runner (Linux or macOS,
@@ -98,7 +98,7 @@ violations.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `version` | `latest` | spruce release: `latest`, `0.2.0` or `v0.2.0`. |
+| `version` | `latest` | spruce release: `latest`, or its number, with or without the `v`. |
 | `working-directory` | `.` | The checkout to check. |
 
 | Output | Meaning |
@@ -119,18 +119,13 @@ spruce-verify:
   image: buildpack-deps:bookworm-scm # git >= 2.38 and curl; release binaries are built for glibc, not Alpine
   variables:
     GIT_DEPTH: 0 # the whole history: verify walks all of main
-    SPRUCE_VERSION: v0.2.0
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_PIPELINE_SOURCE == "schedule" # add a schedule in Build → Pipeline schedules
   script:
-    - name="spruce-$SPRUCE_VERSION-$(uname -m)-unknown-linux-gnu"
-    - cd /tmp
-    - curl -fsSLO "https://github.com/bobuk/spruce-vcs/releases/download/$SPRUCE_VERSION/$name.tar.gz"
-    - curl -fsSLO "https://github.com/bobuk/spruce-vcs/releases/download/$SPRUCE_VERSION/$name.tar.gz.sha256"
-    - sha256sum -c "$name.tar.gz.sha256" && tar -xzf "$name.tar.gz"
-    - export PATH="/tmp/$name:$PATH"
-    - cd "$CI_PROJECT_DIR"
+    - curl -fsSL -o /tmp/install-spruce.sh https://raw.githubusercontent.com/bobuk/spruce-vcs/main/ci/install.sh
+    - sh /tmp/install-spruce.sh latest /tmp/spruce # or the number of a release instead of latest
+    - export PATH="/tmp/spruce:$PATH"
     - git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/spruce/branches/*:refs/spruce/branches/*'
       '+refs/spruce/marks/*:refs/spruce/marks/*' '+refs/marks/*:refs/marks/*'
     - code=0; spruce verify --json > spruce-verify.json || code=$?
@@ -148,7 +143,7 @@ is in the job log and the JSON is kept as an artifact.
 
 A task's record keeps which check looked at which commit and what it found. spruce runs no checks for a landing: a
 command run with `spruce run --check`, a CI job, or another program says how it went, and the
-[merge policy](../README.md#merge-policy) can require that it went well.
+[merge policy](teamwork.md#merge-policy) can require that it went well.
 
 ```sh
 spruce run --check test -- cargo test        # run it on a clean checkout of HEAD and record how it ended
@@ -188,11 +183,11 @@ message names the commit an older one is of), `failed_checks` when it is a failu
 
 The names of the project's config in the work tree, of the one on `main` and of the personal one are added up: neither a
 personal config nor the branch itself can take one away. `--override "<why>"` lets a landing past, and stays in the
-task's record with the reason; it does not let past [path owners](../README.md#path-owners-spruceowners). The checks that
+task's record with the reason; it does not let past [path owners](teamwork.md#path-owners-spruceowners). The checks that
 GitHub shows on a pull request (`spruce pr sync`) are only shown, as they were at the last sync: they never count here,
 also when they have the same name. Record the result to make it count.
 
-A [registered agent](../README.md#landings-by-agents) needs the same results to land its work, and has no `--override`. It
+A [registered agent](teamwork.md#landings-by-agents) needs the same results to land its work, and has no `--override`. It
 runs the checks itself, `spruce run --check test -- <command>` at the commit it then names with `spruce merge --agent <email>
 --head <commit>`; the installed instructions say so, and to record nothing for a check it did not run. One that only CI
 can run and record stops the agent until the result is there.
@@ -274,7 +269,7 @@ jobs:
   `$GITHUB_HEAD_REF`.
 - **Permissions.** The project's own code runs in `test`, with a token that can only read. Only `record`, which runs
   nothing of the project, may write. GitHub has no permission for some refs only: `contents: write` can push branches
-  too, so protect `main` ([Protecting main](../README.md#protecting-main)). Do not put values such as a branch name into
+  too, so protect `main` ([Protecting main](teamwork.md#protecting-main)). Do not put values such as a branch name into
   `run:` with `${{ }}`: a branch name can be a command. The variables above are safe.
 - Pin the actions, and `latest`, to versions you have looked at. The version of spruce must know `spruce check`.
 
@@ -282,7 +277,7 @@ jobs:
 
 In a public repository, and in one spruce cannot tell to be private, **results stay in the clone that records them**: the
 public copies of task records have no checks, as they have no reviews
-([Public repositories](../README.md#public-repositories)). A runner is thrown away, so there is no use in recording there:
+([Public repositories](privacy.md#public-repositories)). A runner is thrown away, so there is no use in recording there:
 leave the job `record` out, and with it `contents: write`. Whoever lands records, in the clone they land from, what
 GitHub says of the commit:
 
@@ -319,7 +314,7 @@ out and run a fork's code, it would run with the rights of the repository.
 - **Redaction.** Output, link and actor pass the rules of the journal and `journal.redact_patterns` before anything is
   stored, whatever `journal.redact` says. A link loses its user and password, and the values of parameters that are named
   like a key (`token`, `sig`, `code`, ...). A name with something in it that would be redacted is refused
-  (`bad_check_name`): two masked names would be the same. [Safe mode](../README.md#safe-mode) refuses a secret instead of
+  (`bad_check_name`): two masked names would be the same. [Safe mode](privacy.md#safe-mode) refuses a secret instead of
   masking it. Rules recognise forms, not meaning: do not put into a name or an address what readers of the repository may
   not know.
 - **`records = "local"`** keeps results in this clone like the rest of the record; a later `spruce records publish` sends

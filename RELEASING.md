@@ -5,7 +5,8 @@
 Задача релиза поднимает версию и пишет раздел CHANGELOG; человек жмёт «Выложить spruce-vcs».
 
 The release task is an ordinary Ticket: it sets the new version in `Cargo.toml` (`[workspace.package]` and the three
-`[workspace.dependencies]` entries), updates `Cargo.lock`, and renames `## Unreleased` in `CHANGELOG.md` to
+`[workspace.dependencies]` entries), updates `Cargo.lock`, sets the tag in the example of `docs/ci.md`
+(`bobuk/spruce-vcs@v<version>`), and renames `## Unreleased` in `CHANGELOG.md` to
 `## <version>`. It lands on `main` like any other change. Then the person presses «Выложить spruce-vcs» on the
 Board; the deploy runs `scripts/release_next.sh` from a clean checkout of a `main` commit on the person's Mac.
 
@@ -13,7 +14,9 @@ What `scripts/release_next.sh` does:
 
 1. Reads the version from `[workspace.package]` and refuses (one line, exit 1) when the three
    `[workspace.dependencies]` entries have another version, when `CHANGELOG.md` has no `## <version>` line, or when
-   `crates/spruce-vcs-py/pyproject.toml` has a `version =` line or lacks `dynamic = ["version"]`.
+   `crates/spruce-vcs-py/pyproject.toml` has a `version =` line or lacks `dynamic = ["version"]`. It refuses too when
+   `README.md` or `docs/ci.md` tells the reader to use another release of spruce (`spruce-vcs@v...`, `install.sh ...`,
+   `releases/download/v...` and the like); versions of other programs and the past ("before 0.9") do not count.
 2. When the version is out everywhere (tag `v<version>` in the GitHub repository, the GitHub release with the 4 archives
    `spruce-v<version>-<target>.tar.gz`, the 4 crates on crates.io, `spruce-vcs` on PyPI, the formula of this version
    in the Homebrew tap), prints `NOTHING_TO_RELEASE v<version>` and exits 0: pressing the button again is harmless.

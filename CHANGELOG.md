@@ -2,9 +2,21 @@
 
 ## Unreleased
 
+- **A README that is one walkthrough, and reference pages.** `README.md` is an introduction, the installation and five minutes
+  from an empty directory to a file an agent landed on the server's `main`. The rest moved to `docs/`: `commands.md`,
+  `configuration.md`, `privacy.md` (with what leaves the computer: code, task records, journals, GitHub, the agent's own
+  provider), `teamwork.md`, `github.md`; `troubleshooting.md` is new. Links to sections of the old README lead to its top:
+  the sections have their old names on the new pages. `SPEC.md` tells what is done and what is not planned.
+  - `crates/spruce-vcs/tests/quickstart.rs` runs the commands of the README from its own text, with a made-up agent, and
+    compares the pages with the program: links, commands and options, settings and their defaults, what a server gets with
+    each privacy setting, and every way out of trouble. `ci/quickstart_install_test.sh` does the installation. The CI runs
+    both on Linux and macOS and keeps what they said and how long they took (`quickstart-<os>`).
+  - `scripts/release_next.sh` refuses to release while `README.md` or `docs/ci.md` names another release of spruce.
+  - The program is as it was; nothing changes for CM.
+
 - **`spruce verify` checks the signature of a landing.** With a `signing_key` in `.spruce/people.toml` (a full SSH or OpenPGP
   fingerprint), a landing counts as that person's, program's or agent's only when the commit on `main` is signed with that
-  key; `ssh-keygen` and `gpg` verify it, offline. README, "Signed landings" and "How the policy changes".
+  key; `ssh-keygen` and `gpg` verify it, offline. `docs/teamwork.md`, "Signed landings" and "How the policy changes".
   - New violations, exit 1: `signature_missing`, `signature_wrong_key`, `signature_invalid`, `signature_unavailable` (no public
     key, or no program), `signature_revoked`. Nothing falls back to the name. Without a `signing_key` admission is as before,
     and the landing is reported as `not_authenticated`.

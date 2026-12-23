@@ -27,9 +27,20 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@nextest
-      - run: cargo nextest run --workspace --no-fail-fast
+      - run: cargo nextest run --workspace --no-fail-fast # tests/quickstart.rs runs the walkthrough of the README
         env:
           GIT_CONFIG_GLOBAL: /dev/null # what the code does must not depend on a user's git config
+          SPRUCE_QUICKSTART_EVIDENCE: ${{ github.workspace }}/quickstart-evidence
+      - run: bash ci/quickstart_install_test.sh # the installation of the README, on this very system
+        if: success() || failure()
+        env:
+          SPRUCE_QUICKSTART_EVIDENCE: ${{ github.workspace }}/quickstart-evidence
+      - uses: actions/upload-artifact@v4 # what was installed and run here, what it said and how long it took
+        if: always()
+        with:
+          name: quickstart-${{ matrix.os }}
+          path: quickstart-evidence
+          if-no-files-found: warn
       - run: cargo test --workspace --doc # nextest does not run doc tests; there are none yet
 
   msrv:

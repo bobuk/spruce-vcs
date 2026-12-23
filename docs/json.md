@@ -26,7 +26,7 @@ interdiff`, `log`, `locks`, `mark list`, `mark show`, `pr show`, `pr list`, and 
 |---|---|---|
 | `fetched_secs_ago` | number or null | Seconds since the last good fetch, whose state this is (`status`: of the task's record). 0: just now. They do not fetch again within `git.fetch_fresh_secs` (5) of the last one; a larger number: the remote could not be reached. `null`: never fetched by this version, or there is no remote. |
 
-On failure `ok` is `false`, the exit code is 1–9 (see the README) and the object has `error`:
+On failure `ok` is `false`, the exit code is 1–9 ([what each means](commands.md#json-output-and-exit-codes)) and the object has `error`:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -116,7 +116,7 @@ A result:
 
 ### Who lands
 
-`landing` of `status` (also detached), `init` and `agent run`. It is about [landings by agents](../README.md#landings-by-agents)
+`landing` of `status` (also detached), `init` and `agent run`. It is about [landings by agents](teamwork.md#landings-by-agents)
 and says what main allows, as this clone last fetched it; a landing asks again. People may land in both modes.
 
 | Field | Type | Meaning |
@@ -488,7 +488,7 @@ Who may land: every landing is judged by the policy in force right before it (`j
 `.spruce/verify.toml` and `merge.agent` as the landings before it that passed left them, not by the files read now.
 `agent_landed`: a landing by an `agent` that is not `landed_via` `agent`, or one that is while the policy did not allow it;
 `unknown_lander`: the lander, or that agent, was not listed; `no_sponsor`: no listed person answered for it, or `sponsor`
-is another one. See [How the policy changes](../README.md#how-the-policy-changes).
+is another one. See [How the policy changes](teamwork.md#how-the-policy-changes).
 
 `signature.status` and the violation it is when the lander has a `signing_key` (`required`):
 
@@ -880,7 +880,7 @@ For a line:
 
 ## `spruce explain PATH`
 
-The [path class](../README.md#path-classes) of a path and the rule behind it.
+The [path class](configuration.md#path-classes) of a path and the rule behind it.
 
 | Field | Type | Meaning |
 |---|---|---|

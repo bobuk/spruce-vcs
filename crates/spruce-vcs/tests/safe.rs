@@ -90,7 +90,7 @@ impl World {
         r
     }
 
-    /// As the README says to get it.
+    /// As docs/privacy.md says to get it.
     fn sha256(&self, text: &str) -> String {
         let sum = "printf %s \"$0\" | (shasum -a 256 2>/dev/null || sha256sum)";
         let out = self.env.cmd("sh", &self.a, &["-c", sum, text]).output().unwrap().stdout;
@@ -1105,20 +1105,20 @@ fn a_pull_request_is_opened_with_clean_history_only() {
     assert_eq!(gh.calls("pr create"), 0);
 }
 
-// ---- the README ---------------------------------------------------------------------------------------------------
+// ---- the page -----------------------------------------------------------------------------------------------------
 
-/// The section `## Safe mode` of the README.
-fn readme() -> String {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md")).unwrap();
-    let from = text.find("\n## Safe mode\n").expect("README: ## Safe mode");
+/// The section `## Safe mode` of docs/privacy.md.
+fn page() -> String {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/privacy.md")).unwrap();
+    let from = text.find("\n## Safe mode\n").expect("docs/privacy.md: ## Safe mode");
     let rest = &text[from + 1..];
     rest[..rest[3..].find("\n## ").map_or(rest.len(), |n| n + 3)].to_string()
 }
 
 #[test]
-fn the_config_in_the_readme_does_what_it_says() {
+fn the_config_in_the_page_does_what_it_says() {
     let blocks: Vec<String> =
-        readme().split("```toml\n").skip(1).map(|b| b.split("```").next().unwrap().to_string()).collect();
+        page().split("```toml\n").skip(1).map(|b| b.split("```").next().unwrap().to_string()).collect();
     let config = blocks.iter().find(|b| b.contains("[safe_rules]")).expect("[safe_rules]");
     let exception = blocks.iter().find(|b| b.contains("[[safe_exceptions]]")).expect("[[safe_exceptions]]");
     let w = World::new();
@@ -1141,7 +1141,7 @@ fn the_config_in_the_readme_does_what_it_says() {
     let path = field("path");
     w.write(&path, format!("{}\n", token()));
     let v = w.refused(&["commit"]);
-    // as the README says to get it
+    // as the page says to get it
     let sum = "shasum -a 256 \"$0\" 2>/dev/null || sha256sum \"$0\"";
     let sha = w.env.cmd("sh", &w.a, &["-c", sum, &path]).output().unwrap().stdout;
     let sha = String::from_utf8(sha).unwrap().split(' ').next().unwrap().to_string();
@@ -1154,8 +1154,8 @@ fn the_config_in_the_readme_does_what_it_says() {
 }
 
 #[test]
-fn the_readme_names_the_limits() {
-    let text = readme().to_lowercase();
+fn the_page_names_the_limits() {
+    let text = page().to_lowercase();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for must in [
         // how to use it
@@ -1187,6 +1187,6 @@ fn the_readme_names_the_limits() {
         "whoever may change the config",
         "does not delete objects",
     ] {
-        assert!(text.contains(must), "README, Safe mode: {must:?}");
+        assert!(text.contains(must), "docs/privacy.md, Safe mode: {must:?}");
     }
 }

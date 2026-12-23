@@ -997,7 +997,7 @@ impl Repo {
     /// `updates` of a record that waits replace what waited. One that both sides changed is refused (`record_conflict`).
     ///
     /// Records go as they are only to a repository known to be private; anywhere else public copies go in their place,
-    /// under other names (README, "Public repositories"). Who can read the destination is asked once for each call.
+    /// under other names (docs/privacy.md, "Public repositories"). Who can read the destination is asked once for each call.
     pub fn push(&self, updates: &[RefUpdate]) -> Result<()> {
         let _publication = self.publication();
         if updates.is_empty() {

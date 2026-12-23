@@ -1137,9 +1137,9 @@ fn toml_blocks(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn an_existing_project_moves_over_as_the_readme_says() {
-    let readme = doc("README.md");
-    let part = readme.split("\n### Landings by agents\n").nth(1).unwrap().split("\n### ").next().unwrap();
+fn an_existing_project_moves_over_as_the_page_says() {
+    let page = doc("docs/teamwork.md");
+    let part = page.split("\n### Landings by agents\n").nth(1).unwrap().split("\n### ").next().unwrap();
     let people = toml_blocks(part).remove(0);
     // a project from before: no key, no people
     let w = project("#", "");
@@ -1166,7 +1166,7 @@ fn an_existing_project_moves_over_as_the_readme_says() {
     );
     w.ok(&w.app, &land);
     // the example of the whole people file allows the same agent, and the changelog's
-    let who = readme.split("\n### Who may land").nth(1).unwrap();
+    let who = page.split("\n### Who may land").nth(1).unwrap();
     let changes = doc("CHANGELOG.md");
     let changes = toml_blocks(changes.split("\n## ").nth(1).unwrap());
     assert!(changes[0].contains("[merge]\nagent = true\n"), "{changes:?}");
@@ -1186,8 +1186,15 @@ fn an_existing_project_moves_over_as_the_readme_says() {
 fn the_documents_name_everything() {
     let all: [(&str, &[&str]); 5] = [
         (
-            "README.md",
-            &["merge.agent", "--agent EMAIL", "In a CM Run", "agent_landing_off", "agent = false", "doctor --fix"],
+            "docs/teamwork.md",
+            &[
+                "merge.agent",
+                "spruce merge <task> --agent",
+                "In a CM Run",
+                "agent_landing_off",
+                "agent = false",
+                "doctor --fix",
+            ],
         ),
         ("SPEC.md", &["--agent", "Spruce-Landed-Via", "Spruce-Sponsor", "head_moved", "agent_landing_off", "CM Run"]),
         ("docs/json.md", &["agent_not_registered", "head_moved", "agent_override", "landing.eligible", "landed_via"]),
@@ -1203,11 +1210,11 @@ fn the_documents_name_everything() {
             assert!(text.contains(p), "{file}: {p}");
         }
     }
-    // the README shows the config a new project gets
+    // the reference shows the config a new project gets
     let w = project("agent = true", "");
     let line = read(&w.app.join(".spruce/config.toml"));
     let line = line.lines().find(|l| l.starts_with("agent = ")).unwrap();
-    assert!(doc("README.md").contains(line), "{line}");
+    assert!(doc("docs/configuration.md").contains(line), "{line}");
     // this repository allows no agent
     assert!(doc(".spruce/config.toml").contains("\nagent = false "));
 }

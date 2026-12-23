@@ -1470,7 +1470,7 @@ fn the_documents_say_it() {
         let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(f)).unwrap();
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     };
-    let readme = read("README.md");
+    let page = read("docs/privacy.md");
     for says in [
         "## Public repositories",
         "`gh repo view`",
@@ -1484,11 +1484,11 @@ fn the_documents_say_it() {
         "never deletes",
         "git push origin --delete",
         "cannot guarantee",
-        "`spruce setup`",
         "Reviews are not in the copies.",
     ] {
-        assert!(readme.contains(says), "README.md: {says}");
+        assert!(page.contains(says), "docs/privacy.md: {says}");
     }
+    assert!(read("docs/commands.md").contains("`spruce setup`"));
     let spec = read("SPEC.md");
     for says in [
         "`spruce setup`",

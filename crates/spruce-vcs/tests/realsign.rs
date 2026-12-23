@@ -592,9 +592,9 @@ fn github_is_told_by_its_key_and_is_nobodys_own() {
 
 // ---- the policy through time
 
-/// What the README says of replacing and revoking keys, done line by line.
+/// What docs/teamwork.md says of replacing and revoking keys, done line by line.
 #[test]
-fn the_keys_of_the_readme_change_as_its_table_says() {
+fn the_keys_change_as_the_table_of_the_page_says() {
     let w = World::new(&[]);
     let key = |k: &str| match k {
         "A" => w.signer.print(Ssh("a")),
@@ -607,7 +607,7 @@ fn the_keys_of_the_readme_change_as_its_table_says() {
     w.at_the_boundary(&[(PEOPLE, &people("A"))]);
     w.knows("b");
     let mut rows = vec![];
-    for row in documented("README.md", "rotation").lines().skip(2) {
+    for row in documented("docs/teamwork.md", "rotation").lines().skip(2) {
         let cells: Vec<&str> = row.trim_matches('|').split('|').map(|c| c.trim().trim_matches('`')).collect();
         let [who, ann, by, status] = cells[..] else { panic!("{row}") };
         let who = if who == "Ann" { ANN } else { BOB };
@@ -987,9 +987,9 @@ fn documented(file: &str, name: &str) -> String {
 
 #[test]
 fn the_documents_say_what_verify_says() {
-    // the example of the README is a policy, with its keys as they are
-    let example = documented("README.md", "keys");
-    assert_eq!(Keys::parse(&example, "README.md").unwrap().github, [WEB_FLOW]);
+    // the example of the page is a policy, with its keys as they are
+    let example = documented("docs/teamwork.md", "keys");
+    assert_eq!(Keys::parse(&example, "docs/teamwork.md").unwrap().github, [WEB_FLOW]);
     let w = World::new(&[]);
     w.at_the_boundary(&[(PEOPLE, &example)]);
     let ann = w.land(ANN, Ssh("ann"), &[]);
@@ -998,16 +998,16 @@ fn the_documents_say_what_verify_says() {
     v.is(&ann, "wrong_key", &["signature_wrong_key"]);
     v.is(&eve, "revoked", &["signature_revoked"]);
     // every status and what comes of it, in each document that has them
-    let (readme, json) = (document("README.md"), document("docs/json.md"));
+    let (page, json) = (document("docs/teamwork.md"), document("docs/json.md"));
     for status in ["verified", "missing", "wrong_key", "invalid", "unavailable", "revoked", "not_authenticated"] {
-        assert!(readme.contains(&format!("| `{status}` | ")) && json.contains(&format!("`{status}`")), "{status}");
+        assert!(page.contains(&format!("| `{status}` | ")) && json.contains(&format!("`{status}`")), "{status}");
         let kind = format!("signature_{status}");
         let violation = !matches!(status, "verified" | "not_authenticated");
-        assert_eq!(readme.contains(&format!("| `{status}` | `{kind}` |")), violation, "{status}");
+        assert_eq!(page.contains(&format!("| `{status}` | `{kind}` |")), violation, "{status}");
         assert_eq!(json.contains(&format!("`{kind}`")), violation, "{status}");
     }
     for name in ["policy_not_trusted", "policy_malformed", "incomplete_history", "policy_unreadable", "bad_people"] {
-        for text in [&readme, &json, &document("docs/ci.md"), &document("SPEC.md")] {
+        for text in [&page, &json, &document("docs/ci.md"), &document("SPEC.md")] {
             assert!(text.contains(name), "{name}: {}", &text[..40]);
         }
     }

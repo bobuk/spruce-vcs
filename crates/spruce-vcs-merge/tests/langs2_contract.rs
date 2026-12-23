@@ -1,6 +1,6 @@
 //! What has to agree with the languages added after `langs1_contract.rs`: the list of candidates and the evidence in
 //! `docs/langs2-report.md`, the tests each enabled language needs, and the example in `docs/adding-a-language.md`.
-//! That features, patterns and the README agree with the table of languages is in `langs1_contract.rs`, for all.
+//! That features, patterns and docs/configuration.md agree with the table of languages is in `langs1_contract.rs`, for all.
 
 #[path = "support/report.rs"]
 mod report;
@@ -321,8 +321,8 @@ fn the_guide_shows_a_registered_language_and_commands_that_run() {
         assert!(seen.contains(t), "the guide has no command for {t}");
     }
     assert!(
-        repo("README.md").contains("(docs/adding-a-language.md)")
-            && repo("README.md").contains("(docs/langs2-report.md)")
+        repo("docs/configuration.md").contains("(adding-a-language.md)")
+            && repo("docs/configuration.md").contains("(langs2-report.md)")
     );
     assert!(repo("CHANGELOG.md").contains("`Lang` has nine new variants"));
 }

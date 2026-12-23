@@ -4,7 +4,8 @@
 #
 #   scripts/release_next.sh
 #
-# 1. Refuses when the version files disagree (Cargo.toml, CHANGELOG.md, crates/spruce-vcs-py/pyproject.toml).
+# 1. Refuses when the version files disagree (Cargo.toml, CHANGELOG.md, crates/spruce-vcs-py/pyproject.toml), or when
+#    README.md or docs/ci.md tell the reader to use another release of spruce than this one.
 # 2. Prints `NOTHING_TO_RELEASE v<version>` and exits 0 when the version is already out everywhere: the tag in
 #    GitHub, the GitHub release with the 4 archives, the 4 crates on crates.io, `spruce-vcs` on PyPI, and the formula
 #    of this version in the Homebrew tap. When only the formula is stale, runs only stage "homebrew".
@@ -111,6 +112,62 @@ grep -Fq 'dynamic = ["version"]' "$PYPROJECT" || die "$PYPROJECT: no 'dynamic = 
 if grep -Eq '^[[:space:]]*version[[:space:]]*=' "$PYPROJECT"; then
     die "$PYPROJECT: has a 'version =' line; the version must come from Cargo.toml (dynamic)"
 fi
+
+# Releases of spruce that the examples in the file $1 name and that are not $VERSION, one `line: text` each. Looked at are
+# the ways to name one: `spruce-vcs@v1.2.3`, `spruce-vcs = "1.2"`, `spruce-v1.2.3-<target>`, `spruce 1.2.3`,
+# `releases/download/v1.2.3`, `releases/tag/v1.2.3`, `install.sh 1.2.3` (also `install-spruce.sh`), `SPRUCE_VERSION: 1.2.3`,
+# `spruce-vcs --version 1.2.3`, `version: 1.2.3` in the `with:` of the action, and a number in backquotes where the line
+# speaks of a "spruce version" or "spruce release". Numbers of other programs are none of these, and neither is the past:
+# a number right after "before", "since", "until", "up to" or "from".
+stale_versions() {
+    awk -v want="$VERSION" '
+        BEGIN {
+            number = "v?[0-9]+[.][0-9]+([.][0-9]+)?(-(alpha|beta|rc|pre|dev)[0-9A-Za-z.]*)?"
+            sp = "[ \t]+"
+            is = "[ \t]*[:=][ \t]*[\"=^~]*"
+            name[1] = "spruce-vcs(-[a-z]+)?@"
+            name[2] = "spruce(-vcs(-[a-z]+)?)?`?" sp "((version|release)[: \t]+)?`?"
+            name[3] = "spruce(-vcs(-[a-z]+)?)?\"?" is
+            name[4] = "spruce-"
+            name[5] = "bobuk/spruce-vcs/releases/(download|tag)/"
+            name[6] = "install(-spruce)?[.]sh" sp
+            name[7] = "SPRUCE_VERSION" is
+            name[8] = "spruce-vcs(-[a-z]+)?" sp "(--locked" sp ")?--(version|vers|tag)[ \t=]+"
+            name[9] = "spruce-vcs(-[a-z]+)?\"?[ \t]*=[ \t]*[{][^}]*version" is
+            names = 9
+        }
+        # whether the line has `re` and then the number of another release
+        function other(re, rest,    found, before) {
+            while (match(rest, re number)) {
+                before = tolower(substr(rest, 1, RSTART - 1))
+                found = substr(rest, RSTART, RLENGTH)
+                rest = substr(rest, RSTART + RLENGTH)
+                sub("^" re, "", found)
+                sub(/^v/, "", found)
+                if (before ~ /(before|since|until|up to|from)[ \t]+`?$/) continue
+                if (found != want && index(want, found ".") != 1) return 1
+            }
+            return 0
+        }
+        {
+            bad = 0
+            for (i = 1; i <= names; i++) if (other(name[i], $0)) bad = 1
+            # the input `version` in the step that uses the action
+            if ($0 ~ /uses:/) action = ($0 ~ /spruce-vcs@/)
+            if ($0 ~ /^```/) action = 0
+            if (action && other("version:[ \t]*[\"]?", $0)) bad = 1
+            if ($0 ~ /spruce (version|release)/ && other("`", $0)) bad = 1
+            if (bad) print FNR ": " $0
+        }
+    ' "$1"
+}
+
+for doc in README.md docs/ci.md; do
+    [ -f "$doc" ] || die "$doc: no such file"
+    stale=$(stale_versions "$doc") || die "$doc: cannot look for versions of spruce"
+    [ -z "$stale" ] ||
+        die "$doc:$(printf '%s\n' "$stale" | head -n 1): names another release of spruce than $VERSION"
+done
 
 GH_REPO_NAME=${RELEASE_GH_REPO:-$(sed -n 's#^repository *= *"https://github.com/\([^"]*\)".*#\1#p' Cargo.toml | head -n 1)}
 [ -n "$GH_REPO_NAME" ] || die "Cargo.toml: no github.com repository in [workspace.package]"

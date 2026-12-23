@@ -2,7 +2,7 @@
 
 The evidence for the merge by declarations of Java, Kotlin, Swift, C, C++, C# and PHP (`crates/spruce-vcs-merge`):
 builds before and after, builds with grammars left out, and recorded real merges. Rules and limits are in the
-[README](../README.md#code-merges-by-declarations). `crates/spruce-vcs-merge/tests/langs1_contract.rs` and
+[configuration reference](configuration.md#code-merges-by-declarations). `crates/spruce-vcs-merge/tests/langs1_contract.rs` and
 `langs1_replay.rs` check that this file is complete and that its numbers agree.
 
 ## Build time and binary size

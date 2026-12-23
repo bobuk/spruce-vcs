@@ -176,7 +176,7 @@ fn a_fetch_leaves_local_records_alone() {
     assert_eq!(w.there(), "", "nothing was put back");
 }
 
-/// The README's order: the setting, one look at it (`command`: the only one after the switch), the refs deleted on the
+/// The order of docs/privacy.md: the setting, one look at it (`command`: the only one after the switch), the refs deleted on the
 /// remote; then git's own fetch.
 fn the_first_command_stops_a_plain_fetch(command: &str) {
     let w = world();

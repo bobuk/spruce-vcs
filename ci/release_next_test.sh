@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tests of scripts/release_next.sh and scripts/homebrew.sh, with no network: each case builds a temporary copy of the
-# files the scripts read (Cargo.toml, CHANGELOG.md, crates/spruce-vcs-py/pyproject.toml,
+# files the scripts read (Cargo.toml, CHANGELOG.md, README.md, docs/ci.md, crates/spruce-vcs-py/pyproject.toml,
 # packaging/homebrew/spruce.rb.in) and puts stub `git`, `gh`, `cargo`, `curl` and `sleep` first in PATH. The stubs
 # log their calls and answer from the case's scenario files; the stub `gh` also plays the Homebrew tap.
 #
@@ -204,7 +204,7 @@ new_case() {
     CASE_NAME=$1
     CASE="$WORK/$1/repo"
     STATE="$WORK/$1/state"
-    mkdir -p "$CASE/scripts" "$CASE/crates/spruce-vcs-py" "$CASE/packaging/homebrew" "$STATE" "$WORK/$1/home/.cargo"
+    mkdir -p "$CASE/scripts" "$CASE/crates/spruce-vcs-py" "$CASE/packaging/homebrew" "$CASE/docs" "$STATE" "$WORK/$1/home/.cargo"
     cp "$SCRIPT" "$CASE/scripts/release_next.sh"
     cp "$HOMEBREW_SCRIPT" "$CASE/scripts/homebrew.sh"
     cp "$TEMPLATE" "$CASE/packaging/homebrew/spruce.rb.in"
@@ -236,6 +236,8 @@ name = "spruce-vcs"
 requires-python = ">=3.9"
 dynamic = ["version"]
 EOF
+    printf '# spruce\n\n    sh install-spruce.sh latest "$HOME/.local/bin"\n' >"$CASE/README.md"
+    printf '# spruce in CI\n\n      - uses: bobuk/spruce-vcs@v%s\n' "$V" >"$CASE/docs/ci.md"
     printf '[registry]\ntoken = "%s"\n' "$FAKE_CREDENTIALS_TOKEN" >"$WORK/$1/home/.cargo/credentials.toml"
     : >"$STATE/log"
     : >"$STATE/index"
@@ -475,6 +477,69 @@ printf '[project]\nname = "spruce-vcs"\n' >"$CASE/crates/spruce-vcs-py/pyproject
 run_script
 expect_nonzero
 expect_out "pyproject.toml: no 'dynamic = [\"version\"]' line"
+end_case
+
+# the documents name this release or none; other programs and the past have numbers of their own
+new_case documents_current
+cat >"$CASE/README.md" <<EOF
+Needs Git 2.38 or newer and Rust 1.88. \`spruce --version\` prints \`spruce $V (0123456789 2026-01-01)\`.
+    sh install-spruce.sh latest "\$HOME/.local/bin"
+    sh ci/install.sh $V /usr/local/bin
+    cargo install spruce-vcs
+    cargo install spruce-vcs --locked --version $V
+    curl -O https://github.com/bobuk/spruce-vcs/releases/download/v$V/spruce-v$V-x86_64-unknown-linux-gnu.tar.gz
+    spruce-vcs-core = "${V%.*}"
+Tested with Codex 0.171.0 and Antigravity 1.6.2. Up to spruce 0.9.1 this was different, also before \`0.2.0\`.
+EOF
+cat >"$CASE/docs/ci.md" <<EOF
+      - uses: actions/checkout@v4.1
+      - uses: bobuk/spruce-vcs@v$V # a release tag
+        with:
+          version: latest # or the number of a release
+      - uses: other/tool@v3.1.4
+        with:
+          version: 9.9.9
+| \`version\` | \`latest\` | spruce release: \`latest\`, \`$V\` or \`v$V\`. |
+    SPRUCE_VERSION: v$V
+EOF
+released_everywhere
+run_script
+expect_code 0
+expect_out "NOTHING_TO_RELEASE v$V"
+end_case
+
+# every way to name another release, in either document, stops the release before anything is asked or done
+stale_document() { # NAME FILE LINE
+    new_case "$1"
+    printf '%s\n' "$3" >>"$CASE/$2"
+    run_script
+    expect_code 1
+    expect_out "$2:$(grep -c '' "$CASE/$2"): "
+    expect_out "names another release of spruce than $V"
+    [ ! -s "$STATE/log" ] || fail "something was called before the refusal: $(head -n 1 "$STATE/log")"
+    end_case
+}
+stale_document readme_stale_output README.md 'It prints `spruce 1.2.2 (0123456789 2026-01-01)`.'
+stale_document readme_stale_install README.md '    sh install-spruce.sh v1.2.2 "$HOME/.local/bin"'
+stale_document readme_stale_cargo README.md '    cargo install spruce-vcs --locked --version 1.2.2'
+stale_document readme_stale_library README.md 'spruce-vcs-core = "0.1"'
+stale_document readme_stale_library_table README.md 'spruce-vcs-core = { default-features = false, version = "1.1" }'
+stale_document readme_stale_archive README.md 'Unpack spruce-v1.2.2-aarch64-apple-darwin.tar.gz.'
+stale_document readme_newer README.md '    sh install-spruce.sh 1.2.30 .'
+stale_document readme_prerelease README.md '    sh install-spruce.sh 1.2.3-rc.1 .'
+stale_document ci_stale_action docs/ci.md '      - uses: bobuk/spruce-vcs@v0.3.0 # a release tag (or a commit sha)'
+stale_document ci_stale_input docs/ci.md "$(printf '      - uses: bobuk/spruce-vcs@main\n        with:\n          version: 1.2.2')"
+stale_document ci_stale_comment docs/ci.md '          version: latest # or a spruce version: 0.2.0'
+stale_document ci_stale_table docs/ci.md '| `version` | `latest` | spruce release: `latest`, `0.2.0` or `v0.2.0`. |'
+stale_document ci_stale_variable docs/ci.md '    SPRUCE_VERSION: v0.2.0'
+stale_document ci_stale_download docs/ci.md 'https://github.com/bobuk/spruce-vcs/releases/download/v1.2.2/SHA256SUMS'
+stale_document ci_stale_after_past docs/ci.md 'Before spruce 1.0 it was different; use spruce 1.2.2.'
+
+new_case document_missing
+rm "$CASE/docs/ci.md"
+run_script
+expect_code 1
+expect_out "docs/ci.md: no such file"
 end_case
 
 new_case dirty_checkout
@@ -791,7 +856,8 @@ SAVED_V=$V
 V=$(awk '/^\[/ { on = ($0 == "[workspace.package]") } on && /^version/ { gsub(/[^0-9A-Za-z.+-]|version/, ""); print; exit }' \
     "$ROOT/Cargo.toml")
 new_case repository_files
-cp "$ROOT/Cargo.toml" "$ROOT/CHANGELOG.md" "$CASE/"
+cp "$ROOT/Cargo.toml" "$ROOT/CHANGELOG.md" "$ROOT/README.md" "$CASE/"
+cp "$ROOT/docs/ci.md" "$CASE/docs/"
 cp "$ROOT/crates/spruce-vcs-py/pyproject.toml" "$CASE/crates/spruce-vcs-py/"
 released_everywhere
 run_script

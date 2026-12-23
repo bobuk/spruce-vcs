@@ -552,13 +552,14 @@ fn help_and_documents_say_so() {
     let ids =
         ["merge_policy", "not_ready", "changes_requested", "missing_approvals", "required_approvals", "--override"];
     let checks = ["missing_checks", "failed_checks", "required_checks"];
-    for p in ["README.md", "SPEC.md", "docs/json.md"] {
+    for p in ["docs/teamwork.md", "SPEC.md", "docs/json.md"] {
         has(p, &doc(p), &ids);
         has(p, &doc(p), &checks);
     }
     has("docs/ci.md", &doc("docs/ci.md"), &checks);
     has("CHANGELOG.md", &doc("CHANGELOG.md"), &checks);
-    has("README.md", &doc("README.md"), &["| 9 |", "9 `MergePolicy`", "merge_blockers", "bad_merge_policy"]);
+    has("docs/commands.md", &doc("docs/commands.md"), &["| 9 |", "9 `MergePolicy`", "merge_blockers"]);
+    has("docs/configuration.md", &doc("docs/configuration.md"), &["bad_merge_policy"]);
     has("SPEC.md", &doc("SPEC.md"), &["exit 9", "Repo::merge_blockers", "policy_override"]);
     has("docs/json.md", &doc("docs/json.md"), &["policy_override", "bypassed", "bad_override", "ready_head"]);
     has(".spruce/config.toml", &doc(".spruce/config.toml"), &["[merge]", "required_approvals = 0"]);

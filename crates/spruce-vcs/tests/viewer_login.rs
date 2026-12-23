@@ -1,4 +1,4 @@
-//! `spruce serve` and the network: what a guest sees, the one-time login through the proxy of the README, and that the
+//! `spruce serve` and the network: what a guest sees, the one-time login through the proxy of docs/teamwork.md, and that the
 //! code and the session stay out of everything that is written down.
 
 mod common;
@@ -487,9 +487,10 @@ fn help_and_readme() {
         "Do not start the viewer from an agent's session",
         "never in a URL",
     ] {
-        assert!(s.contains(needle), "the README lacks {needle:?}");
+        assert!(s.contains(needle), "docs/teamwork.md lacks {needle:?}");
     }
-    let all = squeeze(&std::fs::read_to_string(README).unwrap());
+    let commands = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/commands.md");
+    let all = squeeze(&std::fs::read_to_string(commands).unwrap());
     assert!(all.contains("[--public-read] [--public-url URL]` |"), "the command reference has both flags");
     assert!(
         all.contains("(default: none) names the HTTPS reverse proxy") && all.contains("`--public-read` (default: off)")

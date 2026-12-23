@@ -24,7 +24,7 @@ All from `java` on are strict (`Lang::is_strict`): the line merge stands, byte f
 version does not parse without an error, when a declaration, an overload or an `#if` branch is ambiguous, when the order
 of two additions could matter (a condition or code next to a `#define` it asks for), when one side uses a name the other
 takes out, or when the parsed result lost, doubled or moved something. No macro is expanded, no
-type looked up, nothing compiled. The [README of spruce](https://github.com/bobuk/spruce-vcs#code-merges-by-declarations)
+type looked up, nothing compiled. The [configuration reference of spruce](https://github.com/bobuk/spruce-vcs/blob/main/docs/configuration.md#code-merges-by-declarations)
 has the constructs of each language and the limits.
 
 ```rust

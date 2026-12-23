@@ -2,7 +2,7 @@
 
 Which languages were looked at for the merge by declarations after those of [langs1-report.md](langs1-report.md), which
 came in and which did not, and what was measured: Scala, Dart, Elixir, Zig, Bash, Markdown, HCL, Haskell and R are in. Rules and
-limits are in the [README](../README.md#code-merges-by-declarations), the way to add another one in
+limits are in the [configuration reference](configuration.md#code-merges-by-declarations), the way to add another one in
 [adding-a-language.md](adding-a-language.md). `crates/spruce-vcs-merge/tests/langs2_contract.rs` and `langs2_replay.rs` check that
 this file is complete and agrees with the code and the recorded merges.
 

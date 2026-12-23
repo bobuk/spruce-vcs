@@ -478,10 +478,10 @@ fn section<'a>(text: &'a str, from: &str) -> &'a str {
 }
 
 #[test]
-fn the_example_of_the_readme_does_what_it_says() {
+fn the_example_of_the_documents_does_what_it_says() {
     use spruce_vcs_core::owners::Rules;
-    let readme = doc("README.md");
-    let part = section(&readme, "### Path owners: `.spruce/owners`");
+    let page = doc("docs/teamwork.md");
+    let part = section(&page, "### Path owners: `.spruce/owners`");
     let example = part.split("```text\n").nth(1).unwrap().split("```").next().unwrap();
     let rules = Rules::parse(example, Some("/web/ @web\n")).unwrap();
     let of = |p: &str| rules.owners_of(p).map(|(o, n)| (o.join(" "), n));
@@ -519,7 +519,7 @@ fn payments_is_only_an_example_of_a_folder() {
             assert!(!l.to_lowercase().contains("payment"), "{}: {l}", f.display());
         }
     }
-    for p in ["README.md", "SPEC.md"] {
+    for p in ["README.md", "docs/teamwork.md", "SPEC.md"] {
         for l in doc(p).lines().filter(|l| l.to_lowercase().contains("payment")) {
             assert!(l.contains("payments/"), "{p}: not a path: {l}");
         }
@@ -552,15 +552,15 @@ fn help_and_documents_say_so() {
 
     let kinds = ["missing_owner_approvals", "invalid_owner_rules"];
     let verify = ["owner_approvals_missing", "owner_evidence_missing", "owner_rules_invalid"];
-    for p in ["README.md", "SPEC.md", "docs/json.md", "CHANGELOG.md"] {
+    for p in ["docs/teamwork.md", "SPEC.md", "docs/json.md", "CHANGELOG.md"] {
         has(p, &doc(p), &kinds);
         has(p, &doc(p), &verify);
         has(p, &doc(p), &["Spruce-Review", ".spruce/owners", "CODEOWNERS"]);
     }
-    let readme = doc("README.md");
+    let page = doc("docs/teamwork.md");
     has(
-        "README.md",
-        section(&readme, "### Path owners: `.spruce/owners`"),
+        "docs/teamwork.md",
+        section(&page, "### Path owners: `.spruce/owners`"),
         &[
             "approvals=N",
             "include .github/CODEOWNERS",

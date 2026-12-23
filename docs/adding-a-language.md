@@ -200,7 +200,7 @@ The whole matrix is run by hand before a language lands, and its output goes int
 
 ## 8. The documents
 
-A row in the table of the [README](../README.md#code-merges-by-declarations), the feature in the README of the crate, a note
+A row in the table of the [configuration reference](configuration.md#code-merges-by-declarations), the feature in the README of the crate, a note
 in `CHANGELOG.md` (`Lang` has a new variant), and in the report the candidate, the recorded merges and the size of the
 grammar. The contract tests compare all of these with the code:
 

@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! The viewer as somebody on the network has it: the reverse proxy of the README, clients with an origin and a session.
+//! The viewer as somebody on the network has it: the reverse proxy of docs/teamwork.md, clients with an origin and a session.
 //! For tests that `mod common` too: `#[path = "common/net.rs"] mod net;`.
 
 use crate::common::*;
@@ -8,17 +8,17 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-pub const README: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md");
+pub const TEAMWORK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/teamwork.md");
 pub const PUBLIC: &str = "https://spruce.example.com";
 pub const PUBLIC_HOST: &str = "spruce.example.com";
 pub const COOKIE: &str = "__Host-spruce-session";
 
 // ---------- the documented setup ----------
 
-/// The section of the README about access from the network.
+/// The section of docs/teamwork.md about access from the network.
 pub fn section() -> String {
-    let all = std::fs::read_to_string(README).unwrap();
-    let rest = all.split_once("### The viewer from the network\n").expect("the README has the section").1;
+    let all = std::fs::read_to_string(TEAMWORK).unwrap();
+    let rest = all.split_once("### The viewer from the network\n").expect("the page has the section").1;
     rest.split("\n## ").next().unwrap().to_string()
 }
 

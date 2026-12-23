@@ -247,15 +247,15 @@ fn answers(env: &Env, dir: &Path, lines: &[String]) {
 fn the_examples_of_the_documentation_work() {
     let env = Env::new();
     let dir = repository(&env, "a");
-    let readme = block(&documentation("README.md"), "### Threads on lines");
-    for line in readme.iter().filter(|l| l.contains("--at")) {
+    let page = block(&documentation("docs/teamwork.md"), "### Threads on lines");
+    for line in page.iter().filter(|l| l.contains("--at")) {
         run(&env, &dir, line, "");
     }
     let made = env.ok(&dir, &["review"])["threads"].clone();
     let at = |i: usize| (made[i]["original"]["side"].clone(), made[i]["original"]["snippet"].clone());
     assert_eq!(at(0), (json!("new"), json!("new\nline 12\nline 13")));
     assert_eq!((at(1), &made[1]["blocking"]), ((json!("old"), json!("line 8")), &json!(true)));
-    answers(&env, &dir, &readme);
+    answers(&env, &dir, &page);
     answers(&env, &dir, &block(&documentation("docs/json.md"), "## `spruce review [BRANCH]`"));
 }
 

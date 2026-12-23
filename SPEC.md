@@ -106,7 +106,7 @@ refs/spruce/marks/<mark>              история марки (moves, rollback
 refs/marks/<mark>                     прямой указатель на коммит, удобно для `git checkout`
 refs/spruce/journal/<session>         журнал шагов агента (см. раздел 6; при journal.mode = "normal")
   (в мета-коммите ветки ещё review.toml, pr.toml и pr-file-* — раздел 6a)
-.spruce/ (в дереве main)              политика репо: config.toml, owners, people.toml, allowed_signers
+.spruce/ (в дереве main)              политика репо: config.toml, owners, people.toml, verify.toml
 <git common dir>/spruce/              личное: config.toml; people.toml и verify.toml — когда в main их нет
 <git common dir>/info/attributes      строки merge-драйверов, когда их нет в .gitattributes
 ```
@@ -118,22 +118,24 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 - родители: предыдущий мета-коммит + текущая голова ветки. Так закрытые и смёрженные ветки остаются достижимыми
   после удаления `refs/heads/<branch>`, а `git log refs/spruce/branches/x` — это готовый аудит-лог;
 - сообщение = событие (`start`, `push <sha>`, `desc`, `ready`, `close: reason`, `merge <sha>`), автор = кто сделал;
-  можно подписывать (ssh signing).
+  не подписывается.
 
 **Мета-коммит марки** (`refs/spruce/marks/<mark>`): `mark.toml` (`format`, `name`, `target`, `paths`, `paused`,
 `paused_reason`, `created`, `author`); родители: предыдущий мета-коммит + target (первый — только target).
 События (сообщение коммита): `create <sha>`, `move <old>..<new>`, `rollback <old>..<new>[: reason]`, `pause[: reason]`,
-`resume`, `log: <text>`; позже — `check: pass/fail` (`mark follow`).
+`resume`, `log: <text>`, `check: pass|fail <sha>` (`mark follow`).
 
 **Чекпоинты ветки** — коммиты с пустым сообщением (`--allow-empty-message`).
-**Squash-коммит в main** — сообщение = описание ветки + трейлеры `Spruce-Branch: <name>`, `Spruce-Head: <sha>`.
+**Squash-коммит в main** — сообщение = описание ветки + трейлеры `Spruce-Branch: <name>`,
+`Spruce-Head: <sha>`, `Spruce-Author`, `Spruce-Merged-By`, `Spruce-Journal: <id сессии>` (по одному на сессию). Чекпоинты подписывает
+git, если так настроен; коммит посадки и мета-коммиты spruce создаёт сам, без подписи.
 
 `spruce clone`/`init` (`spruce setup` — то же, что `init`) добавляет refspec только для журналов: записи забирает сам spruce (раздел 12). Локальный `main` не создаётся,
 все команды смотрят на `origin/main`.
 
 ## 5. Ключевые операции
 
-- **start**: `fetch` → ветка от `origin/main` → `git worktree add` → мета-коммит `start` → атомарный push ветки и меты.
+- **start**: `fetch` → ветка от `origin/main` (с `--worktree` — в новом worktree) → мета-коммит `start` → атомарный push ветки и меты.
 - **commit**: `add -A` + коммит с пустым сообщением (pre-commit хук работает как обычно).
 - **push**: `git push --atomic` ветки + мета-коммит `push`; лизинги (`--force-with-lease`) на оба ref.
 - **push / finish / merge --dry-run**: ничего не отправляют и не меняют, показывают, кому и что уйдёт (`preview.rs`).
@@ -226,7 +228,8 @@ refs/spruce/journal/<session>         журнал шагов агента (см
   - Правила берутся из коммита main перед посадкой, изменения — из разницы между ним и деревом, которое дал merge
     (добавления, правки, режим, тип, удаления, обе стороны переименования). Правка правил в ветке действует со следующей
     посадки. main сдвинулся — всё считается заново. Стек сначала считается целиком, каждая ветка на том main, который
-    оставят нижние, и только потом двигается первая.
+    оставят нижние, и только потом двигается первая. `status`, страница ветки и `Repo::merge_blockers` тоже учитывают
+    правила, которые есть только у открытого родителя, даже если ветка их ещё не подтянула.
   - Одобрение считается по пути: берётся последний вердикт владельца, и на просмотренном коммите (`Comment.head`)
     относительно его базы (merge-base с main или с головой родителя в момент ревью) путь должен быть изменён ровно так, как
     садится: тот же объект и режим либо удаление. Отсутствия файла мало: удаление должно быть в просмотренном изменении.
@@ -256,7 +259,9 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 - **merge --dry-run**: шаги 0 (без sync) и 1 без пуша, та же политика. «Certified» = посчитано по только что сфетченному `origin/main`.
 - **ready / close / reopen / desc**: только мета-коммит + push с CAS. Конфликт по мете → refetch и повтор операции
   (операции идемпотентны: «установить описание», «закрыть»).
-- **revert**: squash-коммит в main с обратным патчем, как merge (через временную ветку или напрямую — решить).
+- **revert** (`ops/revert.rs`): обратный патч — отдельная задача `revert-<задача>` от нынешнего main. Сам `revert` ничего не
+  сажает: ветку смотрят, `finish` и `merge` — как у любой другой, с той же политикой, проверками и владельцами путей; сажает
+  человек или агент, которому main это разрешил. Конфликт с более поздней работой — exit 5, маркеры в файлах этой ветки.
 - **branch list / wait**: `git ls-remote origin 'refs/spruce/branches/*'` — дёшево, работает на любом хостинге.
 - **ls/cat --remote**: partial fetch (`--filter=blob:none`) в кэш → `git ls-tree`/`cat-file`.
 - **mark move/rollback/follow**: мета-коммит + `refs/marks/<m>` атомарно; forward-only = `merge-base --is-ancestor`.
@@ -272,23 +277,24 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 - первый родитель — предыдущее событие, второй — **снимок рабочего дерева после шага**;
 - снимок делается без касания ветки и индекса пользователя: `GIT_INDEX_FILE=.git/spruce/journal.index git add -A`
   → `write-tree` → `commit-tree`. Неизменённые файлы и папки дедуплицируются самим git, так что шаг почти ничего не стоит;
-- мета ветки хранит список сессий; squash-коммит в main получает трейлер `Spruce-Journal: <sha>`,
+- мета ветки хранит список сессий; squash-коммит в main получает трейлер `Spruce-Journal: <id сессии>`,
   так что от любой строки в main можно дойти до промптов и шагов, которые её породили.
 
-**События:** `session.start`, `prompt` (текст пользователя), `tool.call` (имя, вход), `tool.result` (выход, обрезанный),
-`file.change` (diffstat шага), `message` (ответ агента), `subagent.start/stop`, `compact`, `session.stop`
-(плюс полный транскрипт сессии блобом).
+**События:** `session.start`, `prompt` (текст пользователя), `tool` (инструмент: имя, вход, обрезанный выход и снимок),
+`tool.call` (начало вызова, если агент сообщает о нём отдельно; хуки Claude Code пишут вызов, когда он кончился), `message` (ответ агента), `thinking` (если включено), `stop`
+(конец хода), `subagent.stop`, `compact`, `notification`, `session.end` (плюс полный транскрипт сессии блобом); `snapshot`, `undo`,
+`restore` пишет сам spruce. Отдельного события об изменённых файлах нет: diff считается между соседними снимками.
 
 **Сбор — через хуки агента.** `spruce agent install claude` прописывает в `.claude/settings.json` хуки
-`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `SubagentStop`, `PreCompact`, `Stop`.
-Хуки получают JSON на stdin (`session_id`, `transcript_path`, `tool_name`, `tool_input`, `tool_response`) и вызывают
-`spruce journal record`. Для скриптов и прочих агентов — тот же `spruce journal record --type ... --json -`
-или обёртка `spruce run -- <agent>`.
+`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `SubagentStop`, `PreCompact`, `Stop`, `SessionEnd`.
+Хук — это `spruce agent hook claude`, JSON приходит на stdin (`session_id`, `transcript_path`, `tool_name`, `tool_input`,
+`tool_response`). Скрипты и агенты без хуков пишут шаги сами: `spruce journal record --type … --data JSON|-` или
+`spruce journal record STEP|-`. Обёртки, которая записывала бы чужого агента, нет (`spruce run` — раздел 6d — о другом).
 
 **Другие агенты.** `spruce agent install <codex|antigravity|pi|cursor|gemini> [--global]` (и `uninstall`) вливает хуки
 `spruce agent hook <agent>` в конфиг агента, не трогая чужие записи: бэкап `*.spruce-backup-<время>` рядом,
 повторная установка ничего не меняет, `uninstall` возвращает файл к исходному виду. Skill кладётся в
-`.agents/skills/spruce/` (или `~/.agents/skills/`), для Antigravity с `--global` — в `~/.gemini/config/skills/spruce/`. Адаптеры (`src/cmd/agents/*.rs`)
+`.agents/skills/spruce/` (или `~/.agents/skills/`), для Antigravity с `--global` — в `~/.gemini/config/skills/spruce/`. Адаптеры (`crates/spruce-vcs/src/agents/*.rs`)
 переводят payload в общий шаг, а журналирование (ленивый старт ветки, снимки, чекпоинт и push на конце хода)
 общее с Claude Code.
 
@@ -318,7 +324,7 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 | `session.end` + транскрипт блобом | нет такого события | `session_shutdown` |
 
 **История агента.** У Claude Code, Codex, Antigravity и Pi журнал дополняется из их собственной истории
-(`src/native.rs`, читатели в `src/agents/*.rs`): на каждом хуке, в `spruce agent flush` и в `spruce journal resync`, под
+(`crates/spruce-vcs/src/native.rs`, читатели в `crates/spruce-vcs/src/agents/*.rs`): на каждом хуке, в `spruce agent flush` и в `spruce journal resync`, под
 тем же замком сессии. История читается целиком и сопоставляется с журналом: сначала по id источника (`data.source_id`, id
 вызова инструмента), затем по тому же тексту в том же ходе в порядке появления. Поэтому повтор хука, повторный импорт и
 хук рядом с импортом не дают дублей, а два одинаковых сообщения остаются двумя. Недостающее пишется на своё место в
@@ -328,7 +334,7 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 
 Ограничения: транскрипты Gemini и Cursor только прикладываются к `session.end`, `spruce journal resync` их не читает и
 объясняет почему (`unsupported_transcript`). Что проверено на живых клиентах, а что только по документации — таблица в
-README, «What is recorded of each agent». Codex запускает новые хуки лишь после
+`docs/privacy.md`, «What is recorded of each agent». Codex запускает новые хуки лишь после
 подтверждения в `/hooks`, Gemini спрашивает доверие к проектным хукам. Хуки Cursor пользовательского уровня
 запускаются из `~/.cursor`, поэтому проект берётся из `cwd`/`workspace_roots[0]` (в multi-root — только первый корень).
 Cursor по умолчанию исполняет и хуки Claude Code из `.claude/settings*.json`: `spruce agent hook claude` распознаёт
@@ -336,21 +342,24 @@ Cursor по умолчанию исполняет и хуки Claude Code из `
 шаг не записался дважды.
 
 Поведение:
-- `SessionStart`: если checkout не на рабочей ветке — `spruce start` автоматически, сессия привязывается к ветке;
+- `UserPromptSubmit`: если checkout не на рабочей ветке, запоминается имя будущей ветки; она стартует, когда агент изменил первый
+  файл (`journal.auto_start`), изменения переезжают на неё. Вопрос без изменений ветки не создаёт;
 - `PostToolUse`: событие + снимок дерева (только если дерево изменилось);
 - `Stop`: чекпоинт ветки (обычный `spruce commit`), один fetch, merge нового main (если чистый), затем ветка, её запись и
   журнал одним атомарным push; так же `finish`. Если remote отверг общий push, ветка с записью идут отдельно, журнал
   отдельно, и пока журнал не принят, вместе их не шлём (`.git/spruce/journals-apart`). Журнал с `mode = "remote"` —
   всегда свой push в свой репозиторий;
-- запись шага должна укладываться в ~50 мс; push только на `Stop` или по таймеру; параллельные хуки (субагенты) — через lock.
+- запись шага должна укладываться в ~50 мс и сети не ждёт; push — на `Stop` и `SessionEnd` (таймера нет); параллельные хуки
+  (субагенты) — через lock.
 
 **Команды:**
 - `spruce journal [--session] [--json]` — лента шагов;
 - `spruce journal show N` / `diff N` — шаг и его изменения (diff между соседними снимками);
 - `spruce restore --step N [PATH…]` — откатить рабочее дерево (или только PATH, точно: лишние файлы под ними
   удаляются, игнорируемые остаются) к состоянию после шага N (undo для агента);
-- `spruce journal blame FILE` — какой промпт или шаг породил строку;
-- `spruce finish` может предложить черновик описания ветки из промптов сессии.
+- `spruce why FILE:LINE` / `why FILE` — какой промпт или шаг породил строку, какие задачи стоят за файлом.
+
+Описание ветки пишет тот, кто её заканчивает: черновика из промптов `spruce finish` не предлагает.
 
 **Приватность и размер.** В транскриптах бывают секреты и большие выводы:
 - выводы инструментов обрезаются (настраиваемо), секреты маскируются по шаблонам;
@@ -542,7 +551,7 @@ refs/spruce/remotes/<remote>/journal-meta/<id>
 
 Решение d-0014 (2026-12-19). Единственное место, где spruce говорит с API хостинга, и то необязательно: всё идёт
 через `gh` пользователя (его логин; spruce не хранит токенов). Остальные команды работают без него. GitLab через
-`glab` — возможно, позже.
+`glab` не поддерживается: ветки, журнал и `verify` работают с GitLab как с любым git-сервером.
 
 - **adopt** `<n> [--remote R] [--name N]`: голова PR (`refs/pull/<n>/head`, один полный refspec с `--no-prune`, так
   что fetch больше ничего не трогает) становится задачей `pr-<n>`, как `branch adopt`: описание = заголовок и
@@ -778,12 +787,14 @@ tokens** — медиана по запросам, где они известн�
 
 ## 7. Уровни принуждения
 
-Голый git-сервер чужие правила не исполняет, поэтому два режима:
+Голый git-сервер чужие правила не исполняет. Сделан один уровень, второй описан и не планируется.
 
 **Уровень 0 — любой remote (GitHub, GitLab, папка).** Правила соблюдает клиент. Обойти можно (`git push origin x:main`),
-но `spruce verify` найдёт нарушения: коммиты в main без трейлеров или меты, марки, сдвинутые назад, неподписанные merge
-от агентов, изменения защищённых путей без их владельцев. Владельцев путей (`.spruce/owners`) требует клиент при каждой
-посадке; кто может писать в main на сервере, тот может их обойти, и узнать об этом можно только из `verify`. `verify` можно запускать в CI или хуком у себя.
+но `spruce verify` найдёт нарушения: коммиты в main без трейлеров или меты, марки, сдвинутые назад, посадки
+теми, кого нет в `.spruce/people.toml`, и агентами, которым main этого не разрешил, изменения защищённых путей без их владельцев. Владельцев путей (`.spruce/owners`) требует клиент при каждой
+посадке; кто может писать в main на сервере, тот может их обойти, и узнать об этом можно только из `verify`. `verify` можно
+запускать в CI или хуком у себя. Кто посадил, он берёт из имени и адреса в коммите; подпись требует только от тех, у кого в
+`people.toml` есть `signing_key`.
 
 **Подпись и политика во времени** (`signature.rs`, `trust.rs`). Кто посадил, говорит коммит (`Spruce-Merged-By`, иначе
 committer); записи с `signing_key` этого мало: коммит в main должен быть подписан её ключом.
@@ -807,14 +818,16 @@ committer); записи с `signing_key` этого мало: коммит в m
   позже — нарушение `policy_malformed` той посадки), обрезанная история — `incomplete_history`, нет объекта —
   `policy_unreadable` (exit 8).
 - Предел: политика не сильнее самой слабой записи. Кто пишет в main, может назваться участником без ключа и поменять чужой.
+- `spruce merge` свою посадку не подписывает (раздел 4), что бы ни говорил `commit.gpgsign`: у участника с `signing_key` она
+  будет `signature_missing`. Он сажает тем, что подписывает: `git commit-tree -S` и `spruce branch merged`.
 
-**Уровень 1 — свой сервер.** Пока не планируется (решение 2026-12-16): вместо него — уровень 0, настроенный как
-следует (README, «Protecting main»: защита `main` на хостинге, `spruce verify` в CI через `action.yml` или
-`docs/ci.md`). `spruce hook install` ставит `pre-receive` в bare-репо (ssh/git-shell), либо `spruce serve`
-(smart-HTTP через `git http-backend` + тот же валидатор + веб-UI). Сервер отказывает:
+**Уровень 1 — свой сервер. Не сделан и пока не планируется** (решение 2026-12-16). Вместо него — уровень 0, настроенный как
+следует (`docs/teamwork.md`, «Protecting main»: защита `main` на хостинге, `spruce verify` в CI через `action.yml` или
+`docs/ci.md`). Команды, которая ставила бы `pre-receive`, в spruce нет, а `spruce serve` — это viewer: push он не принимает.
+Если к этому вернуться, сервер отказывал бы:
 - в push в main, если это не корректный squash от открытой ветки с совпадающей метой;
-- в merge от агента (личность — ssh-ключ/токен из `.spruce/people.toml`), если main не разрешил ему сажать;
-- в merge без approve владельцев путей (`.spruce/owners`): сейчас этого требует клиент (уровень 0), сервер — нет;
+- в merge от агента, если main не разрешил ему сажать, и без одобрения владельцев путей: сейчас того и другого требует
+  клиент;
 - в сдвиге марки назад, кроме явного rollback.
 
 ## 8. Что переносится из Oak, а что нет
@@ -823,18 +836,18 @@ committer); записи с `signing_key` этого мало: коммит в m
 |---|---|
 | ветка = задача, описание, ready, close/reopen, finish | ✅ мета-refs |
 | безымянные чекпоинты, без staging/stash/rebase | ✅ |
-| main только на «сервере», squash-only | ✅ ур.1 жёстко, ур.0 по соглашению + `verify` |
+| main только на «сервере», squash-only | ✅ ур.0: по соглашению, проверяет `verify`; жёстко — защитой `main` на хостинге |
 | merge dry-run, конфликты, ours/theirs | ✅ `merge-tree`, `checkout --ours/--theirs` |
 | marks, mark log, follow, rollback | ✅ мета-refs + локальный раннер |
-| агенты push, люди merge | ✅ ур.1; ур.0 — подписи (`signing_key`) + `verify`; агент сажает сам, только если main разрешил (`merge.agent`) |
+| агенты push, люди merge | ✅ ур.0: `people.toml`, подписи (`signing_key`) и `verify`; агент сажает сам, только если main разрешил (`merge.agent`) |
 | path owners | ✅ ур.0: `.spruce/owners`, одобрения в мете, требует клиент, проверяет `verify`; скрытия папок нет |
 | write-права на папки | ❌ git-сервер их не знает: кто пишет в main, обойдёт и владельцев; ур.1 не планируется |
 | **скрытые от чтения папки** | ❌ в git невозможно |
 | encrypted paths | ❌ не нужно (см. цели) |
-| большие файлы без LFS | ⚠️ позже: CDC-чанки как git-блобы (pointer-файл + `refs/spruce/chunks`), дедуп между версиями |
+| большие файлы без LFS | ❌ не планируется (2026-12-16): большие файлы — обычные блобы git |
 | retention | ❌ история неизменяема |
-| webhooks | ур.1 (`serve`); иначе polling `ls-remote` |
-| Pages | ⚠️ позже: `serve` раздаёт статику с марки |
+| webhooks | ❌ нет своего сервера; ждать событий — `branch wait`, `mark watch`, `mark follow` (polling `ls-remote`) |
+| Pages | ❌ не нужно (см. цели) |
 | `--json`, exit codes, `recommended_next_commands`, skill, AGENTS.md | ✅ с первого дня |
 | — (в Oak нет) | ➕ журнал каждого шага агента со снимками дерева и откатом к шагу |
 | import/export, интероп с git | ✅ бесплатно — это и есть git |
@@ -852,7 +865,7 @@ committer); записи с `signing_key` этого мало: коммит в m
 сессия на 8 часов, всё в памяти процесса); прямой HTTP из сети не входит никогда. `--public-read` даёт гостям только чтение.
 
 Один бинарь `spruce`, работает поверх системного `git` (нужен ≥ 2.38 ради `merge-tree --write-tree`). Своей базы нет:
-локально только кэш, источник правды — refs на remote. `serve` и `hook` — подкоманды того же бинаря.
+локально только кэш, источник правды — refs на remote. `serve` и `agent hook` — подкоманды того же бинаря.
 
 ## 11. План
 
@@ -863,23 +876,27 @@ committer); записи с `signing_key` этого мало: коммит в m
 - история: `spruce why FILE:LINE` (строка → шаг → промпт), `revert` задачи;
 - `serve`: активные worktree и агенты.
 
-Исходный план:
+Исходный план и что с ним стало:
 
-1. **MVP:** раскладка refs, `init/clone`, `start`, `commit`, `desc`, `push`, `pull`, `status --json`, `diff`, `ready`,
+1. **MVP** — сделано: раскладка refs, `init/clone`, `start`, `commit`, `desc`, `push`, `pull`, `status --json`, `diff`, `ready`,
    `finish`, `merge` (+dry-run), `close/reopen`, `branch list/show`, `conflict`, `switch`, `worktree`, exit codes, skill.
    Журнал агента: `journal record`, хуки Claude Code, снимки, `journal`, `restore --step`.
-2. `verify`, `revert`, `branch wait/review`, `ls/cat --remote`, `sparse`, `log` с трейлерами. Sparse сделано
+2. Сделано: `verify`, `revert`, `branch wait`, `review`, `ls/cat --remote`, `log` с трейлерами. Sparse
    (2026-12-16): `clone --path` (partial clone `--filter=blob:none` + cone), `sparse list/set/add/disable`,
    наследование путей новыми worktree (`--path`, `--full`); коммиты, pull, снимки журнала, `restore --step`, `undo`
    работают с полным деревом. `--shallow` не делаем: `why`, `verify`, merge-base стеков и `revert` читают историю,
    а partial clone и так не тянет содержимое файлов.
 3. Marks + `mark follow`. Сделано (2026-12-16): `spruce mark create/move/rollback/pause/resume/log/show/list/delete`,
    мета-коммиты `refs/spruce/marks/<m>` + `refs/marks/<m>` одним CAS-push, проверка марок в `verify`, op log/undo;
-   `mark follow` / `mark watch`, марки во viewer (`/marks`, `/mark/<m>`) и в Python-биндингах. Не сделано:
-   `follow --match/--jobs`, вебхуки.
-4. `hook install` / `serve` (уровень 1), people/owners/approve, подписи. Владельцы путей сделаны в клиенте и в `verify`
-   (2026-12-23), без сервера.
-5. Чанки для больших файлов, веб-UI в `serve`.
+   `mark follow` / `mark watch`, марки во viewer (`/marks`, `/mark/<m>`) и в Python-биндингах. `follow --match/--jobs`
+   и вебхуков нет.
+4. Сделано (2026-12-23): люди, роли, владельцы путей и посадка зарегистрированным агентом — в клиенте и в `verify`;
+   одобрения и обязательные проверки — в клиенте, до посадки: `verify` о них не спрашивает; подписи посадок
+   (`signing_key`) — в `verify`, раздел 7. Свой сервер (уровень 1, `pre-receive`) не планируется.
+5. Веб-UI в `serve` сделан: ветки, ревью и посадка, нити на строках, журнал, марки, вход из сети. Чанки для больших файлов
+   не планируются.
+
+Не планируются (решение 2026-12-16): проверяющий сервер, чанки больших файлов, Windows.
 
 ## 12. Решения
 
@@ -891,7 +908,8 @@ committer); записи с `signing_key` этого мало: коммит в m
   `.spruce/config.toml`**; личные переопределения — в `.git/spruce/config.toml` (не коммитится).
 - Репозиторий может не держать файлов spruce в дереве (2026-12-21, для CM): когда в main нет `.spruce/people.toml`
   или `.spruce/verify.toml`, `verify` читает `<git common dir>/spruce/people.toml` и `.../verify.toml`; файл в main
-  всегда главнее, локальный тогда не читается. Команды, которая пишет `verify.toml`, нет: правят руками. Строки
+  всегда главнее. `people.toml` в main действует со следующей посадки, более ранние судят по локальному; локальный
+  `verify.toml` с этого времени не читается совсем. Команды, которая пишет `verify.toml`, нет: правят руками. Строки
   merge-драйверов можно держать в `<git common dir>/info/attributes` вместо `.gitattributes` (git читает их при
   любом merge в этом репо; клон их не получает). Журналы локальны при `journal.push = "none"` в личном конфиге.
 - **`records = "remote" | "local"`** (2026-12-22; `.spruce/config.toml` или личный конфиг, личный главнее). `local` —
@@ -922,8 +940,12 @@ committer); записи с `signing_key` этого мало: коммит в m
 - Журнал хранится по сессиям: `refs/spruce/journal/<session-id>`, ветка записывается в каждое событие
   (одна сессия может пройти через несколько веток).
 - Чекпоинты: сообщение задаётся `checkpoint.message`, по умолчанию пустое.
+- **Revert — через отдельную ветку** `revert-<задача>`, а не прямо в main: её проверяют, одобряют и сажают как любую задачу
+  (раздел 5). Сразу, никого не дожидаясь, обратную задачу (`undo-op-N`) сажает только `op undo` посадки, и только
+  там, где не нужны одобрения, проверки и владельцы путей.
+- **Комментарии ревью хранятся в мете ветки**: `review.toml` в `refs/spruce/branches/<branch>`, с вердиктами и нитями на строках
+  (раздел 5); дискуссия PR — рядом, в `pr.toml` (раздел 6a). В публичный или неизвестный remote они не уходят.
 
 ## 13. Открытые вопросы
 
-1. Revert: напрямую в main или через ветку?
-2. Ревью-комментарии хранить в мете (в Oak их нет)?
+Сейчас открытых нет. Два прежних закрыты: revert — через ветку, комментарии ревью — в мете (раздел 12).

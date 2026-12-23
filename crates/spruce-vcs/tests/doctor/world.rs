@@ -159,7 +159,7 @@ impl World {
     }
 }
 
-fn real(tool: &str) -> PathBuf {
+pub fn real(tool: &str) -> PathBuf {
     let path = std::env::var_os("PATH").unwrap();
     std::env::split_paths(&path).map(|d| d.join(tool)).find(|p| p.is_file()).unwrap_or_else(|| panic!("no {tool}"))
 }
