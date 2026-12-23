@@ -3,9 +3,11 @@ name = "cm/r445-01"
 author = "CM"
 created = "2026-12-23T07:08:44Z"
 base = "f9e7df7c2901ff6e7a127d1f14f0c1671ed9d515"
-status = "open"
+status = "merged"
 head = "934c8f63a72e55d6f0018fb618635cba0dd28778"
 ready_head = "934c8f63a72e55d6f0018fb618635cba0dd28778"
+merged_as = "b38f399f9a6036fd507e9b40f137fcb1ab647a40"
+merged_by = "CM <cm@localhost>"
 external_id = "r445#01"
 
 [[revisions]]
