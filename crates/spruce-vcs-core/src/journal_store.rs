@@ -172,6 +172,29 @@ pub fn active_id(repo: &Repo) -> Option<String> {
     active(repo).ok().map(|s| s.id().to_string())
 }
 
+/// Where new sessions go, for `spruce doctor`: nothing is made, sent or written.
+#[derive(Clone, Debug)]
+pub struct Active {
+    /// The id of the source.
+    pub id: String,
+    pub mode: Mode,
+    /// The folder on this machine that holds the steps; it may not be there yet.
+    pub dir: PathBuf,
+    /// The journal repository as git gets it (`journal.mode = "remote"`): checked, also behind ssh host aliases.
+    pub url: Option<String>,
+}
+
+/// The active source. An error says why nothing can be recorded or exchanged with this configuration.
+pub fn active_place(repo: &Repo) -> Result<Active> {
+    let store = active(repo)?;
+    let (dir, url) = match &store {
+        Store::Project => (repo.common_dir.join("objects"), None),
+        Store::Local(l) => (l.dir.clone(), None),
+        Store::Remote(r) => (r.dir.clone(), Some(crate::journal_sync::address(repo, r)?)),
+    };
+    Ok(Active { id: store.id().to_string(), mode: store.mode(), dir, url })
+}
+
 /// The git databases of journals under a common git directory: (folder, source id, destination).
 pub(crate) fn remote_dirs(common_dir: &Path) -> Vec<(PathBuf, String, String)> {
     let mut found = vec![];

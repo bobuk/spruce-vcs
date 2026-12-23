@@ -33,7 +33,7 @@ pub const ADAPTER: Adapter = Adapter {
     ],
     layout: Layout::Flat,
     extra: &[],
-    config_dir: |global| dot_dir(global, ".cursor"),
+    config_dir: |project| dot_dir(project, ".cursor"),
     file: "hooks.json",
     parse,
     response,

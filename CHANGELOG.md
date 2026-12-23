@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **`spruce doctor` checks everything the work depends on**, in and outside a repository: git's version; the spruce
+  programs `PATH`, hooks and merge drivers lead to; hooks and instructions of Claude Code, Codex, Gemini CLI and Cursor in
+  every place they can be; room and access; the attributes in effect and the merge drivers; whether the remotes can be
+  read and who sees them; the signing key; where the journal goes, and the steps that wait, are missing or were not sent.
+  Each check has a stable `id`, a severity, a reason and the command to run next. Exit 0 with nothing worse than
+  warnings, 6 when only the network or a login is in the way, else 1, always with the whole report. JSON: `checks`, `totals`,
+  `journal` and `repairs` are new, nothing else changed (docs/json.md).
+  - **`--fix` puts back what spruce installs**: instructions of an older spruce nobody changed, missing hooks and missing
+    merge drivers. Each file is copied first and comes with the command that restores it; what git tracks, what was changed
+    by hand and what cannot be read is left and listed.
+  - **`--fix` no longer stops fsmonitor daemons.** Each leaked one comes with the command that stops it.
+  - A repository that is broken is said to be, instead of being passed over. A remote that cannot be reached, a merge driver
+    or hook whose program is gone and the like make it exit 1 or 6, where it always gave 0.
+  - It only looks: steps that wait in the journal's queue are not written by it, as other successful commands do.
+  - Ordinary commands say on stderr, at most once a day for each installation, that the instructions of an agent are from an
+    older spruce. Not with `--json`, in hooks, merge drivers, `journal record`, `import`, `export` and `have`.
+
+  **What CM changes.** Nothing to build. Library: `fsmonitor::doctor_cmd` stops no process any more, also with `fix`; new are
+  `fsmonitor::doctor_out`, `Daemon::stop_command`, `lockmerge::{DriverConfig, DRIVERS, configure_driver}`,
+  `journal_sync::unsent`, `journal_store::{Active, active_place}` and `util::sh_quote`. `Options`, `Identity` and `Adopt` are
+  as they were, and nothing was renamed or removed. A program that runs `spruce doctor --json` has to take exit codes 1 and
+  6 as a report, not as a failure to run.
 - **Journals of Codex, Antigravity, Pi and Cursor on a level with Claude Code.** New agents: `spruce agent install
   antigravity` and `spruce agent install pi` (an extension), in a project or with `--global`. The README has a table of
   what is recorded of each agent, with the versions it was tested with.

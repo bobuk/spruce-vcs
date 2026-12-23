@@ -542,6 +542,17 @@ fn ended(items: &[Item]) -> usize {
     }
 }
 
+/// How many steps of turns that ended the history in `path` has and the journal (`evs`) lacks, from line `start` on: what
+/// `spruce journal resync` would add. The session is not held and nothing is written. `None`: not a history read here.
+pub fn missing_steps(repo: &Repo, evs: &Events, path: &Path, text: &str, start: usize) -> Result<Option<usize>> {
+    let lines = whole_lines(text);
+    let Some(history) = Format::of(&lines).and_then(|f| f.read(path, &lines)) else { return Ok(None) };
+    let known = matched(evs, &history.items, &Words::new(repo)?);
+    let there = known.iter().zip(&history.items).take(ended(&history.items));
+    let missing = |(k, i): &(&Option<usize>, &Item)| k.is_none() && i.line >= start && event_of(repo, i).is_some();
+    Ok(Some(there.filter(missing).count()))
+}
+
 /// What to import.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Part {
