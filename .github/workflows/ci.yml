@@ -23,6 +23,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: git --version
       - run: bash ci/release_next_test.sh # scripts/release_next.sh, with stubs and no network
+      - run: python3 scripts/test_changed_test.py # scripts/test_changed.py, in temporary workspaces
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@nextest

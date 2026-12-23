@@ -25,7 +25,7 @@ python3 scripts/test_changed.py
 ```
 
 The script runs the tests closest to the change, at most a tenth of all (`--part 3`: a third, `--part 1`: every test).
-The CI on GitHub runs every test.
+The CI on GitHub runs every test. After a change of the script itself: `python3 scripts/test_changed_test.py`.
 
 nextest (`cargo install --locked cargo-nextest`) runs every test in a process of its own, all at the same time: a test
 keeps its files in a temporary folder of its own, never in a fixed one. It does not run doc tests; CI runs them with
