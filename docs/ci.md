@@ -8,6 +8,11 @@ CI; see [Protecting main](../README.md#protecting-main) for the part the hosting
 CI checkouts leave out what verify reads: they are shallow and do not fetch `refs/spruce/*` or `refs/marks/*`. Both
 recipes below fetch them first.
 
+A public repository, and one spruce cannot tell to be private, has only anonymous copies of the branch metadata, without
+reviews ([Public repositories](../README.md#public-repositories)). CI checks its landings by them all the same, but it
+reports each one that changed files protected by [`.spruce/owners`](../README.md#path-owners-spruceowners) as
+`owner_evidence_missing`. The clone that landed them has the reviews: verify those there.
+
 Pushing marks and branch metadata starts no workflow or pipeline (they are not branches), so run verify on a schedule
 as well as on pushes to `main`.
 
