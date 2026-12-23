@@ -3,9 +3,11 @@ name = "direct/fast-tests"
 author = "Grigory Bakunov"
 created = "2026-12-23T06:36:04Z"
 base = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
-status = "open"
-head = "1bbde8969c436dd9f983c3ffc6cbb0de4ef5d8eb"
+status = "merged"
+head = "0bf82d3b70f50f5ac877fe233e2b888ffe5e0418"
 ready_head = "0bf82d3b70f50f5ac877fe233e2b888ffe5e0418"
+merged_as = "f9e7df7c2901ff6e7a127d1f14f0c1671ed9d515"
+merged_by = "CM <cm@localhost>"
 
 [[revisions]]
 n = 1
