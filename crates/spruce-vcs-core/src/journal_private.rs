@@ -3,44 +3,36 @@
 
 use crate::error::{Error, LOCKED, Result};
 use crate::git::{Files, Git};
-use crate::journal::{self, Event, FORMAT, Rec, SnapshotSource};
-use crate::journal_store::{BASE, Staging, Store, View, reading};
+use crate::journal::{self, Event, Rec, SnapshotSource};
+use crate::journal_spool::{Captured, Shot, Stored, Tip};
+use crate::journal_store::{Staging, Store, View, reading};
 use crate::repo::Repo;
-use crate::util::{now, one_line};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-/// [`journal::append_from`] for `store`, the active one.
-pub(crate) fn append(
+/// Take the snapshot of a step for `store`, and what else belongs to the moment. `ready`: a ready tree resolved.
+pub(crate) fn capture(
     repo: &Repo,
     store: &Store,
     session: &str,
-    agent: &str,
-    r: Rec,
-    snap: Option<SnapshotSource>,
-) -> Result<Event> {
-    // a ready tree is resolved first: a bad name leaves the journal as it is
-    let ready = match &snap {
-        Some(SnapshotSource::Tree(name)) => Some(journal::resolve_tree(repo, name)?),
-        _ => None,
-    };
-    if let Some((tree, _)) = &ready {
-        repo.check_tree(tree, "snapshot")?;
-    }
-    let (dir, git_dir) = journal::place_of(repo, &snap)?;
-    let r = journal::masked(repo, r)?;
-    for (name, bytes) in &r.attach {
-        repo.check_record(name, bytes, "")?;
-    }
-    let _writing = store.begin(repo)?;
-    let mut tip = store.tip(repo, session)?;
+    r: &Rec,
+    snap: &Option<SnapshotSource>,
+    ready: Option<(String, Option<String>)>,
+) -> Result<Captured> {
+    let (dir, git_dir) = journal::place_of(repo, snap)?;
+    // a ready tree belongs to no worktree: only the step names its branch
+    let branch =
+        if ready.is_some() { r.branch.clone() } else { r.branch.clone().or_else(|| journal::head_branch(&git_dir)) };
+    // (a step without a snapshot makes the store when it is published)
+    let writing = if snap.is_some() { store.begin(repo)? } else { None };
+    let tip = store.tip(repo, session)?.map_or_else(Tip::default, |(name, e)| Tip { name: Some(name), event: Some(e) });
     let at = repo.git.at(&dir);
     // (the tree, the project commit it was taken on)
-    let taken = match (&snap, &ready) {
-        (None, _) => None,
+    let (tree, base) = match (snap, ready) {
+        (None, _) => return Ok(Captured { shot: None, branch, tip, writing }),
         (Some(_), Some((tree, parent))) => {
-            store.import(repo, &repo.git, tree)?;
-            Some((tree.clone(), parent.clone()))
+            store.import(repo, &repo.git, &tree)?;
+            (tree, parent)
         }
         (Some(SnapshotSource::Dir(s)), None) => {
             let tree = journal::snapshot_tree(repo, store, &dir, &git_dir, s.exclude)?;
@@ -50,67 +42,53 @@ pub(crate) fn append(
                 .filter(|_| !repo.sha256)
                 .and_then(|c| Files::new(&git_dir, c, repo.git.envs()))
                 .and_then(|f| f.ref_id("HEAD"));
-            Some((tree, from_files.unwrap_or_else(|| at.rev("HEAD"))))
+            (tree, from_files.unwrap_or_else(|| at.rev("HEAD")))
         }
-        (Some(SnapshotSource::Tree(_)), None) => unreachable!("a ready tree is resolved above"),
+        (Some(SnapshotSource::Tree(_)), None) => unreachable!("a ready tree is resolved before"),
     };
-    // snapshot: reuse the previous one when nothing changed
-    let (tree, snapshot, changed) = match taken {
-        None => (None, None, false),
-        Some((tree, base)) => {
-            let last = tip.as_ref().map(|(_, e)| e);
-            let same = last.filter(|e| e.tree.as_deref() == Some(tree.as_str())).and_then(|e| e.snapshot.clone());
-            match same.filter(|s| store.odb().is_some_and(|o| o.has("commit", s))) {
-                Some(s) => (Some(tree), Some(s), false),
-                None => {
-                    let before = last.and_then(|e| e.tree.clone()).or_else(|| {
-                        let base = base.as_ref()?;
-                        at.run(&["rev-parse", "--verify", "-q", &format!("{base}^{{tree}}")]).ok()
-                    });
-                    // no parent: the project's history is not part of a journal kept elsewhere
-                    let base = base.map(|b| format!("\n\n{BASE}{b}")).unwrap_or_default();
-                    let odb = store.odb().expect("a store outside the project has a writer");
-                    let c = odb.commit(&tree, &[], &repo.identity_string(), &format!("spruce snapshot{base}"))?;
-                    let changed = before.as_deref() != Some(tree.as_str());
-                    (Some(tree), Some(c), changed)
-                }
-            }
+    let last = tip.event.as_ref();
+    // the commit of the step before is used again when nothing changed
+    let same = last.filter(|e| e.tree.as_deref() == Some(tree.as_str())).and_then(|e| e.snapshot.as_deref());
+    let same = same.is_some_and(|s| store.odb().is_some_and(|o| o.has("commit", s)));
+    let base_tree = match &base {
+        Some(b) if last.is_none_or(|e| e.tree.is_none()) => {
+            at.run(&["rev-parse", "--verify", "-q", &format!("{b}^{{tree}}")]).ok()
         }
+        _ => None,
     };
-    // a ready tree belongs to no worktree: only the step names its branch
-    let branch = if ready.is_some() { r.branch } else { r.branch.or_else(|| journal::head_branch(&git_dir)) };
-    let time = r.time.unwrap_or_else(now);
+    let commit = if same { None } else { Some(store.write_snapshot(repo, &tree, base.as_deref())?) };
+    Ok(Captured { shot: Some(Shot { tree, commit, base, base_tree }), branch, tip, writing })
+}
+
+/// Write an accepted step into `store`, after `tip`.
+pub(crate) fn publish(repo: &Repo, store: &Store, step: &Stored, tip: Tip) -> Result<Event> {
+    for (name, bytes) in &step.attach {
+        repo.check_record(name, bytes, "")?;
+    }
+    let _writing = store.begin(repo)?;
+    let mut tip = tip;
     for attempt in 0..200u64 {
         // (no prune runs while `_writing` lives)
-        repo.check_completing(session, tip.is_some())?;
-        let last = tip.as_ref().map(|(_, e)| e);
-        let ev = Event {
-            format: FORMAT,
-            seq: last.map_or(1, |e| e.seq + 1),
-            time: time.clone(),
-            session: session.into(),
-            agent: agent.into(),
-            branch: branch.clone(),
-            kind: r.kind.clone(),
-            summary: one_line(&r.summary, 120),
-            data: r.data.clone(),
-            snapshot: snapshot.clone(),
-            tree: tree.clone(),
-            changed,
-            keep: r.keep || last.is_some_and(|e| e.keep),
-        };
+        step.check_there(&tip)?;
+        let (snapshot, changed) = step.snapshot(repo, store, tip.event.as_ref())?;
+        let ev = step.event(tip.event.as_ref(), snapshot, changed);
         if repo.is_safe() {
-            let text = serde_json::to_string_pretty(&ev)?;
-            repo.check_record("event.json", text.as_bytes(), &format!("{}: {}", ev.kind, ev.summary))?;
+            Stored::check_event(repo, &ev)?;
         }
-        if store.add(repo, &ev, &r.attach, tip.as_ref())? {
+        let last = tip.name.clone().zip(tip.event.clone());
+        if store.add(repo, &ev, &step.attach, last.as_ref())? {
             return Ok(ev);
         }
         // back off a little, more each time, so that many writers spread out
         std::thread::sleep(Duration::from_micros(200 * (attempt + 1).min(25)));
-        tip = store.tip(repo, session)?;
+        tip = store
+            .tip(repo, &step.session)?
+            .map_or_else(Tip::default, |(name, e)| Tip { name: Some(name), event: Some(e) });
+        if let Some(ev) = crate::journal_spool::already(repo, store, step, &tip)? {
+            return Ok(ev);
+        }
     }
-    Err(Error::new(LOCKED, "busy", format!("journal {session} keeps moving; try again")))
+    Err(Error::new(LOCKED, "busy", format!("journal {} keeps moving; try again", step.session)))
 }
 
 /// The user's index of a moment: a copy git may stage into, with its contents outside the project's objects. The

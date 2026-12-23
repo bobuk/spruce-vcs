@@ -10,7 +10,8 @@ builds before and after, builds with grammars left out, and recorded real merges
 - Baseline revision: `f3248dca0b5dbfcc5715e9330fe1a09795cab819` (`main` before this work)
 - Measured revision: `766b988db09ab9ace0b1a795aa91b956d6fcc707` (branch `cm/langs1-01`)
 - What was measured is what landed as long as `git rev-parse <landing>:crates/spruce-vcs-merge/src` gives
-  `b301c39731dc9f4a4bafae62f73790c662b6cb4b`: later commits of the branch change documents, tests and package metadata only
+  `b301c39731dc9f4a4bafae62f73790c662b6cb4b`: later commits of the branch change documents, tests and package metadata only.
+  Afterwards `main` was merged into the branch: the code of other tickets it brought is in neither build
 
 Each run is one clean release build in a target directory that did not exist before, from an export of the revision:
 

@@ -196,10 +196,10 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 `spruce journal record`. Для скриптов и прочих агентов — тот же `spruce journal record --type ... --json -`
 или обёртка `spruce run -- <agent>`.
 
-**Другие агенты.** `spruce agent install <codex|gemini|cursor> [--global]` (и `uninstall`) вливает хуки
+**Другие агенты.** `spruce agent install <codex|antigravity|pi|cursor|gemini> [--global]` (и `uninstall`) вливает хуки
 `spruce agent hook <agent>` в конфиг агента, не трогая чужие записи: бэкап `*.spruce-backup-<время>` рядом,
 повторная установка ничего не меняет, `uninstall` возвращает файл к исходному виду. Skill кладётся в
-`.agents/skills/spruce/` (или `~/.agents/skills/`) — его читают все три агента. Адаптеры (`src/cmd/agents/*.rs`)
+`.agents/skills/spruce/` (или `~/.agents/skills/`), для Antigravity с `--global` — в `~/.gemini/config/skills/spruce/`. Адаптеры (`src/cmd/agents/*.rs`)
 переводят payload в общий шаг, а журналирование (ленивый старт ветки, снимки, чекпоинт и push на конце хода)
 общее с Claude Code.
 
@@ -210,14 +210,36 @@ refs/spruce/journal/<session>         журнал шагов агента (см
 | `session.start` | SessionStart | SessionStart | SessionStart | sessionStart |
 | `prompt` + план ветки | UserPromptSubmit | UserPromptSubmit | BeforeAgent | beforeSubmitPrompt |
 | `tool` + снимок | PostToolUse | PostToolUse (Bash, apply_patch, MCP) | AfterTool (без id вызова) | postToolUse, postToolUseFailure |
-| `message` (ответ) | транскрипт + `last_assistant_message` | только последний ответ хода (`last_assistant_message`) | только последний ответ хода (`prompt_response`) | afterAgentResponse (каждый ответ) |
-| `thinking` | транскрипт | нет | нет | afterAgentThought |
+| `message` (ответ) | транскрипт + `last_assistant_message` | история + `last_assistant_message` | только последний ответ хода (`prompt_response`) | afterAgentResponse (каждый ответ) |
+| `thinking` | транскрипт | история | нет | afterAgentThought |
 | `stop`: чекпоинт + push | Stop | Stop | AfterAgent | stop |
 | `compact`, `subagent.stop` | PreCompact, SubagentStop | PreCompact, SubagentStop | PreCompress, — | preCompact, subagentStop |
 | `session.end` + транскрипт блобом | SessionEnd | SessionEnd (лимит Codex 3 с) | SessionEnd (CLI не ждёт хук) | sessionEnd |
 
-Ограничения: транскрипты Codex/Gemini/Cursor в своих форматах — они только прикладываются к `session.end`, промпты
-и ответы из них не импортируются (`spruce journal resync` — только для Claude). Codex запускает новые хуки лишь после
+| | Antigravity CLI | Pi |
+|---|---|---|
+| конфиг (проект / `--global`) | `.agents/hooks.json` / `~/.gemini/config/hooks.json`, именованный набор `spruce-journal` | расширение `.pi/extensions/spruce.ts` / `~/.pi/agent/extensions/spruce.ts` (`$PI_CODING_AGENT_DIR`) |
+| сессия | корневой диалог | id сессии Pi |
+| `session.start` | SessionStart (при продолжении не приходит) | `session_start` |
+| `prompt` + план ветки | PreInvocation с `invocationNum` 0, текст из истории | `message_end` (user) |
+| `tool` + снимок | PostToolUse | `tool_execution_end` |
+| `message`, `thinking` | история | `message_end` (assistant), история |
+| `stop`: чекпоинт + push | Stop | `agent_settled`; в старых версиях — следующий промпт, выход или 3 с простоя |
+| `compact`, `subagent.stop` | —, Stop дочернего диалога | `session_compact`, — |
+| `session.end` + транскрипт блобом | нет такого события | `session_shutdown` |
+
+**История агента.** У Claude Code, Codex, Antigravity и Pi журнал дополняется из их собственной истории
+(`src/native.rs`, читатели в `src/agents/*.rs`): на каждом хуке, в `spruce agent flush` и в `spruce journal resync`, под
+тем же замком сессии. История читается целиком и сопоставляется с журналом: сначала по id источника (`data.source_id`, id
+вызова инструмента), затем по тому же тексту в том же ходе в порядке появления. Поэтому повтор хука, повторный импорт и
+хук рядом с импортом не дают дублей, а два одинаковых сообщения остаются двумя. Недостающее пишется на своё место в
+порядке источника, с `data.source = "transcript"` и без снимка. Позиция чтения двигается только после записи событий.
+Незаконченная последняя строка ждёт следующего чтения. Чего агент не сообщает (счётчик токенов, цену модели), то
+неизвестно, а не ноль: строки `usage` несут список `missing`.
+
+Ограничения: транскрипты Gemini и Cursor только прикладываются к `session.end`, `spruce journal resync` их не читает и
+объясняет почему (`unsupported_transcript`). Что проверено на живых клиентах, а что только по документации — таблица в
+README, «What is recorded of each agent». Codex запускает новые хуки лишь после
 подтверждения в `/hooks`, Gemini спрашивает доверие к проектным хукам. Хуки Cursor пользовательского уровня
 запускаются из `~/.cursor`, поэтому проект берётся из `cwd`/`workspace_roots[0]` (в multi-root — только первый корень).
 Cursor по умолчанию исполняет и хуки Claude Code из `.claude/settings*.json`: `spruce agent hook claude` распознаёт
@@ -292,6 +314,25 @@ refs/spruce/remotes/<remote>/journal-meta/<session>
   сессию не создаёт заново (у неё нет ни шагов, ни файла состояния). Транскрипт
   сессии разбирает один процесс за раз (хук, `agent flush`, `journal resync`; замок ядра на `journal-<сессия>.flush.lock`
   кончается вместе с процессом): сначала события, потом отметка о прочитанном, поэтому убитый процесс ничего не теряет. `spruce journal stats` — число сессий, событий и объём объектов журналов, не общих с кодом.
+- **Очередь шагов** (`journal_spool.rs`). Шаг сначала принимается, потом публикуется. Принятый шаг — один файл в личной
+  папке своего источника (`<common>/spruce/journal-spool/`, `journal-local/spool/`, `journal-remotes/<id>/spool/`):
+  стабильный id, время, уже замаскированные данные, вложения и имя снимка, чьи объекты к этому моменту записаны.
+  Опубликованный — событие журнала с тем же `id`; файл после этого удаляется. Не хватило места, занят замок, процесс
+  убит — файл остаётся, и его публикует следующий шаг сессии, любая следующая успешная команда spruce или
+  `Repo::journal_replay`. Рабочая копия второй раз не читается, сеть повтор не трогает.
+  - *Порядок и однократность*: у шагов сессии номера по порядку приёма; публикует один процесс на источник (замок ядра);
+    если сессия ушла дальше, чем была при приёме, id сначала ищется в ней, поэтому остановка между публикацией и
+    удалением файла дубля не даёт. Одинаковые шаги с разными id — разные.
+  - *Подтверждение*: `queued` возвращается только после fsync файла и папок. На обычном пути fsync нет: убитый процесс
+    ничего не теряет, а от выключения питания git-объекты защищены так же, как раньше.
+  - *Потери*: файл `reserve` постоянного размера создаётся заранее и переписывается на месте: 64 записи (источник — сам
+    файл, сессия, время, вид, причина общими словами), дальше — счётчик и промежуток времени. Не записалось и туда —
+    предупреждение. Агента это не останавливает.
+  - *Защита*: маскировка, лимиты и safe mode — до первого байта на диске, и ещё раз при повторе: действуют нынешние
+    правила. Отказ safe mode в очередь не попадает; шаг, которому отказано при повторе, удаляется и считается потерей.
+    `safe check --history` смотрит очередь, запас и снимки в ней.
+  - *Снимки* ждущих шагов держат refs `refs/spruce/journal-pending/*` (в базе проекта или источника; никуда не
+    отправляются) — `git gc` их не удалит. Prune сессии удаляет и то, что ждёт; поздний повтор её не возвращает.
 - **Где хранится журнал** (`journal.mode`). Раскладка выше — это `normal` (по умолчанию). Ещё два режима держат журнал
   вне git-объектов проекта и вне его remote:
 
@@ -629,6 +670,9 @@ tokens** — медиана по запросам, где они известн�
 ## 10. Архитектура
 
 `spruce serve` — встроенный веб-просмотрщик (HTML/CSS, без JS и зависимостей): обзор, история main, ветки с diff и метой, журнал агента по шагам со снимками, файлы. Данные читаются из git на каждый запрос.
+Права решаются один раз на запрос (`auth.rs`), до открытия репозитория, по сокету и `Host`: прямой loopback с локальным
+`Host` — без входа; через HTTPS-прокси той же машины (`--public-url`) — вход одноразовым кодом из stderr (10 минут, одна
+сессия на 8 часов, всё в памяти процесса); прямой HTTP из сети не входит никогда. `--public-read` даёт гостям только чтение.
 
 Один бинарь `spruce`, работает поверх системного `git` (нужен ≥ 2.38 ради `merge-tree --write-tree`). Своей базы нет:
 локально только кэш, источник правды — refs на remote. `serve` и `hook` — подкоманды того же бинаря.

@@ -5,6 +5,7 @@
 use crate::error::{CONFLICT, Error, Result, USAGE};
 use crate::git::Git;
 use crate::journal::{self, Event, Rec, record};
+use crate::journal_spool::{StepId, StepOutcome};
 use crate::journal_store as store;
 use crate::output::Out;
 use crate::repo::Repo;
@@ -415,8 +416,12 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
     data["before_step"] = json!(before);
     let into_name = if own { s.clone() } else { into.clone() };
     data["undo_session"] = json!(into_name);
-    let ev = record(repo, &into, agent_name(repo), Rec::new("undo", &format!("undo {what}"), data.clone()).snap())?;
-    data["undo_step"] = json!(ev.seq);
+    let r = Rec::new("undo", &format!("undo {what}"), data.clone()).snap();
+    // the files are undone already: a step that waits, or was lost, has no number, and is no failure of the undo
+    data["undo_step"] = match journal::record_step(repo, StepId::New, &into, agent_name(repo), r)? {
+        StepOutcome::Recorded(ev) => json!(ev.seq),
+        _ => json!(null),
+    };
     let back = format!("spruce restore --step {before} --session {into_name}   # back to before the undo");
     if !conflicts.is_empty() {
         let leave: Vec<String> = conflicts
@@ -438,11 +443,13 @@ pub fn undo(repo: &Repo, step: String, session: Option<String>, dry_run: bool) -
         .next("spruce commit")
         .next(back));
     }
-    Ok(Out::new(format!("undid {what} of {} ({} → {}):\n{}", s, short(&to), short(&from), human_files(&files)), data)
-        .next("spruce diff")
-        .next("spruce commit")
-        .next(format!("spruce undo --step {} --session {into_name}   # redo", ev.seq))
-        .next(back))
+    let redo = data["undo_step"].as_u64().map(|n| format!("spruce undo --step {n} --session {into_name}   # redo"));
+    let human = format!("undid {what} of {} ({} → {}):\n{}", s, short(&to), short(&from), human_files(&files));
+    let mut out = Out::new(human, data).next("spruce diff").next("spruce commit");
+    if let Some(redo) = redo {
+        out = out.next(redo);
+    }
+    Ok(out.next(back))
 }
 
 #[cfg(test)]
