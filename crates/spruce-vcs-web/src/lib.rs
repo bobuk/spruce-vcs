@@ -1,6 +1,7 @@
 //! `spruce serve`: an HTML viewer of the repository, served from git on every request. The only writes are
-//! the review actions on the branch page (POST forms, see `review.rs`).
+//! the review actions on the branch page (POST forms, see `review.rs`). Who may read and act: `auth.rs`.
 
+mod auth;
 mod control;
 mod graph;
 mod html;
@@ -15,10 +16,10 @@ use spruce_vcs_core::error::{Error, GENERAL, Result};
 use spruce_vcs_core::usage::Pricing;
 use spruce_vcs_core::{Options, Out, Repo};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub use control::{status, stop};
@@ -27,7 +28,6 @@ pub use control::{status, stop};
 struct Ctx {
     opts: Options,
     pricing: Pricing,
-    read_only: bool,
 }
 
 static CTX: OnceLock<Ctx> = OnceLock::new();
@@ -35,11 +35,6 @@ static CTX: OnceLock<Ctx> = OnceLock::new();
 fn open(root: &Path) -> Result<Repo> {
     let opts = CTX.get().map(|c| c.opts.clone()).unwrap_or_else(Options::from_config);
     Repo::open(root, Options { cwd: None, ..opts })
-}
-
-/// `serve --read-only`: pages only; no review actions, no background fetch.
-pub(crate) fn read_only() -> bool {
-    CTX.get().is_some_and(|c| c.read_only)
 }
 
 fn pricing() -> &'static Pricing {
@@ -57,6 +52,10 @@ pub struct ServeOpts {
     pub pricing: Pricing,
     /// Pages only: POST requests are refused, review and merge forms are not shown, nothing is fetched.
     pub read_only: bool,
+    /// Visitors from the network may read everything without a login. They never act.
+    pub public_read: bool,
+    /// `https://host[:port]` of the reverse proxy on this machine, the only way to log in from the network.
+    pub public_url: Option<String>,
     /// Called once the server listens, with `{url, port, pid, read_only}` (the CLI prints it for `--json`).
     pub ready: Option<Ready>,
 }
@@ -64,8 +63,9 @@ pub struct ServeOpts {
 /// Serve the repository of `repo` until the process ends. Prints where it listens to stderr (the one
 /// message a server owes its operator).
 pub fn serve(repo: &Repo, o: ServeOpts) -> Result<Out> {
-    let ServeOpts { port, bind, open, fetch_interval, pricing, read_only, ready } = o;
-    let _ = CTX.set(Ctx { opts: repo.opts.clone(), pricing, read_only });
+    let ServeOpts { port, bind, open, fetch_interval, pricing, read_only, public_read, public_url, ready } = o;
+    let public_url = public_url.as_deref().map(auth::PublicUrl::parse).transpose()?;
+    let _ = CTX.set(Ctx { opts: repo.opts.clone(), pricing });
     let root = repo.root.clone();
     if let Some(r) = control::running(repo).into_iter().find(|r| r.info.is_some()) {
         let (url, port) = r.info.map(|i| (i.url, i.port)).unwrap_or_default();
@@ -81,15 +81,19 @@ pub fn serve(repo: &Repo, o: ServeOpts) -> Result<Out> {
     let (listener, port) = (port..port.saturating_add(20))
         .find_map(|p| TcpListener::bind((bind.as_str(), p)).ok().map(|l| (l, p)))
         .ok_or_else(|| Error::new(GENERAL, "bind", format!("cannot listen on {bind}:{port}")))?;
-    let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
-    review::init(&bind, port);
-    let host = if bind == "0.0.0.0" { "127.0.0.1" } else { bind.as_str() };
-    let url = format!("http://{host}:{port}/");
+    let at = listener.local_addr().unwrap_or(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port));
+    let port = at.port();
+    review::init()?;
+    let (gate, code) = auth::Gate::new(auth::Config { public_read, read_only, public_url }, auth::Now::read())?;
+    let url = format!("http://{}:{port}/", url_host(&bind, at.ip()));
     control::write_info(
         repo,
         &control::Info { pid: std::process::id(), port, url: url.clone(), started: spruce_vcs_core::util::now() },
     )?;
-    eprintln!("spruce: serving {} at {url} (Ctrl-C or `spruce serve stop` to stop)", root.display());
+    // one write, and no panic when nobody reads stderr
+    let mut said = format!("spruce: serving {} at {url} (Ctrl-C or `spruce serve stop` to stop)\n", root.display());
+    said.push_str(&network_notes(&gate, code, !at.ip().is_loopback(), public_read));
+    let _ = std::io::stderr().write_all(said.as_bytes());
     if let Some(f) = ready {
         f(&serde_json::json!({ "url": url, "port": port, "pid": std::process::id(), "read_only": read_only }));
     }
@@ -107,13 +111,49 @@ pub fn serve(repo: &Repo, o: ServeOpts) -> Result<Out> {
     if open {
         open_browser(&url);
     }
+    let gate = Arc::new(gate);
     for stream in listener.incoming().flatten() {
-        let root = root.clone();
+        let (root, gate) = (root.clone(), gate.clone());
         std::thread::spawn(move || {
-            let _ = handle(stream, &root);
+            let _ = handle(stream, &root, &gate);
         });
     }
     Ok(Out::new("", serde_json::Value::Null))
+}
+
+/// The host of the address to open: one the server answers to (see `auth.rs`), so an address rather than another name.
+fn url_host(bind: &str, ip: IpAddr) -> String {
+    match ip {
+        _ if bind == "localhost" => bind.to_string(),
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.to_string(),
+        IpAddr::V6(ip) if ip.is_unspecified() => format!("[{}]", Ipv6Addr::LOCALHOST),
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+    }
+}
+
+/// What the operator of a server that the network can reach has to know; the login code is said here and nowhere else.
+fn network_notes(gate: &auth::Gate, code: Option<String>, on_network: bool, public_read: bool) -> String {
+    let mut s = String::new();
+    if let (Some(url), Some(code)) = (gate.public_url(), code) {
+        s.push_str(&format!(
+            "spruce: one-time login code for {}: {code} (for {} minutes and one login; a restart gives a new one)\n",
+            url.as_str(),
+            auth::CODE_LIFETIME.as_secs() / 60
+        ));
+    } else if on_network {
+        s.push_str(
+            "spruce: nobody can log in from the network: that takes an HTTPS reverse proxy on this machine and \
+             --public-url https://host[:port]\n",
+        );
+    }
+    if public_read && !s.is_empty() {
+        s.push_str(
+            "spruce: --public-read: whoever reaches this server reads the code, the agents' prompts and the output of \
+             their commands\n",
+        );
+    }
+    s
 }
 
 pub fn open_browser(url: &str) {
@@ -124,126 +164,218 @@ pub fn open_browser(url: &str) {
 /// Most a POST body may carry (review comments).
 const MAX_BODY: usize = 1 << 20;
 
-fn content_length(head: &str) -> usize {
-    head.lines()
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse().ok())
-        .unwrap_or(0)
+const TEXT: &str = "text/plain; charset=utf-8";
+const HTML: &str = "text/html; charset=utf-8";
+
+struct Resp {
+    status: u16,
+    ctype: &'static str,
+    body: Vec<u8>,
+    location: Option<String>,
+    cookie: Option<String>,
+    retry_after: Option<u64>,
 }
 
-fn handle(mut s: TcpStream, root: &Path) -> std::io::Result<()> {
+impl Resp {
+    fn new(status: u16, ctype: &'static str, body: impl Into<Vec<u8>>) -> Resp {
+        Resp { status, ctype, body: body.into(), location: None, cookie: None, retry_after: None }
+    }
+    fn see_other(location: impl Into<String>) -> Resp {
+        Resp { location: Some(location.into()), ..Resp::new(303, TEXT, "") }
+    }
+}
+
+fn handle(mut s: TcpStream, root: &Path, gate: &auth::Gate) -> std::io::Result<()> {
+    let conn = auth::Conn { peer: s.peer_addr()?, local: s.local_addr()? };
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
-    let mut head_end = None;
-    loop {
-        let n = s.read(&mut chunk)?;
-        if n == 0 {
-            break;
+    let head_end = loop {
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break Some(p + 4);
         }
-        buf.extend_from_slice(&chunk[..n]);
-        if head_end.is_none() {
-            head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+        if buf.len() > 65536 {
+            break None;
         }
-        match head_end {
-            Some(h) if buf.len() >= h + content_length(&String::from_utf8_lossy(&buf[..h])).min(MAX_BODY) => break,
-            None if buf.len() > 65536 => break,
-            _ => {}
+        match s.read(&mut chunk)? {
+            0 if buf.is_empty() => return Ok(()),
+            0 => break None,
+            n => buf.extend_from_slice(&chunk[..n]),
         }
-    }
-    let h = head_end.unwrap_or(buf.len());
-    let req = String::from_utf8_lossy(&buf[..h]).into_owned();
-    let mut lines = req.lines();
-    let mut parts = lines.next().unwrap_or("").split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("/");
-    let headers: Vec<(String, String)> = lines
-        .filter_map(|l| l.split_once(':'))
-        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
-        .collect();
-    let header = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    html::Theme::from_cookie(header("cookie").unwrap_or("")).set_current();
-    let mut location = None;
-    let mut cookie = None;
-    let (status, ctype, body) = if (method == "GET" || method == "HEAD")
-        && (target == "/theme" || target.starts_with("/theme?"))
-    {
-        // pick a theme: remember it and go back to the page the reader was on
-        let set = target.split_once("set=").and_then(|(_, v)| html::Theme::parse(v.split('&').next().unwrap_or("")));
-        let set = set.unwrap_or_else(|| html::Theme::current().next());
-        cookie = Some(match set {
-            html::Theme::Auto => format!("{}=; Path=/; Max-Age=0; SameSite=Lax", html::THEME_COOKIE),
-            t => format!("{}={}; Path=/; Max-Age=31536000; SameSite=Lax", html::THEME_COOKIE, t.name()),
-        });
-        location = Some(back(header("host"), header("referer")));
-        (303, "text/plain; charset=utf-8", vec![])
-    } else if method == "GET" || method == "HEAD" {
-        respond(root, target)
-    } else if method == "POST" {
-        let body = &buf[h..];
-        if content_length(&req) > MAX_BODY || body.len() < content_length(&req) {
-            (413, "text/plain; charset=utf-8", b"request body too large or incomplete".to_vec())
-        } else {
-            let r = review::post(root, target, &headers, body);
-            location = r.location;
-            (r.status, "text/plain; charset=utf-8", r.body.into_bytes())
-        }
-    } else {
-        (405, "text/plain; charset=utf-8", b"method not allowed".to_vec())
     };
-    let reason = match status {
+    let head = match head_end {
+        Some(h) => auth::Head::parse(&buf[..h]),
+        None => Err(auth::Refusal { status: 400, message: "bad request: incomplete or too large headers" }),
+    };
+    let mut whole = false;
+    let resp = match &head {
+        Err(r) => Resp::new(r.status, TEXT, r.message),
+        Ok(head) => {
+            let mut body = buf.split_off(head_end.unwrap_or(buf.len()));
+            while body.len() < head.content_length.min(MAX_BODY) {
+                match s.read(&mut chunk)? {
+                    0 => break,
+                    n => body.extend_from_slice(&chunk[..n]),
+                }
+            }
+            whole = body.len() >= head.content_length;
+            // everything below, pages and actions, goes by this one decision
+            match gate.admit(&conn, head, auth::Now::read()) {
+                Err(r) => Resp::new(r.status, TEXT, r.message),
+                Ok(_) if !whole || head.content_length > MAX_BODY => {
+                    Resp::new(413, TEXT, "request body too large or incomplete")
+                }
+                Ok(admitted) => {
+                    auth::set_current(admitted.access);
+                    answer(root, gate, &conn, head, &admitted, &body[..head.content_length])
+                }
+            }
+        }
+    };
+    let reason = match resp.status {
         200 => "OK",
         303 => "See Other",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Content Too Large",
+        429 => "Too Many Requests",
         _ => "Internal Server Error",
     };
-    let location = location.map(|l| format!("Location: {l}\r\n")).unwrap_or_default();
-    let cookie = cookie.map(|c| format!("Set-Cookie: {c}\r\n")).unwrap_or_default();
+    let mut extra = String::new();
+    for (name, value) in [
+        ("Location", resp.location),
+        ("Set-Cookie", resp.cookie),
+        ("Retry-After", resp.retry_after.map(|n| n.to_string())),
+    ] {
+        if let Some(v) = value {
+            extra.push_str(&format!("{name}: {v}\r\n"));
+        }
+    }
     write!(
         s,
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{location}{cookie}\
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{extra}\
          Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-        body.len()
+        resp.status,
+        resp.ctype,
+        resp.body.len()
     )?;
-    if method != "HEAD" {
-        s.write_all(&body)?;
+    if !head.is_ok_and(|h| h.method == "HEAD") {
+        s.write_all(&resp.body)?;
     }
-    s.flush()
-}
-
-/// Where to return after a theme switch: the referring page when it is a page of this server, else the overview.
-fn back(host: Option<&str>, referer: Option<&str>) -> String {
-    let (Some(host), Some(r)) = (host, referer) else { return "/".into() };
-    match r.strip_prefix(&format!("http://{host}")) {
-        Some(path) if path.starts_with('/') && !path.starts_with("//") && !path.contains(['\r', '\n']) => {
-            path.to_string()
+    s.flush()?;
+    if !whole {
+        // closing with unread input resets the connection, and the answer may be lost with it
+        s.shutdown(Shutdown::Write)?;
+        s.set_read_timeout(Some(Duration::from_millis(500)))?;
+        let mut left = 4 * MAX_BODY;
+        while left > 0 {
+            match s.read(&mut chunk)? {
+                0 => break,
+                n => left = left.saturating_sub(n),
+            }
         }
-        _ => "/".into(),
+    }
+    Ok(())
+}
+
+/// The answer to a request `admitted` decided about.
+fn answer(
+    root: &Path,
+    gate: &auth::Gate,
+    conn: &auth::Conn,
+    head: &auth::Head,
+    admitted: &auth::Admitted,
+    body: &[u8],
+) -> Resp {
+    let access = admitted.access;
+    let cookies = head.get("cookie").unwrap_or("");
+    html::Theme::from_cookie(cookies).set_current();
+    let target = head.target.as_str();
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let get = matches!(head.method.as_str(), "GET" | "HEAD");
+    if get {
+        // what the login page needs, and nothing of the repository
+        match path {
+            "/style.css" => return Resp::new(200, "text/css; charset=utf-8", html::style(html::Theme::current())),
+            "/favicon.svg" | "/favicon.ico" => return Resp::new(200, "image/svg+xml", html::FAVICON),
+            _ => {}
+        }
+    }
+    if path == "/login" && access.guest() {
+        return match head.method.as_str() {
+            "GET" | "HEAD" => login_page(gate, access, 200, "/", None),
+            "POST" if access.via == auth::Via::Proxy => login(gate, conn, access, body),
+            "POST" => login_page(gate, access, 403, "/", None),
+            _ => Resp::new(405, TEXT, "method not allowed"),
+        };
+    }
+    if get && !access.read {
+        let status = if access.via == auth::Via::Proxy { 401 } else { 403 };
+        return login_page(gate, access, status, target, None);
+    }
+    match head.method.as_str() {
+        "GET" | "HEAD" if path == "/login" => Resp::see_other("/"),
+        "GET" | "HEAD" if path == "/theme" => {
+            // pick a theme: remember it and go back to the page the reader was on
+            let set = html::qparam(query, "set").and_then(|v| html::Theme::parse(&v));
+            let set = set.unwrap_or_else(|| html::Theme::current().next());
+            let cookie = match set {
+                html::Theme::Auto => format!("{}=; Path=/; Max-Age=0; SameSite=Lax", html::THEME_COOKIE),
+                t => format!("{}={}; Path=/; Max-Age=31536000; SameSite=Lax", html::THEME_COOKIE, t.name()),
+            };
+            Resp { cookie: Some(cookie), ..Resp::see_other(admitted.back(head).unwrap_or("/")) }
+        }
+        "GET" | "HEAD" => {
+            let (status, body) = respond(root, path, query);
+            Resp::new(status, HTML, body)
+        }
+        "POST" => {
+            let r = review::post(root, path, access, body);
+            Resp { location: r.location, ..Resp::new(r.status, TEXT, r.body) }
+        }
+        _ => Resp::new(405, TEXT, "method not allowed"),
     }
 }
 
-fn respond(root: &Path, target: &str) -> (u16, &'static str, Vec<u8>) {
-    const HTML: &str = "text/html; charset=utf-8";
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    match path {
-        "/style.css" => return (200, "text/css; charset=utf-8", html::style(html::Theme::current()).into_bytes()),
-        "/favicon.svg" | "/favicon.ico" => return (200, "image/svg+xml", html::FAVICON.as_bytes().to_vec()),
-        _ => {}
+/// The page a guest gets instead of what it may not see: the form behind the proxy, the way to set one up elsewhere.
+fn login_page(gate: &auth::Gate, access: auth::Access, status: u16, next: &str, error: Option<&str>) -> Resp {
+    let page = match access.via {
+        auth::Via::Proxy => pages::login(auth::local_path(next).unwrap_or("/"), error),
+        _ => pages::network_setup(gate.public_url().map(|u| u.as_str())),
+    };
+    Resp::new(status, HTML, page)
+}
+
+/// POST `/login` through the proxy: the code for a session.
+fn login(gate: &auth::Gate, conn: &auth::Conn, access: auth::Access, body: &[u8]) -> Resp {
+    let f = review::form(body);
+    let next = f.get("next").and_then(|n| auth::local_path(n)).filter(|n| !n.starts_with("/login")).unwrap_or("/");
+    match gate.redeem(conn, f.get("code").map(|c| c.trim()).unwrap_or(""), auth::Now::read()) {
+        Ok(id) => Resp { cookie: Some(auth::session_cookie(&id)), ..Resp::see_other(next) },
+        Err(auth::LoginError::Refused) => {
+            let why = "This code is wrong, too old or already used. Restarting the viewer prints a new one.";
+            login_page(gate, access, 401, next, Some(why))
+        }
+        Err(auth::LoginError::Later(secs)) => {
+            let why = format!("Too many failed logins. Try again in {secs} s.");
+            Resp { retry_after: Some(secs), ..login_page(gate, access, 429, next, Some(&why)) }
+        }
     }
+}
+
+fn respond(root: &Path, path: &str, query: &str) -> (u16, String) {
     let segs: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(html::pct_decode).collect();
     let repo = match crate::open(root) {
         Ok(r) => r,
-        Err(e) => return (500, HTML, error_page("spruce", &e.message).into_bytes()),
+        Err(e) => return (500, error_page("spruce", &e.message)),
     };
     match pages::route(&repo, &segs, query) {
-        Ok(Some(body)) => (200, HTML, body.into_bytes()),
-        Ok(None) => (404, HTML, error_page("Not found", "Nothing lives at this address.").into_bytes()),
-        Err(e) => (500, HTML, error_page("Something broke", &e.message).into_bytes()),
+        Ok(Some(body)) => (200, body),
+        Ok(None) => (404, error_page("Not found", "Nothing lives at this address.")),
+        Err(e) => (500, error_page("Something broke", &e.message)),
     }
 }
 

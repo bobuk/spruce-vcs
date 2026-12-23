@@ -835,6 +835,8 @@ With `--json`, as soon as it listens, `spruce serve` prints one line on stdout a
 | `read_only` | bool | `--read-only`: no review actions, no background fetch. |
 | `already_running` | bool | Present and `true` when a server for this repository was already running (then nothing new is started). |
 
+The one-time login code of a viewer with `--public-url` is not in it, nor in `spruce serve status`: it goes to stderr, once.
+
 Stable links into the viewer:
 
 | Link | Shows |

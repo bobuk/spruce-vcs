@@ -28,6 +28,23 @@
   `journal.prune_after = 0`. Who reads journals directly from `refs/spruce/journal/*` should expect sessions to be
   missing, and take tokens from `usage::counted`, which knows the pruned ones. Install the same version on the Machines:
   an older `spruce` does not read the summaries and counts pruned sessions as absent.
+- **The viewer asks the network to log in.** Whoever reached `spruce serve --bind 0.0.0.0` could read everything, merge and
+  close. Now only a direct connection from the same machine, under a local `Host`, needs no login; everybody else sees
+  nothing until they log in, or reads only, when the viewer runs with `--public-read`.
+  - **`--public-url https://host[:port]`** names the HTTPS reverse proxy on the same machine, the only way to log in. The
+    start prints a one-time code to stderr (10 minutes, one login); the login lasts 8 hours and ends with the process.
+    README, "The viewer from the network", has the proxy configuration and what `--public-read` gives away.
+  - `Host` is checked on every request, GET too, against the address and port the connection really has. A POST needs an
+    `Origin`, or without one a `Referer`, of exactly this server: scripts that sent neither get a 403.
+  - A request with forwarding headers under a local `Host` is refused: a proxy in front of a viewer without
+    `--public-url` used to make its visitors local.
+  - The printed address of an IPv6 `--bind` is one that opens (`http://[::1]:7420/`), and that of a host name is its
+    address.
+
+  **What CM changes.** `spruce_vcs_web::ServeOpts` has the new fields `public_read: bool` and
+  `public_url: Option<String>`: a literal needs them (`false`, `None`). The JSON of `serve` is as it was. Who reads the
+  viewer over a socket sends its address as `Host`. `spruce-vcs-core` did not change.
+
 - **Journals of Codex, Antigravity, Pi and Cursor on a level with Claude Code.** New agents: `spruce agent install
   antigravity` and `spruce agent install pi` (an extension), in a project or with `--global`. The README has a table of
   what is recorded of each agent, with the versions it was tested with.

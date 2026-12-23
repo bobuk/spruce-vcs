@@ -188,7 +188,7 @@ fn step_page_shows_the_undo_command() {
     std::io::BufRead::read_line(&mut std::io::BufReader::new(stderr), &mut line).unwrap();
     let addr = line.split("http://").nth(1).unwrap().split('/').next().unwrap().to_string();
     let mut sock = std::net::TcpStream::connect(&addr).unwrap();
-    write!(sock, "GET /session/s1/{s} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    write!(sock, "GET /session/s1/{s} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
     let mut resp = String::new();
     std::io::Read::read_to_string(&mut sock, &mut resp).unwrap();
     assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
