@@ -5,4 +5,12 @@ created = "2026-12-23T12:37:22Z"
 base = "19eaa7d2a8c37aee87c9c5c43e62aa1cf162563b"
 status = "open"
 head = "53c052ee6118db67578c42f6b23ed18d632135b4"
+ready_head = "53c052ee6118db67578c42f6b23ed18d632135b4"
 external_id = "stepspool#02"
+
+[[revisions]]
+n = 1
+head = "53c052ee6118db67578c42f6b23ed18d632135b4"
+base = "19eaa7d2a8c37aee87c9c5c43e62aa1cf162563b"
+time = "2026-12-23T12:37:34Z"
+desc = "d7637038eef228df"
