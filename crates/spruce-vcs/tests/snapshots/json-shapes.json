@@ -2,6 +2,7 @@
   "branch list": {
     "branches": [
       {
+        "agent_landing": "null",
         "author": "string",
         "closed_reason": "null",
         "conflicts": [],
@@ -28,6 +29,43 @@
     "ok": "bool",
     "online": "bool",
     "recommended_next_commands": []
+  },
+  "branch show by an agent": {
+    "agent_landing": {
+      "agent": "string",
+      "method": "string",
+      "sponsor": "string"
+    },
+    "author": "string",
+    "closed_reason": "null",
+    "conflicts": [],
+    "created": "string",
+    "description": "string",
+    "events": [
+      {
+        "event": "string",
+        "time": "string",
+        "who": "string"
+      }
+    ],
+    "external_id": "null",
+    "fetched_secs_ago": "null",
+    "forked_from": "null",
+    "head": "string",
+    "landed_review": "null",
+    "merged_as": "string",
+    "merged_by": "string",
+    "name": "string",
+    "ok": "bool",
+    "parent": "null",
+    "policy_override": "null",
+    "ready": "bool",
+    "recommended_next_commands": [],
+    "revisions": "number",
+    "split_from": "null",
+    "stat": "string",
+    "status": "string",
+    "structural": []
   },
   "doctor": {
     "checks": [
@@ -294,10 +332,35 @@
         "journals": [
           "string"
         ],
+        "landed_via": "null",
         "merged_by": "string",
         "merged_by_source": "string",
         "pr": "null",
         "review": "null",
+        "sponsor": "null",
+        "time": "string",
+        "title": "string"
+      }
+    ],
+    "fetched_secs_ago": "null",
+    "main": "string",
+    "ok": "bool",
+    "recommended_next_commands": []
+  },
+  "log by an agent": {
+    "commits": [
+      {
+        "author": "null|string",
+        "branch": "null|string",
+        "commit": "string",
+        "head": "null|string",
+        "journals": [],
+        "landed_via": "null|string",
+        "merged_by": "string",
+        "merged_by_source": "string",
+        "pr": "null",
+        "review": "null",
+        "sponsor": "null|string",
         "time": "string",
         "title": "string"
       }
@@ -362,6 +425,7 @@
     ]
   },
   "merge": {
+    "agent_landing": "null",
     "auto_pull": {
       "skipped": [],
       "updated": []
@@ -406,6 +470,7 @@
     "was_ready": "bool"
   },
   "merge --dry-run": {
+    "agent_landing": "null",
     "certified": "bool",
     "head": "string",
     "main": "string",
@@ -443,6 +508,75 @@
     "stat": "string",
     "structural": [],
     "tree": "string"
+  },
+  "merge --dry-run by an agent": {
+    "agent_landing": {
+      "agent": "string",
+      "method": "string",
+      "sponsor": "string"
+    },
+    "certified": "bool",
+    "head": "string",
+    "main": "string",
+    "mergeable": "bool",
+    "ok": "bool",
+    "path_owners": "null",
+    "policy_override": "null",
+    "ready": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "stat": "string",
+    "structural": [],
+    "tree": "string"
+  },
+  "merge --stack by an agent": {
+    "landings": [
+      {
+        "agent_landing": {
+          "agent": "string",
+          "method": "string",
+          "sponsor": "string"
+        },
+        "branch": "string",
+        "commit": "string",
+        "path_owners": "null",
+        "policy_override": "null"
+      }
+    ],
+    "merged": [
+      "string"
+    ],
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ]
+  },
+  "merge by an agent": {
+    "agent_landing": {
+      "agent": "string",
+      "method": "string",
+      "sponsor": "string"
+    },
+    "auto_pull": {
+      "skipped": [],
+      "updated": []
+    },
+    "commit": "string",
+    "head": "string",
+    "journals": [],
+    "main_before": "string",
+    "merged": "string",
+    "ok": "bool",
+    "path_owners": "null",
+    "policy_override": "null",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "stat": "string",
+    "structural": [],
+    "tree": "string",
+    "was_ready": "bool"
   },
   "merge refused": {
     "blockers": [
@@ -579,6 +713,75 @@
     "description": "string",
     "fetched_secs_ago": "null",
     "head": "string",
+    "landing": {
+      "agents": [],
+      "blockers": [
+        {
+          "kind": "string",
+          "message": "string",
+          "next": []
+        }
+      ],
+      "eligible": "bool",
+      "message": "string",
+      "mode": "string",
+      "reason": "string",
+      "setting": "bool"
+    },
+    "locks": {
+      "blocking": [],
+      "held": []
+    },
+    "merge_in_progress": "bool",
+    "ok": "bool",
+    "overlaps": [],
+    "parent": "null",
+    "path_owners": "null",
+    "published": "bool",
+    "ready": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "records": {
+      "conflicted": [],
+      "conflicts": "number",
+      "held": "number",
+      "mode": "string",
+      "pending": "number",
+      "reason": "null"
+    },
+    "sparse": "null",
+    "status": "string",
+    "unresolved_conflicts": []
+  },
+  "status by an agent": {
+    "ahead": "number",
+    "behind_main": "number",
+    "behind_remote": "number",
+    "branch": "string",
+    "changes": [],
+    "changes_requested": [],
+    "conflicts": [],
+    "description": "string",
+    "fetched_secs_ago": "null",
+    "head": "string",
+    "landing": {
+      "agents": [
+        {
+          "eligible": "bool",
+          "email": "string",
+          "message": "null|string",
+          "name": "string",
+          "sponsor": "null|string"
+        }
+      ],
+      "blockers": [],
+      "eligible": "bool",
+      "message": "null",
+      "mode": "string",
+      "reason": "null",
+      "setting": "bool"
+    },
     "locks": {
       "blocking": [],
       "held": []
@@ -616,6 +819,21 @@
     "description": "string",
     "fetched_secs_ago": "null",
     "head": "string",
+    "landing": {
+      "agents": [],
+      "blockers": [
+        {
+          "kind": "string",
+          "message": "string",
+          "next": []
+        }
+      ],
+      "eligible": "bool",
+      "message": "string",
+      "mode": "string",
+      "reason": "string",
+      "setting": "bool"
+    },
     "locks": {
       "blocking": [],
       "held": []
@@ -779,12 +997,14 @@
         "journals": [
           "string"
         ],
+        "landed_via": "null",
         "merged_by": "string",
         "merged_by_source": "string",
         "on_behalf_of": "null",
         "record_pending": "bool",
         "review": "null",
         "role": "null",
+        "sponsor": "null",
         "time": "string",
         "title": "string",
         "violations": []
@@ -800,6 +1020,39 @@
     "ok": "bool",
     "people": "bool",
     "people_file": "null",
+    "recommended_next_commands": [],
+    "verify_file": "null",
+    "violations": "number",
+    "warnings": []
+  },
+  "verify by an agent": {
+    "accepted": "number",
+    "before_spruce": "number",
+    "landings": [
+      {
+        "accepted": "null",
+        "author": "string",
+        "branch": "string",
+        "commit": "string",
+        "head": "string",
+        "journals": [],
+        "landed_via": "null|string",
+        "merged_by": "string",
+        "merged_by_source": "string",
+        "on_behalf_of": "null|string",
+        "record_pending": "bool",
+        "review": "null",
+        "role": "string",
+        "sponsor": "null|string",
+        "time": "string",
+        "title": "string",
+        "violations": []
+      }
+    ],
+    "marks": [],
+    "ok": "bool",
+    "people": "bool",
+    "people_file": "string",
     "recommended_next_commands": [],
     "verify_file": "null",
     "violations": "number",

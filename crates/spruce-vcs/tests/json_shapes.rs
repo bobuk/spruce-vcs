@@ -145,6 +145,39 @@ fn owners() -> Vec<(String, Value)> {
     found
 }
 
+/// What an agent's landings add: `status` of its task, a preview, a landing, a stack, and what is told of them later.
+fn agent_landings() -> Vec<(String, Value)> {
+    let env = Env::new();
+    let dir = env.root.join("app");
+    env.ok(&env.root, &["init", "app", "--local-main"]);
+    env.ok(&dir, &["start", "--name", "people", "People"]);
+    let people = "[[people]]\nname = \"Ann\"\nemail = \"t@example.com\"\n\n[[people]]\nname = \"Claude\"\n\
+                  email = \"claude@agents.example\"\nrole = \"agent\"\non_behalf_of = \"t@example.com\"\n\n\
+                  [[people]]\nname = \"Codex\"\nemail = \"codex@agents.example\"\nrole = \"agent\"\n";
+    std::fs::write(dir.join(".spruce/people.toml"), people).unwrap();
+    env.ok(&dir, &["finish"]);
+    env.ok(&dir, &["merge", "people"]);
+    let task = |name: &str, args: &[&str]| {
+        env.ok(&dir, &[&["start", "--name", name, "Task"], args].concat());
+        std::fs::write(dir.join(name), "1\n").unwrap();
+        env.ok(&dir, &["finish"]);
+    };
+    let agent = ["--agent", "claude@agents.example"];
+    task("t1", &[]);
+    let mut found = vec![];
+    let mut take = |name: &str, args: &[&str]| found.push((format!("{name} by an agent"), shape(&env.ok(&dir, args))));
+    take("status", &["status"]);
+    take("merge --dry-run", &[&["merge", "t1", "--dry-run"], &agent[..]].concat());
+    take("merge", &[&["merge", "t1"], &agent[..]].concat());
+    take("branch show", &["branch", "show", "t1"]);
+    task("t2", &[]);
+    task("t3", &["--on", "t2"]);
+    take("merge --stack", &[&["merge", "t3", "--stack"], &agent[..]].concat());
+    take("log", &["log"]);
+    take("verify", &["verify"]);
+    found
+}
+
 #[test]
 fn json_shapes_are_stable_and_documented() {
     let env = Env::new();
@@ -238,6 +271,7 @@ fn json_shapes_are_stable_and_documented() {
     got.insert("safe check".into(), shape(&v));
     got.insert("doctor".into(), doctor());
     got.extend(owners());
+    got.extend(agent_landings());
     got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();

@@ -252,7 +252,11 @@ fn check_head(repo: &Repo, name: &str, head: &str, opts: &MergeOpts) -> Result<(
 /// A push that ended with an error landed all the same: its answer was lost on the way. `before`: main it went onto.
 fn landed_anyway(repo: &Repo, name: &str, squash: &str, before: &str) -> bool {
     let recorded = || meta::read(&repo.git, name).ok().flatten().and_then(|(m, _)| m.merged_as);
-    if repo.fetch().is_err() || recorded().as_deref() != Some(squash) {
+    if repo.fetch().is_err() {
+        crate::fetched::forget(repo);
+        return false;
+    }
+    if recorded().as_deref() != Some(squash) {
         return false;
     }
     if repo.is_local_main() && repo.main_head().as_deref() == Some(before) {

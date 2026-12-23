@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+- **Registered agents land their verified work: `spruce merge <task> --agent <email>`.** Until now an agent stopped at
+  `spruce finish` and a person merged. Where main allows it, the agent now runs the project's checks, finishes, lands
+  exactly the commit it checked (`--head`), and says so once main has it. `finish`, pushes and hooks still land nothing.
+  - **On by default in new projects only.** `spruce init` writes `[merge] agent = true` into the config of a new project.
+    An existing project changes nothing: without the key people land, and `spruce status` says how to change that;
+    `agent = false` is the same without the advice. Repeated `init` and updates touch no config.
+  - **A person still has to register the agent**: in `.spruce/people.toml`, `role = "agent"`, its exact address, and
+    `on_behalf_of` a person listed there, who answers for it. spruce registers nobody and picks no sponsor.
+  - Only main right before the landing decides, again at each retry and for each branch of a `--stack`. A branch cannot
+    allow itself, a personal config can only forbid. New blockers of `merge_policy` (exit 9): `agent_landing_off`,
+    `agent_not_registered`, `no_sponsor`.
+  - The merge policy and path owners hold as for people, more strictly: no `--override` (`agent_override`), and approvals
+    given as the agent, as the task's author or under the clone's git identity do not count.
+  - `Spruce-Merged-By` and `merged_by` name the agent, also under a person's git identity; new trailers
+    `Spruce-Landed-Via: agent` and `Spruce-Sponsor`, `agent_landing` in the task's record. `spruce verify` judges such a
+    landing by the rules main had right before it. Other landings by an `agent` are `agent_landed`, as before.
+  - A landing whose push got no answer is looked up before it counts as failed, so it is not repeated.
+  - `spruce status` (also `init`, `agent run`) shows who lands and what is in an agent's way: `landing` in JSON.
+    `already_merged` now says `merged_as` and `merged_by`. JSON fields are only added (docs/json.md).
+
+  **To let agents land in an existing project**, land these yourself, then reinstall the instructions (`spruce agent
+  install <claude|codex|gemini|cursor>`, with `--global` where they are global, or `spruce doctor --fix`; the old ones
+  say never to merge):
+
+  ```toml
+  # .spruce/config.toml
+  [merge]
+  agent = true
+  ```
+
+  ```toml
+  # .spruce/people.toml, next to the person's own entry
+  [[people]]
+  name = "Claude"
+  email = "claude@agents.example"
+  role = "agent"
+  on_behalf_of = "ann@example.com"
+  ```
+
+  **What CM changes.** Nothing to go on as it is: the train lands as `external_agent`, `trailers()`, `branch_merged` and
+  `merge_blockers` work as before, and `merge.agent` does not concern it.
+  - To build: `BranchMeta` has the new field `agent_landing: Option<AgentLanding>`, `Merged` too, `Landing` has
+    `landed_via: Option<String>` and `sponsor: Option<String>`: a literal without `..Default::default()` needs them
+    (`None`). `BlockerKind` has the new variants `AgentLandingOff`, `AgentNotRegistered` and `NoSponsor` (it is
+    `non_exhaustive`). `Options`, `Identity`, `Adopt`, `MergeOpts` and `config::Merge` are as they were; nothing was
+    renamed or removed. New: `Repo::branch_merge_as_agent`, `Repo::landing_mode`, `agent_landing`.
+  - `DEFAULT_CONFIG` has `agent = true`: a program that creates projects with it and does not want that changes the line.
+  - The installed instructions tell an agent in a CM Run (`CM_RUN_PGID` is set) to follow CM and land nothing. A Run that
+    does not set it has to say so in its prompt.
+  - Older versions read the new records and drop `agent_landing` when they write one again; their `verify` reports every
+    landing by an agent. Install this version everywhere, CI too, before a project turns this on.
+
 - **Path owners: `.spruce/owners` on main names who must approve changes of which files.** Lines are those of CODEOWNERS
   (the last one that matches wins, one without owners takes files out), `include .github/CODEOWNERS` takes them from
   there, and `approvals=N` asks for more than one owner. Owners are `Name <email>`, an exact address, or `@login` of

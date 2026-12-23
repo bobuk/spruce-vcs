@@ -2,11 +2,16 @@
 
 `spruce verify` checks `main` against spruce's rules: every commit is a spruce landing whose branch metadata says it
 was merged as that commit, landed by someone `.spruce/people.toml` lists as a person (or an external agent acting for
-one), and every mark moved only forward. It exits 1 on violations. A hosting does not know these rules, so run it in
+one, or an agent that [main allowed to land](../README.md#landings-by-agents) right before that landing), and every mark moved only forward. It exits 1 on violations. A hosting does not know these rules, so run it in
 CI; see [Protecting main](../README.md#protecting-main) for the part the hosting can enforce.
 
 CI checkouts leave out what verify reads: they are shallow and do not fetch `refs/spruce/*` or `refs/marks/*`. Both
 recipes below fetch them first.
+
+Landings by agents are judged by the `.spruce/config.toml` and `.spruce/people.toml` of the commit before them, which is one
+more reason for the full history. CI has no local `people.toml`: without the file on `main`, verify there cannot tell
+whether the agent of a landing was registered. verify runs none of the project's checks and knows no result of them: the
+agent runs those before it lands, and a CI job of the project on `main` is what repeats them.
 
 Pushing marks and branch metadata starts no workflow or pipeline (they are not branches), so run verify on a schedule
 as well as on pushes to `main`.

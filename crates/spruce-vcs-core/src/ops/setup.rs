@@ -43,8 +43,9 @@ pub(crate) fn configure_refspecs(repo: &Repo, journals: &[String]) -> Result<()>
 
 /// Set up spruce in `dir` (created and `git init`ed when needed). Relative paths must be resolved by the caller.
 /// `config`: the `.spruce/config.toml` written into a repository without commits (e.g. [`DEFAULT_CONFIG`](crate::config::DEFAULT_CONFIG) plus the
-/// caller's own sections); a repository that has commits or a config keeps what it has, whatever `config` says. With `opts.main = Some(Main::Local(..))` no remote is needed: main is a local branch
-/// (recorded as `main = "local"` in the repository's personal config, and in a new `.spruce/config.toml`).
+/// caller's own sections); a repository that has commits or a config keeps what it has, whatever `config` says.
+/// With `opts.main = Some(Main::Local(..))` no remote is needed: main is a local branch (recorded as `main = "local"` in
+/// the repository's personal config, and in a new `.spruce/config.toml`).
 pub fn init(
     dir: PathBuf,
     remote: Option<String>,

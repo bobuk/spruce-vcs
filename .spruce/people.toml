@@ -13,4 +13,4 @@ on_behalf_of = "bobuk@rubedo.cloud"
 [[people]]
 name = "Claude"
 email = "noreply@anthropic.com"
-role = "agent"              # works on branches; a landing by it is a violation
+role = "agent"              # works on branches; a landing by it is a violation (merge.agent = false)

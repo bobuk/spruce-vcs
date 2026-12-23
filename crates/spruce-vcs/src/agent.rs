@@ -169,11 +169,12 @@ The steps, in this order:
 ```sh
 spruce --json status                       # landing.mode, landing.agents, branch
 spruce --json review                       # change requests and comments: settle them first
-spruce pull                                # main as it is now, conflicts resolved
 spruce commit                              # everything that is to land
+spruce --json pull                         # main as it is now; `conflicts` must be empty, else resolve them first
 spruce --json status                       # <head> is `head`; `changes` must be empty
+<description>                              # write <file>, outside the repository: what and why, the message on main
 <checks>                                   # the project's own checks, all of them, on exactly this head
-spruce --json finish --desc-file <file>    # the description becomes the commit message on main: what and why
+spruce --json finish --desc-file <file>    # commits nothing new: the head stays <head>
 spruce --json merge <task> --agent <email> --head <head>
 spruce --json branch show <task>           # `status` is `merged`
 spruce --json log -n 20                    # its `merged_as` is on main
@@ -181,17 +182,18 @@ spruce --json log -n 20                    # its `merged_as` is on main
 
 - **Checks are yours to run**: what AGENTS.md, CLAUDE.md, the README or CI of the project say. spruce runs none and keeps
   no result. A result is about one head: when `finish` says `committed` or another `head`, or anything else moved the
-  branch, it is void; begin again at `spruce pull`.
-- **A check fails, a conflict (exit 5), changes requested**: fix it, then begin again at `spruce pull`: checks and
-  `finish` too, every time.
-- **`head_moved`, `not_ready`**: the branch is not what you checked. Begin again at `spruce pull`.
+  branch, it is void; begin again at `spruce commit`.
+- **A check fails, `conflicts` after a pull, a conflict (exit 5), `changes_requested`**: fix it, then begin again at
+  `spruce commit`: checks and `finish` too, every time. A request you cannot meet with a change is for a person to
+  decide: stop.
+- **`head_moved`, `not_ready`**: the branch is not what you checked. Begin again at `spruce commit`.
 - **The delivery failed** (exit 6, `remote_rejected`, `main_moved`, a crash): look before you try again, with
   `spruce --json branch show <task>`. `merged` (or an `already_merged` error): it has landed, do not land it again.
   Still `open`: run the same `spruce merge` once more; when that fails too, stop.
 - **Stop and leave the task open** when an approval is missing (`missing_approvals`, `missing_owner_approvals`), agents may
-  not land (`agent_landing_off`, `agent_not_registered`, `no_sponsor`), a person has to decide, or a check cannot be run
-  here. Tell the user the reason and the next step (`message` and `next` of the blocker). An unavailable check is not a
-  passed one.
+  not land (`agent_landing_off`, `agent_not_registered`, `no_sponsor`), a person has to decide, a check cannot be run
+  here, or spruce refuses for any other reason. Tell the user the reason and the next step (`message` and `next` of the
+  blocker). An unavailable check is not a passed one.
 - **Never help yourself to it**: no `--override`, no `spruce review --approve` of your own work, no `spruce merge` without
   `--agent`, no edit of `merge.agent` or `.spruce/people.toml` to let yourself in. Registering an agent and answering
   for it (`role = "agent"`, `on_behalf_of`) is for a person to do and to land; say what is missing.
