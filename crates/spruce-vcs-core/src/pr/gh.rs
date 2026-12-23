@@ -21,6 +21,14 @@ impl Default for Gh {
     }
 }
 
+impl Gh {
+    /// The one the `spruce` program runs: `$SPRUCE_GH`, else `gh` from `PATH`.
+    pub fn from_env() -> Gh {
+        let named = std::env::var_os("SPRUCE_GH").filter(|p| !p.is_empty());
+        named.map_or_else(Gh::default, |p| Gh { program: PathBuf::from(p), env: vec![] })
+    }
+}
+
 /// A GitHub repository: the host (`github.com`, or a GitHub Enterprise host) and `owner/name`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GhRepo {
@@ -149,6 +157,23 @@ impl Gh {
         }
         let out = self.run(dir, &args)?;
         serde_json::from_str(&out).map_err(|e| Error::new(GENERAL, "gh_output", format!("gh api {path}: {e}")))
+    }
+
+    /// `gh api -X PATCH PATH -f key=value`: the changed object.
+    pub fn api_patch(&self, dir: &Path, host: &str, path: &str, key: &str, value: &str) -> Result<Value> {
+        let field = format!("{key}={value}");
+        let mut args = vec!["api", "-X", "PATCH"];
+        Self::host_args(host, &mut args);
+        args.extend([path, "-f", &field]);
+        let out = self.run(dir, &args)?;
+        serde_json::from_str(&out).map_err(|e| Error::new(GENERAL, "gh_output", format!("gh api {path}: {e}")))
+    }
+
+    /// The login `gh` works as. (GraphQL also tells it to the token of an app, which has no `user`.)
+    pub fn viewer(&self, dir: &Path, host: &str) -> Result<String> {
+        let v = self.graphql(dir, host, "query{viewer{login}}", &[], &[])?;
+        let login = v["viewer"]["login"].as_str().filter(|l| !l.is_empty()).map(String::from);
+        login.ok_or_else(|| Error::new(GENERAL, "gh_output", "GitHub did not say who gh is logged in as"))
     }
 
     /// `gh api graphql -f query=Q -f k=v ... -F k=n ...`: the `data` object. `strings` go as they are (`-f`),

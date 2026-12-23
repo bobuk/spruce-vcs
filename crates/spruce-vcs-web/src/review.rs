@@ -128,7 +128,15 @@ pub fn post(root: &Path, path: &str, access: Access, body: &[u8]) -> Resp {
                 Verdict::Approve => "Approved.".to_string(),
             })
         }
-        "merge" => merge_cmd::merge_in(&repo, name.clone(), &merge_cmd::MergeOpts::default()).map(|o| o.human),
+        "merge" => {
+            // (as `spruce merge`: with the task's pull request)
+            let opts = merge_cmd::MergeOpts { gh: Some(spruce_vcs_core::pr::Gh::from_env()), ..Default::default() };
+            merge_cmd::merge_in(&repo, name.clone(), &opts).map(|o| {
+                // (what is on main but not done on GitHub yet, among others)
+                let warnings = repo.take_journal_warnings();
+                [vec![o.human], warnings].concat().join("\n")
+            })
+        }
         "close" => {
             let reason = Some(field("reason")).filter(|r| !r.is_empty());
             branch_cmd::close_in(&repo, vec![name.clone()], reason).map(|o| o.human)

@@ -276,7 +276,7 @@ fn seen(dir: &Path, url: &str, limit: Limit) -> Seen {
             at.host = h.trim().to_string();
         }
     }
-    let gh = crate::gh();
+    let gh = spruce_vcs_core::pr::Gh::from_env();
     let mut c = Command::new(&gh.program);
     c.current_dir(dir).envs(gh.env.iter().map(|(k, v)| (k, v)));
     c.args(["api", "--hostname", &at.host, &format!("repos/{}", at.repo)]);

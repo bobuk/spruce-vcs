@@ -212,6 +212,8 @@ fn merge(d: &mut Discussion, f: &Fetched, pr: &PrRef, red: &Redactor, n: &mut Pr
     d.format = data::FORMAT;
     (d.host, d.repo, d.number, d.url, d.author) =
         (pr.host.clone(), pr.repo.clone(), pr.number, pr.url.clone(), pr.author.clone());
+    // (kept when GitHub does not say it: the account may be gone)
+    d.author_id = v["user"]["id"].as_u64().or(d.author_id);
     d.title = red.redact(&data::s(v, "title"));
     d.body = red.redact(&data::s(v, "body"));
     d.state = data::state_of(v);
@@ -222,7 +224,7 @@ fn merge(d: &mut Discussion, f: &Fetched, pr: &PrRef, red: &Redactor, n: &mut Pr
     d.created = data::s(v, "created_at");
     d.synced = now();
     for mut c in f.comments.iter().filter_map(data::comment_of) {
-        c.body = red.redact(&c.body);
+        c.body = red.redact(&super::threads::unmarked(&c.body));
         n.comments += upsert(&mut d.comments, c.clone(), |x| x.id == c.id) as usize;
     }
     let mut new_reviews = vec![];

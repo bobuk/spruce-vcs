@@ -277,6 +277,7 @@ fn main_record(tree: &[u8]) -> Option<&'static str> {
                 | crate::checks::FILE
                 | crate::pr::FILE
                 | crate::agent_landing::FILE
+                | crate::ops::revert::FILE
         ) || n.starts_with(crate::pr::FILE_PREFIX)
     };
     let has = |name: &str| names.iter().any(|n| n == name);
@@ -569,6 +570,7 @@ mod tests {
             crate::checks::FILE,
             "description.md",
             crate::pr::FILE,
+            crate::ops::revert::FILE,
             crate::review::FILE,
         ];
         assert_eq!(main_record(&tree(&names)), Some("branch.toml"));

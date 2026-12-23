@@ -1,13 +1,69 @@
 //! `spruce revert`: undo a task on main through a new task branch that lands like any other (by a person, or by an
 //! agent where main allows it: see [`crate::agent_landing`]).
+//!
+//! The record of that task names the landing it takes back ([`FILE`]). Preparing it says nothing about the landing; when
+//! it lands itself, the same push writes [`BranchMeta::reverted`] into the record of the task that is taken back.
 
 use super::{branch, work};
 use crate::error::{CONFLICT, Error, Result, USAGE};
-use crate::meta;
+use crate::meta::{self, BranchMeta, Reverted, meta_ref};
 use crate::output::Out;
-use crate::repo::Repo;
+use crate::repo::{RefUpdate, Repo};
 use crate::util::{short, slug};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+/// The file in the record of a revert task that names what it reverts. (Its description does too, and anybody may write
+/// another one.)
+pub(crate) const FILE: &str = "revert.toml";
+
+#[derive(Serialize, Deserialize)]
+struct Reverts {
+    #[serde(default)]
+    format: u32,
+    /// The commit on main.
+    commit: String,
+}
+
+/// [`FILE`] for a task that reverts `commit`: (name, blob).
+pub(crate) fn names(repo: &Repo, commit: &str) -> Result<(String, String)> {
+    let text = toml::to_string(&Reverts { format: meta::FORMAT, commit: commit.into() })?;
+    repo.check_record(FILE, text.as_bytes(), "")?;
+    Ok((FILE.into(), repo.write_blob(text.as_bytes())?))
+}
+
+/// What the task whose record is the commit `record` reverts, if it is a revert.
+pub(crate) fn of(repo: &Repo, record: &str) -> Option<String> {
+    let r: Reverts = toml::from_str(&repo.git.show_file(record, FILE)?).ok()?;
+    Some(r.commit)
+}
+
+/// The revert of `commit` lands as `by`: the change of the record of the task that had landed as `commit`. `None`: there
+/// is none, or it says so already.
+pub(crate) fn note(repo: &Repo, commit: &str, by: &str) -> Result<Option<RefUpdate>> {
+    let args = ["log", "-1", "--format=%(trailers:key=Spruce-Branch,valueonly,separator=)", commit, "--"];
+    let task = repo.git.run(&args).unwrap_or_default().trim().to_string();
+    if task.is_empty() {
+        return Ok(None);
+    }
+    let Some((m, old)) = meta::read(&repo.git, &task)? else { return Ok(None) };
+    if m.merged_as.as_deref() != Some(commit) || m.reverted.iter().any(|r| r.merged_as == commit) {
+        return Ok(None);
+    }
+    let mut nm = m.clone();
+    nm.reverted.push(Reverted { merged_as: commit.into(), reverted_by: by.into() });
+    let c = meta::write(&repo.git, &nm, &[old.clone(), m.head.clone()], &format!("reverted by {}", short(by)))?;
+    Ok(Some(RefUpdate { src: Some(c), dst: meta_ref(&task), expect: Some(old) }))
+}
+
+/// All that the record `after` has new over `before` is that the task was reverted by `by`: what [`note`] writes.
+pub(crate) fn is_note(repo: &Repo, before: &str, after: &str, by: &str) -> bool {
+    let read = |c: &str| meta::read_commit(&repo.git, c).ok();
+    let text = |m: &BranchMeta| toml::to_string(m).unwrap_or_default();
+    let (Some(b), Some(mut a)) = (read(before), read(after)) else { return false };
+    let noted = a.reverted.pop().is_some_and(|r| r.reverted_by == by);
+    noted && text(&a) == text(&b)
+}
 
 pub fn revert(repo: &Repo, target: String, name: Option<String>) -> Result<Out> {
     let _ = repo.fetch_soft();
@@ -49,10 +105,11 @@ pub fn revert(repo: &Repo, target: String, name: Option<String>) -> Result<Out> 
         }
     }
     branch::start_in(repo, &format!("Revert \"{title}\""), Some(name.clone()), false, None)?;
-    meta::mutate(repo, &name, "desc", |m| {
+    let reverts = |m: &mut BranchMeta, _: &(), _: &[(String, String)]| {
         m.description = desc.clone();
-        Ok(())
-    })?;
+        Ok(vec![names(repo, &sha)?])
+    };
+    meta::change_files(repo, &name, || Ok(()), |_| "desc".into(), reverts)?;
     if let Err(e) = crate::safe::stage::revert(repo, &sha) {
         let files = repo.conflicts();
         if files.is_empty() {

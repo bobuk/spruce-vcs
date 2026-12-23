@@ -17,6 +17,9 @@ pub struct Discussion {
     pub number: u64,
     pub url: String,
     pub author: String,
+    /// GitHub's id of the author: with the login it makes the address that credits them when their email is hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<u64>,
     #[serde(default)]
     pub title: String,
     #[serde(default)]

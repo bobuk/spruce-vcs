@@ -180,7 +180,7 @@ fn save(repo: &Repo, k: &Known) -> Result<()> {
 /// The clone's lock on its records, given back when dropped (or when the process ends in whatever way).
 pub(crate) struct Locked(#[allow(dead_code)] std::fs::File);
 
-fn lock_file(repo: &Repo, name: &str, patience: Duration) -> Result<Locked> {
+pub(crate) fn lock_file(repo: &Repo, name: &str, patience: Duration) -> Result<Locked> {
     let path = repo.common_dir.join("spruce").join(name);
     std::fs::create_dir_all(path.parent().expect("a folder"))?;
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
