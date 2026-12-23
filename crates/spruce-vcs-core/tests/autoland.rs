@@ -208,7 +208,7 @@ impl World {
     /// `f` ends with an error, and neither main nor the tasks changed; `open` still are.
     fn stays<T: std::fmt::Debug, E>(&self, open: &[&str], f: impl FnOnce() -> Result<T, E>) -> E {
         let before = self.refs();
-        let e = f().map(|t| format!("{t:?}")).err().expect("refused");
+        let e = f().map(|t| format!("{t:?}")).expect_err("refused");
         assert_eq!(self.refs(), before, "a refusal moves nothing");
         for name in open {
             assert_eq!(self.record(name).status, Status::Open);
