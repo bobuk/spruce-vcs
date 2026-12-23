@@ -9,6 +9,7 @@ pub mod accept;
 mod anonymous;
 pub mod api;
 pub mod branch_wait;
+pub mod checks;
 pub mod config;
 pub mod error;
 mod fetched;
@@ -67,6 +68,7 @@ pub mod visibility;
 pub mod why;
 
 pub use api::{Adopt, MergeError, Step};
+pub use checks::{Check, NewCheck, Outcome};
 pub use error::{Error, ErrorKind, Result};
 pub use journal_spool::StepOutcome;
 pub use marks::Mark;

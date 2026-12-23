@@ -18,8 +18,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree, worktree_gc};
 use spruce_vcs_core::{
-    Options, Out, Repo, journal, journal_prune, journal_store, journal_stream, lockmerge, mark_follow, marks, records,
-    remote_read, search, sparse, usage, why,
+    NewCheck, Options, Out, Outcome, Repo, journal, journal_prune, journal_store, journal_stream, lockmerge,
+    mark_follow, marks, records, remote_read, search, sparse, usage, why,
 };
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -59,6 +59,16 @@ pub fn read_text(path: &Path) -> Result<String> {
 /// `--file F` / `--desc-file F`: read here (stdin included), passed to the core as text.
 fn text_arg(f: Option<PathBuf>) -> Result<Option<String>> {
     f.map(|f| read_text(&f)).transpose()
+}
+
+/// `--output-file F`: what a program printed is not always text.
+fn output_arg(path: &Path) -> Result<String> {
+    let mut bytes = vec![];
+    match path == Path::new("-") {
+        true => std::io::stdin().read_to_end(&mut bytes)?,
+        false => std::fs::File::open(path)?.read_to_end(&mut bytes)?,
+    };
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[derive(Parser)]
@@ -187,9 +197,22 @@ enum Cmd {
         /// Keep the worktree and print its path
         #[arg(long)]
         keep: bool,
+        /// Record how the command ended as the result of the check NAME, at the commit it ran on: a success when it
+        /// exits with 0, else a failure (see `spruce check record`). Not with --take: such a tree is no commit
+        #[arg(long, value_name = "NAME")]
+        check: Option<String>,
+        /// The task the result belongs to (default: the one --rev names, else the current one)
+        #[arg(long, value_name = "TASK", requires = "check")]
+        task: Option<String>,
         /// The command and its arguments
         #[arg(last = true, required = true, value_name = "CMD")]
         command: Vec<String>,
+    },
+    /// Results of checks (tests, linters, CI jobs) of a task at a commit; `[merge] required_checks` names those a landing
+    /// needs
+    Check {
+        #[command(subcommand)]
+        cmd: CheckCmd,
     },
     /// Checkpoint all changes (no staging, no message)
     Commit {
@@ -249,8 +272,8 @@ enum Cmd {
         dry_run: bool,
     },
     /// Squash-merge a branch into main: marked ready at its head, with no change request open there,
-    /// `merge.required_approvals` approvals, and those of path owners for the protected files it changes
-    /// (.spruce/owners on main); else exit 9 (`merge_policy`), also with --dry-run
+    /// `merge.required_approvals` approvals, a success there of each of `merge.required_checks`, and the approvals of
+    /// path owners for the protected files it changes (.spruce/owners on main); else exit 9 (`merge_policy`), also with --dry-run
     Merge {
         branch: Option<String>,
         /// Land the open branches it is stacked on first, bottom up
@@ -261,8 +284,8 @@ enum Cmd {
         dry_run: bool,
         #[arg(long, requires = "dry_run")]
         offline: bool,
-        /// Land although the merge policy (ready, no open change request, approvals) does not allow it, and keep REASON
-        /// (one line) and what was bypassed in the task's record. Nothing else is bypassed: not path owners, a conflict,
+        /// Land although the merge policy (ready, no open change request, approvals, checks) does not allow it, and keep
+        /// REASON (one line) and what was bypassed in the task's record. Nothing else is bypassed: not path owners, a conflict,
         /// a lock, or what safe mode refuses
         #[arg(long = "override", value_name = "REASON")]
         override_reason: Option<String>,
@@ -558,6 +581,37 @@ enum OpCmd {
         /// Put local refs back even if they moved since
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CheckCmd {
+    /// Record a result: for CI and other programs that ran the check themselves (`spruce run --check` runs a command and
+    /// records how it ended). The last result of a name at a commit counts, the earlier ones stay as history
+    Record {
+        /// The name of the check, as in `[merge] required_checks`
+        name: String,
+        /// How it ended
+        #[arg(long, value_name = "OUTCOME", value_parser = ["success", "failure"])]
+        outcome: String,
+        /// The task (default: the current one)
+        #[arg(long)]
+        task: Option<String>,
+        /// The commit that was checked (default: HEAD); its full id is recorded
+        #[arg(long, value_name = "REV")]
+        commit: Option<String>,
+        /// When it ended, RFC 3339 (default: now)
+        #[arg(long, value_name = "TIME")]
+        completed_at: Option<String>,
+        /// Where more can be read (http or https), shared with the result; credentials in it are not stored
+        #[arg(long, value_name = "URL")]
+        link: Option<String>,
+        /// What it printed: redacted, at most the last 16 KiB, kept in this clone only
+        #[arg(long, value_name = "TEXT", conflicts_with = "output_file")]
+        output: Option<String>,
+        /// The same from a file (`-`: stdin)
+        #[arg(long, value_name = "FILE")]
+        output_file: Option<PathBuf>,
     },
 }
 
@@ -1547,6 +1601,14 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                 false => review::review(repo, branch, comment, request_changes, approve),
             }
         }
+        Cmd::Check { cmd } => {
+            let CheckCmd::Record { name, outcome, task, commit, completed_at, link, output, output_file } = cmd;
+            let outcome = if outcome == "success" { Outcome::Success } else { Outcome::Failure };
+            let output = output.or(output_file.map(|f| output_arg(&f)).transpose()?);
+            let new = NewCheck { task, commit, completed_at, link, output, ..NewCheck::new(name, outcome) };
+            let done = repo.record_check(&new)?;
+            Ok(Out::new(done.human(), serde_json::json!({ "check": done.json() })))
+        }
         Cmd::Close { names, reason } => branch::close(repo, names, reason),
         Cmd::Branch { cmd } => match cmd.unwrap_or(BranchCmd::List { all: false, ready: false }) {
             BranchCmd::List { all, ready } => branch::list(repo, all, ready),
@@ -2028,10 +2090,11 @@ fn main() {
         );
         std::process::exit(code);
     }
-    if let Cmd::Run { rev, takes, keep, command } = cli.cmd {
+    if let Cmd::Run { rev, takes, keep, check, task, command } = cli.cmd {
         let code = match open_repo() {
             Ok(repo) => {
-                let code = throwaway::main(&repo, throwaway::Args { rev, takes, keep, command }, cli.json, cli.color);
+                let args = throwaway::Args { rev, takes, keep, check, task, command };
+                let code = throwaway::main(&repo, args, cli.json, cli.color);
                 if code == 0 {
                     write_waiting();
                 }

@@ -4,16 +4,19 @@
 //! - it is marked ready (`not_ready`);
 //! - the last verdict is not a change request, and no thread on its lines waits for a requested fix
 //!   (`changes_requested`, see [`Review::requests`]);
-//! - `[merge] required_approvals` different reviewers approve it (`missing_approvals`).
+//! - `[merge] required_approvals` different reviewers approve it (`missing_approvals`);
+//! - the last recorded result of each of `[merge] required_checks` is a success (`missing_checks`, `failed_checks`, see
+//!   [`crate::checks`]). Nothing is run for it, and what a pull request says of its checks is no such result.
 //!
 //! And of what the landing changes on main: the owners `.spruce/owners` names approve it (`missing_owner_approvals`, see
 //! [`crate::owners`]), by rules that can be used (`invalid_owner_rules`).
 //!
 //! Every attempt of a landing asks again, on the metadata it is about to replace. `--override <reason>` lands past the
-//! first three and nothing else; the reason and what it bypassed stay in the record of the landing ([`PolicyOverride`]).
+//! first four and nothing else; the reason and what it bypassed stay in the record of the landing ([`PolicyOverride`]).
 //! `Repo::branch_merged` only records a landing made elsewhere: who moves main without spruce asks
 //! [`Repo::merge_blockers`](crate::Repo::merge_blockers) first.
 
+use crate::checks;
 use crate::error::{Error, ErrorKind, Result, USAGE};
 use crate::meta::{BranchMeta, Status};
 use crate::owners::{PathOwners, Trouble};
@@ -38,6 +41,10 @@ pub enum BlockerKind {
     MissingOwnerApprovals,
     /// The rules in `.spruce/owners` cannot be used. No override lets it past.
     InvalidOwnerRules,
+    /// Required checks have no result at the commit.
+    MissingChecks,
+    /// The last result of required checks at the commit is a failure.
+    FailedChecks,
 }
 
 impl BlockerKind {
@@ -48,12 +55,14 @@ impl BlockerKind {
             BlockerKind::MissingApprovals => "missing_approvals",
             BlockerKind::MissingOwnerApprovals => "missing_owner_approvals",
             BlockerKind::InvalidOwnerRules => "invalid_owner_rules",
+            BlockerKind::MissingChecks => "missing_checks",
+            BlockerKind::FailedChecks => "failed_checks",
         }
     }
 
     /// `--override` lets it past.
     pub fn can_override(&self) -> bool {
-        matches!(self, BlockerKind::NotReady | BlockerKind::ChangesRequested | BlockerKind::MissingApprovals)
+        !matches!(self, BlockerKind::MissingOwnerApprovals | BlockerKind::InvalidOwnerRules)
     }
 }
 
@@ -80,6 +89,9 @@ pub struct Blocker {
     /// The threads whose requested fix is not resolved; only of `changes_requested`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<String>,
+    /// The names of the checks; only of `missing_checks` and `failed_checks`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
 }
 
 /// In the record of a landing: the policy did not allow it, and someone landed it anyway.
@@ -98,7 +110,8 @@ impl PolicyOverride {
     }
 }
 
-/// What keeps the branch `m` from landing at `head`: every condition that is not met.
+/// What keeps the branch `m` from landing at `head`, by its record and its review: every condition that is not met.
+/// Checks and path owners are not among them ([`of_branch`] has all).
 pub fn blockers(m: &BranchMeta, review: &Review, head: &str, required: u64) -> Vec<Blocker> {
     let (b, at) = (&m.name, short(head));
     let approvals = review.approvals(head);
@@ -113,6 +126,7 @@ pub fn blockers(m: &BranchMeta, review: &Review, head: &str, required: u64) -> V
         next: next.to_vec(),
         path_owners: None,
         threads: vec![],
+        checks: vec![],
     };
     let mut found = vec![];
     if m.ready_head.as_deref() != Some(head) {
@@ -171,6 +185,7 @@ pub(crate) fn owner_blockers(
         next: vec![next],
         path_owners: Some(o.clone()),
         threads: vec![],
+        checks: vec![],
     };
     let mut found = vec![];
     if let (Some(t), Some(e)) = (o.trouble, &o.error) {
@@ -207,20 +222,89 @@ pub(crate) fn owner_blockers(
     found
 }
 
-/// [`blockers`] with the reviews of the metadata commit `m` was read from, and the threshold of now.
+/// What the required checks have against landing `m` at `head`; `commit`: its metadata commit, when it has one. A record
+/// of checks that cannot be read has no results.
+pub(crate) fn check_blockers(
+    repo: &Repo,
+    m: &BranchMeta,
+    commit: Option<&str>,
+    head: &str,
+    main: Option<&str>,
+) -> Vec<Blocker> {
+    let required = required_checks(repo, main);
+    if required.is_empty() {
+        return vec![];
+    }
+    let (b, at) = (&m.name, short(head));
+    let (all, trouble) = match commit.map(|c| checks::read_at(&repo.git, c)).transpose() {
+        Ok(all) => (all.unwrap_or_default(), None),
+        Err(e) => (vec![], Some(e.message.clone())),
+    };
+    let lack = checks::lack(&all, b, head, &required);
+    let blocker = |kind, message: String, names: Vec<String>| Blocker {
+        kind,
+        branch: b.clone(),
+        head: head.to_string(),
+        ready_head: m.ready_head.clone(),
+        approvals: commit.map(|c| review::read_at(&repo.git, c).approvals(head)).unwrap_or_default(),
+        required_approvals: required_approvals(repo, main),
+        message,
+        next: names.iter().map(|n| checks::remedy(n, b)).collect(),
+        path_owners: None,
+        threads: vec![],
+        checks: names,
+    };
+    let mut found = vec![];
+    if !lack.missing.is_empty() {
+        let named = |n: &String| match lack.stale.iter().find(|c| &c.name == n) {
+            Some(c) => format!("{n} (the last result, {}, is of {})", c.outcome.as_str(), short(&c.commit)),
+            None => n.clone(),
+        };
+        let names = lack.missing.iter().map(named).collect::<Vec<_>>().join(", ");
+        let why = trouble.map(|t| format!(": {t}")).unwrap_or_default();
+        let message = format!("{b} has no result of the required check(s) {names} at {at}{why}");
+        found.push(blocker(BlockerKind::MissingChecks, message, lack.missing.clone()));
+    }
+    if !lack.failed.is_empty() {
+        let names: Vec<String> = lack.failed.iter().map(|c| c.name.clone()).collect();
+        let message = format!("the required check(s) {} of {b} failed at {at}", names.join(", "));
+        found.push(blocker(BlockerKind::FailedChecks, message, names));
+    }
+    found
+}
+
+/// [`blockers`] with the reviews of the metadata commit `m` was read from and the threshold of now, and
+/// [`check_blockers`].
 pub(crate) fn blockers_at(repo: &Repo, m: &BranchMeta, commit: &str, head: &str, main: Option<&str>) -> Vec<Blocker> {
-    blockers(m, &review::read_at(&repo.git, commit), head, required_approvals(repo, main))
+    let mut found = blockers(m, &review::read_at(&repo.git, commit), head, required_approvals(repo, main));
+    found.extend(check_blockers(repo, m, Some(commit), head, main));
+    found
 }
 
 /// Approvals a landing needs: `[merge] required_approvals` of the config this repository was opened with (the personal
 /// one can only raise it), and not less than what main's own `.spruce/config.toml` says: a branch that lowers it does
 /// not land by its own rule. A config on main that cannot be read does not count, else its fix could never land.
 pub(crate) fn required_approvals(repo: &Repo, main: Option<&str>) -> u64 {
-    let on_main = main
-        .and_then(|c| repo.git.show_file(c, crate::config::PATH))
-        .and_then(|t| toml::from_str::<toml::Value>(&t).ok())
-        .and_then(|v| crate::config::required_approvals(&v, crate::config::PATH).ok().flatten());
+    let on_main =
+        config_on(repo, main).and_then(|v| crate::config::required_approvals(&v, crate::config::PATH).ok().flatten());
     repo.config.merge.required_approvals.max(on_main.unwrap_or(0))
+}
+
+fn config_on(repo: &Repo, main: Option<&str>) -> Option<toml::Value> {
+    toml::from_str(&repo.git.show_file(main?, crate::config::PATH)?).ok()
+}
+
+/// The checks a landing needs: `[merge] required_checks` of this repository's config and of main's own, for the reasons
+/// of [`required_approvals`].
+pub(crate) fn required_checks(repo: &Repo, main: Option<&str>) -> Vec<String> {
+    let mut names = repo.config.merge.required_checks.clone();
+    let on_main = config_on(repo, main).and_then(|v| crate::config::required_checks(&v, crate::config::PATH).ok());
+    for n in on_main.unwrap_or_default() {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    names
 }
 
 /// Where an open branch stands: what [`standing`] found.

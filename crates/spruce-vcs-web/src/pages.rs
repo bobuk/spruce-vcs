@@ -362,14 +362,14 @@ fn conflicts_card(m: &BranchMeta) -> String {
     .replacen("<section class=\"card\">", "<section class=\"card attn\">", 1)
 }
 
-fn branch_row(repo: &Repo, m: &BranchMeta, overlaps: &Overlaps) -> String {
+fn branch_row(repo: &Repo, m: &BranchMeta, overlaps: &Overlaps, checks: &super::checks::ByTask) -> String {
     let title = first_line(&m.description);
     let stat =
         spruce_vcs_core::threads::range(repo, m).map(|(a, b)| diffstat(&shortstat(repo, &a, &b))).unwrap_or_default();
     format!(
         "<a class=\"row\" href=\"/branch/{}\"><div class=\"title\">{}</div>\
          <div class=\"sub\"><code>{}</code><span>{}</span><span>{}</span>{}</div>\
-         <div class=\"side\">{stat}{}{}</div></a>",
+         <div class=\"side\">{stat}{}{}{}</div></a>",
         enc(&m.name),
         esc(if title.is_empty() { &m.name } else { title }),
         esc(&m.name),
@@ -380,6 +380,7 @@ fn branch_row(repo: &Repo, m: &BranchMeta, overlaps: &Overlaps) -> String {
             _ => String::new(),
         },
         ov::marker(overlaps, &m.name),
+        super::checks::pills(checks, &m.name),
         status_pills(repo, m)
     )
 }
@@ -458,7 +459,8 @@ pub(super) fn rows_or_empty(rows: Vec<String>, empty: &str) -> String {
 // ---------- pages ----------
 
 fn overview(repo: &Repo) -> Page {
-    let mut metas: Vec<BranchMeta> = meta::list(&repo.git)?.into_iter().map(|(m, _)| m).collect();
+    let found = meta::list(&repo.git)?;
+    let mut metas: Vec<BranchMeta> = found.iter().map(|(m, _)| m.clone()).collect();
     metas.sort_by(|a, b| b.created.cmp(&a.created));
     let main_ref = repo.main_ref();
     let main_head = repo.main_head();
@@ -467,6 +469,8 @@ fn overview(repo: &Repo) -> Page {
         let branches = sc.spawn(|| {
             let open: Vec<&BranchMeta> = metas.iter().filter(|m| m.status == Status::Open).collect();
             let overlaps = ov::load(repo);
+            let tasks: Vec<_> = found.iter().filter(|(m, _)| m.status == Status::Open).cloned().collect();
+            let checks = super::checks::load(repo, &tasks);
             // what waits for a person comes first: ready, changes requested (the agent's turn, but someone must check;
             // also when it was marked ready again without them)
             let (asked, rest): (Vec<&BranchMeta>, Vec<&BranchMeta>) =
@@ -474,8 +478,8 @@ fn overview(repo: &Repo) -> Page {
             let (ready, wip): (Vec<&BranchMeta>, Vec<&BranchMeta>) =
                 rest.into_iter().partition(|m| meta::is_ready(repo, m));
             let waiting: Vec<String> =
-                ready.iter().chain(asked.iter()).map(|m| branch_row(repo, m, &overlaps)).collect();
-            let wip_rows: Vec<String> = wip.iter().map(|m| branch_row(repo, m, &overlaps)).collect();
+                ready.iter().chain(asked.iter()).map(|m| branch_row(repo, m, &overlaps, &checks)).collect();
+            let wip_rows: Vec<String> = wip.iter().map(|m| branch_row(repo, m, &overlaps, &checks)).collect();
             (ready.len(), asked.len(), waiting, wip_rows)
         });
         let main = sc.spawn(|| -> Result<(Vec<Commit>, u64)> {
@@ -635,7 +639,8 @@ fn ops(repo: &Repo) -> Page {
 }
 
 fn branches(repo: &Repo, query: &str) -> Page {
-    let mut metas: Vec<BranchMeta> = meta::list(&repo.git)?.into_iter().map(|(m, _)| m).collect();
+    let found = meta::list(&repo.git)?;
+    let mut metas: Vec<BranchMeta> = found.iter().map(|(m, _)| m.clone()).collect();
     metas.sort_by(|a, b| b.created.cmp(&a.created));
     let show = qparam(query, "show").unwrap_or_else(|| "open".into());
     let tabs = ["open", "merged", "closed", "all"]
@@ -649,10 +654,13 @@ fn branches(repo: &Repo, query: &str) -> Page {
     let mut rows: Vec<&BranchMeta> = metas.iter().filter(|m| show == "all" || m.status.as_str() == show).collect();
     rows.sort_by_key(|m| !meta::is_ready(repo, m));
     let overlaps = if rows.iter().any(|m| m.status == Status::Open) { ov::load(repo) } else { Overlaps::new() };
+    let listed = |m: &BranchMeta| show == "all" || m.status.as_str() == show;
+    let tasks: Vec<_> = found.iter().filter(|(m, _)| listed(m)).cloned().collect();
+    let checks = super::checks::load(repo, &tasks);
     let body = format!(
         "<div class=\"head\"><h1>Branches</h1><div class=\"line\"><span>one branch per task</span><a href=\"/locks\">file locks</a></div></div>\
          <div class=\"tabs\">{tabs}</div><section class=\"card\">{}</section>",
-        rows_or_empty(rows.iter().map(|m| branch_row(repo, m, &overlaps)).collect(), "Nothing here.")
+        rows_or_empty(rows.iter().map(|m| branch_row(repo, m, &overlaps, &checks)).collect(), "Nothing here.")
     );
     layout(repo, "Branches", "Branches", body)
 }
@@ -748,6 +756,7 @@ fn branch(repo: &Repo, name: &str, query: &str) -> Page {
         main_col.push_str(&card("Description", None, format!("<div class=\"body\">{}</div>", text(&rest))));
     }
     main_col.push_str(&standing.path_owners.as_ref().map(super::review::owners_card).unwrap_or_default());
+    main_col.push_str(&super::checks::card(&spruce_vcs_core::checks::of_task(repo, &m, &commit, &head)));
     main_col.push_str(&super::review::review_card(repo, &m));
     // the diff first: the card of the threads links to those that stand in it
     let range = spruce_vcs_core::threads::range(repo, &m);

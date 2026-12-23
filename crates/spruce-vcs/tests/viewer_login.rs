@@ -183,6 +183,20 @@ fn public_read_shows_pages_and_nothing_to_press() {
 }
 
 #[test]
+fn guests_see_results_of_checks_without_their_output() {
+    let env = Env::new();
+    let dir = repository(&env);
+    let args = ["check", "record", "test", "--outcome", "failure", "--task", "one", "--output", "only-for-me"];
+    env.ok(&dir, &args);
+    let srv = Srv::start(&env, &dir, &["--public-url", PUBLIC, "--public-read"]);
+    let guest = Proxy::new(srv.port).visitor();
+    let page = guest.get("/branch/one").body;
+    assert!(page.contains("data-check=\"test\"") && page.contains("data-outcome=\"failure\""), "{page}");
+    assert!(!page.contains("only-for-me"), "{page}");
+    assert!(srv.local().get("/branch/one").body.contains("only-for-me"));
+}
+
+#[test]
 fn plain_http_from_the_network_has_no_login() {
     let Some(ip) = network_address() else {
         eprintln!("not run: this machine has only loopback (the unit tests of auth.rs have simulated addresses)");

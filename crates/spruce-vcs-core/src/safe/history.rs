@@ -269,8 +269,10 @@ fn main_record(tree: &[u8]) -> Option<&'static str> {
     }
     let names: Vec<String> = entries.iter().map(|(_, n)| String::from_utf8_lossy(n).into_owned()).collect();
     let of_branch = |n: &String| {
-        matches!(n.as_str(), "branch.toml" | "description.md" | crate::review::FILE | crate::pr::FILE)
-            || n.starts_with(crate::pr::FILE_PREFIX)
+        matches!(
+            n.as_str(),
+            "branch.toml" | "description.md" | crate::review::FILE | crate::pr::FILE | crate::checks::FILE
+        ) || n.starts_with(crate::pr::FILE_PREFIX)
     };
     let has = |name: &str| names.iter().any(|n| n == name);
     match ["op.json", "mark.toml", "locks.toml"].into_iter().find(|n| has(n)) {

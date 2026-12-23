@@ -78,9 +78,40 @@ On a task branch:
 | `changes_requested` | array of object | The change request open at the published head (an approval or a push ends it; `spruce ready` and comments do not) and what was said after it: `time`, `author`, `verdict`, `head`, `text`. Then the [threads](#a-thread) that wait for a requested fix, the same with `thread` (string: the id; `head` is the commit reviewed): these end only when they are resolved. |
 | `review_threads` | array of object | The [threads on lines](#a-thread) nobody resolved, blocking or not. |
 | `path_owners` | object or null | What the owners of the protected files have to say to landing the branch now, also before it is ready: see [path owners](#path-owners). `null`: main has no `.spruce/owners`. |
+| `checks` | object | The [results of checks](#results-of-checks) at the commit you are on, what is missing, and the history. |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
 | `sparse` | object or null | The worktree's sparse checkout: `cone` (bool: directories; `false`: hand-written patterns) and `paths`; `null` when it has every file. |
 | `records` | object | Where task records are kept: `mode` (`remote` or `local`) and, when local, `reason`: `config` (`records = "local"`), `remote_emptied` (a fetch found that the remote lost them, and kept the ones here), `not_published` (local before, `records` is `"remote"` now), `options` (the program asked for it); `null` with `remote`. And how many of them the remote does not have as they are here, as of the last fetch: `pending` (number: accepted for the remote, sent with the next push), `conflicts` (number: changed here and on the remote, sent only after a decision with `spruce records`), `held` (number: only in this clone on purpose, or since before spruce noted what was sent; no push of something else takes them along), and `conflicted` (array of object: one for each conflict, with `ref` (string), `here` and `remote` (string or null: the commit of each version, `null` where it was deleted)). Each record counts once, in one of the three: a task with its reviews and `pr.toml`, a mark together with the commit it points to, the lock table as a whole; a deletion that waits counts too. With `mode` `local` all are 0 and `conflicted` is empty. |
+
+### Results of checks
+
+`checks` of `status`, `branch list` and `branch show` ([docs/ci.md](ci.md#results-of-checks)). In `status` the commit is HEAD
+while it has commits that are not pushed, else the published head; elsewhere the published head.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `checks.head` | string | The commit they are looked at for. |
+| `checks.required` | array of string | The names a landing needs (`merge.required_checks`); empty when the task is not open. |
+| `checks.current` | array of object | The last result of each name at `head`, by name. |
+| `checks.missing` | array of string | Required names without a result at `head`. |
+| `checks.failed` | array of string | Required names whose last result at `head` is a failure. |
+| `checks.stale` | array of object | The last result of each name that has some, but none at `head`. |
+| `checks.history` | array of object | Every result, newest first. Not in `branch list`. |
+| `checks.error` | string or null | Why the record cannot be read: then no result counts. |
+
+A result:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | `c-` and hexadecimal digits. |
+| `task` | string | The task. |
+| `commit` | string | The full id of the commit that was checked. |
+| `name` | string | The name of the check. |
+| `outcome` | string | `success` or `failure`. |
+| `time` | string | When it ended (RFC 3339, UTC). |
+| `actor` | string | Who recorded it, by their own word. |
+| `link` | string or null | Where more can be read, without credentials. |
+| `output` | string | What the check printed, redacted. Only in the clone that recorded it, when it was given; not in `branch list`. |
 
 ## `spruce branch list [--all] [--ready]`
 
@@ -99,15 +130,25 @@ On a task branch:
 | `branches[].external_id` | string or null | Id given by the program that made the branch (`spruce branch adopt --external-id`). |
 | `branches[].description` | string | Description. |
 | `branches[].overlaps` | array of object | As in `status`. |
+| `branches[].checks` | object | The [results of checks](#results-of-checks) at its published head, without `history` and outputs. |
 | `branches[].conflicts` | array of object | Unresolved conflicts, as `unresolved_conflicts` in `status`. |
 | `branches[].revisions` | number | How many revisions the task has (`spruce branch revisions`). |
 | `branches[].forked_from` | object or null | Started from a journal step (`spruce start --from-step`): `session`, `step`. |
 | `branches[].structural` | array of string | Files its landing merged by declarations (structural merge driver). |
-| `branches[].policy_override` | object or null | Its landing was let past the merge policy (`spruce merge --override`): `reason` (string) and `bypassed` (array of string: `not_ready`, `changes_requested`, `missing_approvals`). Also in `branch show`, after the branch is gone too. |
+| `branches[].policy_override` | object or null | Its landing was let past the merge policy (`spruce merge --override`): `reason` (string) and `bypassed` (array of string: `not_ready`, `changes_requested`, `missing_approvals`, `missing_checks`, `failed_checks`). Also in `branch show`, after the branch is gone too. |
 | `branches[].landed_review` | string or null | Its landing changed protected files (`.spruce/owners`): the commit of its metadata whose reviews counted, as in the landing's `Spruce-Review`. |
 | `branches[].split_from` | string or null | The task it was split off (`spruce split`). |
 | `branches[].parent` | string or null | The branch it is stacked on (`spruce start --on`), until restacked onto main. |
 | `online` | bool | Whether the remote was reachable, now or within `git.fetch_fresh_secs` (otherwise the list is from the last fetch). |
+
+## `spruce branch show [NAME]`
+
+One branch: the fields of `branches[]` above but `overlaps`, `checks` with the history and the outputs this clone has, and:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `events` | array of object | What was recorded of it, oldest first: `time`, `who`, `event`. |
+| `stat` | string | `git diff --shortstat` of the whole branch. |
 
 ## `spruce review [BRANCH]`
 
@@ -617,7 +658,7 @@ when the branch lacks something at exactly the commit that would land. Nothing i
 | Field | Type | Meaning |
 |---|---|---|
 | `blockers` | array of object | Every condition that is not met; with `--stack`, those of every branch of the stack. |
-| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request, or a thread waits for a requested fix), `missing_approvals` (fewer than `merge.required_approvals` authors approve it), `missing_owner_approvals` (owners of protected files have not approved what lands) or `invalid_owner_rules` (`.spruce/owners` on main, or the one the branch brings, cannot be used). `--override` lets the first three past, never the last two. |
+| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request, or a thread waits for a requested fix), `missing_approvals` (fewer than `merge.required_approvals` authors approve it), `missing_checks` (checks of `merge.required_checks` have no result at this commit), `failed_checks` (their last result there is a failure), `missing_owner_approvals` (owners of protected files have not approved what lands) or `invalid_owner_rules` (`.spruce/owners` on main, or the one the branch brings, cannot be used). `--override` lets all past but the last two. |
 | `blockers[].branch` | string | The branch. |
 | `blockers[].head` | string | The commit that would land. |
 | `blockers[].ready_head` | string or null | The commit it was marked ready at. |
@@ -626,10 +667,12 @@ when the branch lacks something at exactly the commit that would land. Nothing i
 | `blockers[].message` | string | For people. |
 | `blockers[].next` | array of string | What removes this blocker; `recommended_next_commands` has those of all. |
 | `blockers[].threads` | array of string | Only in `changes_requested`, when there are any: the ids of the threads whose requested fix is not resolved. |
+| `blockers[].checks` | array of string | Only in `missing_checks` and `failed_checks`: the names of the checks. |
 | `blockers[].path_owners` | object | Only in the two kinds about path owners: see below. |
 
 A reason of `--override` that is empty or has several lines is `bad_override` (exit 2). A `merge.required_approvals` that
-is no whole number, or below 0, is `bad_merge_policy` (exit 2), from every command.
+is no whole number, or below 0, and a `merge.required_checks` that is no list of names, are `bad_merge_policy` (exit 2), from
+every command.
 
 ### Path owners
 
@@ -883,10 +926,23 @@ One line after CMD's own output (CMD writes to the same stdout); the exit code i
 | `kept` | bool | `--keep`: the worktree is still there. |
 | `command` | array of string | CMD and its arguments. |
 | `journal` | object | Where the run was recorded: `source`, `session`, `step`; or null each, with `error`: why it was not (the exit code is still CMD's; with safe mode on, a run that is not recorded is an error of `spruce run`). |
+| `check` | object | Only with `--check`: the [result](#results-of-checks) that was recorded, and `shared` as in [`spruce check record`](#spruce-check-record-name). |
 
 The journal event `run` carries the same object, without `journal`, as its `data`. Errors before CMD starts (nothing is left behind):
 `unknown_commit` (exit 2: a revision that names no commit), `bad_take` (exit 2: not `REV:PATH`, or PATH is not in
-REV).
+REV), and with `--check` `check_with_take`, `bad_check_name` and `unknown_branch` (exit 2).
+
+When the result of `--check` could not be stored, the document is an error, with `run`: the object above without `journal`.
+The exit code is CMD's when that is not 0, else the error's.
+
+## `spruce check record NAME`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `check` | object | The [result](#results-of-checks) as it was stored, and: |
+| `check.shared` | bool | It went to the remote, for everyone who can read it. `false`: only this clone has it (records are local, there is no remote, or it is not known to be private). |
+
+Errors, exit 2 each, and nothing is recorded: `unknown_branch`, `unknown_commit`, `bad_check_name`, `bad_link`, `bad_time`.
 
 ## `spruce safe check [--history]`
 

@@ -3,6 +3,37 @@
     "branches": [
       {
         "author": "string",
+        "checks": {
+          "current": [
+            {
+              "actor": "string",
+              "commit": "string",
+              "id": "string",
+              "link": "null|string",
+              "name": "string",
+              "outcome": "string",
+              "task": "string",
+              "time": "string"
+            }
+          ],
+          "error": "null",
+          "failed": [],
+          "head": "string",
+          "missing": [],
+          "required": [],
+          "stale": [
+            {
+              "actor": "string",
+              "commit": "string",
+              "id": "string",
+              "link": "null",
+              "name": "string",
+              "outcome": "string",
+              "task": "string",
+              "time": "string"
+            }
+          ]
+        },
         "closed_reason": "null",
         "conflicts": [],
         "created": "string",
@@ -28,6 +59,156 @@
     "ok": "bool",
     "online": "bool",
     "recommended_next_commands": []
+  },
+  "branch list with checks": {
+    "branches": [
+      {
+        "author": "string",
+        "checks": {
+          "current": [
+            {
+              "actor": "string",
+              "commit": "string",
+              "id": "string",
+              "link": "null|string",
+              "name": "string",
+              "outcome": "string",
+              "task": "string",
+              "time": "string"
+            }
+          ],
+          "error": "null",
+          "failed": [
+            "string"
+          ],
+          "head": "string",
+          "missing": [
+            "string"
+          ],
+          "required": [
+            "string"
+          ],
+          "stale": [
+            {
+              "actor": "string",
+              "commit": "string",
+              "id": "string",
+              "link": "null",
+              "name": "string",
+              "outcome": "string",
+              "task": "string",
+              "time": "string"
+            }
+          ]
+        },
+        "closed_reason": "null",
+        "conflicts": [],
+        "created": "string",
+        "description": "string",
+        "external_id": "null",
+        "forked_from": "null",
+        "head": "string",
+        "landed_review": "null",
+        "merged_as": "null",
+        "merged_by": "null",
+        "name": "string",
+        "overlaps": [],
+        "parent": "null",
+        "policy_override": "null",
+        "ready": "bool",
+        "revisions": "number",
+        "split_from": "null",
+        "status": "string",
+        "structural": []
+      }
+    ],
+    "fetched_secs_ago": "null",
+    "ok": "bool",
+    "online": "bool",
+    "recommended_next_commands": []
+  },
+  "branch show": {
+    "author": "string",
+    "checks": {
+      "current": [
+        {
+          "actor": "string",
+          "commit": "string",
+          "id": "string",
+          "link": "null|string",
+          "name": "string",
+          "outcome": "string",
+          "output": "string",
+          "task": "string",
+          "time": "string"
+        }
+      ],
+      "error": "null",
+      "failed": [
+        "string"
+      ],
+      "head": "string",
+      "history": [
+        {
+          "actor": "string",
+          "commit": "string",
+          "id": "string",
+          "link": "null|string",
+          "name": "string",
+          "outcome": "string",
+          "output": "string",
+          "task": "string",
+          "time": "string"
+        }
+      ],
+      "missing": [
+        "string"
+      ],
+      "required": [
+        "string"
+      ],
+      "stale": [
+        {
+          "actor": "string",
+          "commit": "string",
+          "id": "string",
+          "link": "null",
+          "name": "string",
+          "outcome": "string",
+          "task": "string",
+          "time": "string"
+        }
+      ]
+    },
+    "closed_reason": "null",
+    "conflicts": [],
+    "created": "string",
+    "description": "string",
+    "events": [
+      {
+        "event": "string",
+        "time": "string",
+        "who": "string"
+      }
+    ],
+    "external_id": "null",
+    "fetched_secs_ago": "null",
+    "forked_from": "null",
+    "head": "string",
+    "landed_review": "null",
+    "merged_as": "null",
+    "merged_by": "null",
+    "name": "string",
+    "ok": "bool",
+    "parent": "null",
+    "policy_override": "null",
+    "ready": "bool",
+    "recommended_next_commands": [],
+    "revisions": "number",
+    "split_from": "null",
+    "stat": "string",
+    "status": "string",
+    "structural": []
   },
   "branch wait with threads": {
     "before": "string",
@@ -99,6 +280,22 @@
         "time": "string"
       }
     ]
+  },
+  "check record": {
+    "check": {
+      "actor": "string",
+      "commit": "string",
+      "id": "string",
+      "link": "null",
+      "name": "string",
+      "outcome": "string",
+      "output": "string",
+      "shared": "bool",
+      "task": "string",
+      "time": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": []
   },
   "doctor": {
     "checks": [
@@ -780,6 +977,34 @@
       "string"
     ]
   },
+  "merge refused by checks": {
+    "blockers": [
+      {
+        "approvals": "number",
+        "branch": "string",
+        "checks": [
+          "string"
+        ],
+        "head": "string",
+        "kind": "string",
+        "message": "string",
+        "next": [
+          "string"
+        ],
+        "ready_head": "string",
+        "required_approvals": "number"
+      }
+    ],
+    "error": {
+      "code": "number",
+      "kind": "string",
+      "message": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ]
+  },
   "op log": {
     "ok": "bool",
     "ops": [
@@ -1031,6 +1256,37 @@
       "time": "string"
     }
   },
+  "run --check": {
+    "check": {
+      "actor": "string",
+      "commit": "string",
+      "id": "string",
+      "link": "null",
+      "name": "string",
+      "outcome": "string",
+      "shared": "bool",
+      "task": "string",
+      "time": "string"
+    },
+    "command": [
+      "string"
+    ],
+    "dir": "string",
+    "exit": "number",
+    "journal": {
+      "error": "null",
+      "session": "string",
+      "source": "string",
+      "step": "number"
+    },
+    "kept": "bool",
+    "ok": "bool",
+    "recommended_next_commands": [],
+    "rev": "string",
+    "rev_name": "string",
+    "seconds": "number",
+    "takes": []
+  },
   "safe check": {
     "error": {
       "code": "number",
@@ -1076,6 +1332,105 @@
       "string"
     ],
     "changes_requested": [],
+    "checks": {
+      "current": [],
+      "error": "null",
+      "failed": [],
+      "head": "string",
+      "history": [],
+      "missing": [],
+      "required": [],
+      "stale": []
+    },
+    "conflicts": [],
+    "description": "string",
+    "fetched_secs_ago": "null",
+    "head": "string",
+    "locks": {
+      "blocking": [],
+      "held": []
+    },
+    "merge_in_progress": "bool",
+    "ok": "bool",
+    "overlaps": [],
+    "parent": "null",
+    "path_owners": "null",
+    "published": "bool",
+    "ready": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "records": {
+      "conflicted": [],
+      "conflicts": "number",
+      "held": "number",
+      "mode": "string",
+      "pending": "number",
+      "reason": "null"
+    },
+    "review_threads": [],
+    "sparse": "null",
+    "status": "string",
+    "unresolved_conflicts": []
+  },
+  "status with checks": {
+    "ahead": "number",
+    "behind_main": "number",
+    "behind_remote": "number",
+    "branch": "string",
+    "changes": [],
+    "changes_requested": [],
+    "checks": {
+      "current": [
+        {
+          "actor": "string",
+          "commit": "string",
+          "id": "string",
+          "link": "null|string",
+          "name": "string",
+          "outcome": "string",
+          "output": "string",
+          "task": "string",
+          "time": "string"
+        }
+      ],
+      "error": "null",
+      "failed": [
+        "string"
+      ],
+      "head": "string",
+      "history": [
+        {
+          "actor": "string",
+          "commit": "string",
+          "id": "string",
+          "link": "null|string",
+          "name": "string",
+          "outcome": "string",
+          "output": "string",
+          "task": "string",
+          "time": "string"
+        }
+      ],
+      "missing": [
+        "string"
+      ],
+      "required": [
+        "string"
+      ],
+      "stale": [
+        {
+          "actor": "string",
+          "commit": "string",
+          "id": "string",
+          "link": "null",
+          "name": "string",
+          "outcome": "string",
+          "task": "string",
+          "time": "string"
+        }
+      ]
+    },
     "conflicts": [],
     "description": "string",
     "fetched_secs_ago": "null",
@@ -1114,6 +1469,16 @@
     "branch": "string",
     "changes": [],
     "changes_requested": [],
+    "checks": {
+      "current": [],
+      "error": "null",
+      "failed": [],
+      "head": "string",
+      "history": [],
+      "missing": [],
+      "required": [],
+      "stale": []
+    },
     "conflicts": [],
     "description": "string",
     "fetched_secs_ago": "null",
@@ -1192,6 +1557,16 @@
         "verdict": "string"
       }
     ],
+    "checks": {
+      "current": [],
+      "error": "null",
+      "failed": [],
+      "head": "string",
+      "history": [],
+      "missing": [],
+      "required": [],
+      "stale": []
+    },
     "conflicts": [],
     "description": "string",
     "fetched_secs_ago": "null",

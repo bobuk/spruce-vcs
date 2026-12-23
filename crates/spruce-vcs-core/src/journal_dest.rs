@@ -72,7 +72,7 @@ pub(crate) fn scrub_error(mut e: Error) -> Error {
     e
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = vec![];
     let mut i = 0;

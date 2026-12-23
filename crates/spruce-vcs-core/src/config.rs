@@ -64,6 +64,8 @@ fetch_fresh_secs = 5        # commands that only show things (status, log, branc
 structural = "builtin"      # source files both sides changed: builtin (merge by declarations, see `spruce merge-driver code`) | mergiraf (if installed) | off
 required_approvals = 0      # reviewers who must approve the very commit that lands (`spruce review --approve`, or on its PR);
                             # a personal config can only raise it
+required_checks = []        # names of checks whose last result at the very commit that lands must be a success
+                            # (`spruce run --check NAME -- CMD`, `spruce check record`); a personal config can only add some
 
 [paths]
 rules = []                  # "<class> <pattern>", first match wins, before the built-in rules (`spruce explain PATH`):
@@ -105,11 +107,14 @@ pub struct Merge {
     pub structural: String,
     /// Reviewers who must approve the commit a landing takes (see `policy.rs`); the higher of the two config files.
     pub required_approvals: u64,
+    /// Names of the checks that must have succeeded at the commit a landing takes (see `checks.rs`); those of both
+    /// config files.
+    pub required_checks: Vec<String>,
 }
 
 impl Default for Merge {
     fn default() -> Self {
-        Merge { structural: "builtin".into(), required_approvals: 0 }
+        Merge { structural: "builtin".into(), required_approvals: 0, required_checks: vec![] }
     }
 }
 
@@ -260,6 +265,7 @@ impl Config {
             ("safe_rules", Some("blocked_formats"), vec![]),
         ];
         let mut approvals: Option<u64> = None;
+        let mut checks: Vec<String> = vec![];
         let names = [PATH, "the personal spruce/config.toml in the git directory"];
         let files = [(root.join(PATH), false), (common_dir.join("spruce/config.toml"), true)];
         for ((p, personal), name) in files.iter().zip(names) {
@@ -298,6 +304,11 @@ impl Config {
                 crate::safe::Policy::from_config(&Config { raw, ..Config::default() })?;
             }
             approvals = approvals.max(required_approvals(&v, name)?);
+            for c in required_checks(&v, name)? {
+                if !checks.contains(&c) {
+                    checks.push(c);
+                }
+            }
             for (section, key, list) in &mut joined {
                 let part = v.get(*section).and_then(|s| key.map_or(Some(s), |k| s.get(k)));
                 list.extend(part.and_then(|l| l.as_array()).into_iter().flatten().cloned());
@@ -319,6 +330,9 @@ impl Config {
         }
         if let (Some(n), Some(toml::Value::Table(m))) = (approvals, merged.get_mut("merge")) {
             m.insert("required_approvals".into(), toml::Value::Integer(n as i64));
+        }
+        if let (false, Some(toml::Value::Table(m))) = (checks.is_empty(), merged.get_mut("merge")) {
+            m.insert("required_checks".into(), checks.into_iter().map(toml::Value::String).collect::<Vec<_>>().into());
         }
         if let toml::Value::Table(t) = &mut merged
             && (safe || t.contains_key("safe"))
@@ -423,6 +437,25 @@ pub(crate) fn required_approvals(config: &toml::Value, name: &str) -> Result<Opt
             format!("merge.required_approvals in {name} must be a whole number, 0 or more"),
         )),
     }
+}
+
+/// `merge.required_checks` of one config file (`name`): names of checks, each once.
+pub(crate) fn required_checks(config: &toml::Value, name: &str) -> Result<Vec<String>> {
+    let bad = |what: String| {
+        let what = format!("merge.required_checks in {name} {what}");
+        crate::error::Error::new(crate::error::USAGE, "bad_merge_policy", what)
+    };
+    let Some(v) = config.get("merge").and_then(|m| m.get("required_checks")) else { return Ok(vec![]) };
+    let list = v.as_array().ok_or_else(|| bad("must be a list of names".into()))?;
+    let mut names = vec![];
+    for v in list {
+        let n = v.as_str().ok_or_else(|| bad("must be a list of names".into()))?;
+        let n = crate::checks::check_name(n).map_err(|e| bad(format!("has a name that {e}")))?;
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    Ok(names)
 }
 
 /// A config that is no TOML, said without the line toml quotes.

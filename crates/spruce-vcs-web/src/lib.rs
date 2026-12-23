@@ -2,6 +2,7 @@
 //! the review actions on the branch page (POST forms, see `review.rs`). Who may read and act: `auth.rs`.
 
 mod auth;
+mod checks;
 mod control;
 mod diff;
 mod graph;

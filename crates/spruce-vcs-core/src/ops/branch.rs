@@ -645,19 +645,21 @@ pub fn merged(repo: &Repo, name: &str, commit: &str, by: Option<String>) -> Resu
 
 pub fn list(repo: &Repo, all: bool, ready_only: bool) -> Result<Out> {
     let online = repo.fetch_to_read()?;
-    let mut metas: Vec<BranchMeta> = meta::list(&repo.git)?
+    let mut found: Vec<(BranchMeta, String)> = meta::list(&repo.git)?
         .into_iter()
-        .map(|(m, _)| m)
-        .filter(|m| all || m.status == Status::Open)
-        .filter(|m| !ready_only || meta::is_ready(repo, m))
+        .filter(|(m, _)| all || m.status == Status::Open)
+        .filter(|(m, _)| !ready_only || meta::is_ready(repo, m))
         .collect();
-    metas.sort_by(|a, b| b.created.cmp(&a.created));
+    found.sort_by(|(a, _), (b, _)| b.created.cmp(&a.created));
+    let tasks: Vec<(&BranchMeta, &str)> = found.iter().map(|(m, c)| (m, c.as_str())).collect();
+    let checks = crate::checks::of_tasks(repo, &tasks);
+    let metas: Vec<&BranchMeta> = found.iter().map(|(m, _)| m).collect();
     let current = repo.current_branch();
     let overlaps = crate::overlap::all(repo).unwrap_or_default();
     let mut human = String::new();
     // names like `cm/PROJ-1234` or `feature/x` run long: the column grows to fit them
     let w = metas.iter().map(|m| m.name.chars().count()).max().unwrap_or(0).max(32);
-    for m in &metas {
+    for (m, checks) in metas.iter().zip(&checks) {
         let mark = if current.as_deref() == Some(m.name.as_str()) { "*" } else { " " };
         let state = if !m.conflicts.is_empty() && m.status == Status::Open {
             "conflicted"
@@ -667,13 +669,14 @@ pub fn list(repo: &Repo, all: bool, ready_only: bool) -> Result<Out> {
             m.status.as_str()
         };
         human.push_str(&format!(
-            "{mark} {:<w$} {:<7} {:<12} {}{}{}\n",
+            "{mark} {:<w$} {:<7} {:<12} {}{}{}{}\n",
             m.name,
             state,
             m.author,
             first_line(&m.description),
             m.parent.as_ref().filter(|_| m.status == Status::Open).map(|p| format!("  [on {p}]")).unwrap_or_default(),
-            overlap_mark(overlaps.get(&m.name))
+            overlap_mark(overlaps.get(&m.name)),
+            checks.summary().map(|s| format!("  [{s}]")).unwrap_or_default()
         ));
     }
     if metas.is_empty() {
@@ -681,8 +684,10 @@ pub fn list(repo: &Repo, all: bool, ready_only: bool) -> Result<Out> {
     }
     let rows: Vec<Value> = metas
         .iter()
-        .map(|m| {
+        .zip(&checks)
+        .map(|(m, checks)| {
             let mut v = meta_json(repo, m);
+            v["checks"] = checks.json(false);
             v["overlaps"] = crate::overlap::to_json(overlaps.get(&m.name).map(Vec::as_slice).unwrap_or_default());
             v
         })
@@ -699,7 +704,7 @@ pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
         None => repo.require_branch()?,
     };
     repo.fetch_to_read()?;
-    let (m, _) = meta::read(&repo.git, &name)?.ok_or_else(|| meta::not_found(&name))?;
+    let (m, record) = meta::read(&repo.git, &name)?.ok_or_else(|| meta::not_found(&name))?;
     let events: Vec<Value> = meta::events(&repo.git, &name)?
         .into_iter()
         .rev()
@@ -713,6 +718,8 @@ pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
     data["events"] = json!(events);
     data["fetched_secs_ago"] = crate::fetched::secs_ago(repo, None);
     data["stat"] = json!(stat.trim());
+    let checks = crate::checks::of_task(repo, &m, &record, &head);
+    data["checks"] = checks.json(true);
     let conflicted = if m.conflicts.is_empty() {
         String::new()
     } else {
@@ -725,14 +732,15 @@ pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
     let overrode = m.policy_override.as_ref().map(|o| format!("\nlanded over the merge policy ({})", o.human()));
     let overrode = overrode.unwrap_or_default();
     let mut human = format!(
-        "{} — {}{}{conflicted}{overrode}\nauthor {}, created {}\n{}\n\n{}\n\nevents:\n",
+        "{} — {}{}{conflicted}{overrode}\nauthor {}, created {}\n{}\n\n{}\n{}\nevents:\n",
         m.name,
         m.status.as_str(),
         if meta::is_ready(repo, &m) { ", ready" } else { "" },
         m.author,
         m.created,
         stat.trim(),
-        if m.description.trim().is_empty() { "(no description)" } else { m.description.trim() }
+        if m.description.trim().is_empty() { "(no description)" } else { m.description.trim() },
+        checks.lines().iter().map(|l| format!("\n{l}")).collect::<String>() + if checks.is_empty() { "" } else { "\n" }
     );
     for e in &events {
         human.push_str(&format!(

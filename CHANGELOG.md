@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **Results of checks are kept with the task, and a landing can require them.** `spruce run --check NAME -- CMD` runs CMD on
+  a clean checkout of a commit and records how it ended; `spruce check record NAME --outcome success|failure` records what CI
+  or another program ran. A result belongs to one task, one full commit id and one name; the last one counts, the others
+  stay as history. `docs/ci.md` has the commands, the core API and tested examples for GitHub Actions.
+  - **`merge.required_checks`** (default `[]`: nothing changes) names checks whose last result at the very commit that lands
+    must be a success. Two more blockers of the merge policy, `missing_checks` and `failed_checks`, everywhere it is asked:
+    `merge`, `--stack`, `--dry-run`, the viewer, the library, Python, `op undo` of a landing. `--override` lets them past and
+    is recorded as before; path owners still are not. spruce runs nothing for a landing, and checks that GitHub shows on a
+    pull request do not count.
+  - `status`, `branch show` and the task's page show what counts, what is missing, failed or stale, and the history;
+    `branch list` and the viewer's lists a summary.
+  - Links, actors and outputs are redacted before anything is stored, with `journal.redact_patterns` too. An output is stored
+    only when it is given (`--output`, `--output-file`), and never leaves the clone.
+  - A remote that is public, or not known to be private, gets no results, as it gets no reviews: they count in the clone that
+    recorded them.
+  - Python: `record_check(...)` and `checks(task)`. JSON only gained fields: `checks`, `blockers[].checks`, `check`.
+
+  **What CM changes.**
+  - To build: `Blocker` has the new field `checks: Vec<String>` and `config::Merge` the new field `required_checks: Vec<String>`
+    (a literal of `Merge` without `..Default::default()` needs it); `BlockerKind` has `MissingChecks` and `FailedChecks` (it is
+    `non_exhaustive`). `Options`, `Identity` and `Adopt` are as they were; nothing was renamed or removed.
+  - A program that moves main itself gets the new blockers from `Repo::merge_blockers` as it got the others, in projects that
+    set `required_checks`. To meet them, record results with `Repo::record_check(&NewCheck { .. })`; `Repo::checks(name)` reads them.
+  - A `spruce` before this version on a Machine keeps the file `checks.toml` when it writes a task's record, but does not
+    ask for required checks when it lands.
+
 - **Scala, Dart, Elixir, Zig, Bash, Markdown, HCL (Terraform), Haskell and R merge by declarations**, as strict
   languages: git's line merge stands, byte for byte, wherever a version does not parse, a declaration is ambiguous or an
   order could matter. Markdown merges by sections, so a `CHANGELOG.md` keeps its versions and entries in their order.

@@ -176,6 +176,26 @@ fn threads() -> Vec<(String, Value)> {
     found
 }
 
+/// A landing refused for checks: one that failed, one that is missing; and a run that is recorded as one.
+fn required_checks() -> Vec<(String, Value)> {
+    let env = Env::new();
+    let dir = env.root.join("app");
+    env.ok(&env.root, &["init", "app", "--local-main"]);
+    env.ok(&dir, &["start", "--name", "t1", "Task"]);
+    std::fs::write(dir.join("a"), "1\n").unwrap();
+    env.ok(&dir, &["finish"]);
+    env.ok(&dir, &["check", "record", "lint", "--outcome", "failure"]);
+    std::fs::write(dir.join(".git/spruce/config.toml"), "[merge]\nrequired_checks = [\"test\", \"lint\"]\n").unwrap();
+    let (code, v) = env.spruce(&dir, &["merge", "t1"]);
+    assert_eq!(code, 9, "{v:#}");
+    let of = |i: usize| (&v["blockers"][i]["kind"], &v["blockers"][i]["checks"]);
+    assert_eq!(of(0), (&json!("missing_checks"), &json!(["test"])), "{v:#}");
+    assert_eq!(of(1), (&json!("failed_checks"), &json!(["lint"])), "{v:#}");
+    let run = env.ok(&dir, &["run", "--check", "test", "--", "true"]);
+    assert_eq!((&run["check"]["outcome"], &run["check"]["shared"]), (&json!("success"), &json!(false)), "{run:#}");
+    vec![("merge refused by checks".into(), shape(&v)), ("run --check".into(), shape(&run))]
+}
+
 #[test]
 fn json_shapes_are_stable_and_documented() {
     let env = Env::new();
@@ -218,6 +238,37 @@ fn json_shapes_are_stable_and_documented() {
     take("journal show", &["journal", "show", "--session", "s1", "3"]);
     std::fs::remove_file(dir.join("wip.txt")).unwrap();
     let branch = env.ok(&dir, &["status"])["branch"].as_str().unwrap().to_string();
+    // checks: one that failed and then passed, one that failed, one missing, one of another commit
+    let personal = dir.join(".git/spruce/config.toml");
+    let before = std::fs::read_to_string(&personal).ok();
+    let asked = before.clone().unwrap_or_default() + "\n[merge]\nrequired_checks = [\"test\", \"lint\", \"docs\"]\n";
+    std::fs::write(&personal, asked).unwrap();
+    let record = |name: &str, outcome: &str, more: &[&str]| {
+        env.ok(&dir, &[&["check", "record", name, "--outcome", outcome][..], more].concat())
+    };
+    record("docs", "success", &["--commit", "HEAD~1"]);
+    record("test", "failure", &[]);
+    record("test", "success", &["--link", "https://ci.example/7"]);
+    take("check record", &["check", "record", "lint", "--outcome", "failure", "--output", "boom"]);
+    take("status with checks", &["status"]);
+    take("branch show", &["branch", "show"]);
+    take("branch list with checks", &["branch", "list", "--all"]);
+    let checks = env.ok(&dir, &["status"])["checks"].clone();
+    assert_eq!(checks["required"], json!(["test", "lint", "docs"]), "{checks:#}");
+    assert_eq!(
+        (&checks["missing"], &checks["failed"], &checks["error"]),
+        (&json!(["docs"]), &json!(["lint"]), &Value::Null)
+    );
+    assert_eq!(
+        (&checks["stale"][0]["name"], &checks["head"]),
+        (&json!("docs"), &json!(env.git(&dir, &["rev-parse", "HEAD"])))
+    );
+    let outcomes: Vec<&Value> = checks["history"].as_array().unwrap().iter().map(|c| &c["outcome"]).collect();
+    assert_eq!(outcomes, ["failure", "success", "failure", "success"], "{checks:#}");
+    match before {
+        Some(text) => std::fs::write(&personal, text).unwrap(),
+        None => std::fs::remove_file(&personal).unwrap(),
+    }
     env.ok(&dir, &["finish", "--desc", "Hello file"]);
     take("branch list", &["branch", "list", "--all"]);
     env.ok(&dir, &["merge", &branch]);
@@ -286,6 +337,7 @@ fn json_shapes_are_stable_and_documented() {
     got.insert("merge --dry-run".into(), shape(&env.ok(&sent, &["merge", "t1", "--dry-run"])));
     got.extend(owners());
     got.extend(threads());
+    got.extend(required_checks());
     got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
