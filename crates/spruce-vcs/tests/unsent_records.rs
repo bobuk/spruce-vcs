@@ -42,11 +42,7 @@ impl World {
 
     fn open_with(&self, dir: &Path, change: impl Fn(&mut Options)) -> Repo {
         let identity = Identity { name: "Tester".into(), email: "t@example.com".into(), signing_key: None };
-        let mut o = Options {
-            identity: Some(identity),
-            git_env: self.env.git_env(),
-            ..Options::default()
-        };
+        let mut o = Options { identity: Some(identity), git_env: self.env.git_env(), ..Options::default() };
         change(&mut o);
         Repo::open(dir, o).unwrap()
     }

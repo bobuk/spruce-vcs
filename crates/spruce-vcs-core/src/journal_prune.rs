@@ -4,12 +4,12 @@
 //! `--remote` it is always the active one, on its own remote: the project's with `journal.mode = "normal"`, the
 //! journal repository with `remote`.
 
+use crate::anonymous::{Ids, Kind};
 use crate::error::{Error, GENERAL, LOCKED, Result, USAGE};
 use crate::journal::{self, PREFIX};
 use crate::journal_cache::{self as cache, Want};
 use crate::journal_dest as dest;
 use crate::journal_store::{self as store, Left, LocalStore, Removed, Store};
-use crate::anonymous::{Ids, Kind};
 use crate::journal_sync::{self as sync, BOTH, META_PREFIX, Ns};
 use crate::meta::{self, Status};
 use crate::output::Out;

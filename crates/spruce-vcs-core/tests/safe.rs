@@ -2018,7 +2018,8 @@ fn metadata_copies_are_made_only_for_a_push_that_may_go() {
     w.personal(CODENAME);
     let r = w.with_journal(JournalPush::Metadata);
     assert_eq!(journal::try_push_journals(&r).unwrap()["pushed"], true);
-    let there = git(&w.remote, &["for-each-ref", "--format=%(refname)", "refs/spruce/journal", "refs/spruce/journal-meta"]);
+    let there =
+        git(&w.remote, &["for-each-ref", "--format=%(refname)", "refs/spruce/journal", "refs/spruce/journal-meta"]);
     assert!(there.starts_with("refs/spruce/journal-meta/session-") && there.lines().count() == 1, "{there}");
     assert!(!git(&w.remote, &["cat-file", "-p", &format!("{there}:event.json")]).contains("zebra"));
     assert!(!objects(&w.remote).iter().any(|o| o.starts_with(&old)), "the old copy did not go along");

@@ -284,6 +284,20 @@ pub(crate) fn policy(repo: &Repo, to: &Destination) -> Policy {
 
 const FULL: &str = "to send full journals there, set push = \"all\" under [journal] in .git/spruce/config.toml";
 
+/// Who decided it, for a person.
+pub(crate) fn source_text(p: &Policy) -> String {
+    match p.source {
+        "default" => "by default".to_string(),
+        "options" => "set by the program".into(),
+        of => format!("set in the {of} config"),
+    }
+}
+
+/// About [`Policy::template`].
+pub(crate) fn template_text() -> String {
+    format!("The push = \"all\" that spruce init wrote into .spruce/config.toml is no choice: {FULL}")
+}
+
 /// One line about a destination that is public or unknown; `None` for a private one.
 pub(crate) fn notice(repo: &Repo, to: &Destination) -> Option<String> {
     let name = to.repository.as_ref().map(|r| format!("github.com/{r}"));
@@ -304,15 +318,10 @@ pub(crate) fn notice(repo: &Repo, to: &Destination) -> Option<String> {
     }
     if crate::journal_store::in_project(repo) {
         let p = policy(repo, to);
-        let by = match p.source {
-            "default" => "by default".to_string(),
-            "options" => "set by the program".into(),
-            of => format!("set in the {of} config"),
-        };
-        said.push_str(&format!("journals: {} ({by}); ", p.push));
+        said.push_str(&format!("journals: {} ({}); ", p.push, source_text(&p)));
         said.push_str("tasks and marks: anonymous copies");
         if p.template {
-            said.push_str(&format!(". The push = \"all\" that spruce init wrote into .spruce/config.toml is no choice: {FULL}"));
+            said.push_str(&format!(". {}", template_text()));
         }
     } else {
         said.push_str("tasks and marks: anonymous copies; no journals go there");
@@ -527,6 +536,16 @@ mod tests {
         assert!(sh("sleep 30 & echo yes").unwrap_err().contains("did not answer"), "a child keeps the pipe");
         assert!(start.elapsed() < Duration::from_secs(10));
         let mut none = std::process::Command::new("spruce-no-such-program");
-        assert!(run({ none.stdout(Stdio::piped()); none }, PATIENCE).unwrap_err().contains("not installed"));
+        assert!(
+            run(
+                {
+                    none.stdout(Stdio::piped());
+                    none
+                },
+                PATIENCE
+            )
+            .unwrap_err()
+            .contains("not installed")
+        );
     }
 }

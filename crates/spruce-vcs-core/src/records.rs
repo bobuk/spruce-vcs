@@ -378,9 +378,13 @@ pub(crate) fn called(r: &str) -> String {
 fn compare(repo: &Repo, here: &Refs, there: &Refs) -> Result<Vec<Differs>> {
     let record = |r: &&String| !r.starts_with(TARGETS);
     // what the remote has and this clone has not seen: the objects only, no ref here moves
-    let news: Vec<&String> =
-        there.iter().filter(|(r, id)| record(r) && here.get(*r).is_some_and(|h| h != *id) && !crate::record_public::is_here(repo, id))
-        .map(|(r, _)| r).collect();
+    let news: Vec<&String> = there
+        .iter()
+        .filter(|(r, id)| {
+            record(r) && here.get(*r).is_some_and(|h| h != *id) && !crate::record_public::is_here(repo, id)
+        })
+        .map(|(r, _)| r)
+        .collect();
     for some in news.chunks(400) {
         let mut args = vec!["fetch", "--quiet", "--no-prune", "--no-tags", "--no-write-fetch-head", "--refmap="];
         args.push(&repo.remote);

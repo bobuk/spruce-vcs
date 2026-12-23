@@ -30,11 +30,7 @@ const REMEMBERED: usize = 32;
 
 /// The kind of a record that is not published as it is.
 fn kind_of(unit: &str) -> Option<Kind> {
-    if unit.starts_with(BRANCHES) {
-        Some(Kind::Task)
-    } else {
-        unit.starts_with(MARKS).then_some(Kind::Mark)
-    }
+    if unit.starts_with(BRANCHES) { Some(Kind::Task) } else { unit.starts_with(MARKS).then_some(Kind::Mark) }
 }
 
 /// The ref belongs to a record that is not published as it is.
@@ -138,8 +134,8 @@ fn public_event(kind: Kind, msg: &str) -> String {
             _ => None,
         },
         _ => match msg {
-            "start" | "push" | "desc" | "ready" | "close" | "reopen" | "adopt" | "resolve" | "conflicts" | "comment"
-            | "approve" | "request changes" | "restack" => Some(msg.to_string()),
+            "start" | "push" | "desc" | "ready" | "close" | "reopen" | "adopt" | "resolve" | "conflicts"
+            | "comment" | "approve" | "request changes" | "restack" => Some(msg.to_string()),
             _ => match word(msg).as_str() {
                 "merge" => one(msg, "merge "),
                 "merged" => one(msg, "merged "),
@@ -438,12 +434,8 @@ fn seen(refs: &Refs, repo: &Repo, unit: &str) -> Side {
 /// clone can have written it. Asks about the destination only when there are such records.
 pub(crate) fn outgoing(repo: &Repo, updates: &[&RefUpdate]) -> Result<Vec<Sent>> {
     let leases = sync::leases(repo, updates);
-    let direct = |i: usize| Sent {
-        src: updates[i].src.clone(),
-        dst: updates[i].dst.clone(),
-        lease: leases[i].clone(),
-        of: i,
-    };
+    let direct =
+        |i: usize| Sent { src: updates[i].src.clone(), dst: updates[i].dst.clone(), lease: leases[i].clone(), of: i };
     let is_record = |i: &usize| is_protected(&updates[*i].dst);
     let all = || 0..updates.len();
     if !all().any(|i| is_record(&i)) {
@@ -529,7 +521,8 @@ pub(crate) fn incoming(repo: &Repo, found: Refs) -> Result<Refs> {
     let Some(ids) = Ids::existing(repo) else { return Ok(found) };
     let own = own_units(repo, &ids);
     let mut all = sync::units(&found);
-    let copies: Vec<(String, Side)> = all.iter().filter(|(u, _)| own.contains_key(*u)).map(|(u, s)| (u.clone(), s.clone())).collect();
+    let copies: Vec<(String, Side)> =
+        all.iter().filter(|(u, _)| own.contains_key(*u)).map(|(u, s)| (u.clone(), s.clone())).collect();
     for (public, mut side) in copies {
         let unit = &own[&public];
         all.remove(&public);

@@ -42,6 +42,7 @@ pub mod people;
 pub mod policy;
 pub mod pr;
 pub mod prepare;
+pub mod publications;
 mod record_public;
 mod record_sync;
 pub mod records;

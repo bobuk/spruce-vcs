@@ -369,8 +369,7 @@ pub(crate) struct PushChoice {
 }
 
 /// The first line of every config `spruce init` wrote.
-const TEMPLATE_HEAD: &str =
-    "# spruce configuration. Personal overrides go to .git/spruce/config.toml (not committed).";
+const TEMPLATE_HEAD: &str = "# spruce configuration. Personal overrides go to .git/spruce/config.toml (not committed).";
 /// How the comment of the generated `push = "all"` began.
 const TEMPLATE_PUSH: &str = "# all | metadata";
 

@@ -740,7 +740,8 @@ pub(crate) fn confirm(repo: &Repo, updates: &[&RefUpdate], wire: &[Sent], accept
         known.put(unit, e);
         let seen = wire.iter().filter(|w| updates.get(w.of).is_some_and(|u| unit_of(&u.dst).0 == *unit));
         let seen = seen.map(|w| (tracking(repo, &w.dst), &w.src));
-        let seen = seen.map(|(r, id)| id.as_ref().map_or_else(|| format!("delete {r}"), |id| format!("update {r} {id}")));
+        let seen =
+            seen.map(|(r, id)| id.as_ref().map_or_else(|| format!("delete {r}"), |id| format!("update {r} {id}")));
         run_cmds(repo, &seen.collect::<Vec<_>>());
     }
     if known != before { save(repo, &known) } else { Ok(()) }

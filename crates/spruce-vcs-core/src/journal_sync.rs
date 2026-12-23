@@ -18,11 +18,11 @@
 //! destination; the project's remote gets and gives no journal. With `local` nothing is exchanged. See
 //! [`crate::journal_store`].
 
+use crate::anonymous::{Ids, Kind};
 use crate::error::{Error, Result};
 use crate::journal::{self, Event, PREFIX};
 use crate::journal_dest as dest;
 use crate::journal_store::{self as store, Mode, RemoteStore, Store};
-use crate::anonymous::{Ids, Kind};
 use crate::redact::Redactor;
 use crate::repo::{RefUpdate, Repo};
 use crate::safe::hold::Target;
@@ -572,8 +572,25 @@ fn send(repo: &Repo, address: &str, ns: Ns, todo: &[(String, String)]) -> Result
 
 /// Kinds of steps a public copy names. Any other word is one of a caller or of another spruce: [`OTHER`].
 const KINDS: [&str; 19] = [
-    "prompt", "message", "tool", "tool.call", "session.start", "session.end", "stop", "subagent.stop", "compact",
-    "notification", "system", "usage", "snapshot", "undo", "restore", "run", "test", "note", OTHER,
+    "prompt",
+    "message",
+    "tool",
+    "tool.call",
+    "session.start",
+    "session.end",
+    "stop",
+    "subagent.stop",
+    "compact",
+    "notification",
+    "system",
+    "usage",
+    "snapshot",
+    "undo",
+    "restore",
+    "run",
+    "test",
+    "note",
+    OTHER,
 ];
 const OTHER: &str = "other";
 

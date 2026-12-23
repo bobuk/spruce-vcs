@@ -1131,6 +1131,7 @@ fn run(cmd: Cmd) -> Result<Out> {
             if let Ok(repo) = open_repo() {
                 spruce_vcs_core::ops::paths::doctor(&repo, &mut out)?;
                 records::doctor(&repo, &mut out);
+                spruce_vcs_core::publications::doctor(&repo, &mut out);
             }
             Ok(out)
         }

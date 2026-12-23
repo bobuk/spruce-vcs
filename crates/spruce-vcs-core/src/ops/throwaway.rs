@@ -182,7 +182,7 @@ pub fn record(repo: &Repo, session: Option<String>, t: &Throwaway, r: &Ran) -> R
 }
 
 /// A word of a command as a shell would need it, for the journal's summary.
-fn quote(w: &str) -> String {
+pub(crate) fn quote(w: &str) -> String {
     let plain = !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c));
     if plain { w.to_string() } else { format!("'{}'", w.replace('\'', "'\\''")) }
 }
