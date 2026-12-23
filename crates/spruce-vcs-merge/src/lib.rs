@@ -923,6 +923,9 @@ fn items(lang: Lang, src: &str, kids: &[Node], start: usize) -> (Vec<Chunk>, usi
                 next = last + 1;
                 end = to;
             }
+            if lang == Lang::Scala {
+                end = strict::without_next_comments(src, c, end);
+            }
             // a directive's node holds its line break; a comment behind a declaration on its line is about it
             end = c.start_byte() + src[c.start_byte()..end].trim_end().len();
             end = strict::line_comment(src, &kids[next..], end);

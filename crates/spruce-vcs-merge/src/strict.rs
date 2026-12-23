@@ -221,6 +221,33 @@ pub(crate) fn line_comment(src: &str, after: &[Node], end: usize) -> usize {
     if at > end && ends_line(src, at) { src[..at].trim_end().len() } else { end }
 }
 
+/// Where a Scala declaration really ends. A body by indentation goes on to the next token in the grammar, so it holds
+/// the comments of the declaration below; those stand no deeper than the declaration itself.
+pub(crate) fn without_next_comments(src: &str, decl: Node, end: usize) -> usize {
+    let line = |at: usize| src[..at].rfind('\n').map_or(0, |i| i + 1);
+    let lead = |at: usize| src[line(at)..].len() - src[line(at)..].trim_start_matches([' ', '\t']).len();
+    let own = lead(decl.start_byte());
+    let mut end = end;
+    loop {
+        end = decl.start_byte() + src[decl.start_byte()..end].trim_end().len();
+        let mut n = decl;
+        let last = loop {
+            let kids = (0..n.child_count()).rev().filter_map(|i| n.child(i));
+            match kids.into_iter().find(|k| k.start_byte() < end && k.start_byte() < k.end_byte()) {
+                Some(k) if comment(k) => break Some(k),
+                Some(k) => n = k,
+                None => break None,
+            }
+        };
+        let Some(c) = last else { return end };
+        let at = c.start_byte();
+        if at != line(at) + lead(at) || lead(at) > own {
+            return end;
+        }
+        end = at;
+    }
+}
+
 /// Where the members of `body` start: behind its opening brace, directive line or enum entries, and the comment on
 /// that line. `None` when the body cannot be merged member by member: it holds only what belongs to its header.
 pub(crate) fn members_start(lang: Lang, src: &str, body: Node) -> Option<usize> {

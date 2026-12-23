@@ -609,3 +609,54 @@ class A {
 
   def c = 2
 }
+
+## a comment below an indented body is the next declaration's
+covers: comments, edits, additions, indentation
+@@ base
+class Cart {
+  def total(a: Int): Int =
+    val b = a
+    b
+
+  // the last one
+  // of them all
+  def keep: Int = 9
+}
+@@ ours
+class Cart {
+  def total(a: Int): Int =
+    val b = max(a, 0)
+    b
+
+  def one: Int = 1
+
+  // the last one
+  // of them all
+  def keep: Int = 9
+}
+@@ theirs
+class Cart {
+  def total(a: Int): Int =
+    val b = a
+    b
+
+  def two: Int = 2
+
+  // the last one
+  // of them all
+  def keep: Int = 10
+}
+@@ expected
+class Cart {
+  def total(a: Int): Int =
+    val b = max(a, 0)
+    b
+
+  def one: Int = 1
+
+  def two: Int = 2
+
+  // the last one
+  // of them all
+  def keep: Int = 10
+}
