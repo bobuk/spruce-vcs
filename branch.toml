@@ -1,0 +1,8 @@
+format = 1
+name = "cm/stepspool-01"
+author = "CM"
+created = "2026-12-23T06:19:03Z"
+base = "f3248dca0b5dbfcc5715e9330fe1a09795cab819"
+status = "open"
+head = "4ce94f4ac506806e11bd6320ddb4bd141d7ee6ef"
+external_id = "stepspool#01"
