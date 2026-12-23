@@ -3,9 +3,11 @@ name = "direct/rel0100b"
 author = "Grigory Bakunov"
 created = "2026-12-23T23:33:06Z"
 base = "39e495deefce4561fab28c770afe0670af19388d"
-status = "open"
-head = "39e495deefce4561fab28c770afe0670af19388d"
+status = "merged"
+head = "2b25498e2c569eab3851a3b335474323fdc6320c"
 ready_head = "2b25498e2c569eab3851a3b335474323fdc6320c"
+merged_as = "49f21d4c70081542357a25a0322010ef819d8d2a"
+merged_by = "CM <cm@localhost>"
 
 [[revisions]]
 n = 1
