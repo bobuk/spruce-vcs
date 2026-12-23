@@ -25,6 +25,15 @@ pub enum Lang {
     Cpp,
     CSharp,
     Php,
+    Scala,
+    Dart,
+    Elixir,
+    Zig,
+    Bash,
+    Markdown,
+    Hcl,
+    Haskell,
+    R,
 }
 
 /// What a node in a list of declarations is.
@@ -99,7 +108,32 @@ pub(crate) struct Strict {
     pub list_end: &'static [&'static str],
     /// A tree without errors that still is not this language (a C grammar reads `class A { }` as a function).
     pub misread: fn(Node) -> bool,
+    /// Node kinds that only hold a part of a list: their children are elements of the list around them.
+    pub flat: &'static [&'static str],
+    /// The declaration a node is a part of, when one is written as several nodes in a row (the clauses of a function,
+    /// a signature and its equations): neighbours of one name are one declaration, in the order they have.
+    pub cluster: fn(Node, &[u8]) -> Option<String>,
+    /// Whether what ours and theirs add at one place can stand in either order, beyond what holds for every language.
+    pub apart: fn(&Added, &Added) -> bool,
 }
+
+/// A declaration or statement one side adds.
+pub(crate) struct Added {
+    pub key: String,
+    pub anon: bool,
+    pub text: String,
+}
+
+/// What most strict languages leave as it is.
+const STRICT: Strict = Strict {
+    free: &[],
+    slot: |_, _, _| None,
+    list_end: &[],
+    misread: |_| false,
+    flat: &[],
+    cluster: |_, _| None,
+    apart: |_, _| true,
+};
 
 /// One language, all of it.
 struct Spec {
@@ -111,6 +145,8 @@ struct Spec {
     patterns: &'static [&'static str],
     /// Whole file names that are this language too, but get no `.gitattributes` line.
     names: &'static [&'static str],
+    /// Whole file names the patterns catch that are another thing (lock files).
+    not: &'static [&'static str],
     grammar: fn() -> Option<Language>,
     rules: Rules,
     /// The module an import names, when it is not its whole text that identifies it.
@@ -153,13 +189,14 @@ const JS_ORDER_FREE: &[&str] = &[
     "class_body",
 ];
 
-const SPECS: [Spec; 17] = [
+const SPECS: [Spec; 26] = [
     Spec {
         lang: Lang::JavaScript,
         name: "javascript",
         feature: "javascript",
         patterns: &["*.js", "*.mjs", "*.cjs", "*.jsx"],
         names: &[],
+        not: &[],
         grammar: grammar!("javascript", tree_sitter_javascript::LANGUAGE),
         rules: JS,
         import_key: js_module,
@@ -173,6 +210,7 @@ const SPECS: [Spec; 17] = [
         feature: "typescript",
         patterns: &["*.ts", "*.mts", "*.cts"],
         names: &[],
+        not: &[],
         grammar: grammar!("typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
         rules: JS,
         import_key: js_module,
@@ -186,6 +224,7 @@ const SPECS: [Spec; 17] = [
         feature: "typescript",
         patterns: &["*.tsx"],
         names: &[],
+        not: &[],
         grammar: grammar!("typescript", tree_sitter_typescript::LANGUAGE_TSX),
         rules: JS,
         import_key: js_module,
@@ -199,6 +238,7 @@ const SPECS: [Spec; 17] = [
         feature: "python",
         patterns: &["*.py", "*.pyi"],
         names: &[],
+        not: &[],
         grammar: grammar!("python", tree_sitter_python::LANGUAGE),
         rules: PYTHON,
         import_key: |n, src| {
@@ -215,6 +255,7 @@ const SPECS: [Spec; 17] = [
         feature: "rust",
         patterns: &["*.rs"],
         names: &[],
+        not: &[],
         grammar: grammar!("rust", tree_sitter_rust::LANGUAGE),
         rules: RUST,
         import_key: |n, src| text(n, src).split_once('{').map(|(head, _)| squash(head)),
@@ -235,6 +276,7 @@ const SPECS: [Spec; 17] = [
         feature: "go",
         patterns: &["*.go"],
         names: &[],
+        not: &[],
         grammar: grammar!("go", tree_sitter_go::LANGUAGE),
         rules: GO,
         import_key: whole,
@@ -248,6 +290,7 @@ const SPECS: [Spec; 17] = [
         feature: "lua",
         patterns: &["*.lua"],
         names: &[],
+        not: &[],
         grammar: grammar!("lua", tree_sitter_lua::LANGUAGE),
         rules: LUA,
         import_key: whole,
@@ -261,6 +304,7 @@ const SPECS: [Spec; 17] = [
         feature: "ruby",
         patterns: &["*.rb", "*.rake", "*.gemspec"],
         names: &["Rakefile", "Gemfile"],
+        not: &[],
         grammar: grammar!("ruby", tree_sitter_ruby::LANGUAGE),
         rules: RUBY,
         import_key: whole,
@@ -274,6 +318,7 @@ const SPECS: [Spec; 17] = [
         feature: "json",
         patterns: &["*.json"],
         names: &[],
+        not: &[],
         grammar: grammar!("json", tree_sitter_json::LANGUAGE),
         rules: JSON,
         import_key: whole,
@@ -287,6 +332,7 @@ const SPECS: [Spec; 17] = [
         feature: "toml",
         patterns: &["*.toml"],
         names: &[],
+        not: &[],
         grammar: grammar!("toml", tree_sitter_toml_ng::LANGUAGE),
         rules: TOML,
         import_key: whole,
@@ -300,6 +346,7 @@ const SPECS: [Spec; 17] = [
         feature: "java",
         patterns: &["*.java"],
         names: &[],
+        not: &[],
         grammar: grammar!("java", tree_sitter_java::LANGUAGE),
         rules: JAVA,
         import_key: whole,
@@ -310,6 +357,7 @@ const SPECS: [Spec; 17] = [
             slot: java_slot,
             list_end: &["enum_body_declarations"],
             misread: |_| false,
+            ..STRICT
         }),
     },
     Spec {
@@ -318,6 +366,7 @@ const SPECS: [Spec; 17] = [
         feature: "kotlin",
         patterns: &["*.kt", "*.kts"],
         names: &[],
+        not: &[],
         grammar: grammar!("kotlin", tree_sitter_kotlin_ng::LANGUAGE),
         rules: KOTLIN,
         import_key: whole,
@@ -328,6 +377,7 @@ const SPECS: [Spec; 17] = [
             slot: kotlin_slot,
             list_end: &[],
             misread: not_kotlin,
+            ..STRICT
         }),
     },
     Spec {
@@ -336,6 +386,7 @@ const SPECS: [Spec; 17] = [
         feature: "swift",
         patterns: &["*.swift"],
         names: &[],
+        not: &[],
         grammar: grammar!("swift", tree_sitter_swift::LANGUAGE),
         rules: SWIFT,
         import_key: whole,
@@ -361,6 +412,7 @@ const SPECS: [Spec; 17] = [
             slot: swift_slot,
             list_end: &[],
             misread: |_| false,
+            ..STRICT
         }),
     },
     Spec {
@@ -370,13 +422,14 @@ const SPECS: [Spec; 17] = [
         // a header can be C or C++: `lib.rs` picks the grammar that reads all three versions
         patterns: &["*.c", "*.h"],
         names: &[],
+        not: &[],
         grammar: grammar!("c", tree_sitter_c::LANGUAGE),
         rules: C,
         import_key: whole,
         order_free: &["enumerator_list"],
         header: directive_header,
         // what a C or C++ declaration means can depend on what stands before it: nothing here is free
-        strict: Some(Strict { free: &[], slot: c_slot, list_end: &[], misread: not_c }),
+        strict: Some(Strict { free: &[], slot: c_slot, list_end: &[], misread: not_c, ..STRICT }),
     },
     Spec {
         lang: Lang::Cpp,
@@ -384,12 +437,13 @@ const SPECS: [Spec; 17] = [
         feature: "cpp",
         patterns: &["*.cc", "*.cpp", "*.cxx", "*.hpp", "*.hh", "*.hxx", "*.h"],
         names: &[],
+        not: &[],
         grammar: grammar!("cpp", tree_sitter_cpp::LANGUAGE),
         rules: CPP,
         import_key: whole,
         order_free: &["enumerator_list"],
         header: directive_header,
-        strict: Some(Strict { free: &[], slot: c_slot, list_end: &[], misread: |_| false }),
+        strict: Some(Strict { free: &[], slot: c_slot, list_end: &[], misread: |_| false, ..STRICT }),
     },
     Spec {
         lang: Lang::CSharp,
@@ -397,6 +451,7 @@ const SPECS: [Spec; 17] = [
         feature: "csharp",
         patterns: &["*.cs"],
         names: &[],
+        not: &[],
         grammar: grammar!("csharp", tree_sitter_c_sharp::LANGUAGE),
         rules: CSHARP,
         import_key: whole,
@@ -421,6 +476,7 @@ const SPECS: [Spec; 17] = [
             slot: csharp_slot,
             list_end: &[],
             misread: |_| false,
+            ..STRICT
         }),
     },
     Spec {
@@ -429,6 +485,7 @@ const SPECS: [Spec; 17] = [
         feature: "php",
         patterns: &["*.php"],
         names: &[],
+        not: &[],
         grammar: grammar!("php", tree_sitter_php::LANGUAGE_PHP),
         rules: PHP,
         import_key: |n, src| {
@@ -444,6 +501,235 @@ const SPECS: [Spec; 17] = [
             slot: php_slot,
             list_end: &[],
             misread: |_| false,
+            ..STRICT
+        }),
+    },
+    Spec {
+        lang: Lang::Scala,
+        name: "scala",
+        feature: "scala",
+        patterns: &["*.scala", "*.sbt"],
+        names: &[],
+        not: &[],
+        grammar: grammar!("scala", tree_sitter_scala::LANGUAGE),
+        rules: SCALA,
+        // `import a.{B, C}`: known by the prefix, so that both sides changing the names merge them
+        import_key: before_brace,
+        order_free: &["namespace_selectors"],
+        // `trait A { self: B =>`
+        header: |_, child| child.kind() == "self_type",
+        strict: Some(Strict {
+            // not values: they are computed in their order; nor imports: one can start from a name another one brings
+            free: &["class", "trait", "object", "enum", "def", "type"],
+            slot: scala_slot,
+            apart: |x, y| {
+                // a `lazy val` is computed when it is first read, wherever it stands
+                let lazy =
+                    |a: &Added| a.text.split('=').next().is_some_and(|h| h.split_whitespace().any(|w| w == "lazy"));
+                let runs = |a: &Added| statement(a, "val given") && (a.anon || !lazy(a));
+                imports_apart(x, y) && !(runs(x) && runs(y))
+            },
+            ..STRICT
+        }),
+    },
+    Spec {
+        lang: Lang::Dart,
+        name: "dart",
+        feature: "dart",
+        patterns: &["*.dart"],
+        names: &[],
+        not: &[],
+        grammar: grammar!("dart", tree_sitter_dart::LANGUAGE),
+        rules: DART,
+        import_key: dart_import,
+        order_free: &["enum_body"],
+        header: |body, child| body.kind() == "enum_body" && child.kind() == "enum_entry",
+        strict: Some(Strict {
+            free: &[
+                "class",
+                "mixin",
+                "extension",
+                "enum",
+                "typedef",
+                "function",
+                "getter",
+                "setter",
+                "method",
+                "constructor",
+                "operator",
+                "import",
+            ],
+            slot: dart_slot,
+            list_end: &["member_declaration"],
+            ..STRICT
+        }),
+    },
+    Spec {
+        lang: Lang::Elixir,
+        name: "elixir",
+        feature: "elixir",
+        patterns: &["*.ex", "*.exs"],
+        names: &[],
+        not: &[],
+        grammar: grammar!("elixir", tree_sitter_elixir::LANGUAGE),
+        rules: ELIXIR,
+        import_key: before_brace,
+        order_free: &[],
+        header: no_header,
+        strict: Some(Strict {
+            // not macros, attributes and `use`: they work from where they stand on
+            free: &["def", "test", "describe"],
+            slot: elixir_slot,
+            cluster: |n, src| match elixir_call(n, src) {
+                Role::Entity(k) if k.starts_with("def ") || k.starts_with("defmacro ") => Some(k),
+                _ => None,
+            },
+            apart: |x, y| {
+                let fixed = |a: &Added| a.anon || a.key.starts_with('@') || a.key.starts_with("use ");
+                imports_apart(x, y) && !(fixed(x) || fixed(y))
+            },
+            ..STRICT
+        }),
+    },
+    Spec {
+        lang: Lang::Zig,
+        name: "zig",
+        feature: "zig",
+        patterns: &["*.zig"],
+        names: &[],
+        not: &[],
+        grammar: grammar!("zig", tree_sitter_zig::LANGUAGE),
+        rules: ZIG,
+        import_key: whole,
+        order_free: &["error_set_declaration"],
+        header: |body, child| {
+            // the type of `struct(u8) {` and `enum(u8) {`
+            body.kind().ends_with("_declaration") && before(body, child, &["{"])
+        },
+        strict: Some(Strict {
+            free: &["const", "var", "fn", "test"],
+            slot: zig_slot,
+            apart: |x, y| {
+                // no declaration may stand between fields; in a packed or extern struct their order is the layout
+                let field = |a: &Added| a.key.starts_with("field ");
+                let value = |a: &Added| a.text.split_once('=').map(|(_, v)| squash(v.trim_end_matches(',')));
+                field(x) == field(y)
+                    && !(field(x) && (x.key.ends_with(LAID_OUT) || y.key.ends_with(LAID_OUT)))
+                    && !(field(x) && !x.text.contains(':') && value(x).is_some() && value(x) == value(y))
+            },
+            ..STRICT
+        }),
+    },
+    Spec {
+        lang: Lang::Bash,
+        name: "bash",
+        feature: "bash",
+        patterns: &["*.sh", "*.bash"],
+        names: &[],
+        not: &[],
+        grammar: grammar!("bash", tree_sitter_bash::LANGUAGE),
+        rules: BASH,
+        import_key: whole,
+        order_free: &[],
+        header: no_header,
+        strict: Some(Strict {
+            free: &["function"],
+            // a command and a function at one place: whether the command may run it is not known
+            apart: |x, y| !x.anon && !y.anon && !names(x, y) && !names(y, x),
+            ..STRICT
+        }),
+    },
+    Spec {
+        lang: Lang::Markdown,
+        name: "markdown",
+        feature: "markdown",
+        patterns: &["*.md", "*.markdown"],
+        names: &[],
+        not: &[],
+        grammar: grammar!("markdown", tree_sitter_md::LANGUAGE),
+        // cut by `markdown.rs`
+        rules: Rules { trivia: &[], decls: &[] },
+        import_key: whole,
+        order_free: &[],
+        header: no_header,
+        // two sections added at one place: which one is read first is for a person to say
+        strict: Some(Strict { apart: |_, _| false, ..STRICT }),
+    },
+    Spec {
+        lang: Lang::Hcl,
+        name: "hcl",
+        feature: "hcl",
+        patterns: &["*.tf", "*.tfvars", "*.hcl"],
+        names: &[],
+        not: &[".terraform.lock.hcl"],
+        grammar: grammar!("hcl", tree_sitter_hcl::LANGUAGE),
+        rules: HCL,
+        import_key: whole,
+        order_free: &[],
+        header: |body, child| body.kind() == "block" && (before(body, child, &[]) || child.kind() == "block_start"),
+        strict: Some(Strict {
+            free: &["resource", "data", "variable", "output", "module", "provider", "attribute"],
+            flat: &["body"],
+            // what a module or provider is and its version are one thing
+            cluster: |n, src| {
+                let name = kid(n, &["identifier"]).filter(|_| n.kind() == "attribute").map(|x| text(x, src))?;
+                matches!(name, "source" | "version").then(|| "attribute source".to_string())
+            },
+            ..STRICT
+        }),
+    },
+    Spec {
+        lang: Lang::Haskell,
+        name: "haskell",
+        feature: "haskell",
+        patterns: &["*.hs"],
+        names: &[],
+        not: &[],
+        grammar: grammar!("haskell", tree_sitter_haskell::LANGUAGE),
+        rules: HASKELL,
+        import_key: |n, src| {
+            // without the list of names, so that both sides changing it meet there
+            let end = n.child_by_field_name("names")?.start_byte();
+            Some(squash(&between_words(src, n.start_byte(), end)).trim_end_matches(" hiding").to_string())
+        },
+        order_free: &[],
+        header: |body, child| before(body, child, &["where"]),
+        strict: Some(Strict {
+            free: &[
+                "function", "data", "newtype", "type", "class", "instance", "pattern", "deriving", "import", "infix",
+            ],
+            slot: |key, _, _| type_slot(key, &["data", "newtype", "type", "class"]),
+            flat: &["imports", "declarations", "class_declarations", "instance_declarations"],
+            cluster: haskell_function,
+            // a splice (Template Haskell) sees only what stands above it
+            apart: |x, y| !x.anon && !y.anon,
+            ..STRICT
+        }),
+    },
+    Spec {
+        lang: Lang::R,
+        name: "r",
+        feature: "r",
+        patterns: &["*.R", "*.r"],
+        names: &[],
+        not: &[],
+        grammar: grammar!("r", tree_sitter_r::LANGUAGE),
+        rules: R,
+        import_key: whole,
+        order_free: &[],
+        header: no_header,
+        strict: Some(Strict {
+            free: &["function"],
+            slot: |key, _, _| {
+                let (word, name) = key.split_once(' ')?;
+                matches!(word, "function" | "var").then(|| (format!("name {name}"), false))
+            },
+            // values are computed in their order, and a function replaces another one of its name
+            apart: |x, y| {
+                let value = |a: &Added| a.anon || a.key.starts_with("var ");
+                !(value(x) && value(y)) && !names(x, y) && !names(y, x)
+            },
+            ..STRICT
         }),
     },
 ];
@@ -467,8 +753,8 @@ const fn eq(a: &str, b: &str) -> bool {
 }
 
 /// The patterns of `SPECS` in order, without repeats; the second value says how many of the array are used.
-const fn collect() -> ([&'static str; 64], usize) {
-    let (mut out, mut n, mut i) = ([""; 64], 0, 0);
+const fn collect() -> ([&'static str; 96], usize) {
+    let (mut out, mut n, mut i) = ([""; 96], 0, 0);
     while i < SPECS.len() {
         let of = SPECS[i].patterns;
         let mut j = 0;
@@ -510,7 +796,8 @@ impl Lang {
         let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
         let matches = |s: &Spec| {
             s.names.contains(&name)
-                || ext.as_deref().is_some_and(|e| s.patterns.iter().any(|p| p.strip_prefix("*.") == Some(e)))
+                || !s.not.contains(&name)
+                    && ext.as_deref().is_some_and(|e| s.patterns.iter().any(|p| p.strip_prefix("*.") == Some(e)))
         };
         TABLE.iter().filter(|s| matches(s) && (s.grammar)().is_some()).map(|s| s.lang).collect()
     }
@@ -1752,5 +2039,490 @@ fn php_slot(key: &str, n: Node, src: &[u8]) -> Option<(String, bool)> {
         "class" | "interface" | "trait" | "enum" => Some((format!("type {lower}"), false)),
         "function" | "method" => Some((format!("function {lower}"), false)),
         _ => None,
+    }
+}
+
+// ---------- shared by the languages of langs2 ----------
+
+/// Whether `child` stands in front of the first token of `body` that is one of `opens` (none given: of a node that
+/// opens a block).
+fn before(body: Node, child: Node, opens: &[&str]) -> bool {
+    let open = all_kids(body).find(|c| opens.contains(&c.kind()) || (opens.is_empty() && c.kind() == "block_start"));
+    open.is_some_and(|o| child.start_byte() < o.start_byte())
+}
+
+/// The text from `from` to `to`.
+fn between_words(src: &[u8], from: usize, to: usize) -> String {
+    text_range(src, from, to).to_string()
+}
+
+/// The part of an import in front of its braces.
+fn before_brace(n: Node, src: &[u8]) -> Option<String> {
+    text(n, src).split_once('{').map(|(head, _)| squash(head))
+}
+
+/// Whether the text of `y` uses the name `x` declares.
+fn names(x: &Added, y: &Added) -> bool {
+    let name = x.key.split_once(' ').map_or("", |(_, n)| n).trim_matches(['"', '`']);
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    !x.anon && !name.is_empty() && y.text.split(|c| !word(c)).any(|w| w == name)
+}
+
+fn statement(a: &Added, words: &str) -> bool {
+    a.anon || words.split(' ').any(|w| a.key.split(' ').next() == Some(w))
+}
+
+/// Two imports can stand in either order when neither starts from a name the other one brings (`import a.b`,
+/// `import b.c`); an import and something else cannot: what follows an import sees it.
+fn imports_apart(x: &Added, y: &Added) -> bool {
+    fn path(a: &Added) -> Option<&str> {
+        a.key.starts_with("import ").then(|| a.text.split_once(char::is_whitespace).map_or("", |(_, p)| p.trim()))
+    }
+    fn words(p: &str) -> impl Iterator<Item = &str> {
+        p.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty())
+    }
+    match (path(x), path(y)) {
+        (None, None) => true,
+        (Some(p), Some(q)) => {
+            // what it brings: the last name, or all in and behind the braces
+            let brings = |p: &str, name: &str| match p.split_once('{') {
+                Some((_, names)) => words(names).any(|w| w == name),
+                None => words(p).skip(1).any(|w| w == name),
+            };
+            let head = |p: &str| words(p).next().unwrap_or("").to_string();
+            !brings(p, &head(q)) && !brings(q, &head(p))
+        }
+        _ => false,
+    }
+}
+
+// ---------- Scala ----------
+
+const SCALA: Rules = Rules {
+    trivia: &["comment", "block_comment"],
+    decls: &[
+        (&["import_declaration"], Is::Import),
+        (&["package_clause"], Is::By(scala_package)),
+        (&["class_definition"], Is::Open("class", "name", "body")),
+        (&["trait_definition"], Is::Open("trait", "name", "body")),
+        (&["object_definition"], Is::Open("object", "name", "body")),
+        (&["package_object"], Is::Open("object package", "name", "body")),
+        (&["enum_definition"], Is::Open("enum", "name", "body")),
+        (&["function_definition", "function_declaration"], Is::By(scala_def)),
+        (&["val_definition", "val_declaration", "var_definition", "var_declaration"], Is::By(scala_val)),
+        (&["type_definition"], Is::Named("type", "name")),
+        (&["given_definition"], Is::By(scala_given)),
+        (&["extension_definition"], Is::By(scala_extension)),
+        (&["enum_case_definitions"], Is::By(|n, src| Role::Entity(enum_case(n, src)))),
+    ],
+};
+
+/// `package a { ... }` is a scope; `package a` rules the file.
+fn scala_package<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    match n.child_by_field_name("body") {
+        Some(b) => Role::Container(format!("package {}", field(n, "name", src).unwrap_or("")), b),
+        None => Role::Entity("package".into()),
+    }
+}
+
+/// `def f(Int)(String)`: overloads differ in the types of their parameters.
+fn scala_def<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let Some(name) = field(n, "name", src) else { return Role::Anon };
+    let lists = kids(n).filter(|c| c.kind() == "parameters").map(|l| {
+        let types = kids(l).filter(|p| p.kind() == "parameter");
+        let types: Vec<String> = types.map(|p| field(p, "type", src).map(tight).unwrap_or_default()).collect();
+        format!("({})", types.join(","))
+    });
+    Role::Entity(format!("def {name}{}", lists.collect::<String>()))
+}
+
+fn scala_val<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let name = field(n, "pattern", src).or_else(|| field(n, "name", src));
+    name.map_or(Role::Anon, |x| Role::Entity(format!("val {}", tight(x))))
+}
+
+/// A given is known by its name, one without by its type.
+fn scala_given<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let body = n.child_by_field_name("body");
+    let name = match field(n, "name", src) {
+        Some(name) => name.to_string(),
+        None => between(src, n.start_byte(), body.map_or(n.end_byte(), |b| b.start_byte())),
+    };
+    let key = format!("given {}", name.trim_start_matches("given").trim());
+    match body {
+        Some(b) if matches!(b.kind(), "with_template_body" | "template_body") => Role::Container(key, b),
+        _ => Role::Entity(key),
+    }
+}
+
+/// Extensions have no name: what they extend and the first thing they add tell them apart.
+fn scala_extension<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let params = field(n, "parameters", src).map(tight).unwrap_or_default();
+    let first = kids(n).find_map(|c| field(c, "name", src).filter(|_| c.kind().starts_with("function")));
+    Role::Entity(format!("extension {params} {}", first.unwrap_or("")))
+}
+
+fn enum_case(n: Node, src: &[u8]) -> String {
+    format!("case {}", kids(n).filter_map(|c| field(c, "name", src)).collect::<Vec<_>>().join(","))
+}
+
+fn scala_slot(key: &str, _: Node, _: &[u8]) -> Option<(String, bool)> {
+    let (word, name) = key.split_once(' ')?;
+    match word {
+        "def" => Some((format!("term {}", name.split('(').next().unwrap_or(name)), true)),
+        "val" | "object" => Some((format!("term {name}"), false)),
+        "class" | "trait" | "enum" | "type" => Some((format!("type {name}"), false)),
+        _ => None,
+    }
+}
+
+// ---------- Dart ----------
+
+const DART: Rules = Rules {
+    trivia: &["comment", "documentation_comment", "script_tag"],
+    decls: &[
+        (&["import_or_export"], Is::Import),
+        (&["library_name"], Is::By(|_, _| Role::Entity("library".into()))),
+        (&["part_directive", "part_of_directive"], Is::By(|n, src| Role::Entity(squash(text(n, src))))),
+        (&["class_declaration"], Is::Open("class", "name", "body")),
+        (&["mixin_application_class"], Is::By(|n, src| dart_first(n, "class", src))),
+        (&["mixin_declaration"], Is::Open("mixin", "name", "body")),
+        (&["extension_declaration"], Is::By(dart_extension)),
+        (&["extension_type_declaration"], Is::Open("extension type", "name", "body")),
+        (&["enum_declaration"], Is::Open("enum", "name", "body")),
+        (&["type_alias"], Is::By(|n, src| dart_first(n, "typedef", src))),
+        (&["function_declaration", "external_function_declaration"], Is::By(dart_member)),
+        (&["getter_declaration", "external_getter_declaration"], Is::By(dart_member)),
+        (&["setter_declaration", "external_setter_declaration"], Is::By(dart_member)),
+        (&["top_level_variable_declaration", "external_variable_declaration"], Is::By(dart_member)),
+        (&["member_declaration"], Is::By(dart_member)),
+    ],
+};
+
+/// What an import or export is of, without the names it shows or hides: both sides changing those change one import.
+fn dart_import(n: Node, src: &[u8]) -> Option<String> {
+    let t = squash(text(n, src));
+    let t = t.trim_end_matches(';');
+    let end = [" show ", " hide "].iter().filter_map(|w| t.find(w)).min().unwrap_or(t.len());
+    Some(t[..end].trim_end().to_string())
+}
+
+/// `word name`, the name the first identifier.
+fn dart_first<'t>(n: Node<'t>, word: &str, src: &[u8]) -> Role<'t> {
+    let name = field(n, "name", src).or_else(|| kid(n, &["type_identifier", "identifier"]).map(|x| text(x, src)));
+    name.map_or(Role::Anon, |x| Role::Entity(format!("{word} {x}")))
+}
+
+/// An extension without a name is known by what it extends.
+fn dart_extension<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let on = || format!("on {}", field(n, "class", src).map(tight).unwrap_or_default());
+    let name = field(n, "name", src).map(String::from).unwrap_or_else(on);
+    open(format!("extension {name}"), n.child_by_field_name("body"))
+}
+
+/// Functions, getters, setters, constructors, operators and variables, in a class and outside.
+fn dart_member<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    fn find<'t>(n: Node<'t>, depth: usize) -> Option<Node<'t>> {
+        let known = |k: &str| k.ends_with("_signature") && k != "method_signature" || k.ends_with("_list");
+        kids(n).find_map(|c| match c.kind() {
+            k if known(k) && k != "formal_parameter_list" => Some(c),
+            "declaration" | "method_declaration" | "method_signature" if depth > 0 => find(c, depth - 1),
+            _ => None,
+        })
+    }
+    let Some(d) = find(n, 3) else { return Role::Anon };
+    let place = if n.kind() == "member_declaration" { "method" } else { "function" };
+    let mut cur = d.walk();
+    // `A.named`: all parts of the name
+    let name: String = d.children_by_field_name("name", &mut cur).map(|x| text(x, src)).collect();
+    Role::Entity(match d.kind() {
+        "getter_signature" => format!("getter {name}"),
+        "setter_signature" => format!("setter {name}"),
+        "function_signature" => format!("{place} {name}"),
+        "operator_signature" => {
+            let op = field(d, "operator", src).map(tight);
+            let op = op.unwrap_or_else(|| between(src, d.start_byte(), d.end_byte()));
+            // `operator -()` and `operator -(x)` are two
+            let params = d.child_by_field_name("parameters").map_or(0, |p| p.named_child_count());
+            format!("operator {op}/{params}")
+        }
+        k if k.ends_with("constructor_signature") => format!("constructor {name}"),
+        k if k.ends_with("_list") => {
+            let first = kids(d)
+                .find_map(|x| field(x, "name", src).or_else(|| (x.kind() == "identifier").then(|| text(x, src))));
+            match first {
+                Some(x) => format!("{} {x}", if place == "method" { "field" } else { "var" }),
+                None => return Role::Anon,
+            }
+        }
+        _ => return Role::Anon,
+    })
+}
+
+fn dart_slot(key: &str, _: Node, _: &[u8]) -> Option<(String, bool)> {
+    let (word, name) = key.split_once(' ')?;
+    match word {
+        "class" | "mixin" | "extension" | "enum" | "typedef" | "function" | "getter" | "method" | "var" | "field" => {
+            Some((format!("name {}", name.trim_start_matches("type ")), false))
+        }
+        _ => None,
+    }
+}
+
+// ---------- Elixir ----------
+
+const ELIXIR: Rules = Rules {
+    trivia: &["comment"],
+    decls: &[(&["call"], Is::By(elixir_call)), (&["unary_operator"], Is::By(elixir_attribute))],
+};
+
+/// `name/2` of the head of a function: `name(a, b) when ...`.
+fn elixir_head(head: Node, src: &[u8]) -> Option<String> {
+    let count = |n: Node| kid(n, &["arguments"]).map_or(0, |a| kids(a).filter(|c| c.kind() != "comment").count());
+    match head.kind() {
+        "binary_operator" => match field(head, "operator", src) {
+            Some("when" | "::") => elixir_head(head.child_by_field_name("left")?, src),
+            Some(op) => Some(format!("{op}/2")),
+            None => None,
+        },
+        "unary_operator" => Some(format!("{}/1", field(head, "operator", src)?)),
+        "call" => Some(format!("{}/{}", field(head, "target", src)?, count(head))),
+        "identifier" => Some(format!("{}/0", text(head, src))),
+        _ => None,
+    }
+}
+
+/// Everything in Elixir is a call; these declare something.
+fn elixir_call<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    if n.kind() != "call" {
+        return Role::Anon;
+    }
+    let args = kid(n, &["arguments"]);
+    let first = args.and_then(|a| a.named_child(0));
+    let whole = |a: Option<Node>| a.map(|a| squash(text(a, src))).unwrap_or_default();
+    let body = kid(n, &["do_block"]);
+    let word = field(n, "target", src).unwrap_or("");
+    match (word, first) {
+        ("defmodule" | "defprotocol", Some(name)) => open(format!("{word} {}", text(name, src)), body),
+        ("defimpl", Some(_)) => open(format!("defimpl {}", whole(args)), body),
+        ("defstruct" | "defexception", _) => Role::Entity(word.into()),
+        ("def" | "defp" | "defmacro" | "defmacrop" | "defguard" | "defguardp" | "defdelegate", Some(head)) => {
+            let word = match word {
+                "defp" | "defdelegate" => "def",
+                "defmacrop" => "defmacro",
+                "defguardp" => "defguard",
+                w => w,
+            };
+            elixir_head(head, src).map_or(Role::Anon, |h| Role::Entity(format!("{word} {h}")))
+        }
+        ("alias" | "import" | "require", Some(_)) => Role::Import,
+        ("use", Some(module)) => Role::Entity(format!("use {}", text(module, src))),
+        ("test" | "property", Some(name)) if name.kind() == "string" => {
+            Role::Entity(format!("test {}", squash(text(name, src))))
+        }
+        ("describe", Some(name)) if name.kind() == "string" => {
+            open(format!("describe {}", squash(text(name, src))), body)
+        }
+        ("setup" | "setup_all", _) => Role::Entity(word.into()),
+        _ => Role::Anon,
+    }
+}
+
+/// `@doc`, `@spec` and the like belong to the function below; other attributes hold a value from there on.
+fn elixir_attribute<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let operand = n.child_by_field_name("operand").filter(|_| field(n, "operator", src) == Some("@"));
+    let Some(call) = operand.filter(|c| c.kind() == "call") else { return Role::Anon };
+    let first = kid(call, &["arguments"]).and_then(|a| a.named_child(0));
+    match field(call, "target", src).unwrap_or("") {
+        "doc" | "spec" | "impl" | "deprecated" | "tag" | "typedoc" => Role::Trivia,
+        word @ ("type" | "typep" | "opaque" | "callback" | "macrocallback") => {
+            let head = first.and_then(|f| elixir_head(f, src));
+            head.map_or(Role::Anon, |h| Role::Entity(format!("@{} {h}", word.trim_end_matches('p'))))
+        }
+        word => Role::Entity(format!("@{word}")),
+    }
+}
+
+/// `f/1` and `f/2` are two functions, unless one has arguments that can be left out.
+fn elixir_slot(key: &str, n: Node, src: &[u8]) -> Option<(String, bool)> {
+    let (word, name) = key.split_once(' ')?;
+    let head = || text(n, src).split(" do").next().unwrap_or("").contains("\\\\");
+    let word = if word == "defmacro" { "def" } else { word };
+    (word == "def").then(|| (format!("def {}", name.rsplit_once('/').map_or(name, |(n, _)| n)), !head()))
+}
+
+// ---------- Zig ----------
+
+/// What a field of a struct with a fixed layout is marked with.
+const LAID_OUT: &str = " (in its place)";
+
+const ZIG: Rules = Rules {
+    trivia: &["comment"],
+    decls: &[
+        (&["variable_declaration"], Is::By(zig_variable)),
+        (&["function_declaration"], Is::By(zig_function)),
+        (&["test_declaration"], Is::By(zig_test)),
+        (&["container_field"], Is::By(zig_field)),
+        (&["using_namespace_declaration"], Is::By(|n, src| Role::Entity(squash(text(n, src))))),
+    ],
+};
+
+const ZIG_SCOPES: &[&str] = &["struct_declaration", "enum_declaration", "union_declaration", "opaque_declaration"];
+
+/// `const A = struct { ... };` is a scope.
+fn zig_variable<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let Some(name) = kid(n, &["identifier"]).map(|x| text(x, src)).filter(|x| *x != "_") else { return Role::Anon };
+    let word = if all_kids(n).any(|c| c.kind() == "const") { "const" } else { "var" };
+    let body = kids(n).last().filter(|v| ZIG_SCOPES.contains(&v.kind()));
+    open(format!("{word} {name}"), body)
+}
+
+/// A function that only returns a type (`return struct { ... };`) is a scope of that type's declarations.
+fn zig_function<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let Some(name) = field(n, "name", src) else { return Role::Anon };
+    let last = n.child_by_field_name("body").and_then(|b| kids(b).filter(|c| c.kind() != "comment").last());
+    let returned = last.filter(|s| s.kind() == "expression_statement").and_then(|s| s.named_child(0));
+    let returned = returned.filter(|r| r.kind() == "return_expression").and_then(|r| r.named_child(0));
+    open(format!("fn {name}"), returned.filter(|v| ZIG_SCOPES.contains(&v.kind())))
+}
+
+fn zig_test<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let name = kid(n, &["string", "identifier"]).map(|x| text(x, src)).unwrap_or("");
+    Role::Entity(format!("test {name}").trim_end().to_string())
+}
+
+fn zig_field<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let Some(name) = field(n, "name", src) else { return Role::Anon };
+    let fixed = n.parent().is_some_and(|p| all_kids(p).any(|c| matches!(c.kind(), "packed" | "extern")));
+    Role::Entity(format!("field {name}{}", if fixed { LAID_OUT } else { "" }))
+}
+
+fn zig_slot(key: &str, _: Node, _: &[u8]) -> Option<(String, bool)> {
+    let (word, name) = key.split_once(' ')?;
+    matches!(word, "const" | "var" | "fn" | "field")
+        .then(|| (format!("name {}", name.trim_end_matches(LAID_OUT)), false))
+}
+
+// ---------- Bash ----------
+
+/// Commands are statements: they run in the order they stand in.
+const BASH: Rules = Rules { trivia: &["comment"], decls: &[(&["function_definition"], Is::Named("function", "name"))] };
+
+// ---------- HCL ----------
+
+const HCL: Rules =
+    Rules { trivia: &["comment"], decls: &[(&["block"], Is::By(hcl_block)), (&["attribute"], Is::By(hcl_attribute))] };
+
+/// `resource "type" "name" { ... }`: known by all of its labels.
+fn hcl_block<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let labels = kids(n).take_while(|c| c.kind() != "block_start").filter(|c| c.kind() != "comment");
+    let key = labels.map(|c| text(c, src)).collect::<Vec<_>>().join(" ");
+    open(key, Some(n))
+}
+
+fn hcl_attribute<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    kid(n, &["identifier"]).map_or(Role::Anon, |x| Role::Entity(format!("attribute {}", text(x, src))))
+}
+
+// ---------- Haskell ----------
+
+const HASKELL: Rules = Rules {
+    trivia: &["comment", "haddock"],
+    decls: &[
+        (&["import"], Is::Import),
+        (&["header"], Is::By(|_, _| Role::Entity("module".into()))),
+        (&["pragma"], Is::By(haskell_pragma)),
+        (&["signature", "function", "bind"], Is::By(haskell_binding)),
+        (&["data_type"], Is::Named("data", "name")),
+        (&["newtype"], Is::Named("newtype", "name")),
+        (&["type_synomym", "type_synonym", "type_family"], Is::Named("type", "name")),
+        (&["class"], Is::By(haskell_class)),
+        (&["instance"], Is::By(haskell_class)),
+        (
+            &["deriving_instance", "pattern_synonym", "fixity"],
+            Is::By(|n, src| {
+                let word = match n.kind() {
+                    "fixity" => "infix",
+                    k => k.split('_').next().unwrap_or(k),
+                };
+                Role::Entity(format!("{word} {}", squash(text(n, src).split('=').next().unwrap_or(""))))
+            }),
+        ),
+    ],
+};
+
+/// `function f` for the signature, the equations and the `INLINE` pragma of `f`.
+fn haskell_function(n: Node, src: &[u8]) -> Option<String> {
+    let name = match n.kind() {
+        "signature" | "function" | "bind" => match n.child_by_field_name("name") {
+            Some(x) => text(x, src).to_string(),
+            None => {
+                let infix = kid(n, &["infix"])?;
+                let op = infix.child_by_field_name("operator").map(|o| text(o, src))?;
+                match op.strip_prefix('`') {
+                    Some(o) => o.trim_end_matches('`').to_string(),
+                    None => format!("({op})"),
+                }
+            }
+        },
+        "pragma" => {
+            let t = text(n, src).trim_start_matches("{-#").trim_end_matches("#-}");
+            let words: Vec<&str> = t.split_whitespace().collect();
+            let ["INLINE" | "NOINLINE" | "INLINABLE" | "INLINEABLE", .., name] = words[..] else { return None };
+            name.to_string()
+        }
+        _ => return None,
+    };
+    Some(format!("function {}", tight(&name)))
+}
+
+fn haskell_binding<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    match haskell_function(n, src) {
+        Some(key) => Role::Entity(key),
+        // `a, b :: Int`, `(a, b) = ...`
+        None => match n.child_by_field_name("names").or_else(|| n.child_by_field_name("pattern")) {
+            Some(x) => Role::Entity(format!("{} {}", n.kind(), tight(text(x, src)))),
+            None => Role::Anon,
+        },
+    }
+}
+
+fn haskell_pragma<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    Role::Entity(haskell_function(n, src).unwrap_or_else(|| format!("pragma {}", squash(text(n, src)))))
+}
+
+/// `class C a where ...` and `instance C (T a) where ...`: scopes, when they have a `where`.
+fn haskell_class<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let part = |f: &str| field(n, f, src).map(squash).unwrap_or_default();
+    let key = match n.kind() {
+        "class" => format!("class {}", part("name")),
+        _ => format!("instance {} {}", part("name"), part("patterns")),
+    };
+    open(key.trim_end().to_string(), Some(n).filter(|n| all_kids(*n).any(|c| c.kind() == "where")))
+}
+
+// ---------- R ----------
+
+const R: Rules =
+    Rules { trivia: &["comment"], decls: &[(&["binary_operator"], Is::By(r_assignment)), (&["call"], Is::By(r_test))] };
+
+/// `f <- function(...)` declares a function, `x <- ...` a value.
+fn r_assignment<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    if !matches!(field(n, "operator", src), Some("<-" | "=")) {
+        return Role::Anon;
+    }
+    let target = n.child_by_field_name("lhs").filter(|l| matches!(l.kind(), "identifier" | "string"));
+    let Some(name) = target.map(|l| text(l, src).trim_matches(['"', '\'', '`'])) else { return Role::Anon };
+    let function = n.child_by_field_name("rhs").is_some_and(|r| r.kind() == "function_definition");
+    Role::Entity(format!("{} {name}", if function { "function" } else { "var" }))
+}
+
+/// `test_that("name", { ... })`
+fn r_test<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
+    let word = field(n, "function", src).unwrap_or("");
+    let first = n.child_by_field_name("arguments").and_then(|a| kid(a, &["argument"])).map(|a| text(a, src));
+    match first {
+        Some(name) if word == "test_that" && name.starts_with(['"', '\'']) => Role::Entity(format!("test_that {name}")),
+        _ => Role::Anon,
     }
 }

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Scala, Dart, Elixir, Zig, Bash, Markdown, HCL (Terraform), Haskell and R merge by declarations**, as strict
+  languages: git's line merge stands, byte for byte, wherever a version does not parse, a declaration is ambiguous or an
+  order could matter. Markdown merges by sections, so a `CHANGELOG.md` keeps its versions and entries in their order.
+  - Nine more grammars, each a default cargo feature of `spruce-vcs` and `spruce-vcs-merge`: `scala`, `dart`, `elixir`,
+    `zig`, `bash`, `markdown`, `hcl`, `haskell`, `r`. The binary grows by about 14.6 MB (a third); `--no-default-features` with a list
+    leaves out what is not needed.
+  - `docs/langs2-report.md` has every language that was looked at, with its grammar, license and the reason: YAML, SQL, HTML,
+    CSS, OCaml, Julia, Perl, PowerShell and Objective-C stay with the line merge. `docs/adding-a-language.md` says how to add
+    one.
+  - In all strict languages: where one side only changed the blank lines in front of a declaration and the other its text,
+    both changes are taken. Two more cases stay git's: a comment on top of the file that one side has as the file's header
+    and the other on its first declaration, and statements one side adds where the other adds a declaration that may
+    depend on them.
+
+  **What CM changes.**
+  - `Lang` has nine new variants (`Scala`, `Dart`, `Elixir`, `Zig`, `Bash`, `Markdown`, `Hcl`, `Haskell`, `R`): a `match` over it
+    without `_` needs them. `PATTERNS` and `lockmerge::CODE_FILES` have the new file patterns; nothing was renamed or removed.
+  - `spruce init` and `spruce merge-driver install` write a `.gitattributes` line per new pattern into repositories. A
+    Machine whose `spruce` is older merges those files as git does.
+  - `spruce-vcs-core` turns on no grammar by itself, as before: a program that wants them names the features.
+
 - **`spruce push --dry-run` shows who would get what before anything is sent**; `finish --dry-run` is new too, and
   `merge --dry-run` now says it as well. For each address: whether the public can read it (`gh` is asked about github.com),
   branches with their commits, task records, marks and locks, journals and the size. Of the journals it says whether they

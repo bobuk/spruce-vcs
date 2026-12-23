@@ -10,8 +10,8 @@ fn every_fixture_merges_structurally() {
     let mut done = vec![];
     for d in std::fs::read_dir(&root).unwrap() {
         let dir = d.unwrap().path();
-        if dir.ends_with("langs1") {
-            continue; // recorded merges: `langs1_replay.rs`
+        if dir.ends_with("langs1") || dir.ends_with("langs2") {
+            continue; // recorded merges: `langs1_replay.rs`, `langs2_replay.rs`
         }
         let ext = std::fs::read_dir(&dir)
             .unwrap()

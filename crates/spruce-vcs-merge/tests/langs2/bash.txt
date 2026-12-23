@@ -1,0 +1,737 @@
+Bash. The format is described in tests/support/cases.rs.
+
+## functions written both ways get a neighbour from both sides
+covers: constructs, additions, order
+@@ base
+#!/usr/bin/env bash
+set -euo pipefail
+
+log() {
+  echo "$@"
+}
+
+function run {
+  log run
+}
+
+run "$@"
+@@ ours
+#!/usr/bin/env bash
+set -euo pipefail
+
+log() {
+  echo "$@"
+}
+
+warn() {
+  echo "warning: $*" >&2
+}
+
+function run {
+  log run
+}
+
+run "$@"
+@@ theirs
+#!/usr/bin/env bash
+set -euo pipefail
+
+log() {
+  echo "$@"
+}
+
+function fail() {
+  echo "error: $*" >&2
+}
+
+function run {
+  log run
+}
+
+run "$@"
+@@ expected
+#!/usr/bin/env bash
+set -euo pipefail
+
+log() {
+  echo "$@"
+}
+
+warn() {
+  echo "warning: $*" >&2
+}
+
+function fail() {
+  echo "error: $*" >&2
+}
+
+function run {
+  log run
+}
+
+run "$@"
+
+## commands stand between the functions: those of one side stay where they are
+covers: commands, order, additions
+@@ base
+#!/bin/bash
+A=1
+
+one() {
+  echo "$A"
+}
+
+one
+B=2
+
+two() {
+  echo "$B"
+}
+
+two
+@@ ours
+#!/bin/bash
+A=1
+
+one() {
+  echo "$A"
+}
+
+one
+B=3
+C=4
+
+two() {
+  echo "$B"
+}
+
+ours() {
+  echo ours
+}
+
+two
+@@ theirs
+#!/bin/bash
+A=1
+
+one() {
+  echo "$A"
+}
+
+one
+B=2
+
+two() {
+  echo "$B"
+}
+
+theirs() {
+  echo theirs
+}
+
+two
+@@ expected
+#!/bin/bash
+A=1
+
+one() {
+  echo "$A"
+}
+
+one
+B=3
+C=4
+
+two() {
+  echo "$B"
+}
+
+ours() {
+  echo ours
+}
+
+theirs() {
+  echo theirs
+}
+
+two
+
+## different runs of commands changed on both sides
+covers: commands, compatible, additions
+@@ base
+A=1
+
+one() {
+  echo "$A"
+}
+
+two() {
+  one
+}
+
+two
+@@ ours
+A=2
+
+one() {
+  echo "$A"
+}
+
+ours() {
+  echo ours
+}
+
+two() {
+  one
+}
+
+two
+@@ theirs
+A=1
+
+one() {
+  echo "$A"
+}
+
+theirs() {
+  echo theirs
+}
+
+two() {
+  one
+}
+
+two --all
+@@ expected
+A=2
+
+one() {
+  echo "$A"
+}
+
+ours() {
+  echo ours
+}
+
+theirs() {
+  echo theirs
+}
+
+two() {
+  one
+}
+
+two --all
+
+## commands of one run changed on both sides: a conflict in that run only
+covers: commands, incompatible
+how: partial
+conflicts: the statements after function one
+@@ base
+one() {
+  echo 1
+}
+
+one a
+
+two() {
+  echo 2
+}
+@@ ours
+one() {
+  echo 1
+}
+
+one b
+
+two() {
+  echo 2
+}
+
+ours() {
+  echo ours
+}
+@@ theirs
+one() {
+  echo 1
+}
+
+one c
+
+two() {
+  echo 2
+}
+
+theirs() {
+  echo theirs
+}
+@@ expected
+one() {
+  echo 1
+}
+
+<<<<<<< ours (the statements after function one)
+one b
+||||||| base
+one a
+=======
+one c
+>>>>>>> theirs
+
+two() {
+  echo 2
+}
+
+ours() {
+  echo ours
+}
+
+theirs() {
+  echo theirs
+}
+
+## a heredoc is text: what looks like a function or a comment in it is not one
+covers: heredoc, additions
+@@ base
+usage() {
+  cat <<EOF
+usage: tool
+usage() {
+  # not a comment
+}
+EOF
+}
+
+main() {
+  usage
+}
+@@ ours
+usage() {
+  cat <<EOF
+usage: tool
+usage() {
+  # not a comment
+}
+EOF
+}
+
+ours() {
+  cat <<-'EOF'
+	main() {
+	EOF
+}
+
+main() {
+  usage
+}
+@@ theirs
+usage() {
+  cat <<EOF
+usage: tool [-h]
+usage() {
+  # not a comment
+}
+EOF
+}
+
+theirs() {
+  cat <<EOF
+# theirs
+EOF
+}
+
+main() {
+  usage
+}
+@@ expected
+usage() {
+  cat <<EOF
+usage: tool [-h]
+usage() {
+  # not a comment
+}
+EOF
+}
+
+ours() {
+  cat <<-'EOF'
+	main() {
+	EOF
+}
+
+theirs() {
+  cat <<EOF
+# theirs
+EOF
+}
+
+main() {
+  usage
+}
+
+## both sides change the same line of a heredoc
+covers: heredoc, incompatible
+how: partial
+conflicts: function usage
+@@ base
+usage() {
+  cat <<EOF
+usage: tool
+EOF
+}
+
+main() {
+  usage
+}
+@@ ours
+usage() {
+  cat <<EOF
+usage: tool --ours
+EOF
+}
+
+ours() {
+  usage
+}
+
+main() {
+  usage
+}
+@@ theirs
+usage() {
+  cat <<EOF
+usage: tool --theirs
+EOF
+}
+
+theirs() {
+  usage
+}
+
+main() {
+  usage
+}
+@@ expected
+usage() {
+  cat <<EOF
+<<<<<<< ours (function usage)
+usage: tool --ours
+||||||| base
+usage: tool
+=======
+usage: tool --theirs
+>>>>>>> theirs
+EOF
+}
+
+ours() {
+  usage
+}
+
+theirs() {
+  usage
+}
+
+main() {
+  usage
+}
+
+## a command of one side and a function of the other at one place: whether it calls it is not known
+covers: unsafe, commands
+how: conflict
+note: matters
+@@ base
+one() {
+  echo 1
+}
+@@ ours
+one() {
+  echo 1
+}
+
+one
+@@ theirs
+one() {
+  echo 1
+}
+
+two() {
+  echo 2
+}
+
+## ours adds to the end of a run of commands, theirs puts a function behind that run
+covers: unsafe, commands, order
+how: conflict
+note: which the other side adds, matters
+@@ base
+A=1
+one() {
+  echo 1
+}
+
+one
+@@ ours
+A=1
+B=2
+one() {
+  echo 1
+}
+
+one
+@@ theirs
+A=1
+two() {
+  echo 2
+}
+one() {
+  echo 1
+}
+
+one x
+
+## the first line stays the first
+covers: first-line, additions
+@@ base
+#!/bin/bash
+one() {
+  echo 1
+}
+@@ ours
+#!/bin/bash
+ours() {
+  echo ours
+}
+
+one() {
+  echo 1
+}
+@@ theirs
+#!/bin/bash
+theirs() {
+  echo theirs
+}
+
+one() {
+  echo 1
+}
+@@ expected
+#!/bin/bash
+ours() {
+  echo ours
+}
+
+theirs() {
+  echo theirs
+}
+
+one() {
+  echo 1
+}
+
+## one comment on top, as the header on one side and on the first command on the other
+covers: trivia, unsafe
+how: conflict
+note: twice
+@@ base
+echo start
+@@ ours
+# shellcheck shell=bash
+
+echo start
+@@ theirs
+# shellcheck shell=bash
+echo start
+
+## comments go with the function below them
+covers: trivia, additions
+@@ base
+# The first.
+one() {
+  echo 1
+}
+@@ ours
+# The first.
+one() {
+  echo 1
+}
+
+# Ours, in
+# two lines.
+ours() {
+  echo ours
+} # to the end
+@@ theirs
+# The first, better.
+one() {
+  echo 1
+}
+
+# Theirs.
+theirs() {
+  echo theirs
+}
+@@ expected
+# The first, better.
+one() {
+  echo 1
+}
+
+# Ours, in
+# two lines.
+ours() {
+  echo ours
+} # to the end
+
+# Theirs.
+theirs() {
+  echo theirs
+}
+
+## both sides add the same function, and each another one behind it
+covers: identical, additions
+@@ base
+one() {
+  echo 1
+}
+@@ ours
+one() {
+  echo 1
+}
+
+same() {
+  echo same
+}
+
+ours() {
+  echo ours
+}
+@@ theirs
+one() {
+  echo 1
+}
+
+same() {
+  echo same
+}
+
+theirs() {
+  echo theirs
+}
+@@ expected
+one() {
+  echo 1
+}
+
+same() {
+  echo same
+}
+
+ours() {
+  echo ours
+}
+
+theirs() {
+  echo theirs
+}
+
+## removed on one side and changed on the other
+covers: delete-edit
+how: partial
+conflicts: function f (deleted by ours)
+@@ base
+f() {
+  echo f
+}
+
+keep() {
+  echo keep
+}
+@@ ours
+ours() {
+  echo ours
+}
+
+keep() {
+  echo keep
+}
+@@ theirs
+f() {
+  echo changed
+}
+
+theirs() {
+  echo theirs
+}
+
+keep() {
+  echo keep
+}
+@@ expected
+ours() {
+  echo ours
+}
+
+<<<<<<< ours (function f (deleted by ours))
+||||||| base
+f() {
+  echo f
+}
+=======
+f() {
+  echo changed
+}
+>>>>>>> theirs
+
+theirs() {
+  echo theirs
+}
+
+keep() {
+  echo keep
+}
+
+## a function defined twice: which one counts depends on where it is called
+covers: ambiguous
+how: conflict
+note: is declared more than once
+@@ base
+f() { echo 1; }
+f
+f() { echo 2; }
+f
+@@ ours
+f() { echo 3; }
+f
+f() { echo 2; }
+f
+@@ theirs
+f() { echo 4; }
+f
+
+## changes git merges are git's
+covers: text
+how: text
+@@ base
+a() { echo 1; }
+
+b() { echo 1; }
+
+c() { echo 1; }
+@@ ours
+a() { echo 2; }
+
+b() { echo 1; }
+
+c() { echo 1; }
+@@ theirs
+a() { echo 1; }
+
+b() { echo 1; }
+
+c() { echo 2; }
+@@ expected
+a() { echo 2; }
+
+b() { echo 1; }
+
+c() { echo 2; }

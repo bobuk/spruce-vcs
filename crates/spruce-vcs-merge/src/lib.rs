@@ -16,7 +16,7 @@
 //!    up the structural merge.
 //! 3. The result must parse with no more syntax errors than the two sides have (with conflicts: taking ours in
 //!    every conflict, and taking theirs); otherwise step 1's result (with its conflict markers) stands.
-//!    Java, Kotlin, Swift, C, C++, C# and PHP ([`Lang::is_strict`]) are held to more: all three versions must parse
+//!    All languages but the first nine ([`Lang::is_strict`]) are held to more: all three versions must parse
 //!    without any error, no declaration, overload or `#if` branch may be ambiguous, and the result must parse without
 //!    any error, keep what both sides have in the order they have it, and hold nothing twice. Otherwise step 1's
 //!    result stands, byte for byte. A `.h` file is read with the one grammar, C or C++, that reads all three versions.
@@ -24,6 +24,7 @@
 //!    bundled); `"off"` stops after step 1.
 
 mod lang;
+mod markdown;
 mod strict;
 
 pub use lang::{Lang, PATTERNS};
@@ -238,7 +239,7 @@ fn structural_with(
     let grammar = lang.grammar().ok_or("grammar not compiled in")?;
     // the strict languages: no text a merge cannot be sure of, and one form of line ends for all three
     if lang.is_strict() {
-        let form = strict::form([base, ours, theirs])?;
+        let form = strict::form(lang, [base, ours, theirs])?;
         if form.differs() {
             let (b, o, t) = (form.strip(base), form.strip(ours), form.strip(theirs));
             let (text, conflicts) = structural_with(lang, &b, &o, &t, None)?;
@@ -820,6 +821,9 @@ struct File {
 }
 
 fn file(lang: Lang, src: &str, tree: &Tree) -> File {
+    if lang == Lang::Markdown {
+        return markdown::file(src, tree);
+    }
     let (mut members, end) = list(lang, src, tree.root_node(), 0);
     // a licence or module comment separated by a blank line from the first declaration is the file's header
     let mut header = String::new();
@@ -852,7 +856,10 @@ fn squash(s: &str) -> String {
 /// The declarations among `parent`'s children, each with the text in front of it from `start` on; returns them
 /// and where the last one ends.
 fn list(lang: Lang, src: &str, parent: Node, start: usize) -> (Vec<Chunk>, usize) {
-    let kids: Vec<Node> = (0..parent.child_count()).filter_map(|i| parent.child(i)).collect();
+    let kids: Vec<Node> = match lang.strict() {
+        Some(s) => strict::kids(s, parent),
+        None => (0..parent.child_count()).filter_map(|i| parent.child(i)).collect(),
+    };
     items(lang, src, &kids, start)
 }
 
@@ -910,10 +917,18 @@ fn items(lang: Lang, src: &str, kids: &[Node], start: usize) -> (Vec<Chunk>, usi
             }
         }
         let mut role = role;
-        if strict.is_some() {
+        if let Some(s) = strict {
+            // the clauses of one function, its signature and its equations: one declaration
+            if let Some((last, to)) = strict::cluster(lang, s, kids, i, bytes) {
+                next = last + 1;
+                end = to;
+            }
+            if lang == Lang::Scala {
+                end = strict::without_next_comments(src, c, end);
+            }
             // a directive's node holds its line break; a comment behind a declaration on its line is about it
             end = c.start_byte() + src[c.start_byte()..end].trim_end().len();
-            end = strict::line_comment(src, &kids[i + 1..], end);
+            end = strict::line_comment(src, &kids[next..], end);
             // a body with nothing to merge member by member
             if let Role::Container(_, b) = &role
                 && strict::members_start(lang, src, *b).is_none()
@@ -1181,7 +1196,7 @@ fn runs(l: &[Chunk]) -> Vec<Chunk> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     for c in l {
         match out.last_mut() {
-            Some(last) if c.anon && last.key.starts_with("the statements ") => {
+            Some(last) if c.anon && last.key.starts_with(strict::RUN) => {
                 let Body::Leaf(s) = &mut last.body else { unreachable!("runs are leaves") };
                 s.push_str(&c.text());
             }
@@ -1256,8 +1271,8 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], cx: &mut Merging) -> Result
     if ao != ab && at != ab && ao != at {
         // both sides changed statements: merge each run of them as one piece, named by the declaration before it
         let (b, o, t) = (runs(b), runs(o), runs(t));
-        if cx.strict.is_some() {
-            strict::same_runs(&b, &o, &t)?;
+        if let Some(s) = cx.strict {
+            strict::same_runs(s, &b, &o, &t)?;
         }
         return merge_list(&b, &o, &t, cx);
     }
@@ -1312,6 +1327,10 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], cx: &mut Merging) -> Result
             continue;
         }
         let d = match (cb, co, ct) {
+            // (the blank lines in front of it as the side that changed them has them)
+            (Some(z), Some(x), Some(y)) if strict && same(x, y) && x.text() == z.text() => {
+                Some(Chunk { first: x.first || y.first, ..y.clone() })
+            }
             (_, Some(x), Some(y)) if same(x, y) => Some(x.clone()),
             (Some(z), Some(x), Some(y)) if same(z, x) => {
                 Some(Chunk { first: x.first || (strict && y.first), ..y.clone() })

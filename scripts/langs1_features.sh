@@ -5,25 +5,33 @@
 #   bash scripts/langs1_features.sh [--list] [--offline] [--package spruce-vcs-merge|spruce-vcs] [SET...]
 #
 # SET: a name from --list; none: all of them. Prints one row of a Markdown table per build and exits 1 when one
-# failed; the output of a failed step goes to stderr. It takes minutes (28 builds): it is run by hand, not by the
+# failed; the output of a failed step goes to stderr. It takes minutes (54 builds): it is run by hand, not by the
 # landing checks. Two of them can run at the same time with a CARGO_TARGET_DIR of their own each.
 set -u -o pipefail
 cd "$(dirname "$0")/.." || exit 2
 
 NINE=javascript,typescript,python,rust,go,lua,ruby,json,toml
 SEVEN=java,kotlin,swift,c,cpp,csharp,php
+# the languages of docs/langs2-report.md
+MORE=scala,dart,elixir,zig,bash,markdown,hcl,haskell,r
 SETS="defaults none java kotlin swift c cpp csharp php previous-nine new-seven mixed-1 mixed-2 mixed-3"
+SETS="$SETS scala dart elixir zig bash markdown hcl haskell r previous-sixteen new-nine mixed-4 mixed-5"
 
 features_of() {
   case $1 in
-    defaults) echo "$NINE,$SEVEN" ;;
+    defaults) echo "$NINE,$SEVEN,$MORE" ;;
     none) echo "" ;;
     previous-nine) echo "$NINE" ;;
     new-seven) echo "$SEVEN" ;;
     mixed-1) echo python,json,java,cpp ;;
     mixed-2) echo rust,toml,c,csharp ;;
     mixed-3) echo typescript,go,kotlin,swift,php ;;
+    previous-sixteen) echo "$NINE,$SEVEN" ;;
+    new-nine) echo "$MORE" ;;
+    mixed-4) echo python,json,c,scala,bash,markdown ;;
+    mixed-5) echo rust,java,elixir,zig,hcl,r ;;
     java | kotlin | swift | c | cpp | csharp | php) echo "$1" ;;
+    scala | dart | elixir | zig | bash | markdown | hcl | haskell | r) echo "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -34,6 +42,7 @@ crate_of() {
     kotlin) echo tree-sitter-kotlin-ng ;;
     csharp) echo tree-sitter-c-sharp ;;
     toml) echo tree-sitter-toml-ng ;;
+    markdown) echo tree-sitter-md ;;
     *) echo "tree-sitter-$1" ;;
   esac
 }
@@ -103,12 +112,13 @@ for package in $packages; do
     have=$(resolved "$package" $args)
     [ "$have" = "$want" ] || { echo "FAILED: $package $set depends on '$have', not on '$want'" >&2; tree=FAILED; }
     if [ "$package" = spruce-vcs ]; then
-      tests="--test langs1_driver"
+      tests="--test langs1_driver --test langs2_driver"
     else
       tests="--test langs1_contract --test langs1 --test langs1_properties --test langs1_replay"
+      tests="$tests --test langs2_contract --test langs2 --test langs2_properties --test langs2_replay"
     fi
     export LANGS1_FEATURES=$features
-    # the tests of docs/langs1-report.md are not about the build: that report holds what this script prints
+    # the tests of the reports in docs/ are not about the build: they hold what this script prints
     # shellcheck disable=SC2086
     step cargo test --locked $offline -p "$package" $args $tests -- --skip the_report || runs=FAILED
     unset LANGS1_FEATURES

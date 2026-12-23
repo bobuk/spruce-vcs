@@ -1,0 +1,438 @@
+Haskell. The format is described in tests/support/cases.rs.
+
+## functions with their signatures, data types, classes and instances each get a neighbour from both sides
+covers: constructs, additions, order
+@@ base
+module Shop where
+
+data Cart = Cart Int
+
+class Store a where
+  put :: a -> IO ()
+
+instance Store Cart where
+  put _ = pure ()
+
+total :: Cart -> Int
+total (Cart n) = n
+@@ ours
+module Shop where
+
+data Cart = Cart Int
+
+newtype Ours = Ours Int
+
+class Store a where
+  put :: a -> IO ()
+
+instance Store Cart where
+  put _ = pure ()
+
+instance Store Ours where
+  put (Ours n) = print n
+
+total :: Cart -> Int
+total (Cart n) = n
+
+ours :: Int -> Int
+ours a = a + 1
+@@ theirs
+module Shop where
+
+data Cart = Cart Int
+
+type Theirs = Maybe Cart
+
+class Store a where
+  put :: a -> IO ()
+
+instance Store Cart where
+  put _ = pure ()
+
+instance Store Bool where
+  put = print
+
+total :: Cart -> Int
+total (Cart n) = n
+
+theirs :: Int -> Int
+theirs a = a + 2
+@@ expected
+module Shop where
+
+data Cart = Cart Int
+
+newtype Ours = Ours Int
+
+type Theirs = Maybe Cart
+
+class Store a where
+  put :: a -> IO ()
+
+instance Store Cart where
+  put _ = pure ()
+
+instance Store Ours where
+  put (Ours n) = print n
+
+instance Store Bool where
+  put = print
+
+total :: Cart -> Int
+total (Cart n) = n
+
+ours :: Int -> Int
+ours a = a + 1
+
+theirs :: Int -> Int
+theirs a = a + 2
+
+## methods of a class and of an instance, by indentation
+covers: nested, layout, additions
+@@ base
+class Store a where
+  put :: a -> IO ()
+
+instance Store Int where
+  put _ = pure ()
+
+main :: IO ()
+main = pure ()
+@@ ours
+class Store a where
+  put :: a -> IO ()
+  drop :: a -> IO ()
+
+instance Store Int where
+  put _ = pure ()
+  drop _ = pure ()
+
+main :: IO ()
+main = pure ()
+@@ theirs
+class Store a where
+  put :: a -> IO ()
+  size :: a -> Int
+  size _ = 0
+
+instance Store Int where
+  put _ = pure ()
+  size n = n
+
+main :: IO ()
+main = pure ()
+@@ expected
+class Store a where
+  put :: a -> IO ()
+  drop :: a -> IO ()
+  size :: a -> Int
+  size _ = 0
+
+instance Store Int where
+  put _ = pure ()
+  drop _ = pure ()
+  size n = n
+
+main :: IO ()
+main = pure ()
+
+## the equations of a function are one declaration: each side changes another one
+covers: clauses, compatible, order
+@@ base
+f :: Int -> Int
+f 0 = 0
+f n
+  | n < 0 = -1
+  | otherwise = 1
+g = 0
+@@ ours
+f :: Int -> Int
+f 0 = 100
+f n
+  | n < 0 = -1
+  | otherwise = 1
+ours = 1
+g = 0
+@@ theirs
+f :: Int -> Int
+f 0 = 0
+f n
+  | n < 0 = -1
+  | otherwise = 2
+theirs = 2
+g = 0
+@@ expected
+f :: Int -> Int
+f 0 = 100
+f n
+  | n < 0 = -1
+  | otherwise = 2
+ours = 1
+theirs = 2
+g = 0
+
+## an equation added by each side at one place: which one matches first is not known
+covers: clauses, incompatible, unsafe
+how: partial
+conflicts: function f
+@@ base
+f :: Int -> Int
+f 0 = 0
+f _ = 1
+
+keep = 9
+@@ ours
+f :: Int -> Int
+f 0 = 0
+f 1 = 10
+f _ = 1
+
+ours = 1
+
+keep = 9
+@@ theirs
+f :: Int -> Int
+f 0 = 0
+f n | n > 0 = 20
+f _ = 1
+
+theirs = 2
+
+keep = 9
+@@ expected
+f :: Int -> Int
+f 0 = 0
+<<<<<<< ours (function f)
+f 1 = 10
+||||||| base
+=======
+f n | n > 0 = 20
+>>>>>>> theirs
+f _ = 1
+
+ours = 1
+
+theirs = 2
+
+keep = 9
+
+## imports: a union, one a side removes goes, the names of one module merge
+covers: imports
+@@ base
+module A where
+
+import Data.List
+import qualified Data.Map as M
+import Old
+
+a = 1
+@@ ours
+module A where
+
+import Data.List
+import Data.Maybe (fromMaybe)
+import qualified Data.Map as M
+import Old
+
+a = 1
+@@ theirs
+module A where
+
+import Data.List
+import Data.Char
+import qualified Data.Map as M
+
+a = 1
+@@ expected
+module A where
+
+import Data.List
+import Data.Maybe (fromMaybe)
+import Data.Char
+import qualified Data.Map as M
+
+a = 1
+
+## both sides add the same function, and each another one behind it
+covers: identical, additions
+@@ base
+a = 1
+@@ ours
+a = 1
+
+-- | Both want it.
+same :: Int
+same = 2
+
+ours = 3
+@@ theirs
+a = 1
+
+-- | Both want it.
+same :: Int
+same = 2
+
+theirs = 4
+@@ expected
+a = 1
+
+-- | Both want it.
+same :: Int
+same = 2
+
+ours = 3
+
+theirs = 4
+
+## removed on one side and changed on the other
+covers: delete-edit
+how: partial
+conflicts: function f (deleted by ours)
+@@ base
+f :: Int -> Int
+f a = a
+
+keep = 9
+@@ ours
+ours = 1
+
+keep = 9
+@@ theirs
+f :: Int -> Int
+f a = a + 2
+
+theirs = 2
+
+keep = 9
+@@ expected
+ours = 1
+
+<<<<<<< ours (function f (deleted by ours))
+||||||| base
+f :: Int -> Int
+f a = a
+=======
+f :: Int -> Int
+f a = a + 2
+>>>>>>> theirs
+
+theirs = 2
+
+keep = 9
+
+## comments and pragmas go with the declaration below them
+covers: trivia, additions
+@@ base
+{-# LANGUAGE LambdaCase #-}
+module A where
+
+-- | Doc of a.
+a = 1
+@@ ours
+{-# LANGUAGE LambdaCase #-}
+module A where
+
+-- | Doc of a.
+a = 1
+
+-- | Doc of ours.
+ours :: Int
+ours = 2 -- to the end
+{-# INLINE ours #-}
+@@ theirs
+{-# LANGUAGE LambdaCase #-}
+module A where
+
+-- | Doc of a, better.
+a = 1
+
+{- about theirs -}
+theirs = 3
+@@ expected
+{-# LANGUAGE LambdaCase #-}
+module A where
+
+-- | Doc of a, better.
+a = 1
+
+-- | Doc of ours.
+ours :: Int
+ours = 2 -- to the end
+{-# INLINE ours #-}
+
+{- about theirs -}
+theirs = 3
+
+## a splice of Template Haskell sees only what stands above it
+covers: unsafe
+how: conflict
+note: matters
+@@ base
+a = 1
+@@ ours
+a = 1
+
+makeLenses ''Cart
+@@ theirs
+a = 1
+
+theirs = 2
+
+## one name given to a type and to a class
+covers: unsafe
+how: conflict
+note: take the same name
+@@ base
+a = 1
+@@ ours
+a = 1
+
+data Both = Both
+@@ theirs
+a = 1
+
+class Both a
+
+## the equations of one function in two places
+covers: ambiguous
+how: conflict
+note: is declared more than once
+@@ base
+f 0 = 1
+g = 0
+f 1 = 2
+@@ ours
+f 0 = 3
+g = 0
+f 1 = 2
+@@ theirs
+f 0 = 4
+g = 0
+
+## changes git merges are git's
+covers: text
+how: text
+@@ base
+a = 1
+
+b = 1
+
+c = 1
+@@ ours
+a = 2
+
+b = 1
+
+c = 1
+@@ theirs
+a = 1
+
+b = 1
+
+c = 2
+@@ expected
+a = 2
+
+b = 1
+
+c = 2

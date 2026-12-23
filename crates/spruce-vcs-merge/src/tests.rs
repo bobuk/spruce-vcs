@@ -126,7 +126,10 @@ fn languages_by_path() {
     assert_eq!(Lang::of("a/b.tsx"), Some(Lang::Tsx));
     assert_eq!(Lang::of("Rakefile"), Some(Lang::Ruby));
     assert_eq!(Lang::of("x.lua"), Some(Lang::Lua));
-    assert_eq!(Lang::of("README.md"), None);
+    assert_eq!(Lang::of("README.md"), Some(Lang::Markdown));
+    assert_eq!(Lang::of("notes.txt"), None);
+    // the lock file of Terraform is no configuration
+    assert_eq!(Lang::of("infra/.terraform.lock.hcl"), None);
 }
 
 #[test]
@@ -392,8 +395,8 @@ fn an_incremental_parse_is_a_fresh_parse_on_the_corpus() {
     let mut checked = 0;
     for d in std::fs::read_dir(&root).unwrap() {
         let dir = d.unwrap().path();
-        if dir.ends_with("langs1") {
-            continue; // recorded merges: `tests/langs1_replay.rs`
+        if dir.ends_with("langs1") || dir.ends_with("langs2") {
+            continue; // recorded merges: `tests/langs1_replay.rs`, `tests/langs2_replay.rs`
         }
         let mut texts = vec![];
         let mut ext = String::new();
