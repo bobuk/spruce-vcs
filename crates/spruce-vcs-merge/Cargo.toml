@@ -10,6 +10,8 @@ keywords = ["merge", "tree-sitter", "git", "three-way-merge", "vcs"]
 categories = ["development-tools", "text-processing"]
 authors.workspace = true
 repository.workspace = true
+# files of other projects under their own licenses, and the two tests that read them, the report and the workspace
+exclude = ["tests/fixtures/langs1", "tests/langs1_replay.rs", "tests/langs1_contract.rs"]
 
 [features]
 default = [

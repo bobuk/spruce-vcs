@@ -8,6 +8,8 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme = "../../README.md"
+# it takes its samples from the tests of spruce-vcs-merge
+exclude = ["tests/langs1_driver.rs"]
 keywords = ["git", "vcs", "agents", "worktree", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 
