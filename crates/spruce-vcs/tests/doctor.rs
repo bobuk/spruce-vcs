@@ -1148,7 +1148,9 @@ fn steps_that_wait_are_missing_and_were_not_sent_are_three_counts() {
     };
     hook(&w, ev("SessionStart", json!({ "source": "startup" })));
     hook(&w, ev("UserPromptSubmit", json!({ "prompt": "One" })));
-    hook(&w, ev("Stop", json!({})));
+    // (not the end of a turn: what that leaves behind reads the transcript again seconds later, and would record what has
+    // to be missing below)
+    hook(&w, ev("SessionEnd", json!({ "reason": "other" })));
     w.ok(&w.app, &["journal", "resync", "--all"]);
     let (base, r) = counts(&w);
     assert_eq!(base[..4], [0, 0, 0, 0]);
