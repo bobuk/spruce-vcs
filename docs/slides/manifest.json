@@ -1,0 +1,423 @@
+{
+  "capture": "evidence/session.json",
+  "scenes": [
+    "opening",
+    "prepare",
+    "assign",
+    "collision",
+    "revise",
+    "merge",
+    "why",
+    "undo",
+    "land",
+    "install"
+  ],
+  "slides": [
+    {
+      "id": "opening",
+      "scene": "opening",
+      "excerpts": [
+        {
+          "record": 15,
+          "field": "output",
+          "line": 7,
+          "text": "return 1 + number"
+        },
+        {
+          "record": 16,
+          "field": "output",
+          "line": 7,
+          "text": "return number - 1"
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 1,
+          "seconds": 38
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 1,
+          "seconds": 39
+        }
+      }
+    },
+    {
+      "id": "assign",
+      "scene": "assign",
+      "excerpts": [
+        {
+          "record": 15,
+          "field": "output",
+          "line": 4,
+          "text": "Assignment: Rewrite the increment and add twice."
+        },
+        {
+          "record": 15,
+          "field": "output",
+          "line": 5,
+          "text": "Scripted agent in sample-double"
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 2,
+          "seconds": 43
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 2,
+          "seconds": 42
+        }
+      }
+    },
+    {
+      "id": "collision",
+      "scene": "collision",
+      "excerpts": [
+        {
+          "record": 16,
+          "field": "output",
+          "line": 8,
+          "text": "merging it with yours would"
+        },
+        {
+          "record": 16,
+          "field": "output",
+          "line": 8,
+          "text": "conflict in def add_one."
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 3,
+          "seconds": 47
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 3,
+          "seconds": 47
+        }
+      }
+    },
+    {
+      "id": "revise",
+      "scene": "revise",
+      "excerpts": [
+        {
+          "record": 17,
+          "field": "output",
+          "line": 5,
+          "text": "def square(number):"
+        },
+        {
+          "record": 17,
+          "field": "output",
+          "line": 6,
+          "text": "    return number ** 2"
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 4,
+          "seconds": 38
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 4,
+          "seconds": 38
+        }
+      }
+    },
+    {
+      "id": "plain",
+      "scene": "merge",
+      "excerpts": [
+        {
+          "record": 18,
+          "field": "output",
+          "line": 2,
+          "text": "<<<<<<< sample-double/simple.py"
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 5,
+          "seconds": 35
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 5,
+          "seconds": 37
+        }
+      }
+    },
+    {
+      "id": "merge",
+      "scene": "merge",
+      "excerpts": [
+        {
+          "record": 21,
+          "field": "output",
+          "line": 7,
+          "text": "\"conflicts\": [],"
+        },
+        {
+          "record": 21,
+          "field": "output",
+          "line": 8,
+          "text": "\"structural\": ["
+        },
+        {
+          "record": 21,
+          "field": "output",
+          "line": 9,
+          "text": "  \"simple.py\""
+        },
+        {
+          "record": 21,
+          "field": "output",
+          "line": 5,
+          "text": "]"
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 6,
+          "seconds": 41
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 6,
+          "seconds": 43
+        }
+      }
+    },
+    {
+      "id": "why",
+      "scene": "why",
+      "excerpts": [
+        {
+          "record": 23,
+          "field": "output",
+          "line": 1,
+          "text": "simple.py:5  def twice(number):"
+        },
+        {
+          "record": 23,
+          "field": "output",
+          "line": 4,
+          "text": "prompt  #2 Rewrite the increment and add twice."
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 7,
+          "seconds": 39
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 7,
+          "seconds": 40
+        }
+      }
+    },
+    {
+      "id": "undo",
+      "scene": "undo",
+      "excerpts": [
+        {
+          "record": 24,
+          "field": "command",
+          "line": 1,
+          "text": "spruce undo --step 5 --session sample-square"
+        },
+        {
+          "record": 24,
+          "field": "output",
+          "line": 2,
+          "text": "deleted   scratch.txt"
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 8,
+          "seconds": 40
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 8,
+          "seconds": 40
+        }
+      }
+    },
+    {
+      "id": "land",
+      "scene": "land",
+      "excerpts": [
+        {
+          "record": 27,
+          "field": "output",
+          "line": 5,
+          "text": "def square(number):"
+        },
+        {
+          "record": 27,
+          "field": "output",
+          "line": 6,
+          "text": "    return number ** 2"
+        },
+        {
+          "record": 27,
+          "field": "output",
+          "line": 9,
+          "text": "def twice(number):"
+        },
+        {
+          "record": 27,
+          "field": "output",
+          "line": 10,
+          "text": "    return number * 2"
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 9,
+          "seconds": 37
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 9,
+          "seconds": 36
+        }
+      }
+    },
+    {
+      "id": "install",
+      "scene": "install",
+      "excerpts": [
+        {
+          "source": "../../README.md",
+          "text": "brew install bobuk-io/tap/spruce"
+        }
+      ],
+      "narration": {
+        "en": {
+          "file": "narration-en.md",
+          "entry": 10,
+          "seconds": 38
+        },
+        "ru": {
+          "file": "narration-ru.md",
+          "entry": 10,
+          "seconds": 38
+        }
+      }
+    }
+  ],
+  "chapters": {
+    "en": [
+      {
+        "slide": "opening",
+        "start": "00:00",
+        "title": "Two agents, one file"
+      },
+      {
+        "slide": "assign",
+        "start": "00:38",
+        "title": "One task per worktree"
+      },
+      {
+        "slide": "collision",
+        "start": "01:21",
+        "title": "After the write"
+      },
+      {
+        "slide": "revise",
+        "start": "02:08",
+        "title": "Revise the assignment"
+      },
+      {
+        "slide": "plain",
+        "start": "02:46",
+        "title": "A line merge stops"
+      },
+      {
+        "slide": "why",
+        "start": "04:02",
+        "title": "Find the prompt"
+      },
+      {
+        "slide": "undo",
+        "start": "04:41",
+        "title": "Undo a single step"
+      },
+      {
+        "slide": "land",
+        "start": "05:21",
+        "title": "Read the server"
+      },
+      {
+        "slide": "install",
+        "start": "05:58",
+        "title": "Install and try spruce"
+      }
+    ],
+    "ru": [
+      {
+        "slide": "opening",
+        "start": "00:00",
+        "title": "Два агента, один файл"
+      },
+      {
+        "slide": "assign",
+        "start": "00:39",
+        "title": "Задача получает рабочую папку"
+      },
+      {
+        "slide": "collision",
+        "start": "01:21",
+        "title": "Предупреждение после записи"
+      },
+      {
+        "slide": "revise",
+        "start": "02:08",
+        "title": "Меняем задание"
+      },
+      {
+        "slide": "plain",
+        "start": "02:46",
+        "title": "Построчное слияние"
+      },
+      {
+        "slide": "why",
+        "start": "04:06",
+        "title": "Находим запрос"
+      },
+      {
+        "slide": "undo",
+        "start": "04:46",
+        "title": "Отменяем один шаг"
+      },
+      {
+        "slide": "land",
+        "start": "05:26",
+        "title": "Проверяем main на сервере"
+      },
+      {
+        "slide": "install",
+        "start": "06:02",
+        "title": "Установка и первый запуск"
+      }
+    ]
+  }
+}

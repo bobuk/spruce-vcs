@@ -1,0 +1,205 @@
+[
+  {
+    "scene": "prepare",
+    "cwd": ".",
+    "command": "git config --global user.name 'Demo Guide'",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": ".",
+    "command": "git config --global user.email guide@example.invalid",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": ".",
+    "command": "git config --global init.defaultBranch main",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": ".",
+    "command": "git config --global core.autocrlf false",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": ".",
+    "command": "git config --global merge.conflictStyle diff3",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": "seed",
+    "command": "git init -q -b main",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": "seed",
+    "command": "git add .",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": "seed",
+    "command": "git commit -qm 'Teaching fixture'",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": ".",
+    "command": "git clone -q --no-local seed sample",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": "sample",
+    "command": "git remote remove origin",
+    "status": 0,
+    "output": ""
+  },
+  {
+    "scene": "prepare",
+    "cwd": "sample",
+    "command": "spruce init --create-remote ../server.git",
+    "status": 0,
+    "output": "spruce ready in <DEMO>/sample (remote <DEMO>/server.git), main seeded\nlanding: manual; people land here: merge.agent is not set in .spruce/config.toml on main. To let agents land verified work, a person lands `agent = true` under [merge] there and registers the agent in .spruce/people.toml\norigin is taken for public: visibility unknown (not a github.com repository); journals: none (set in the personal config); tasks and marks: anonymous copies\n\n  \u2192 spruce start \"<summary>\"\n  \u2192 spruce agent install <agent>\n  \u2192 spruce start \"Merge lock files with spruce\" && spruce commit  # .gitattributes\n"
+  },
+  {
+    "scene": "prepare",
+    "cwd": "sample",
+    "command": "spruce start --name setup 'Install recording hooks'",
+    "status": 0,
+    "output": "spruce: origin is taken for public: visibility unknown (not a github.com repository); journals: none (set in the personal config); tasks and marks: anonymous copies\nstarted setup from main c3c683c9e6\n\n  \u2192 spruce commit\n  \u2192 spruce desc \"<what and why>\"\n  \u2192 spruce finish\n"
+  },
+  {
+    "scene": "prepare",
+    "cwd": "sample",
+    "command": "spruce agent install claude",
+    "status": 0,
+    "output": "Claude Code hooks: <DEMO>/sample/.claude/settings.json (7 added)\nskill: <DEMO>/sample/.claude/skills/spruce/SKILL.md\nlanding: the agent stops at `spruce finish`, unless main has `merge.agent = true` (.spruce/config.toml) and a person registered it in .spruce/people.toml (role = \"agent\", on_behalf_of = \"<their address>\"); it asks each project, `spruce status` shows it\n\n  \u2192 spruce commit\n"
+  },
+  {
+    "scene": "prepare",
+    "cwd": "sample",
+    "command": "spruce finish --desc 'Install recording hooks'",
+    "status": 0,
+    "output": "spruce: origin is taken for public: visibility unknown (not a github.com repository); journals: none (set in the personal config); tasks and marks: anonymous copies\nsetup pushed and ready at 62ebbb3ca0: Install recording hooks\n\n  \u2192 spruce merge setup   # usually done by a human\n"
+  },
+  {
+    "scene": "prepare",
+    "cwd": "sample",
+    "command": "spruce merge setup",
+    "status": 0,
+    "output": "spruce: origin is taken for public: visibility unknown (not a github.com repository); journals: none (set in the personal config); tasks and marks: anonymous copies\nmerged setup into main as f80c0aa599: Install recording hooks\n\n  \u2192 spruce start \"<summary>\"\n"
+  },
+  {
+    "scene": "assign",
+    "cwd": "sample",
+    "command": "spruce agent run --name double 'Rewrite the increment and add twice.'",
+    "status": 0,
+    "output": "spruce: started double from main f80c0aa599 in <DEMO>/sample-double\nlanding: manual; people land here: merge.agent is not set in .spruce/config.toml on main. To let agents land verified work, a person lands `agent = true` under [merge] there and registers the agent in .spruce/people.toml; the agent stops at `spruce finish`\nspruce: launching claude in <DEMO>/sample-double\nAssignment: Rewrite the increment and add twice.\nScripted agent in sample-double\ndef add_one(number):\n    return 1 + number\n\n\ndef twice(number):\n    return number * 2\n"
+  },
+  {
+    "scene": "collision",
+    "cwd": "sample",
+    "command": "spruce agent run --name square 'Try subtraction in add_one.'",
+    "status": 0,
+    "output": "spruce: started square from main f80c0aa599 in <DEMO>/sample-square\nlanding: manual; people land here: merge.agent is not set in .spruce/config.toml on main. To let agents land verified work, a person lands `agent = true` under [merge] there and registers the agent in .spruce/people.toml; the agent stops at `spruce finish`\nspruce: launching claude in <DEMO>/sample-square\nAssignment: Try subtraction in add_one.\nScripted agent in sample-square\ndef add_one(number):\n    return number - 1\n{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"spruce: task `double` (\\\"Rewrite the increment and add twice.\\\") also changes simple.py: merging it with yours would conflict in def add_one. Keep your change away from those parts if the task allows, or settle with the other task first (`spruce status` lists the overlaps).\"}}\ndef add_one(number):\n    return number + 1\n\n\ndef square(number):\n    return number ** 2\n"
+  },
+  {
+    "scene": "revise",
+    "cwd": "sample-square",
+    "command": "cat simple.py",
+    "status": 0,
+    "output": "def add_one(number):\n    return number + 1\n\n\ndef square(number):\n    return number ** 2\n"
+  },
+  {
+    "scene": "merge",
+    "cwd": ".",
+    "command": "git merge-file -p --diff3 sample-double/simple.py seed/simple.py sample-square/simple.py",
+    "status": 1,
+    "output": "def add_one(number):\n<<<<<<< sample-double/simple.py\n    return 1 + number\n\n\ndef twice(number):\n    return number * 2\n||||||| seed/simple.py\n    return number + 1\n=======\n    return number + 1\n\n\ndef square(number):\n    return number ** 2\n>>>>>>> sample-square/simple.py\n"
+  },
+  {
+    "scene": "merge",
+    "cwd": "sample-double",
+    "command": "spruce finish --desc 'Rewrite the increment and add twice.'",
+    "status": 0,
+    "output": "spruce: origin is taken for public: visibility unknown (not a github.com repository); journals: none (set in the personal config); tasks and marks: anonymous copies\ndouble pushed and ready at 993b962e23: Rewrite the increment and add twice.\n\n  \u2192 spruce merge double   # usually done by a human\n"
+  },
+  {
+    "scene": "merge",
+    "cwd": "sample",
+    "command": "spruce merge double",
+    "status": 0,
+    "output": "spruce: origin is taken for public: visibility unknown (not a github.com repository); journals: none (set in the personal config); tasks and marks: anonymous copies\nmerged double into main as 3a17bc1701: Rewrite the increment and add twice.\n\n  \u2192 spruce start \"<summary>\"\n"
+  },
+  {
+    "scene": "merge",
+    "cwd": "sample-square",
+    "command": "spruce --json pull",
+    "status": 0,
+    "output": "{\n  \"ok\": true,\n  \"merged\": [\n    \"main\"\n  ],\n  \"head\": \"a973f679373dd13a848c97d0abf3a5992e2ed69f\",\n  \"conflicts\": [],\n  \"structural\": [\n    \"simple.py\"\n  ],\n  \"recommended_next_commands\": [\n    \"spruce push\"\n  ]\n}\n"
+  },
+  {
+    "scene": "why",
+    "cwd": "sample-double",
+    "command": "spruce --json why simple.py:5",
+    "status": 0,
+    "output": "{\n  \"ok\": true,\n  \"path\": \"simple.py\",\n  \"line\": 5,\n  \"text\": \"def twice(number):\",\n  \"commit\": \"993b962e23dadb99eed20762069ae69e941649b0\",\n  \"title\": null,\n  \"branch\": \"double\",\n  \"branch_from\": \"metadata\",\n  \"merge_commit\": null,\n  \"step\": {\n    \"session\": \"sample-double\",\n    \"source\": \"normal\",\n    \"seq\": 3,\n    \"time\": \"2026-12-23T16:07:05Z\",\n    \"type\": \"tool\",\n    \"summary\": \"Write <DEMO>/sample-double/simple.py\",\n    \"prompt\": {\n      \"seq\": 2,\n      \"time\": \"2026-12-23T16:07:05Z\",\n      \"text\": \"Rewrite the increment and add twice.\"\n    }\n  },\n  \"pr\": null,\n  \"pr_comments\": [],\n  \"recommended_next_commands\": [\n    \"spruce journal show 3 --session sample-double\",\n    \"spruce journal diff 3 --session sample-double\"\n  ]\n}\n"
+  },
+  {
+    "scene": "why",
+    "cwd": "sample-double",
+    "command": "spruce why simple.py:5",
+    "status": 0,
+    "output": "simple.py:5  def twice(number):\n  commit  993b962e23   (task double, from branch metadata)\n  step    #3 Write <DEMO>/sample-double/simple.py  (session sample-d, 2026-12-23 16:07)\n  prompt  #2 Rewrite the increment and add twice.\n\n  \u2192 spruce journal show 3 --session sample-double\n  \u2192 spruce journal diff 3 --session sample-double\n"
+  },
+  {
+    "scene": "undo",
+    "cwd": "sample-square",
+    "command": "spruce undo --step 5 --session sample-square",
+    "status": 0,
+    "output": "undid step 5 of sample-square (9824b3ac63 \u2192 9931687bc4):\n  deleted   scratch.txt\n\n  \u2192 spruce diff\n  \u2192 spruce commit\n  \u2192 spruce undo --step 10 --session sample-square   # redo\n  \u2192 spruce restore --step 9 --session sample-square   # back to before the undo\n"
+  },
+  {
+    "scene": "land",
+    "cwd": "sample-square",
+    "command": "spruce finish --desc 'Add square'",
+    "status": 0,
+    "output": "spruce: origin is taken for public: visibility unknown (not a github.com repository); journals: none (set in the personal config); tasks and marks: anonymous copies\nsquare pushed and ready at 2511fdd78b: Add square\n\n  \u2192 spruce merge square   # usually done by a human\n"
+  },
+  {
+    "scene": "land",
+    "cwd": "sample",
+    "command": "spruce merge square",
+    "status": 0,
+    "output": "spruce: origin is taken for public: visibility unknown (not a github.com repository); journals: none (set in the personal config); tasks and marks: anonymous copies\nmerged square into main as f3722530ba: Add square\n\n  \u2192 spruce start \"<summary>\"\n"
+  },
+  {
+    "scene": "land",
+    "cwd": ".",
+    "command": "git --git-dir=server.git show main:simple.py",
+    "status": 0,
+    "output": "def add_one(number):\n    return 1 + number\n\n\ndef square(number):\n    return number ** 2\n\n\ndef twice(number):\n    return number * 2\n"
+  },
+  {
+    "scene": "land",
+    "cwd": ".",
+    "command": "git --git-dir=server.git ls-tree --name-only main",
+    "status": 0,
+    "output": ".claude\n.gitattributes\nLICENSE.txt\nsimple.py\n"
+  }
+]

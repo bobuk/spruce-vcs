@@ -1,0 +1,11 @@
+# Recording review
+
+**Story.** The opening shows the two actual expressions before introducing the tool. A named assignment establishes which checkout owns the change. The collision excerpt follows the write and identifies add_one. The second assignment restores the increment and moves the exercise to square. The same-path clean result and the incompatible return statement answer different questions. The ending follows the server read with the README installation option and the Five minutes link.
+
+**Evidence.** The line-merge comparison uses the same three files as the spruce example. Record 18 exits one with markers. Record 21 returns conflicts empty and simple.py in structural. Records 22–24 identify the originating prompt, then delete scratch.txt. Records 27–28 read main from the bare server. Record numbers are zero-based in [the transcript](session.json). No comparison of speed, models or competing products is used.
+
+**Voice.** Reviewed both scripts against the ten pages. The English opening addresses a reviewer choosing a version. The Russian opening frames an evening acceptance decision. Both explain the timing of the hook and use their own idiom and read holds. Chapter starts use each language's elapsed time. The narrated durations are production targets.
+
+**Style reference.** The author's public lorebook README introduces the tool with a concrete task, short headings and annotated terminal commands. The deck borrows this command-led editorial treatment. The palette and cover illustrations were designed for this video. Personal channel fit still needs the owner's judgment. [Reference at the inspected revision](https://github.com/bobuk/lorebook/blob/5277fe4e731c9e549deac4c27f6b1cabc8224aff/README.md).
+
+**Visual inspection.** Viewed the [exported contact sheet](overview.png), [full-size provenance slide](detail.png) and both rendered covers. The warnings and code sit inside their panels, both return expressions use distinct operators, and the dense prompt fits on one line. The final link has room below the install command. The contact sheet is for sequence review. The final physical phone check should use the PDF itself. Compare the [collision cover](../thumbnails/collision.png) and the [provenance cover](../thumbnails/provenance.png) at thumbnail size.
