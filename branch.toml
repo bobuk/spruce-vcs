@@ -1,0 +1,8 @@
+format = 1
+name = "cm/publicjournal-01"
+author = "CM"
+created = "2026-12-23T06:10:56Z"
+base = "f3248dca0b5dbfcc5715e9330fe1a09795cab819"
+status = "open"
+head = "4b573eb6e0494d477d00ddb209097409d3940e23"
+external_id = "publicjournal#01"
