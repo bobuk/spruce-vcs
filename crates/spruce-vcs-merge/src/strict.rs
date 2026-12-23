@@ -233,11 +233,11 @@ fn after_opening(src: &str, open: usize, kids: &[Node], end: usize) -> usize {
 pub(crate) fn signature_end(src: &str, n: Node, end: usize) -> usize {
     fn body(n: Node) -> Option<Node> {
         n.child_by_field_name("body").or_else(|| {
-            let kids = (0..n.named_child_count()).filter_map(|i| n.named_child(i));
+            let mut kids = (0..n.named_child_count()).filter_map(|i| n.named_child(i));
             let holds = ["function_body", "compound_statement", "block"];
             match n.kind() {
-                "template_declaration" => kids.last().and_then(body),
-                _ => kids.into_iter().find(|c| holds.contains(&c.kind())),
+                "template_declaration" => kids.next_back().and_then(body),
+                _ => kids.find(|c| holds.contains(&c.kind())),
             }
         })
     }

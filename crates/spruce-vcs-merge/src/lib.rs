@@ -16,6 +16,10 @@
 //!    up the structural merge.
 //! 3. The result must parse with no more syntax errors than the two sides have (with conflicts: taking ours in
 //!    every conflict, and taking theirs); otherwise step 1's result (with its conflict markers) stands.
+//!    Java, Kotlin, Swift, C, C++, C# and PHP ([`Lang::is_strict`]) are held to more: all three versions must parse
+//!    without any error, no declaration, overload or `#if` branch may be ambiguous, and the result must parse without
+//!    any error, keep what both sides have in the order they have it, and hold nothing twice. Otherwise step 1's
+//!    result stands, byte for byte. A `.h` file is read with the one grammar, C or C++, that reads all three versions.
 //! 4. `merge.structural = "mergiraf"` runs the external `mergiraf` instead when it is installed (it is GPL and never
 //!    bundled); `"off"` stops after step 1.
 

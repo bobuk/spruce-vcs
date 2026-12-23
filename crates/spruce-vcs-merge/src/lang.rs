@@ -82,6 +82,9 @@ impl Rules {
     }
 }
 
+/// The name of a declaration, by its key, its node and the text, and whether others may share it.
+type Slot = fn(&str, Node, &[u8]) -> Option<(String, bool)>;
+
 /// What the checks of `strict.rs` need to know of a language. A language with this gets a structural merge only when
 /// all three versions parse without an error and nothing in them is ambiguous; the languages without it (the first
 /// nine) merge as they always did.
@@ -91,7 +94,7 @@ pub(crate) struct Strict {
     pub free: &'static [&'static str],
     /// The name a declaration takes in its scope, so that two sides adding the same name in two ways (a class and a
     /// record, two imports of one alias) is seen: (name, may others that say so too have it: overloads).
-    pub slot: fn(&str, Node, &[u8]) -> Option<(String, bool)>,
+    pub slot: Slot,
     /// A node kind that ends a list of enumerators (what follows them in the same body).
     pub list_end: &'static [&'static str],
     /// A tree without errors that still is not this language (a C grammar reads `class A { }` as a function).

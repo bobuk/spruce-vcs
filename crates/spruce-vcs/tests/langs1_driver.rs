@@ -2,13 +2,28 @@
 //! parallel tasks merge by declarations, a conflict carries the name of its declaration through the markers to
 //! `spruce conflict explain`, and the hook warns of it while the agent is still editing.
 
+// each language's test is there with its feature only
+#![cfg_attr(
+    not(any(
+        feature = "java",
+        feature = "kotlin",
+        feature = "swift",
+        feature = "c",
+        feature = "cpp",
+        feature = "csharp",
+        feature = "php"
+    )),
+    allow(dead_code)
+)]
+
 mod common;
+#[path = "../../spruce-vcs-merge/tests/support/samples.rs"]
+mod samples;
 use common::*;
 use std::path::{Path, PathBuf};
 
 /// One language: a file with a declaration `f` both sides change, another of the same name where the language has
 /// overloads, and `keep` below them.
-#[cfg_attr(not(feature = "java"), allow(dead_code))]
 struct Case {
     file: &'static str,
     patterns: &'static [&'static str],
@@ -326,4 +341,36 @@ fn no_tools(env: &Env) -> PathBuf {
         std::os::unix::fs::symlink(git, link).unwrap();
     }
     bin
+}
+
+/// `spruce merge-driver code` merges by declarations what the features of this build cover, and leaves the rest as
+/// git's line merge does; `scripts/langs1_features.sh` runs this test in builds with other features.
+#[test]
+fn the_driver_recognizes_the_languages_of_its_features() {
+    let features = features_of_this_build!();
+    let env = Env::new();
+    let p = |n: &str| env.root.join(n).to_string_lossy().into_owned();
+    for s in samples::SAMPLES {
+        let write = || {
+            for (file, text) in [("O", s.base()), ("A", s.side("one")), ("B", s.side("two"))] {
+                std::fs::write(p(file), text).unwrap();
+            }
+        };
+        write();
+        let args =
+            ["merge-file", "--diff3", "-p", "-L", "ours", "-L", "base", "-L", "theirs", &p("A"), &p("O"), &p("B")];
+        let line = env.cmd("git", &env.root, &args).output().unwrap();
+        assert_eq!(line.status.code(), Some(1), "{}: the line merge conflicts", s.path);
+        let args = ["merge-driver", "code", &p("O"), &p("A"), &p("B"), s.path];
+        let out = env.cmd(env!("CARGO_BIN_EXE_spruce"), &env.root, &args).output().unwrap();
+        let (text, said) = (std::fs::read(p("A")).unwrap(), String::from_utf8_lossy(&out.stderr).into_owned());
+        if samples::known(s, &features) {
+            assert_eq!(String::from_utf8_lossy(&text), s.merged(), "{}: {said}", s.path);
+            assert_eq!(out.status.code(), Some(0), "{}: {said}", s.path);
+            assert!(said.contains("merged by declarations (structural)"), "{}: {said}", s.path);
+        } else {
+            assert_eq!(text, line.stdout, "{}: {said}", s.path);
+            assert_eq!(out.status.code(), Some(1), "{}: {said}", s.path);
+        }
+    }
 }
