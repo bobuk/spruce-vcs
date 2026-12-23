@@ -57,7 +57,7 @@ fn git_branch(j: &Value) -> Option<String> {
     j["gitBranch"].as_str().filter(|b| !b.is_empty() && *b != "HEAD").map(String::from)
 }
 
-fn is_prompt_line(j: &Value) -> bool {
+pub(crate) fn is_prompt_line(j: &Value) -> bool {
     j["type"] == "user"
         && !j["isSidechain"].as_bool().unwrap_or(false)
         && agent::user_text(j).is_some_and(|t| !t.trim().is_empty() && !is_system_text(&t))
@@ -200,11 +200,10 @@ pub fn import_subagent(repo: &Repo, session: &str, path: &Path, live: bool) -> R
     record_rows(repo, AGENT, session, &stream, true, rows, last, current)
 }
 
-/// Recount every subagent transcript a session mentions (for `spruce journal resync`).
-pub fn resync_subagents(repo: &Repo, session: &str) -> Result<usize> {
-    let evs = journal::read_events(repo, session)?;
+/// The subagent transcripts a session's events mention.
+fn subagent_paths(evs: &[(String, journal::Event)]) -> Vec<String> {
     let mut paths: Vec<String> = vec![];
-    for (_, e) in &evs {
+    for (_, e) in evs {
         let p = match e.kind.as_str() {
             "subagent.stop" => e.data["transcript"].as_str(),
             "usage" => Some(stream_of(e)).filter(|s| *s != MAIN_STREAM),
@@ -216,6 +215,12 @@ pub fn resync_subagents(repo: &Repo, session: &str) -> Result<usize> {
             paths.push(p.to_string());
         }
     }
+    paths
+}
+
+/// Recount every subagent transcript a session mentions (for `spruce journal resync`).
+pub fn resync_subagents(repo: &Repo, session: &str) -> Result<usize> {
+    let paths = subagent_paths(&journal::read_events(repo, session)?);
     let mut added = 0;
     for p in paths {
         added += import_subagent(repo, session, Path::new(&p), false)?;
@@ -321,4 +326,116 @@ fn resync_one(repo: &Repo, s: &str, path: &Path) -> Result<usize> {
         agent::reread_transcript(repo, s, Some(path))?
     };
     Ok(added + resync_subagents(repo, s)?)
+}
+
+/// What the transcripts have that the journal lacks, for `spruce doctor`.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct Missing {
+    /// Steps of turns that ended.
+    pub steps: usize,
+    /// Subagents that finished and whose work is not counted, or not all of it.
+    pub subagents: usize,
+    /// Sessions with either.
+    pub sessions: usize,
+    /// Sessions that were looked at.
+    pub checked: usize,
+    /// Sessions of this worktree that could not be: their history is gone or not one spruce reads, or time ran out.
+    pub unavailable: usize,
+    /// Sessions of other worktrees and clones, and of other journal sources: nothing is known of them here.
+    pub elsewhere: usize,
+}
+
+/// Count what `spruce journal resync --all` would add, by the same rules and without adding it: only sessions this
+/// worktree knows the history of. After `until` the rest counts as unavailable.
+pub fn missing(repo: &Repo, until: std::time::Instant) -> Result<Missing> {
+    let mut out = Missing::default();
+    let mut ours = vec![];
+    for (s, _) in sessions(repo)? {
+        let st = journal_state(repo, &s);
+        // (a session is bound to its source by its first hook here)
+        if st.source.is_none() && st.transcript.is_none() || journal_store::appendable(repo, &s).is_err() {
+            out.elsewhere += 1;
+        } else {
+            ours.push((s, st));
+        }
+    }
+    let names: std::collections::HashSet<&str> = ours.iter().map(|(s, _)| s.as_str()).collect();
+    let all = journal::all_events_where(repo, |s, _| names.contains(s))?;
+    for (s, st) in &ours {
+        let found = all.iter().find(|(name, _)| name == s);
+        let one = match found {
+            Some((_, evs)) if std::time::Instant::now() < until => missing_in(repo, s, st, evs),
+            _ => None,
+        };
+        let Some((steps, subagents, whole)) = one else {
+            out.unavailable += 1;
+            continue;
+        };
+        if whole {
+            out.checked += 1;
+        } else {
+            out.unavailable += 1;
+        }
+        out.steps += steps;
+        out.subagents += subagents;
+        out.sessions += usize::from(steps + subagents > 0);
+    }
+    Ok(out)
+}
+
+/// (steps, subagents, everything could be read) of one session; `None`: its history cannot be read.
+fn missing_in(
+    repo: &Repo,
+    session: &str,
+    st: &journal::State,
+    evs: &[(String, journal::Event)],
+) -> Option<(usize, usize, bool)> {
+    let mut evs = evs.to_vec();
+    evs.extend(spruce_vcs_core::journal_spool::waiting(repo, session).into_iter().map(|e| (String::new(), e)));
+    let hooked = |a: &&str| *a == AGENT || agents::of_journal(a).is_some();
+    let agent = evs.iter().map(|(_, e)| e.agent.as_str()).find(hooked);
+    if agent.and_then(agents::of_journal).is_some_and(|a| !a.history) {
+        return None;
+    }
+    let path = agents::history::best_file(Path::new(st.transcript.as_deref()?));
+    let format = crate::native::check(session, agent, &path).ok()?;
+    let text = String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned();
+    // what safe mode refused before this line would be refused again: it is not something resync adds
+    let start = if repo.is_safe() { st.transcript_lines } else { 0 };
+    let steps = match format {
+        Some(Format::Claude) | None if agent.is_none_or(|a| a == AGENT) => {
+            agent::missing_steps(repo, &evs, &text, start).ok()?
+        }
+        _ => crate::native::missing_steps(repo, &evs, &path, &text, start).ok()??,
+    };
+    let (mut subagents, mut whole) = (0, true);
+    for p in subagent_paths(&evs) {
+        match subagent_tokens(repo, Path::new(&p)) {
+            // (which branch it was for may be told anew later: the tokens say whether all of it is counted)
+            Some(used) => {
+                let rows = stream_rows(&evs, &p).unwrap_or_default();
+                subagents += usize::from(used > rows.iter().map(|r| r.tokens.total()).sum());
+            }
+            None => whole = false,
+        }
+    }
+    Some((steps, subagents, whole))
+}
+
+/// All tokens in the transcript of a subagent.
+fn subagent_tokens(repo: &Repo, path: &Path) -> Option<u64> {
+    let path = agents::history::best_file(path);
+    let text = std::fs::read_to_string(&path).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    if let Some(h) = Format::of(&lines).and_then(|f| f.read(&path, &lines)) {
+        let used = |i: &agents::history::Item| match &i.what {
+            agents::history::What::Usage(u) => u.tokens.total(),
+            _ => 0,
+        };
+        return Some(h.items.iter().map(used).sum());
+    }
+    let pricing = crate::pricing::of(repo);
+    let (rows, _) = tally(&lines, &mut State::default(), &pricing, &repo.main, false, &|_, _| None);
+    Some(rows.iter().map(|r| r.tokens.total()).sum())
 }

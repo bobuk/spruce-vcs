@@ -3,6 +3,7 @@ mod agents;
 mod autoprune;
 mod collide;
 mod color;
+mod doctor;
 mod explain;
 mod merge_cache;
 mod native;
@@ -493,11 +494,17 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<OpCmd>,
     },
-    /// Check this machine for trouble spruce can see: git fsmonitor daemons leaked by repositories that are gone
-    /// (macOS); --fix stops them. In a repository, also tracked secrets (paths of class local git has)
+    /// Check everything the work depends on: git, the spruce programs, agents and their hooks, room and access, merge
+    /// drivers, remotes, the signing key, the journal, tracked secrets. Changes and sends nothing. Exit 1: something is
+    /// in the way; 6: only the network or a login is
     Doctor {
+        /// Put back what spruce installs: old instructions nobody changed, missing hooks and merge drivers. Each file is
+        /// backed up first; no process is stopped
         #[arg(long)]
         fix: bool,
+        /// One part of the report, for doctor itself
+        #[arg(long, hide = true, value_name = "NAME")]
+        part: Option<String>,
     },
     /// Print a shell completion script (e.g. `spruce completions zsh > ~/.zfunc/_spruce`)
     Completions { shell: clap_complete::Shell },
@@ -1135,16 +1142,6 @@ fn run(cmd: Cmd) -> Result<Out> {
         }
         Cmd::Completions { shell } => Ok(completions(shell)),
         Cmd::Safe { cmd } => safe::cmd(open_repo(), &cmd),
-        Cmd::Doctor { fix } => {
-            let mut out = spruce_vcs_core::fsmonitor::doctor_cmd(fix)?;
-            // in a repository: its tracked secrets too
-            if let Ok(repo) = open_repo() {
-                spruce_vcs_core::ops::paths::doctor(&repo, &mut out)?;
-                records::doctor(&repo, &mut out);
-                spruce_vcs_core::journal_spool::doctor(&repo, &mut out);
-            }
-            Ok(out)
-        }
         Cmd::Ls { remote, recursive, rev, path } => {
             let (rev, path) = match (rev, path) {
                 (Some(spec), None) if spec.contains(':') => {
@@ -1170,13 +1167,16 @@ fn run(cmd: Cmd) -> Result<Out> {
 /// Where `--remote` reads are cached: `$SPRUCE_CACHE_DIR`, else `$XDG_CACHE_HOME/spruce`, else
 /// `~/Library/Caches/spruce` on macOS and `~/.cache/spruce` elsewhere; then `remote/`.
 fn remote_cache_root() -> PathBuf {
+    cache_root().join("remote")
+}
+
+/// The folder for what spruce keeps of this user and can do without.
+fn cache_root() -> PathBuf {
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
     let home = || var("HOME").unwrap_or_else(std::env::temp_dir);
-    let base =
-        var("SPRUCE_CACHE_DIR").or_else(|| var("XDG_CACHE_HOME").map(|d| d.join("spruce"))).unwrap_or_else(|| {
-            if cfg!(target_os = "macos") { home().join("Library/Caches/spruce") } else { home().join(".cache/spruce") }
-        });
-    base.join("remote")
+    var("SPRUCE_CACHE_DIR").or_else(|| var("XDG_CACHE_HOME").map(|d| d.join("spruce"))).unwrap_or_else(|| {
+        if cfg!(target_os = "macos") { home().join("Library/Caches/spruce") } else { home().join(".cache/spruce") }
+    })
 }
 
 /// What `ls` and `cat` read: with `--remote`, its cache (a repository here is only asked for the remote's URL);
@@ -1288,6 +1288,29 @@ fn op_name(cmd: &Cmd) -> Option<&'static str> {
     })
 }
 
+/// A person or an agent reads what the command says: it is not run by a program for itself, and it is not about the
+/// installation (see [`doctor::remind`]).
+fn tells_people(cmd: &Cmd) -> bool {
+    !matches!(
+        cmd,
+        Cmd::MergeDriver { .. }
+            | Cmd::Completions { .. }
+            | Cmd::Doctor { .. }
+            | Cmd::Agent { cmd: AgentCmd::Hook { .. } | AgentCmd::Flush { .. } }
+            | Cmd::Agent { cmd: AgentCmd::Install { .. } | AgentCmd::Uninstall { .. } }
+            | Cmd::Worktree { cmd: Some(WorktreeCmd::Prune { auto: true, .. }) }
+            | Cmd::Journal {
+                cmd: Some(
+                    JournalCmd::Export { .. }
+                        | JournalCmd::Have { .. }
+                        | JournalCmd::Import { .. }
+                        | JournalCmd::Record { .. }
+                ),
+                ..
+            }
+    )
+}
+
 /// The command prints what files hold, as asked: everything else is masked while safe mode is on.
 fn prints_contents(cmd: &Cmd) -> bool {
     matches!(
@@ -1385,13 +1408,12 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         | Cmd::Clone { .. }
         | Cmd::Completions { .. }
         | Cmd::Safe { .. }
-        | Cmd::Doctor { .. }
         | Cmd::MergeDriver { .. }
         | Cmd::Ls { .. }
         | Cmd::Cat { .. } => {
             unreachable!("handled in run")
         }
-        Cmd::Run { .. } => {
+        Cmd::Run { .. } | Cmd::Doctor { .. } => {
             unreachable!("handled in main")
         }
         Cmd::Start { summary, name, on, from_step, session, journal_source, worktree, dir, paths, full } => {
@@ -1896,6 +1918,13 @@ fn main() {
             }
             _ => 0,
         });
+    }
+    // it only looks: the steps that wait are not written either
+    if let Cmd::Doctor { fix, part } = &cli.cmd {
+        std::process::exit(doctor::main(*fix, part.as_deref(), cli.json, cli.color));
+    }
+    if !cli.json && tells_people(&cli.cmd) {
+        doctor::remind(&cache_root());
     }
     if let Cmd::Cat { remote, spec } = &cli.cmd
         && !cli.json

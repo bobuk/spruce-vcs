@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::journal::sanitize_session;
 use spruce_vcs_core::usage::Tokens;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const READ_ONLY_TOOLS: &[&str] = &["update_plan", "view_image", "web_search", "request_user_input"];
 
@@ -43,11 +43,13 @@ pub const ADAPTER: Adapter = Adapter {
 };
 
 /// `<repo>/.codex`, or `$CODEX_HOME` (default `~/.codex`).
-fn config_dir(global: bool) -> Result<PathBuf> {
-    if global && let Some(d) = std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()) {
+fn config_dir(project: Option<&Path>) -> Result<PathBuf> {
+    if project.is_none()
+        && let Some(d) = std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty())
+    {
         return Ok(PathBuf::from(d));
     }
-    dot_dir(global, ".codex")
+    dot_dir(project, ".codex")
 }
 
 /// `apply_patch` carries the whole patch in `command`: name the files instead.

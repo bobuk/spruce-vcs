@@ -1,7 +1,7 @@
 # spruce `--json` output
 
 `spruce --json <command>` prints one JSON object on stdout. This page documents the output of the commands that
-programs build on: `status`, `branch list`, `journal`, `log`, `verify`, `mark`, `why`, `pr`, `ls`, `cat`, `safe check`, and `serve`. Their fields are an interface: new
+programs build on: `status`, `branch list`, `journal`, `log`, `verify`, `mark`, `why`, `pr`, `ls`, `cat`, `safe check`, `doctor`, and `serve`. Their fields are an interface: new
 fields may be added, existing ones are not renamed, removed or given another type. Read fields by name and ignore
 those you do not know. `crates/spruce-vcs/tests/json_shapes.rs` checks the shapes against
 `crates/spruce-vcs/tests/snapshots/json-shapes.json` and checks that this page names every field.
@@ -804,3 +804,68 @@ Stable links into the viewer:
 | `/commit/<sha>` | A commit. |
 
 Older links keep working: `/session/<id>`, `/session/<id>/<n>`, `/why?path=<path>&line=<n>`.
+
+## `spruce doctor`
+
+One object, whole also when the exit code is not 0: `ok` is `false` then, and `error` has `code` 1 with `kind`
+`doctor_blocked`, or 6 with `doctor_network` when every blocker is the network or a login. Warnings leave `ok` `true`. The
+text says the same.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `fsmonitor_daemons` | array of object | macOS: git's fsmonitor daemons of this user: `pid`, `ipc` and `cwd` (paths or null), `leaked` (bool: the repository is gone). |
+| `leaked` | number | How many of them are leaked. |
+| `fixed` | bool | `--fix` was given. No process is stopped by it: the command for each leaked daemon is in `commands` of the check `fsmonitor`. |
+| `tracked_secrets` | array of object | Tracked paths whose class is `local`: `path`, `rule`. |
+| `records` | object | As in `status`. |
+| `unrecorded` | array of object | As in `journal`: the steps that wait in the queue or were skipped. |
+| `journal` | object or null | See below. `null` outside a repository set up with spruce. |
+| `checks` | array of object | See below, always in the same order. `id` and `scope` together name one. |
+| `totals` | object | How many checks there are: |
+| `totals.ok`, `totals.warning`, `totals.blocker` | number | Checks with this `severity`. |
+| `totals.incomplete`, `totals.not_applicable` | number | Checks with this `status`; the incomplete ones are among the warnings. |
+| `repairs` | array of object | What `--fix` did; empty without it. |
+
+`tracked_secrets`, `records` and `unrecorded` are absent when they were not found out: outside a repository, or when time
+ran out. `recommended_next_commands` has the `commands` of all checks, each once.
+
+A check (`checks[]`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Stable: `git.version`, `spruce.binary`, `spruce.path`, `repository`, `disk.worktree`, `disk.git`, `disk.journal`, `access.worktree`, `access.git`, `access.spruce`, `access.journal`, `access.temp`, `attributes`, `driver.lock`, `driver.code`, `fsmonitor`, `paths.secrets`, `repository.metadata`, `agent.<name>` (`claude`, `codex`, `gemini`, `cursor`) and, for an agent that is here, `agent.<name>.hooks`, `.command`, `.instructions`, `.duplicate`; `remote.project`, `visibility.project`, `remote.journal`, `visibility.journal`, `signing`, `journal.mode`, `journal.delivery`, `journal.content`, `journal.queue`, `journal.transcripts`, `journal.unsent`. |
+| `scope` | string | `machine`, `global` (this user), `project`, `local` (Claude Code's own settings of one person in a project) or `repository`. |
+| `severity` | string or null | `ok`, `warning`, `blocker`; `null` when it does not apply. |
+| `status` | string | `checked`; `incomplete`: not found out, always a warning; `not_applicable`. |
+| `outcome` | string | The answer in one word, e.g. `complete`, `partial`, `old`, `changed`, `malformed`, `duplicate`, `unavailable`, `missing`, `offline`, `timeout`, `not_authorized`, `missing_or_denied`, `locked`, `unknown`. New words may come. |
+| `reason` | string | One line or more for people. Never the contents of a file, a key or what a tool printed. |
+| `agent` | string or null | The agent it is about. |
+| `path` | string or null | The file, folder or program it is about. |
+| `cause` | string or null | `network` or `auth` for a remote that cannot be used because of that. |
+| `commands` | array of string | What to run next, for a POSIX shell. |
+
+A repair (`repairs[]`): `check`, `scope` and `agent` of the check, `path` (string or null), `reason`, and
+
+| Field | Type | Meaning |
+|---|---|---|
+| `outcome` | string | `repaired`: done and looked at again; `skipped`: left as it is, `reason` says why; `failed`. |
+| `backup` | string or null | The copy of the file as it was. |
+| `restore` | string or null | The command that puts it back. |
+
+`journal`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `enabled` | bool | `journal.enabled`. |
+| `mode` | string or null | `normal`, `local`, `remote`; `null` when the configured place cannot be used (check `journal.mode`). |
+| `push` | string or null | `all`, `metadata`, `none`; `null` for another value. |
+| `storage` | string or null | The folder on this machine that holds the steps. |
+| `destination` | string or null | Where pushes take them, without a login; `null`: nowhere. |
+| `sent` | bool | By these settings steps leave this clone. |
+| `visibility` | string or null | Of the destination: `public`, `private`, `path` (not at a host), `unknown`; `null` when nothing is sent. |
+| `unrecorded_steps` | number or null | Finished steps the agents' own histories have and the journal lacks: what `spruce journal resync --all` would add. |
+| `affected_sessions`, `affected_subagents` | number or null | Sessions with such steps or with subagents whose work is not counted, and those subagents. |
+| `unchecked_sessions` | number or null | Sessions whose history could not be compared. |
+| `unsent_sessions` | number or null | Sessions with steps in the journal here that were not sent yet; `null` when none are sent. |
+
+A number is `null` when it was not found out.

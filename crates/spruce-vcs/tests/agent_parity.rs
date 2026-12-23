@@ -40,6 +40,7 @@ each! {
     a_hook_delivered_twice_counts_once: codex antigravity pi cursor;
     steps_whose_hooks_did_not_run_come_from_the_history_at_their_place: codex antigravity pi;
     resync_restores_a_session_and_its_tokens: codex antigravity pi;
+    doctor_counts_what_resync_adds: codex antigravity pi;
     a_line_still_being_written_is_read_when_it_is_whole: codex antigravity pi;
     an_import_that_was_stopped_goes_on: codex antigravity pi;
     hooks_flushes_and_resyncs_at_once_record_every_step_once: codex antigravity pi;
@@ -316,6 +317,32 @@ fn resync_restores_a_session_and_its_tokens(agent: &'static str) {
         let v = s.env.ok(&s.repo, &["journal", "resync", "--all"]);
         assert_eq!((&v["added"], &v["sessions"][0]["skipped"]), (&json!(0), &json!(false)), "{agent}: {v:#}");
     }
+}
+
+/// `spruce doctor` counts the steps `journal resync --all` would add, and adds none.
+fn doctor_counts_what_resync_adds(agent: &'static str) {
+    let s = Session::new(agent);
+    // the journal knows the file, which goes on without a hook
+    s.play(|n, _| usize::from(n == 0));
+    s.grow(1);
+    s.env.ok(&s.repo, &["journal", "resync", "--session", SID, "--transcript", s.history.to_str().unwrap()]);
+    s.hook(&s.hooks[0].1);
+    s.grow(s.lines.len());
+    let count = || {
+        // (what else is wrong on the machine of the test makes its exit code)
+        let (_, v) = s.env.spruce(&s.repo, &["doctor"]);
+        let j = &v["journal"];
+        assert_eq!(j["unchecked_sessions"], 0, "{agent}: {j:#}");
+        (j["unrecorded_steps"].as_u64().unwrap(), j["affected_sessions"].as_u64().unwrap())
+    };
+    let before = s.steps();
+    // (the first line of a history may be the prompt already)
+    let left = (whole_session().len() - before.len()) as u64;
+    assert!(left >= 11, "{agent}");
+    assert_eq!((count(), count(), s.steps()), ((left, 1), (left, 1), before), "{agent}");
+    let v = s.env.ok(&s.repo, &["journal", "resync", "--all"]);
+    assert_eq!(v["added"], left + 1, "{agent}: the steps and the tokens: {v:#}");
+    assert_eq!(count(), (0, 0), "{agent}");
 }
 
 fn a_line_still_being_written_is_read_when_it_is_whole(agent: &'static str) {

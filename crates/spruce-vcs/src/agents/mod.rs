@@ -130,8 +130,8 @@ pub struct Adapter {
     pub layout: Layout,
     /// Extra fields for each hook definition (e.g. Gemini's `name`).
     pub extra: &'static [(&'static str, &'static str)],
-    /// The agent's config directory: project (`<repo>/.codex`) or user (`~/.codex`).
-    pub config_dir: fn(global: bool) -> Result<PathBuf>,
+    /// The agent's config directory: of the project with this root (`<repo>/.codex`), or the user's (`~/.codex`).
+    pub config_dir: fn(project: Option<&Path>) -> Result<PathBuf>,
     pub file: &'static str,
     pub parse: fn(&Value) -> Hook,
     /// What to print on stdout for an event (some agents expect JSON).
@@ -168,13 +168,53 @@ pub fn home() -> Result<PathBuf> {
 }
 
 /// `<repo>/<dir>` or `~/<dir>`.
-pub fn dot_dir(global: bool, dir: &str) -> Result<PathBuf> {
-    Ok(if global { home()?.join(dir) } else { crate::open_repo()?.root.join(dir) })
+pub fn dot_dir(project: Option<&Path>, dir: &str) -> Result<PathBuf> {
+    Ok(match project {
+        Some(root) => root.join(dir),
+        None => home()?.join(dir),
+    })
+}
+
+/// The root of the project here, for a setup that is not `global`.
+fn project_of(global: bool) -> Result<Option<PathBuf>> {
+    Ok(if global { None } else { Some(crate::open_repo()?.root) })
+}
+
+/// A hook of spruce's in an agent's config, as it is there.
+pub struct Own {
+    pub event: String,
+    pub matcher: Option<String>,
+    pub command: String,
+    pub timeout: Option<u64>,
 }
 
 impl Adapter {
     pub fn config_path(&self, global: bool) -> Result<PathBuf> {
-        Ok((self.config_dir)(global)?.join(self.file))
+        self.config_path_in(project_of(global)?.as_deref())
+    }
+
+    /// The file with the hooks: of the project with this root, or the user's.
+    pub fn config_path_in(&self, project: Option<&Path>) -> Result<PathBuf> {
+        Ok((self.config_dir)(project)?.join(self.file))
+    }
+
+    /// Spruce's hooks for this agent in `settings`, in the order of the file.
+    pub fn own_hooks(&self, settings: &Value) -> Vec<Own> {
+        let mut found = vec![];
+        for (event, entries) in self.tables(settings).into_iter().flatten() {
+            for e in entries.as_array().into_iter().flatten().filter(|e| self.is_ours(e)) {
+                let hooks = e["hooks"].as_array().map_or_else(|| vec![e], |hs| hs.iter().collect());
+                for h in hooks.into_iter().filter(|h| self.is_ours(h)) {
+                    found.push(Own {
+                        event: event.clone(),
+                        matcher: e["matcher"].as_str().map(String::from),
+                        command: h["command"].as_str().unwrap_or_default().to_string(),
+                        timeout: h["timeout"].as_u64(),
+                    });
+                }
+            }
+        }
+        found
     }
 
     fn is_ours(&self, entry: &Value) -> bool {
@@ -230,18 +270,23 @@ impl Adapter {
         e
     }
 
-    /// Where the agent reads skills: `.agents/skills` in the project; `~/.agents/skills`, but Antigravity
-    /// `~/.gemini/config/skills`.
     fn skill_dir(&self, global: bool) -> Result<PathBuf> {
+        self.skill_dir_in(project_of(global)?.as_deref())
+    }
+
+    /// Where the agent reads skills: `.agents/skills` in the project; `~/.agents/skills`, but Antigravity
+    /// `~/.gemini/config/skills`; Claude Code next to its settings.
+    pub fn skill_dir_in(&self, project: Option<&Path>) -> Result<PathBuf> {
         let base = match self.layout {
-            Layout::Named(_) if global => (self.config_dir)(true)?,
-            _ => dot_dir(global, ".agents")?,
+            Layout::Named(_) if project.is_none() => (self.config_dir)(None)?,
+            _ if self.name == crate::agent::CLAUDE.name => (self.config_dir)(project)?,
+            _ => dot_dir(project, ".agents")?,
         };
         Ok(base.join("skills/spruce"))
     }
 
     /// Add what is missing of the hooks to `settings`; the events they were added for.
-    fn add_hooks(&self, settings: &mut Value, cmd: &str) -> Result<Vec<&'static str>> {
+    pub fn add_hooks(&self, settings: &mut Value, cmd: &str) -> Result<Vec<&'static str>> {
         let missing: Vec<_> = self.events.iter().filter(|(ev, ..)| !self.has_hook(settings, ev)).collect();
         let obj = settings.as_object_mut().expect("object");
         if self.layout == Layout::Flat && !obj.contains_key("version") {
@@ -310,9 +355,32 @@ impl Adapter {
 pub fn back_up(path: &Path) -> Result<PathBuf> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S");
-    let b = path.with_file_name(format!("{name}.spruce-backup-{stamp}"));
+    let named = |n: u32| match n {
+        0 => format!("{name}.spruce-backup-{stamp}"),
+        n => format!("{name}.spruce-backup-{stamp}-{n}"),
+    };
+    // a backup of the same second is not written over
+    let free = (0..1000).map(|n| path.with_file_name(named(n))).find(|b| std::fs::symlink_metadata(b).is_err());
+    let b = free.ok_or_else(|| Error::new(USAGE, "backup", format!("too many backups of {}", path.display())))?;
     std::fs::copy(path, &b)?;
     Ok(b)
+}
+
+/// Replace a file whole or not at all; one that was there keeps its permissions.
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.spruce-tmp-{}", std::process::id()));
+    let done = (|| {
+        std::fs::write(&tmp, bytes)?;
+        if let Ok(m) = std::fs::metadata(path) {
+            std::fs::set_permissions(&tmp, m.permissions())?;
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(done?)
 }
 
 /// The extension's file: the text there is, if it is one of spruce's.

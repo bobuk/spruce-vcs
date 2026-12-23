@@ -1,9 +1,11 @@
-//! The `--json` output of `status`, `branch list`, `journal`, `log` and `why` is an interface: fields are only ever
+//! The `--json` output of `status`, `branch list`, `journal`, `log`, `why` and `doctor` is an interface: fields are only ever
 //! added. This test records the shape of each (keys and value types, arrays collapsed to their element) in
 //! `tests/snapshots/json-shapes.json` and checks that `docs/json.md` names every field.
 //! After adding a field on purpose: `SPRUCE_UPDATE_SNAPSHOTS=1 cargo test --test json_shapes`, then document it.
 
 mod common;
+#[path = "doctor/world.rs"]
+mod world;
 use common::*;
 use std::collections::BTreeMap;
 
@@ -83,6 +85,31 @@ fn keys(prefix: &str, s: &Value, out: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// `doctor` on a machine made up for it: healthy, and with a repair, a tracked secret, a lost step, and a remote and a
+/// merge driver that do not work.
+fn doctor() -> Value {
+    let mut w = world::World::new().with_agents();
+    let healthy = shape(&w.doctor().json);
+    w.ok(&w.app, &["agent", "install", "claude", "--global"]);
+    std::fs::write(w.home.join(".claude/skills/spruce/SKILL.md"), world::OLD).unwrap();
+    std::fs::write(w.app.join(".env"), "A=1\n").unwrap();
+    w.git(&w.app, &["add", "-f", ".env"]);
+    w.git(&w.app, &["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+    w.git(&w.app, &["config", "merge.spruce-lock.driver", "mine %A"]);
+    w.git(&w.app, &["config", "merge.spruce-code.driver", "'/no/spruce' merge-driver code %O %A %B %P"]);
+    let git = w.bin.join("git").canonicalize().unwrap();
+    let offline = "echo 'Could not resolve host: github.com' >&2; exit 128";
+    let real = format!("exec '{}' \"$@\"", git.display());
+    w.fake("git", &format!("case \" $* \" in *' ls-remote '*) {offline};; esac\n{real}"));
+    w.fake("gh", "echo '{\"visibility\": \"public\", \"private\": false}'");
+    w.set("SPRUCE_TEST_JOURNAL", "queue=enospc;publish=enospc");
+    w.spruce(&w.app, &["journal", "record", "--session", "s1", "--type", "note", "--no-snapshot"]);
+    w.env.clear();
+    let r = w.fix();
+    assert_eq!(r.code, 1, "{:#}", r.json);
+    merge(healthy, shape(&r.json))
 }
 
 #[test]
@@ -176,6 +203,7 @@ fn json_shapes_are_stable_and_documented() {
     let (code, v) = env.spruce(&dir, &["safe", "check", "--history"]);
     assert_eq!(code, 8, "{v:#}");
     got.insert("safe check".into(), shape(&v));
+    got.insert("doctor".into(), doctor());
     got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();

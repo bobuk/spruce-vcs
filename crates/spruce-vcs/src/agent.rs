@@ -9,6 +9,7 @@ use spruce_vcs_core::journal_store::{self, Presence};
 use spruce_vcs_core::ops::autopull::{Pulled, publish_turn};
 use spruce_vcs_core::ops::{branch, work};
 use spruce_vcs_core::output::Out;
+use spruce_vcs_core::redact::Redactor;
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::util::{now, one_line};
 use std::collections::HashSet;
@@ -40,15 +41,34 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "EnterPlanMode",
 ];
 
-const HOOK_EVENTS: [(&str, Option<&str>, u64); 7] = [
-    ("SessionStart", None, 30),
-    ("UserPromptSubmit", None, 60),
-    ("PostToolUse", Some("*"), 30),
-    ("SubagentStop", None, 30),
-    ("PreCompact", None, 30),
-    ("Stop", None, 120),
-    ("SessionEnd", None, 120),
-];
+/// Claude Code, described as the other agents are. It is not one of [`agents::ADAPTERS`]: its steps are recorded and its
+/// transcript is read by this module.
+pub(crate) const CLAUDE: agents::Adapter = agents::Adapter {
+    name: "claude",
+    agent: AGENT,
+    title: "Claude Code",
+    events: &[
+        ("SessionStart", None, 30),
+        ("UserPromptSubmit", None, 60),
+        ("PostToolUse", Some("*"), 30),
+        ("SubagentStop", None, 30),
+        ("PreCompact", None, 30),
+        ("Stop", None, 120),
+        ("SessionEnd", None, 120),
+    ],
+    layout: agents::Layout::Nested,
+    extra: &[],
+    config_dir: claude_config_dir,
+    file: "settings.json",
+    parse: claude_hook,
+    response: |_| None,
+    identities: false,
+    history: false,
+    note: "",
+};
+
+/// The settings of a project only its user has (`--local`).
+pub(crate) const CLAUDE_LOCAL: &str = "settings.local.json";
 
 pub(crate) const SKILL: &str = r#"---
 name: spruce
@@ -133,37 +153,37 @@ automatically into the git journal by hooks — you do not need to do anything f
 - Do not use `git commit`, `git checkout main`, `git rebase` or `git push` directly.
 "#;
 
-/// `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
-fn claude_config_dir() -> Result<PathBuf> {
-    if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+/// The instructions earlier versions of spruce installed, by the SHA-1 of their text, oldest first. When [`SKILL`]
+/// changes, the hash it had is added here: `spruce doctor` and the reminder tell a copy nobody touched by it from one that
+/// was changed by hand.
+pub(crate) const OLD_SKILLS: &[&str] = &[
+    "f761fc289bd2f733975e5a5a5422ca61f76c9da9", // 0.1.0
+    "a26f73d5a6ec68802eb9629ab7241408db419e26",
+    "0c214f2fb8ba218a14c0ff346fe4300f744b51f7",
+    "37dc20dd6645990d17bffc67b0ecade6b8ada091", // 0.7.0
+    "5b06cbae9384cd4b0ec54a62317c2b4d947795ac",
+    "cd889447cd13794e03cf91b077ceb3a8fb1806e3",
+];
+
+/// `<repo>/.claude`; without a project `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
+fn claude_config_dir(project: Option<&Path>) -> Result<PathBuf> {
+    if project.is_none()
+        && let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty())
+    {
         return Ok(PathBuf::from(d));
     }
-    let home = std::env::var_os("HOME").ok_or_else(|| Error::new(USAGE, "no_home", "HOME is not set"))?;
-    Ok(PathBuf::from(home).join(".claude"))
+    agents::dot_dir(project, ".claude")
 }
 
 /// (settings file, directory that holds skills/)
 fn target(global: bool, local: bool) -> Result<(PathBuf, PathBuf)> {
-    if global {
-        let d = claude_config_dir()?;
-        return Ok((d.join("settings.json"), d));
-    }
-    let d = crate::open_repo()?.root.join(".claude");
-    Ok((d.join(if local { "settings.local.json" } else { "settings.json" }), d))
+    let root = if global { None } else { Some(crate::open_repo()?.root) };
+    let d = claude_config_dir(root.as_deref())?;
+    Ok((d.join(if local && !global { CLAUDE_LOCAL } else { CLAUDE.file }), d))
 }
 
 fn is_ours(h: &Value) -> bool {
     h["command"].as_str().is_some_and(|c| c.contains("agent hook claude"))
-}
-
-fn has_our_hooks(settings: &Value) -> bool {
-    settings["hooks"].as_object().is_some_and(|hooks| {
-        hooks
-            .values()
-            .filter_map(Value::as_array)
-            .flatten()
-            .any(|e| e["hooks"].as_array().is_some_and(|hs| hs.iter().any(is_ours)))
-    })
 }
 
 pub(crate) fn load_settings(path: &Path) -> Result<Value> {
@@ -180,11 +200,8 @@ pub(crate) fn load_settings(path: &Path) -> Result<Value> {
 /// Back up the old file next to it, then replace it atomically. Returns the backup path.
 pub(crate) fn save_settings(path: &Path, v: &Value) -> Result<Option<PathBuf>> {
     std::fs::create_dir_all(path.parent().expect("parent"))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let backup = if path.exists() { Some(agents::back_up(path)?) } else { None };
-    let tmp = path.with_file_name(format!(".{name}.spruce-tmp"));
-    std::fs::write(&tmp, serde_json::to_string_pretty(v)? + "\n")?;
-    std::fs::rename(&tmp, path)?;
+    agents::replace(path, (serde_json::to_string_pretty(v)? + "\n").as_bytes())?;
     Ok(backup)
 }
 
@@ -221,23 +238,7 @@ pub fn install(agent: String, local: bool, global: bool, absolute: bool) -> Resu
         "spruce agent hook claude".to_string()
     };
     let mut settings = load_settings(&path)?;
-    let obj = settings.as_object_mut().expect("object");
-    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
-    let hooks = hooks.as_object_mut().ok_or_else(|| Error::new(USAGE, "bad_settings", "\"hooks\" is not an object"))?;
-    let mut added = vec![];
-    for (ev, matcher, timeout) in HOOK_EVENTS {
-        let arr = hooks.entry(ev).or_insert_with(|| json!([]));
-        let Some(arr) = arr.as_array_mut() else { continue };
-        if arr.iter().any(|e| e["hooks"].as_array().is_some_and(|hs| hs.iter().any(is_ours))) {
-            continue;
-        }
-        let mut entry = json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": timeout }] });
-        if let Some(m) = matcher {
-            entry["matcher"] = json!(m);
-        }
-        arr.push(entry);
-        added.push(ev);
-    }
+    let added = CLAUDE.add_hooks(&mut settings, &cmd)?;
     let backup = if added.is_empty() { None } else { save_settings(&path, &settings)? };
     let skill = dir.join("skills/spruce/SKILL.md");
     let skill_written = std::fs::read_to_string(&skill).ok().as_deref() != Some(SKILL);
@@ -249,9 +250,9 @@ pub fn install(agent: String, local: bool, global: bool, absolute: bool) -> Resu
     let other = if global {
         crate::open_repo().ok().map(|r| r.root.join(".claude/settings.json"))
     } else {
-        claude_config_dir().ok().map(|d| d.join("settings.json"))
+        CLAUDE.config_path_in(None).ok()
     };
-    let duplicate = other.filter(|p| *p != path && load_settings(p).is_ok_and(|v| has_our_hooks(&v)));
+    let duplicate = other.filter(|p| *p != path && load_settings(p).is_ok_and(|v| CLAUDE.has_our_hooks(&v)));
     let mut human = format!("Claude Code hooks: {} ({} added)", path.display(), added.len());
     if let Some(b) = &backup {
         human.push_str(&format!("\nbackup: {}", b.display()));
@@ -1043,6 +1044,78 @@ fn line_id(line: &str) -> String {
     format!("transcript-{}", journal_spool::digest(line.as_bytes()))
 }
 
+/// The steps in one line of a transcript whose texts are not `known` yet, each with its id; they are known then.
+fn line_steps(cfg: &spruce_vcs_core::config::Journal, line: &str, known: &mut HashSet<String>) -> Vec<(String, Rec)> {
+    let Ok(j) = serde_json::from_str::<Value>(line) else { return vec![] };
+    // a line that is not kept is read again later: it is the same step then
+    let id = line_id(line);
+    let time = j["timestamp"].as_str().map(String::from);
+    let sidechain = j["isSidechain"].as_bool().unwrap_or(false);
+    let branch = j["gitBranch"].as_str().filter(|b| !b.is_empty() && *b != "HEAD").map(String::from);
+    let mut found = vec![];
+    let mut add = |id: String, mut r: Rec| {
+        (r.time, r.branch) = (time.clone(), branch.clone());
+        found.push((id, r));
+    };
+    match j["type"].as_str() {
+        Some("user") if !sidechain => {
+            if let Some(t) = user_text(&j).filter(|t| !t.trim().is_empty() && !is_system_text(t))
+                && known.insert(t.trim().to_string())
+            {
+                add(id, Rec::new("prompt", &t, json!({ "prompt": t, "source": "transcript" })));
+            }
+        }
+        Some("assistant") => {
+            for (n, item) in j["message"]["content"].as_array().into_iter().flatten().enumerate() {
+                let (kind, body) = match item["type"].as_str() {
+                    Some("text") if cfg.record_messages => ("message", item["text"].as_str().unwrap_or("")),
+                    Some("thinking") if cfg.record_thinking => ("thinking", item["thinking"].as_str().unwrap_or("")),
+                    _ => continue,
+                };
+                if body.trim().is_empty() || !known.insert(body.trim().to_string()) {
+                    continue;
+                }
+                let data = json!({ "text": body, "model": j["message"]["model"], "sidechain": sidechain });
+                add(format!("{id}.{n}"), Rec::new(kind, body, data));
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+/// The texts of a session's steps, by which a line of its transcript is known.
+fn texts_of(evs: &[(String, journal::Event)]) -> HashSet<String> {
+    let text = |e: &journal::Event| e.data["prompt"].as_str().or(e.data["text"].as_str()).map(|t| t.trim().to_string());
+    evs.iter().filter_map(|(_, e)| text(e)).collect()
+}
+
+/// How many steps of turns that ended a Claude Code transcript has and the journal (`evs`) lacks: those
+/// `spruce journal resync` would add from line `start` on. Nothing is recorded, and nothing is noted as read.
+pub(crate) fn missing_steps(repo: &Repo, evs: &[(String, journal::Event)], text: &str, start: usize) -> Result<usize> {
+    let cfg = &repo.config.journal;
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    lines.pop(); // the last piece is either empty or a line still being written
+    // a turn that is going on is completed by its own hooks
+    let going_on =
+        evs.iter().rev().map(|(_, e)| e.kind.as_str()).find(|k| matches!(*k, "prompt" | "stop" | "session.end"));
+    if going_on == Some("prompt") {
+        let asks = |l: &&str| serde_json::from_str(l).is_ok_and(|j| crate::transcripts::is_prompt_line(&j));
+        lines.truncate(lines.iter().rposition(asks).unwrap_or(0));
+    }
+    let ids: HashSet<&str> = evs.iter().filter_map(|(_, e)| e.id.as_deref()).collect();
+    let journaled = texts_of(evs);
+    // the journal has texts as they are after masking
+    let red = if cfg.redact { Some(Redactor::new(&cfg.redact_patterns)?) } else { None };
+    let mut known = journaled.clone();
+    let steps = lines.iter().skip(start).flat_map(|l| line_steps(cfg, l, &mut known)).collect::<Vec<_>>();
+    let there = |id: &str, r: &Rec| {
+        let t = r.data["prompt"].as_str().or(r.data["text"].as_str()).unwrap_or_default();
+        ids.contains(id) || red.as_ref().is_some_and(|red| journaled.contains(red.redact(t).trim()))
+    };
+    Ok(steps.iter().filter(|(id, r)| !there(id, r)).count())
+}
+
 /// Every line is recorded before anything says that it was read: a process killed in between leaves it to the next one,
 /// which finds by the contents what the journal has already.
 fn read_transcript(repo: &Repo, session: &str, path: Option<&Path>, what: Reading) -> Result<Imported> {
@@ -1068,11 +1141,7 @@ fn read_transcript(repo: &Repo, session: &str, path: Option<&Path>, what: Readin
         Reading::New | Reading::Before(_) if st.transcript_lines <= lines.len() => st.transcript_lines,
         _ => 0,
     };
-    let mut known: HashSet<String> = so_far(repo, session)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|(_, e)| e.data["prompt"].as_str().or(e.data["text"].as_str()).map(|t| t.trim().to_string()))
-        .collect();
+    let mut known = texts_of(&so_far(repo, session).unwrap_or_default());
     if let Reading::Before(s) = what {
         known.insert(s.trim().to_string());
     }
@@ -1081,46 +1150,8 @@ fn read_transcript(repo: &Repo, session: &str, path: Option<&Path>, what: Readin
         put_off(done.map(|()| 1), &mut read.refused)
     };
     for line in &lines[start..] {
-        let Ok(j) = serde_json::from_str::<Value>(line) else { continue };
-        // a line that is not kept is read again later: it is the same step then
-        let id = line_id(line);
-        let time = j["timestamp"].as_str().map(String::from);
-        let sidechain = j["isSidechain"].as_bool().unwrap_or(false);
-        let branch = j["gitBranch"].as_str().filter(|b| !b.is_empty() && *b != "HEAD").map(String::from);
-        match j["type"].as_str() {
-            Some("user") if !sidechain => {
-                let Some(t) = user_text(&j) else { continue };
-                if t.trim().is_empty() || is_system_text(&t) || !known.insert(t.trim().to_string()) {
-                    continue;
-                }
-                let mut r = Rec::new("prompt", &t, json!({ "prompt": t, "source": "transcript" }));
-                r.time = time.clone();
-                r.branch = branch.clone();
-                read.added += add(&id, r)?;
-            }
-            Some("assistant") => {
-                for (n, item) in j["message"]["content"].as_array().into_iter().flatten().enumerate() {
-                    let (kind, body) = match item["type"].as_str() {
-                        Some("text") if cfg.record_messages => ("message", item["text"].as_str().unwrap_or("")),
-                        Some("thinking") if cfg.record_thinking => {
-                            ("thinking", item["thinking"].as_str().unwrap_or(""))
-                        }
-                        _ => continue,
-                    };
-                    if body.trim().is_empty() || !known.insert(body.trim().to_string()) {
-                        continue;
-                    }
-                    let mut r = Rec::new(
-                        kind,
-                        body,
-                        json!({ "text": body, "model": j["message"]["model"], "sidechain": sidechain }),
-                    );
-                    r.time = time.clone();
-                    r.branch = branch.clone();
-                    read.added += add(&format!("{id}.{n}"), r)?;
-                }
-            }
-            _ => {}
+        for (id, r) in line_steps(&cfg, line, &mut known) {
+            read.added += add(&id, r)?;
         }
     }
     read.added += crate::transcripts::import_transcript(repo, session, &lines, start)?;

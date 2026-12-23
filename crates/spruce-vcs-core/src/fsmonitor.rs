@@ -349,26 +349,35 @@ pub fn daemons() -> Vec<Daemon> {
     .collect()
 }
 
-/// `spruce doctor [--fix]`: fsmonitor daemons, the leaked ones (their repository is gone) stopped with `fix`.
-pub fn doctor_cmd(fix: bool) -> Result<Out> {
-    let list = daemons();
+impl Daemon {
+    /// The command with which a person stops it: it looks again whether the process is still a daemon, for its number
+    /// may belong to another one by then.
+    pub fn stop_command(&self) -> String {
+        let pid = self.pid;
+        format!("ps -p {pid} -o command= | grep -q 'fsmonitor--daemon run' && kill {pid}")
+    }
+}
+
+/// What `spruce doctor` says of the fsmonitor daemons: `fsmonitor_daemons`, `leaked` and `fixed` (what was asked, `fix`).
+/// Nothing is stopped: a leaked daemon (its repository is gone) comes with the command that does it.
+pub fn doctor_out(list: &[Daemon], fix: bool) -> Out {
     let leaked: Vec<&Daemon> = list.iter().filter(|d| d.leaked).collect();
     let mut human = format!("{} fsmonitor daemon(s), {} leaked (repository gone)", list.len(), leaked.len());
-    if !cfg!(target_os = "macos") {
+    if !cfg!(target_os = "macos") && list.is_empty() {
         human = "fsmonitor daemons are listed on macOS only".into();
     }
     for d in &leaked {
         let at = d.ipc.as_ref().or(d.cwd.as_ref()).map(|p| p.display().to_string()).unwrap_or_default();
-        if fix {
-            kill(d.pid, false);
-        }
-        human.push_str(&format!("\n  {} {at}{}", d.pid, if fix { "  stopped" } else { "" }));
+        human.push_str(&format!("\n  {} {at}", d.pid));
     }
     let mut out = Out::new(human, json!({ "fsmonitor_daemons": list, "leaked": leaked.len(), "fixed": fix }));
-    if !fix && !leaked.is_empty() {
-        out = out.next("spruce doctor --fix");
-    }
-    Ok(out)
+    out.next = leaked.iter().map(|d| d.stop_command()).collect();
+    out
+}
+
+/// [`doctor_out`] of the daemons there are. It stops none, also with `fix`.
+pub fn doctor_cmd(fix: bool) -> Result<Out> {
+    Ok(doctor_out(&daemons(), fix))
 }
 
 #[cfg(test)]
@@ -394,6 +403,26 @@ mod tests {
         assert_eq!(parse_lsof_files("fcwd\nn/home\nf4\nnfsmonitor--daemon.ipc\n").1, None, "relative: unknown");
         assert_eq!(cwd, Some(PathBuf::from("/tmp/r")));
         assert_eq!(ipc, Some(PathBuf::from("/tmp/r/.git/fsmonitor--daemon.ipc")));
+    }
+
+    #[test]
+    fn a_leaked_daemon_comes_with_the_command_that_stops_it() {
+        // a process of this test, which has to live on whatever is asked
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let of = |pid, leaked| Daemon { pid, ipc: Some("/gone/.git/fsmonitor--daemon.ipc".into()), cwd: None, leaked };
+        for fix in [false, true] {
+            let out = doctor_out(&[of(child.id(), true), of(1, false)], fix);
+            assert_eq!(out.next.len(), 1);
+            assert!(out.next[0].ends_with(&format!("&& kill {}", child.id())), "{:?}", out.next);
+            assert!(!out.next[0].contains("--fix") && !out.human.contains("stopped"), "{}", out.human);
+            assert_eq!((&out.data["leaked"], &out.data["fixed"]), (&json!(1), &json!(fix)));
+            assert!(child.try_wait().unwrap().is_none(), "it was stopped");
+            // the command itself leaves a process alone that is no daemon
+            let ran = Command::new("sh").args(["-c", &out.next[0]]).status().unwrap();
+            assert!(!ran.success() && child.try_wait().unwrap().is_none());
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

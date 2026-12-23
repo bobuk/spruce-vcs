@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::journal::sanitize_session;
 use spruce_vcs_core::usage::Tokens;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const READ_ONLY_TOOLS: &[&str] = &["read", "grep", "find", "ls"];
 
@@ -46,9 +46,9 @@ pub const ADAPTER: Adapter = Adapter {
 };
 
 /// `<repo>/.pi`, or `$PI_CODING_AGENT_DIR` (default `~/.pi/agent`).
-fn config_dir(global: bool) -> Result<PathBuf> {
-    if !global {
-        return Ok(crate::open_repo()?.root.join(".pi"));
+fn config_dir(project: Option<&Path>) -> Result<PathBuf> {
+    if let Some(root) = project {
+        return Ok(root.join(".pi"));
     }
     match std::env::var("PI_CODING_AGENT_DIR").ok().filter(|d| !d.is_empty()) {
         Some(d) if d == "~" => home(),

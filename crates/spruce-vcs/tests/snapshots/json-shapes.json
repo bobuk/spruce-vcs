@@ -28,6 +28,102 @@
     "online": "bool",
     "recommended_next_commands": []
   },
+  "doctor": {
+    "checks": [
+      {
+        "agent": "null|string",
+        "cause": "null|string",
+        "commands": [
+          "string"
+        ],
+        "id": "string",
+        "outcome": "string",
+        "path": "null|string",
+        "reason": "string",
+        "scope": "string",
+        "severity": "null|string",
+        "status": "string"
+      }
+    ],
+    "error": {
+      "code": "number",
+      "kind": "string",
+      "message": "string"
+    },
+    "fixed": "bool",
+    "fsmonitor_daemons": [],
+    "journal": {
+      "affected_sessions": "number",
+      "affected_subagents": "number",
+      "destination": "string",
+      "enabled": "bool",
+      "mode": "string",
+      "push": "string",
+      "sent": "bool",
+      "storage": "string",
+      "unchecked_sessions": "number",
+      "unrecorded_steps": "number",
+      "unsent_sessions": "number",
+      "visibility": "string"
+    },
+    "leaked": "number",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "records": {
+      "conflicted": [],
+      "conflicts": "number",
+      "held": "number",
+      "mode": "string",
+      "pending": "number",
+      "reason": "null"
+    },
+    "repairs": [
+      {
+        "agent": "null|string",
+        "backup": "null|string",
+        "check": "string",
+        "outcome": "string",
+        "path": "null|string",
+        "reason": "string",
+        "restore": "null|string",
+        "scope": "string"
+      }
+    ],
+    "totals": {
+      "blocker": "number",
+      "incomplete": "number",
+      "not_applicable": "number",
+      "ok": "number",
+      "warning": "number"
+    },
+    "tracked_secrets": [
+      {
+        "path": "string",
+        "rule": "string"
+      }
+    ],
+    "unrecorded": [
+      {
+        "losses": [
+          {
+            "id": "string",
+            "reason": "string",
+            "recovered": "bool",
+            "session": "string",
+            "time": "string",
+            "type": "string"
+          }
+        ],
+        "pending": "number",
+        "skipped": "number",
+        "skipped_from": "null|string",
+        "skipped_to": "null|string",
+        "source": "string"
+      }
+    ]
+  },
   "journal list": {
     "events": [
       {

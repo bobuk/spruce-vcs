@@ -236,7 +236,41 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce agent uninstall <claude\|codex\|antigravity\|pi\|cursor\|gemini> [--global \| --local]` | Remove spruce hooks and the skill. |
 | `spruce completions <bash\|zsh\|fish\|elvish\|powershell>` | Print a shell completion script. |
 | `spruce safe check [--history]` | Look for secrets, unknown binary files and oversized files in what a commit would take now, or in everything the refs reach and the journals hold. See [Safe mode](#safe-mode). |
-| `spruce doctor [--fix]` | git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). In a repository also its tracked secrets: tracked paths whose [path class](#path-classes) is `local`. JSON: `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`, `tracked_secrets` (`path`, `rule`). |
+| `spruce doctor [--fix]` | Check everything the work depends on: git, the spruce programs, the agents with their hooks and instructions, room and access, merge drivers, remotes, the signing key, the journal, tracked secrets. Changes and sends nothing; `--fix` puts back what spruce installs. See [Checking everything: `spruce doctor`](#checking-everything-spruce-doctor). |
+
+### Checking everything: `spruce doctor`
+
+`spruce doctor` looks at what the work with spruce depends on and says of each thing whether it is `ok`, a `warning` or a
+`blocker`, why, and which command to run next. It works outside a repository too (the machine and your own agent setup).
+`-` marks what does not apply here, and *incomplete* what could not be found out: that is a warning, never "ok".
+
+| Checks | What is looked at |
+|---|---|
+| `git.version`, `spruce.binary`, `spruce.path` | git 2.38 or newer; whether `PATH`, hooks and merge drivers lead to the spruce that is running |
+| `agent.<name>`, `.hooks`, `.command`, `.instructions`, `.duplicate` | Claude Code, Codex, Gemini CLI and Cursor, if they are here: hooks and the spruce instructions for you (`global`), for the project and in Claude Code's `local` settings. One healthy place is enough. Instructions as an older spruce installed them (`old`) are told from those somebody changed (`changed`) |
+| `repository`, `attributes`, `driver.lock`, `driver.code` | A repository that is broken, not just absent; the `.gitattributes` rules in effect and the merge drivers they name |
+| `disk.*`, `access.*` | Room (a warning below 1 GiB, a blocker at none) and the right to read and write, for the worktree, git, spruce, journal and temporary folders |
+| `remote.project`, `remote.journal` | Whether the remotes can be read: `offline`, `timeout`, `not_authorized`, `missing`, or `missing_or_denied` when the host does not say which |
+| `visibility.*`, `journal.delivery`, `journal.content` | Where the journal goes and whether everybody may read it there (asked with `gh`); full content in a public place is pointed out by itself |
+| `journal.mode`, `.queue`, `.transcripts`, `.unsent` | The settings in effect; steps that wait to be written, finished steps the journal lacks (`spruce journal resync --all` adds them), and sessions not sent yet: three separate counts |
+| `signing` | Whether the key git signs with is ready, locked or missing. Nothing is signed |
+| `fsmonitor`, `paths.secrets`, `repository.metadata` | git's fsmonitor daemons whose repository is gone (macOS); tracked files whose [path class](#path-classes) is `local`; records not on the remote |
+
+It reads only. No agent is started, no ref fetched, no step imported or sent, and nobody is asked for a password. Slow
+questions run at the same time, 3 seconds each and 10 in all; what does not answer by then is stopped and reported.
+Contents of files, keys, logins and what tools print are never shown.
+
+`spruce doctor --fix` repairs three things: instructions an older spruce installed and nobody changed, hooks missing
+beside other hooks of spruce's, and merge drivers the attributes ask for that git's config lacks. Each file is copied
+first, and the report has the command that puts the copy back. What git tracks, links, files changed by hand and files
+that cannot be read stay as they are and are listed with the reason. **It stops no process**: a leaked fsmonitor daemon
+comes with the command that stops that one.
+
+Exit codes: 0 with nothing worse than warnings, 6 when everything in the way is the network or a login, 1 otherwise. The
+report is complete in each case. For `--json` see [docs/json.md](docs/json.md#spruce-doctor).
+
+Other commands remind you, at most once a day for each installation, when the instructions of an agent are from an older
+spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
 
 ### Working on a task
 
@@ -666,8 +700,8 @@ refused, not forced, and both keep what they have.
 
 **When the disk is full.** An agent goes on when its step cannot be written. The step waits in a private queue next to the
 journals of its source (`.git/spruce/journal-spool/`, or `spool/` inside the folder of a `local` or `remote` source), and
-the next successful spruce command, whatever it is, writes it as it was: its time, its contents, its snapshot. The queue
-is checked and masked like the journal itself, never sent, and pruned with its session. A step that not even the queue
+the next successful spruce command (any but `spruce doctor`, which only looks) writes it as it was: its time, its
+contents, its snapshot. The queue is checked and masked like the journal itself, never sent, and pruned with its session. A step that not even the queue
 takes is lost, and says so: `spruce journal` and `spruce doctor` count the pending and the skipped steps of each source,
 and `spruce journal` lists when, in which session, what kind and why, never what was in it.
 

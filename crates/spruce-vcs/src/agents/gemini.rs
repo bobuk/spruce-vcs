@@ -37,7 +37,7 @@ pub const ADAPTER: Adapter = Adapter {
     ],
     layout: Layout::Nested,
     extra: &[("name", "spruce-journal")],
-    config_dir: |global| dot_dir(global, ".gemini"),
+    config_dir: |project| dot_dir(project, ".gemini"),
     file: "settings.json",
     parse,
     // stdout must be JSON (or nothing)
