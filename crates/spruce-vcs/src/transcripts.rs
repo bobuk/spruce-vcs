@@ -236,7 +236,7 @@ fn source(repo: &Repo, session: &str, given: Option<&Path>) -> Result<Source> {
     let agent = agent::agent_of(repo, session)?;
     let adapter = agent.as_deref().and_then(agents::of_journal);
     if let Some(a) = adapter.filter(|a| !a.history) {
-        let why = format!("spruce cannot read the session history of {}: its format is not documented", a.title);
+        let why = format!("spruce does not read the session history of {}", a.title);
         return Ok(Source::Not("unsupported_transcript".into(), why));
     }
     let Some(path) = given.map(Path::to_path_buf).or(journal_state(repo, session).transcript.map(PathBuf::from)) else {

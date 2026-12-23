@@ -165,8 +165,25 @@ tree as it was. `undo_session` is `session`, or a new one when that is not in th
 error `prune_incomplete` has `left[]` next to `error`: `path` and `reason` of each file or folder that is still on disk
 (the first 1000). `spruce journal stats` counts
 every source; `sources[]` has `id`, `active`, `sessions`, `events`, `size_bytes`, `prunable` of each. `spruce journal
-resync` has `source` (`sessions[].source` with `--all`, where a session of another source is `skipped`). Hits of `spruce
+resync` is described below. Hits of `spruce
 search` have `source` (null for a PR).
+
+`spruce journal resync [--session S] [--transcript FILE]`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `session` | string | Session id. |
+| `source` | string | The journal source it is in. |
+| `agent` | string or null | The agent that wrote it. |
+| `transcript` | string | The history file that was read. |
+| `added` | number | Events added: steps and token counts. |
+| `journal` | object or null | What the push of the journals did. |
+
+With `--all`: `added` and `journal` as above, and `sessions`, an array of `session`, `source`, `agent`, `added`,
+`skipped` (bool) and, when skipped, `reason` and `message` (strings). The reasons, which are the errors (exit 2) without
+`--all`: `no_transcript` (no history file is known or it is gone), `unsupported_transcript` (spruce does not read this
+agent's format), `wrong_transcript` (the file is of another session or agent), and only with `--all` `other_source` (a session of a journal
+source that is not active).
 
 `spruce journal import [--journal-source S] < STREAM`:
 
@@ -238,6 +255,31 @@ new one), `journal_mode` (unknown `journal.mode`), `journal_remote` (no or no va
 nothing is written elsewhere. Commands that read a session: `ambiguous_session` (several match; `sessions` next to
 `error` lists them when one id is in several sources), `unknown_source`, `no_snapshot`, `missing_snapshot` (exit 8: the
 snapshot is not in this clone).
+
+## `spruce usage [--branch B] [--session S] [--since T]`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `filter` | object | What was asked: `branch`, `session`, `since` (string or null). |
+| `cost_is_estimate` | bool | Always `true`: list prices, or those of `[pricing]`. |
+| `total` | object | All of it: a group (below) with `scope` `total`. |
+| `by_model`, `by_branch`, `by_session` | array of object | Groups with `model`, `branch` or `session`. |
+| `unpriced_models` | array of string | Models without a price: their tokens are not in any `cost_usd`. |
+| `unmeasured_sessions` | array of string | Sessions with agent work and no token count at all. |
+
+A group:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `input`, `output`, `cache_write`, `cache_write_1h`, `cache_read` | number or null | Tokens. `0` was measured; `null`: no request in the group reports this counter. |
+| `requests` | number | Model requests counted. |
+| `total_tokens` | number | The sum of the counters that are known. |
+| `tokens_status` | string | `complete`; `partial`: at least `total_tokens`, some counters or sessions are missing; `unknown`: nothing was measured. |
+| `cost_usd` | number | Cost of what has both counters and a price. |
+| `cost_status` | string | `complete`; `partial`: at least `cost_usd`; `unknown`: `cost_usd` says nothing, also when it is 0. |
+| `unpriced_tokens` | number | Tokens of models without a price (absent when there are none). |
+| `missing_counters` | array of string | Counters that some request in the group lacks: `input`, `output`, `cache_write`, `cache_read` (absent when there are none). |
+| `unmeasured_sessions` | number | Sessions of the group without a token count (absent when there are none). |
 
 ## `spruce log [-n N]`
 
