@@ -341,7 +341,7 @@ fn records_and_the_agent_commands_have_the_defaults_told() {
 }
 
 /// The keys of `config.toml`; a file with others is another one.
-const CONFIG: [&str; 14] = [
+const CONFIG: [&str; 15] = [
     "safe",
     "main",
     "records",
@@ -350,6 +350,7 @@ const CONFIG: [&str; 14] = [
     "worktree",
     "git",
     "merge",
+    "pr",
     "paths",
     "locks",
     "agent",

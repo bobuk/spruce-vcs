@@ -4,6 +4,9 @@
 //! After adding a field on purpose: `SPRUCE_UPDATE_SNAPSHOTS=1 cargo test --test json_shapes`, then document it.
 
 mod common;
+#[path = "common/hub.rs"]
+#[allow(dead_code)]
+mod hub;
 #[path = "doctor/world.rs"]
 mod world;
 use common::*;
@@ -229,6 +232,45 @@ fn required_checks() -> Vec<(String, Value)> {
     vec![("merge refused by checks".into(), shape(&v)), ("run --check".into(), shape(&run))]
 }
 
+/// What becomes of the pull request of a landing: GitHub is down, asked again, a stack, an undo.
+fn completions() -> Vec<(String, Value)> {
+    let env = Env::new();
+    let dir = env.root.join("app");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("README.md"), "hello\n").unwrap();
+    env.ok(&dir, &["init", "--create-remote", env.root.join("remote.git").to_str().unwrap()]);
+    std::fs::write(dir.join(".git/spruce/config.toml"), "[pr]\ndelete_branch_after_merge = true\n").unwrap();
+    let hub = hub::Hub::new(&env.root);
+    let run = |args: &[&str]| {
+        let mut c = env.cmd(env!("CARGO_BIN_EXE_spruce"), &dir, &[&["--json"], args].concat());
+        let out = c.env("SPRUCE_GH", hub::Hub::program()).env("FAKE_GH_DIR", &hub.dir).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stdout));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let adopt = |n: u64| {
+        env.git(&dir, &["switch", "-q", "--detach", "origin/main"]);
+        env.git(&dir, &["commit", "-q", "--allow-empty", "-m", "change"]);
+        let sha = env.git(&dir, &["rev-parse", "HEAD"]);
+        env.git(&dir, &["push", "-q", "origin", &format!("HEAD:refs/pull/{n}/head")]);
+        hub.open_pr(n, "contrib/n", "greet", &sha);
+        run(&["pr", "adopt", &n.to_string()]);
+        run(&["switch", &format!("pr-{n}")]);
+        std::fs::write(dir.join(format!("{n}.txt")), "1\n").unwrap();
+        run(&["finish"]);
+    };
+    adopt(7);
+    hub.fault("*", "before", 99, "error connecting to api.github.com");
+    let down = shape(&run(&["merge", "pr-7"]));
+    hub.heal();
+    let v = run(&["pr", "sync", "pr-7"]);
+    assert_eq!(v["synced"]["pr_completion"][0]["state"], "closed", "{v:#}");
+    let mut found = vec![("merge with a pull request".to_string(), down), ("pr sync".into(), shape(&v))];
+    adopt(8);
+    found.push(("merge --stack with a pull request".into(), shape(&run(&["merge", "--stack", "pr-8"]))));
+    found.push(("op undo".into(), shape(&run(&["op", "undo"]))));
+    found
+}
+
 /// `verify` where the policy asks for a signature: a landing that changes the policy, a commit signed with the lander's key.
 fn signed() -> Vec<(String, Value)> {
     let env = Env::new();
@@ -395,6 +437,7 @@ fn json_shapes_are_stable_and_documented() {
     got.extend(required_checks());
     got.extend(agent_landings());
     got.extend(signed());
+    got.extend(completions());
     got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();

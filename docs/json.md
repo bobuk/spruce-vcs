@@ -746,6 +746,16 @@ error. `spruce merge NAME --dry-run` has `would_send` too.
 | `policy_override` | object or null | `--override` let it past the merge policy: `reason` and `bypassed`, as in `branch list`; `null` when nothing was in its way, also with `--override`. |
 | `path_owners` | object or null | The protected files it changed on main and who approved them: see [path owners](#path-owners). `null`: main had no `.spruce/owners`. |
 | `agent_landing` | object or null | With `--agent`: `method` (string: `agent`), `agent` and `sponsor` (string: `Name <email>`, as `.spruce/people.toml` had them). `null` without. |
+| `pr_completion` | array of object | What became of the GitHub pull requests of landings: of this one, and of earlier ones that still waited. Empty: there was nothing to do. |
+| `pr_completion[].branch` | string | The task. |
+| `pr_completion[].pr` | string | `owner/name#n`. |
+| `pr_completion[].url` | string | The pull request. |
+| `pr_completion[].commit` | string | The landing commit on main. |
+| `pr_completion[].state` | string | `closed` (spruce commented and closed it), `already_closed` (closed or merged before: no comment), `pending` (GitHub or the remote did not take all of it: tried again), `left` (not what was landed any more: left as it is), `off` (`pr.close_after_merge = false`) or `cancelled` (the landing was reverted). |
+| `pr_completion[].comment` | string or null | The URL of spruce's comment about this landing. |
+| `pr_completion[].branch_deleted` | bool | The source branch was deleted (`pr.delete_branch_after_merge`). |
+| `pr_completion[].why` | string or null | Why it is `pending` or `left`, or why the source branch stays although it may be deleted. |
+| `pr_completion[].retry` | string or null | With `pending` and `left`: the command that tries again. |
 
 With `--dry-run` (nothing is written): `mergeable` (true), `certified` (bool: not `--offline`), `ready`, `tree` (the
 merged tree), `stat`, `main` (the main it was merged with), `head` (the head it would land), `structural`,
@@ -818,6 +828,7 @@ stacked branch: main as the open ones below will leave it):
 |---|---|---|
 | `merged` | array of string | The branches landed, bottom of the stack first. |
 | `landings` | array of object | `branch`, `commit` (its landing commit), `policy_override`, `path_owners` and `agent_landing` (as above) for each. |
+| `pr_completion` | array of object | As above, for the pull requests of all of them. |
 
 With `--agent` everything that can be known is asked of the whole stack first, each branch against main as the ones below
 it leave it, and one refusal moves nothing. An error after some have landed has `landings` with those.
@@ -889,6 +900,15 @@ Operations of this clone that moved refs, newest first (`spruce op show N` gives
 | `ops[].undoes` | number or null | This operation undid operation N. |
 | `ops[].undone_by` | number or null | Operation N undid this one. |
 
+## `spruce op undo [N]`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `undid` | number | The operation that was undone. |
+| `op` | string | What it was, as `ops[].op`. |
+| `notes` | array of string | What was done about it, for people. |
+| `pr_completion` | array of object | As in [`spruce merge`](#spruce-merge-name---agent-email---head-commit), when it undid a landing. |
+
 ## `spruce why PATH` and `spruce why PATH:LINE`
 
 For a file:
@@ -952,7 +972,7 @@ URL after `pr open` to a fork).
 |---|---|
 | `pr adopt N` | `branch`, `head`, `pr`. |
 | `pr open [TASK]` | `branch`, `pr`. |
-| `pr sync [TASK]` | `branch`, `synced`: `branch`, `pr`, `state` (`open`, `draft`, `merged`, `closed`), and counts of what was new: `comments`, `reviews`, `line_comments`, `events`, `checks`, `commits`, `files` (attachments downloaded), `files_skipped` (kept as links only), `verdicts` (reviews turned into spruce review comments), `review_decision` (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or null), `head` (the PR's head commit); `threads` (number: threads on lines that came from the PR), `sent` (number: messages and resolutions sent to it), `unsent` (array of object: what the PR does not have: `thread`, `message` (the id of the message, or `resolution`), `reason`), and `changes_requested` (bool: as in `spruce review`). |
+| `pr sync [TASK]` | `branch`, `synced`: `branch`, `pr`, `state` (`open`, `draft`, `merged`, `closed`), and counts of what was new: `comments`, `reviews`, `line_comments`, `events`, `checks`, `commits`, `files` (attachments downloaded), `files_skipped` (kept as links only), `verdicts` (reviews turned into spruce review comments), `review_decision` (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or null), `head` (the PR's head commit); `threads` (number: threads on lines that came from the PR), `sent` (number: messages and resolutions sent to it), `unsent` (array of object: what the PR does not have: `thread`, `message` (the id of the message, or `resolution`), `reason`), and `changes_requested` (bool: as in `spruce review`); `pr_completion` (array of object: for a task that landed, as in [`spruce merge`](#spruce-merge-name---agent-email---head-commit)). |
 | `pr reply [TASK]` | `branch`, `url` (the new comment), `to` (number or null). |
 | `pr attach COMMIT N` | `branch`, `commit`, `pr`. |
 | `pr list` | `tasks`: `branch`, `pr`, `state` (or `not synced`), `changes_requested` (bool), `comments` (number), `synced` (time or null). |
@@ -965,7 +985,7 @@ URL after `pr open` to a fork).
 and line comments in `discussion` also have `author_type`: GitHub's `User`, `Bot`, ...). `discussion` is
 `pr.toml` as it is: `title`, `state`, `base`, `head_branch`, `head_sha`, `head_repo`, `review_decision`, `created`, `synced`, `body`
 and the lists `comment`, `review`, `line_comment`, `event`, `check`, `commit` (`sha`, `name`, `email`, `login`,
-`user_id`, `title`), `file` (`url` without its query, `from`, `fetched`, `path` of the blob in the meta commit,
+`user_id`, `title`), `author_id` (GitHub's number of who opened it, when known), `file` (`url` without its query, `from`, `fetched`, `path` of the blob in the meta commit,
 `sha256`, `size`, `reason` when not fetched: `too_big`, `over_task_cap`, or what the download said), `thread` (which thread of
 the review is which there: `id`, `comment`, `node`, `resolved`, `unsent`, `resolution_unsent`, and `message` with the replies). `extracted`
 (with `--files DIR`, else null): `url`, `file` of each attachment written.

@@ -550,6 +550,9 @@ impl Run<'_> {
             return Err(Stop::Left(format!("it landed in {}, the pull request is in {}", landed_in.repo, d.repo)));
         }
         let mut v = self.ask(d)?;
+        if is_open(&v) && d.closed.is_some() {
+            return Err(Stop::Left("it was opened again after it had been closed".into())); // who did wants it open
+        }
         if is_open(&v) {
             self.is_what_landed(d, &v)?;
             self.comment(d)?;

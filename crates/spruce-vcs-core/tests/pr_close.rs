@@ -663,9 +663,13 @@ fn a_branch_that_could_not_be_deleted_is_tried_again_without_a_word() {
     let (squash, warnings) = lab.land("pr-7");
     assert!(warnings[0].contains("it is closed, its source branch greet could not be deleted"), "{warnings:?}");
     assert!(warnings[0].ends_with("try again: spruce pr sync pr-7") && lab.has_branch("greet"));
+    // opened again by a person meanwhile: it is not closed twice, and an open PR keeps its branch
+    lab.hub.set(|s| s["prs"]["o/n#7"]["state"] = json!("open"));
     std::fs::remove_file(&hook).unwrap();
-    lab.task("other");
-    assert_eq!(lab.land("other").1, Vec::<String>::new());
+    assert_eq!(states(&lab.sync("pr-7").0), [State::Left]);
+    assert!(lab.hub.is_open(7) && lab.has_branch("greet"));
+    lab.hub.set(|s| s["prs"]["o/n#7"]["state"] = json!("closed"));
+    assert_eq!(lab.sync("pr-7").1, Vec::<String>::new());
     assert_eq!((lab.hub.comments(7), lab.hub.writes().len()), (vec![landed(7, &squash)], 2));
     assert!(!lab.has_branch("greet"));
 }

@@ -53,12 +53,13 @@ from then on**: what was sent stays where it is ([What was already sent](#what-w
 ### GitHub data
 
 - **What**: the question whether a repository is private; with `spruce pr`, pull requests: title, text, your comments, and
-  threads on lines. Never the journal. What others wrote there is brought into the task's record, with attachments.
+  threads on lines, and after a landing one comment with the commit on `main`. Never the journal. What others wrote there is brought into the task's record, with attachments.
 - **Who gets it**: GitHub, under the login of your `gh`, and everybody who can read the pull request.
 - **When**: the question right before records or journals go to a repository on github.com. The rest only with `spruce pr
-  open`, `sync`, `reply` and `attach`, and when `spruce merge` lands a task that has a pull request.
+  open`, `sync`, `reply` and `attach`, and when `spruce merge` lands a task that has a pull request, or its landing is
+  reverted ([After the landing](github.md#after-the-landing)).
 - **By default**: only the question. A server that is not github.com is never asked about.
-- **Restrict it**: do not use `spruce pr`. Without `gh` there is no question, and the repository counts as public. With
+- **Restrict it**: do not use `spruce pr`; `pr.close_after_merge = false` leaves pull requests alone after a landing. Without `gh` there is no question, and the repository counts as public. With
   `records = "local"` neither records nor journals go there, so nothing is asked, and a discussion brought here stays here.
 
 ### What the agent sends to its provider
