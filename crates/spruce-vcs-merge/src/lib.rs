@@ -304,7 +304,8 @@ fn structural_with(
     let variants = if conflicts.is_empty() { vec![out.clone()] } else { vec![side(&out, true), side(&out, false)] };
     // the line counts are checked on another thread meanwhile; a syntax error is reported first, as before
     std::thread::scope(|sc| -> Result<(), String> {
-        let counted = sc.spawn(|| miscounted(base, ours, theirs, &variants));
+        let ends: &[char] = if lang.is_strict() { &[',', ';'] } else { &[','] };
+        let counted = sc.spawn(|| miscounted(ends, base, ours, theirs, &variants));
         for (i, v) in variants.iter().enumerate() {
             // in JSON, taking one side of a conflict can leave a comma missing or one too many where it meets the
             // merged rest: trivial to put right while settling it, so not held against the merge
@@ -376,13 +377,15 @@ pub(crate) fn reparse(parser: &mut Parser, old: &str, old_tree: &Tree, new: &str
 /// A line the merge keeps a wrong number of times, judged by counting lines alone: where only one side changed how
 /// often a line occurs, the merge must have it as often as that side. Moving code keeps the counts, so this sees
 /// what matching by keys can miss: a deletion lost because the other side moved the code under a new key, or code
-/// kept twice. Lines with no letter or digit are not counted, nor a trailing comma. With conflicts, `merged` holds both ways of settling
+/// kept twice. Lines with no letter or digit are not counted, nor a trailing separator (a comma; in the strict
+/// languages a semicolon too: it ends the entries of an enum). With conflicts, `merged` holds both ways of settling
 /// them, and the count must be reachable by one of them.
-fn miscounted(base: &str, ours: &str, theirs: &str, merged: &[String]) -> Option<String> {
-    fn count(s: &str) -> HashMap<&str, usize> {
+fn miscounted(ends: &[char], base: &str, ours: &str, theirs: &str, merged: &[String]) -> Option<String> {
+    let count = |s| count(s, ends);
+    fn count<'a>(s: &'a str, ends: &[char]) -> HashMap<&'a str, usize> {
         let mut m = HashMap::new();
         // a trailing comma separates, it is not content: putting one in between two kept elements is no change
-        let lines = s.lines().map(|l| l.trim().trim_end_matches(',').trim_end());
+        let lines = s.lines().map(|l| l.trim().trim_end_matches(ends).trim_end());
         for l in lines.filter(|l| l.chars().any(char::is_alphanumeric)) {
             *m.entry(l).or_insert(0) += 1;
         }
@@ -645,7 +648,12 @@ fn settle_one(
             continue;
         }
         let (x, y, z) = (find(&oe, k).map(|i| &oe[i]), find(&te, k).map(|i| &te[i]), find(&be, k).map(|i| &be[i]));
-        let same = |p: &Elem, q: &Elem| squash(&p.text) == squash(&q.text);
+        // in the strict languages the comma an element gets when another one follows it is not a change
+        let bare = |e: &Elem| match lang.is_strict() {
+            true => squash(&format!("{} {}", e.text[..e.end].trim_end().trim_end_matches(','), &e.text[e.end..])),
+            false => squash(&e.text),
+        };
+        let same = |p: &Elem, q: &Elem| bare(p) == bare(q);
         alike |= matches!((z, x, y), (Some(z), Some(x), Some(y)) if same(x, y) && !same(z, x));
         added[0] |= z.is_none() && x.is_some() && y.is_none_or(|y| !same(x.unwrap(), y));
         added[1] |= z.is_none() && y.is_some() && x.is_none_or(|x| !same(x, y.unwrap()));

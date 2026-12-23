@@ -173,12 +173,12 @@ fn a_declaration_rewritten_under_a_new_name_and_deleted_on_the_other_side_is_a_c
 fn counting_lines_catches_what_keys_miss() {
     let b = "a\nb\n";
     // ours deleted `b`, theirs kept it: a merge keeping it lost ours' deletion
-    assert_eq!(miscounted(b, "a\n", b, &["a\nb\n".into()]), Some("b".into()));
-    assert_eq!(miscounted(b, "a\n", b, &["a\n".into()]), None);
+    assert_eq!(miscounted(&[','], b, "a\n", b, &["a\nb\n".into()]), Some("b".into()));
+    assert_eq!(miscounted(&[','], b, "a\n", b, &["a\n".into()]), None);
     // both sides changed how often `a` occurs: nothing to expect; lines of punctuation are not counted
-    assert_eq!(miscounted(b, "a\na\nb\n}\n", "b\n", &["b\n}\n}\n".into()]), None);
+    assert_eq!(miscounted(&[','], b, "a\na\nb\n}\n", "b\n", &["b\n}\n}\n".into()]), None);
     // with a conflict, one way of settling it must give the count
-    assert_eq!(miscounted(b, "a\nb\nc\n", b, &["a\nb\nc\n".into(), "a\nb\n".into()]), None);
+    assert_eq!(miscounted(&[','], b, "a\nb\nc\n", b, &["a\nb\nc\n".into(), "a\nb\n".into()]), None);
 }
 
 #[test]

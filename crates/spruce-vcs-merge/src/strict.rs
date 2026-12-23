@@ -444,7 +444,8 @@ pub(crate) fn element_key(lang: Lang, n: Node, src: &[u8]) -> String {
 
 /// The value an enumerator is given.
 pub(crate) fn value<'a>(n: Node, src: &'a [u8]) -> Option<&'a str> {
-    let v = n.child_by_field_name("value").or_else(|| n.child_by_field_name("arguments"))?;
+    let given = || (0..n.named_child_count()).filter_map(|i| n.named_child(i)).find(|c| c.kind() == "value_arguments");
+    let v = n.child_by_field_name("value").or_else(|| n.child_by_field_name("arguments")).or_else(given)?;
     (n.kind().starts_with("enum")).then(|| text(v, src))
 }
 
@@ -774,6 +775,15 @@ fn kind(c: &Chunk) -> Kind<'_> {
 fn independent(x: &Chunk, y: &Chunk) -> bool {
     let runs = |c: &Chunk| c.anon || ["field ", "property ", "var "].iter().any(|w| c.key.starts_with(w));
     if (x.anon && runs(y)) || (y.anon && runs(x)) {
+        return false;
+    }
+    // two new cases of an enum with one value
+    let case = |c: &Chunk| {
+        let text = c.body.render();
+        let value = text.split_once('=').map(|(_, v)| squash(v.trim_end().trim_end_matches(';')));
+        value.filter(|_| c.key.starts_with("case "))
+    };
+    if case(x).is_some() && case(x) == case(y) {
         return false;
     }
     match (kind(x), kind(y)) {

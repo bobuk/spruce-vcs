@@ -1,0 +1,914 @@
+PHP. The format is described in tests/support/cases.rs.
+
+## functions, classes, interfaces, traits and methods each get a neighbour from both sides
+covers: constructs, additions, order
+how: structural
+@@ base
+<?php
+
+namespace Shop;
+
+function total($a)
+{
+    return $a;
+}
+
+interface Store
+{
+    public function put($k);
+}
+
+trait Counts
+{
+    public function count() { return 1; }
+}
+
+class Cart
+{
+    use Counts;
+
+    private $n;
+
+    public function __construct($n)
+    {
+        $this->n = $n;
+    }
+}
+@@ ours
+<?php
+
+namespace Shop;
+
+function total($a)
+{
+    return $a;
+}
+
+function ours_total($a)
+{
+    return $a + 1;
+}
+
+interface Store
+{
+    public function put($k);
+    public function drop($k);
+}
+
+trait Counts
+{
+    public function count() { return 1; }
+    public function ours() {}
+}
+
+class Cart
+{
+    use Counts;
+
+    private $n;
+
+    public function __construct($n)
+    {
+        $this->n = $n;
+    }
+
+    public function ours()
+    {
+        return 1;
+    }
+}
+@@ theirs
+<?php
+
+namespace Shop;
+
+function total($a)
+{
+    return $a;
+}
+
+interface Theirs {}
+
+interface Store
+{
+    public function put($k);
+    public function get($k);
+}
+
+trait Counts
+{
+    public function count() { return 1; }
+    public function theirs() {}
+}
+
+class Cart
+{
+    use Counts;
+
+    private $n;
+
+    public function __construct($n)
+    {
+        $this->n = $n;
+    }
+
+    public static function theirs()
+    {
+        return 2;
+    }
+}
+@@ expected
+<?php
+
+namespace Shop;
+
+function total($a)
+{
+    return $a;
+}
+
+function ours_total($a)
+{
+    return $a + 1;
+}
+
+interface Theirs {}
+
+interface Store
+{
+    public function put($k);
+    public function drop($k);
+    public function get($k);
+}
+
+trait Counts
+{
+    public function count() { return 1; }
+    public function ours() {}
+    public function theirs() {}
+}
+
+class Cart
+{
+    use Counts;
+
+    private $n;
+
+    public function __construct($n)
+    {
+        $this->n = $n;
+    }
+
+    public function ours()
+    {
+        return 1;
+    }
+
+    public static function theirs()
+    {
+        return 2;
+    }
+}
+
+## independent use declarations, one of them with an alias, one removed by ours
+covers: imports
+how: structural
+@@ base
+<?php
+
+namespace Shop;
+
+use A\B;
+use A\C;
+
+function f() {}
+@@ ours
+<?php
+
+namespace Shop;
+
+use A\B;
+use A\D as E;
+
+function f() {}
+@@ theirs
+<?php
+
+namespace Shop;
+
+use A\B;
+use A\C;
+use function A\run;
+use const A\LIMIT;
+
+function f() {}
+@@ expected
+<?php
+
+namespace Shop;
+
+use A\B;
+use A\D as E;
+use function A\run;
+use const A\LIMIT;
+
+function f() {}
+
+## two use declarations of one alias
+covers: imports, unsafe
+how: conflict
+note: take the same name
+@@ base
+<?php
+
+use A\B;
+
+function f() {}
+@@ ours
+<?php
+
+use A\B;
+use A\C as X;
+
+function f() {}
+@@ theirs
+<?php
+
+use A\B;
+use A\D as X;
+
+function f() {}
+
+## an alias changed by ours, the declaration removed by theirs
+covers: imports, unsafe, delete-edit
+how: conflict
+note: changed on one side
+@@ base
+<?php
+
+use A\B as X;
+use A\C;
+
+function f() {}
+@@ ours
+<?php
+
+use A\B as Y;
+use A\C;
+
+function f() {}
+@@ theirs
+<?php
+
+use A\C;
+
+function f() {}
+
+## the same function added by both sides, and one more by each
+covers: identical
+how: structural
+@@ base
+<?php
+
+function a() { return 1; }
+@@ ours
+<?php
+
+function a() { return 1; }
+
+// both
+function same() { return 0; }
+
+function ours() { return 2; }
+@@ theirs
+<?php
+
+function a() { return 1; }
+
+// both
+function same() { return 0; }
+
+function theirs() { return 3; }
+@@ expected
+<?php
+
+function a() { return 1; }
+
+// both
+function same() { return 0; }
+
+function ours() { return 2; }
+
+function theirs() { return 3; }
+
+## the signature changed by ours, the first line of the body by theirs
+covers: compatible
+how: structural
+@@ base
+<?php
+
+class A
+{
+    function f($a) {
+        $x = $a;
+        return $x;
+    }
+}
+@@ ours
+<?php
+
+class A
+{
+    public function f($a): int {
+        $x = $a;
+        return $x;
+    }
+}
+@@ theirs
+<?php
+
+class A
+{
+    function f($a) {
+        $x = $a + 1;
+        return $x;
+    }
+}
+@@ expected
+<?php
+
+class A
+{
+    public function f($a): int {
+        $x = $a + 1;
+        return $x;
+    }
+}
+
+## one line changed in two ways: a conflict around that method only
+covers: incompatible
+how: partial
+conflicts: method f
+@@ base
+<?php
+
+class A
+{
+    function f($a)
+    {
+        return $a;
+    }
+
+    function g() {}
+}
+@@ ours
+<?php
+
+class A
+{
+    function f($a)
+    {
+        return $a + 1;
+    }
+
+    function ours() {}
+
+    function g() {}
+}
+@@ theirs
+<?php
+
+class A
+{
+    function f($a)
+    {
+        return $a + 2;
+    }
+
+    function theirs() {}
+
+    function g() {}
+}
+@@ expected
+<?php
+
+class A
+{
+    function f($a)
+    {
+<<<<<<< ours (method f)
+        return $a + 1;
+||||||| base
+        return $a;
+=======
+        return $a + 2;
+>>>>>>> theirs
+    }
+
+    function ours() {}
+
+    function theirs() {}
+
+    function g() {}
+}
+
+## a function deleted by ours and changed by theirs
+covers: delete-edit
+how: partial
+conflicts: function g (deleted by ours)
+@@ base
+<?php
+
+function f() { run(); }
+
+function g() {
+    run();
+}
+@@ ours
+<?php
+
+function f() { run(); }
+@@ theirs
+<?php
+
+function f() { run(); }
+
+function g() {
+    run(1);
+}
+@@ expected
+<?php
+
+function f() { run(); }
+
+<<<<<<< ours (function g (deleted by ours))
+||||||| base
+function g() {
+    run();
+}
+=======
+function g() {
+    run(1);
+}
+>>>>>>> theirs
+
+## one function added in two versions
+covers: incompatible, additions
+how: partial
+conflicts: function f
+@@ base
+<?php
+
+function a() {}
+
+function z() {}
+@@ ours
+<?php
+
+function a() {}
+
+function f($k) { return $k + 1; }
+
+function z() {}
+@@ theirs
+<?php
+
+function a() {}
+
+function f($k) { return $k + 2; }
+
+function z() {}
+@@ expected
+<?php
+
+function a() {}
+
+<<<<<<< ours (function f)
+function f($k) { return $k + 1; }
+||||||| base
+=======
+function f($k) { return $k + 2; }
+>>>>>>> theirs
+
+function z() {}
+
+## comments and attributes go with their declarations
+covers: trivia, attributes
+how: structural
+@@ base
+<?php
+
+/* licence */
+
+namespace Shop;
+
+/** A. */
+class A
+{
+    /** f. */
+    #[Test]
+    public function f()
+    {
+        run();
+    }
+
+    // g
+    public function g() {}
+}
+@@ ours
+<?php
+
+/* licence */
+
+namespace Shop;
+
+/** A, and more. */
+class A
+{
+    /** f. */
+    #[Test]
+    public function f()
+    {
+        run(1);
+    }
+
+    #[Ours]
+    public function ours() {}
+
+    // g
+    public function g() {}
+}
+@@ theirs
+<?php
+
+/* licence */
+
+namespace Shop;
+
+/** A. */
+#[Theirs]
+class A
+{
+    /** f, by theirs. */
+    #[Test]
+    public function f()
+    {
+        run();
+    }
+
+    /** New. */
+    public function theirs() {}
+
+    // g, by theirs
+    public function g() {}
+}
+@@ expected
+<?php
+
+/* licence */
+
+namespace Shop;
+
+/** A, and more. */
+#[Theirs]
+class A
+{
+    /** f, by theirs. */
+    #[Test]
+    public function f()
+    {
+        run(1);
+    }
+
+    #[Ours]
+    public function ours() {}
+
+    /** New. */
+    public function theirs() {}
+
+    // g, by theirs
+    public function g() {}
+}
+
+## members of two classes in two namespaces
+covers: nested, compatible, constructs
+how: structural
+@@ base
+<?php
+
+namespace A {
+    class C {
+        function f() { return 1; }
+        function g() { return 1; }
+    }
+}
+
+namespace B {
+    class C {
+        function f() { return 1; }
+        function g() { return 1; }
+    }
+}
+@@ ours
+<?php
+
+namespace A {
+    class C {
+        function f() { return 2; }
+        function g() { return 1; }
+    }
+}
+
+namespace B {
+    class C {
+        function f() { return 1; }
+        function g() { return 2; }
+    }
+}
+@@ theirs
+<?php
+
+namespace A {
+    class C {
+        function f() { return 1; }
+        function g() { return 3; }
+    }
+}
+
+namespace B {
+    class C {
+        function f() { return 3; }
+        function g() { return 1; }
+    }
+}
+@@ expected
+<?php
+
+namespace A {
+    class C {
+        function f() { return 2; }
+        function g() { return 3; }
+    }
+}
+
+namespace B {
+    class C {
+        function f() { return 3; }
+        function g() { return 2; }
+    }
+}
+
+## statements run in order: both sides add one at one place
+covers: order, incompatible
+how: partial
+conflicts: the statements after import use A\B;
+@@ base
+<?php
+
+use A\B;
+
+start();
+
+function f() {}
+@@ ours
+<?php
+
+use A\B;
+
+start();
+ours();
+
+function f() {}
+@@ theirs
+<?php
+
+use A\B;
+
+start();
+theirs();
+
+function f() {}
+@@ expected
+<?php
+
+use A\B;
+
+start();
+<<<<<<< ours (the statements after import use A\B;)
+ours();
+||||||| base
+=======
+theirs();
+>>>>>>> theirs
+
+function f() {}
+
+## one method twice, one of them gone in ours
+covers: ambiguous
+how: conflict
+note: is declared more than once
+@@ base
+<?php
+class A {
+    function f() { a(); }
+    function f() { b(); }
+}
+@@ ours
+<?php
+class A {
+    function f() { b(); }
+}
+@@ theirs
+<?php
+class A {
+    function f() { a(); }
+    function f() { c(); }
+}
+
+## methods whose names differ in case only are one to PHP
+covers: unsafe
+how: conflict
+note: take the same name
+@@ base
+<?php
+class A {
+    function a() {}
+}
+@@ ours
+<?php
+class A {
+    function a() {}
+    function getName() {}
+}
+@@ theirs
+<?php
+class A {
+    function a() {}
+    function getname() { return 1; }
+}
+
+## changes git merges by itself
+covers: text
+how: text
+@@ base
+<?php
+
+function a() {}
+
+function b() {}
+
+function c() {}
+@@ ours
+<?php
+
+function a() { ours(); }
+
+function b() {}
+
+function c() {}
+@@ theirs
+<?php
+
+function a() {}
+
+function b() {}
+
+function c() { theirs(); }
+@@ expected
+<?php
+
+function a() { ours(); }
+
+function b() {}
+
+function c() { theirs(); }
+
+## enum cases added by both sides
+covers: additions
+how: structural
+@@ base
+<?php
+
+enum Color
+{
+    case Red;
+}
+@@ ours
+<?php
+
+enum Color
+{
+    case Red;
+    case Blue;
+}
+@@ theirs
+<?php
+
+enum Color
+{
+    case Red;
+    case Black;
+}
+@@ expected
+<?php
+
+enum Color
+{
+    case Red;
+    case Blue;
+    case Black;
+}
+
+## enum cases added by both sides with one value
+covers: additions, unsafe
+how: conflict
+note: matters
+@@ base
+<?php
+enum Color: int {
+    case Red = 1;
+}
+@@ ours
+<?php
+enum Color: int {
+    case Red = 1;
+    case Blue = 2;
+}
+@@ theirs
+<?php
+enum Color: int {
+    case Red = 1;
+    case Black = 2;
+}
+
+## a group of use declarations, constants and properties each get one more from both sides
+covers: imports, additions, constructs
+how: structural
+@@ base
+<?php
+
+use A\{
+    B,
+    C
+};
+
+class A
+{
+    const ONE = 1;
+
+    private $one;
+}
+@@ ours
+<?php
+
+use A\{
+    B,
+    C,
+    Ours
+};
+
+class A
+{
+    const ONE = 1;
+    const OURS = 2;
+
+    private $one;
+    private ?int $ours = null;
+}
+@@ theirs
+<?php
+
+use A\{
+    B,
+    C,
+    Theirs
+};
+
+class A
+{
+    const ONE = 1;
+    const THEIRS = 3;
+
+    private $one;
+    protected static $theirs = [];
+}
+@@ expected
+<?php
+
+use A\{
+    B,
+    C,
+    Ours,
+    Theirs
+};
+
+class A
+{
+    const ONE = 1;
+    const OURS = 2;
+    const THEIRS = 3;
+
+    private $one;
+    private ?int $ours = null;
+    protected static $theirs = [];
+}
