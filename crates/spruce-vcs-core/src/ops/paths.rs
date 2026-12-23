@@ -112,7 +112,8 @@ pub fn explain(repo: &Repo, path: &str) -> Result<Out> {
 pub fn tracked_local(repo: &Repo) -> Result<Vec<(String, String)>> {
     let mut rules = PathRules::lenient(&repo.config);
     rules.locate(&repo.root, &repo.common_dir);
-    let out = repo.git.run_bytes(&["ls-files", "--cached", "-z"], None)?;
+    // (without fsmonitor: a daemon that hangs is not this command's to stop)
+    let out = repo.git.run_bytes(&["-c", "core.fsmonitor=false", "ls-files", "--cached", "-z"], None)?;
     let mut found = vec![];
     for p in out.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         let p = String::from_utf8_lossy(p);
@@ -138,7 +139,9 @@ pub fn doctor(repo: &Repo, out: &mut Out) -> Result<()> {
         for (p, rule) in &found {
             out.human.push_str(&format!("\n  {p}  ({rule})"));
         }
-        out.next.push("git rm --cached -- <path>  (and add it to .gitignore)".into());
+        let paths: Vec<String> =
+            found.iter().map(|(p, _)| crate::util::sh_quote(&format!(":(top,literal){p}"))).collect();
+        out.next.push(format!("git rm --cached -- {}", paths.join(" ")));
     }
     if let serde_json::Value::Object(m) = &mut out.data {
         let list: Vec<_> = found.iter().map(|(p, r)| json!({ "path": p, "rule": r })).collect();

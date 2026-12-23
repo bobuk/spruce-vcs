@@ -104,6 +104,12 @@ pub fn truncate(s: &str, max: usize) -> String {
     format!("{}…[truncated {} bytes]", &s[..cut], s.len() - cut)
 }
 
+/// A word of a command as a POSIX shell needs it: as it is when nothing in it means anything to one.
+pub fn sh_quote(w: &str) -> String {
+    let plain = !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c));
+    if plain { w.to_string() } else { format!("'{}'", w.replace('\'', "'\\''")) }
+}
+
 /// RFC 3339 time to milliseconds (0 if unparsable).
 pub fn ts_ms(iso: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(iso).map(|t| t.timestamp_millis()).unwrap_or(0)

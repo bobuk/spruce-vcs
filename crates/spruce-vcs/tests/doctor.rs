@@ -1,0 +1,1475 @@
+//! `spruce doctor`: every outcome of its checks, what `--fix` does and leaves alone, the limits of time, and the daily
+//! reminder. See `doctor/world.rs` for the machine the tests make up.
+
+#[path = "doctor/world.rs"]
+mod world;
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
+use world::*;
+
+/// (name, title, its config, its instructions, an event of its own) relative to the home or the project.
+const AGENTS: [(&str, &str, &str, &str); 4] = [
+    ("claude", ".claude/settings.json", ".claude/skills/spruce/SKILL.md", "Stop"),
+    ("codex", ".codex/hooks.json", ".agents/skills/spruce/SKILL.md", "Stop"),
+    ("gemini", ".gemini/settings.json", ".agents/skills/spruce/SKILL.md", "AfterAgent"),
+    ("cursor", ".cursor/hooks.json", ".agents/skills/spruce/SKILL.md", "stop"),
+];
+
+/// The places an agent can be set up in: (scope, flag, folder).
+fn places(w: &World) -> [(&'static str, &'static str, PathBuf); 2] {
+    [("global", " --global", w.home.clone()), ("project", "", w.app.clone())]
+}
+
+fn install(w: &World, agent: &str, flag: &str) {
+    let mut args = vec!["agent", "install", agent];
+    args.extend(flag.split_whitespace());
+    w.ok(&w.app, &args);
+}
+
+// ---- the machine ----
+
+#[test]
+fn outside_a_repository_the_machine_is_checked() {
+    let w = World::empty().with_agents();
+    let r = w.doctor_in(&w.root);
+    assert_eq!(r.code, 0);
+    r.is("git.version", "machine", "ok/checked/supported");
+    r.is("spruce.binary", "machine", "ok/checked/running");
+    r.is("spruce.path", "machine", "ok/checked/same");
+    r.is("access.temp", "machine", "ok/checked/usable");
+    r.is("signing", "global", "ok/checked/unconfigured");
+    r.is("agent.codex.hooks", "global", "warning/checked/missing");
+    for id in
+        ["repository", "disk.worktree", "access.git", "attributes", "driver.lock", "remote.project", "journal.mode"]
+    {
+        r.is(id, "repository", "-/not_applicable/not_applicable");
+    }
+    // the fields that were always there, and those that need a repository
+    let v = &r.json;
+    assert_eq!((&v["fsmonitor_daemons"], &v["leaked"], &v["fixed"]), (&json!([]), &json!(0), &json!(false)));
+    for k in ["tracked_secrets", "records", "unrecorded"] {
+        assert!(v.get(k).is_none(), "{k}");
+    }
+    assert!(v["journal"].is_null());
+    w.no_agent_was_started();
+}
+
+#[test]
+fn versions_of_git() {
+    let w = World::empty();
+    let git = w.bin.join("git").canonicalize().unwrap();
+    for (says, want) in [
+        ("git version 2.38.0", "ok/checked/supported"),
+        ("git version 3.0.1 (S3NT1NEL)", "ok/checked/supported"),
+        ("git version 2.37.9", "blocker/checked/too_old"),
+        ("git version 1.99", "blocker/checked/too_old"),
+        ("S3NT1NEL", "warning/incomplete/unknown"),
+    ] {
+        w.fake("git", &format!("[ \"$1\" = --version ] || exec '{}' \"$@\"\necho '{says}'", git.display()));
+        let r = w.doctor_in(&w.root);
+        let c = r.is("git.version", "machine", want);
+        assert_eq!(r.code, i32::from(want.starts_with("blocker")));
+        assert!(want.starts_with("ok") || c["commands"][0].as_str().unwrap().contains("git"));
+    }
+    std::fs::remove_file(w.bin.join("git")).unwrap();
+    let r = w.doctor_in(&w.root);
+    assert!(r.is("git.version", "machine", "blocker/checked/missing")["reason"].as_str().unwrap().contains("2.38"));
+    r.is("repository", "", "warning/incomplete/unknown");
+}
+
+#[test]
+fn the_spruce_in_path() {
+    let w = World::new();
+    w.fake("spruce", "echo 'spruce 0.1.0 S3NT1NEL'; echo S3NT1NEL >&2");
+    let r = w.doctor();
+    let c = r.is("spruce.path", "machine", "warning/checked/other_version");
+    assert!(c["reason"].as_str().unwrap().contains("spruce 0.1.0,"), "{c:#}");
+    assert_eq!(c["path"], w.bin.join("spruce").to_str().unwrap());
+    // the commands name this one then
+    let me = std::env::var("CARGO_BIN_EXE_spruce").unwrap_or(SPRUCE.into());
+    assert_eq!(r.check("spruce.binary", "")["path"], PathBuf::from(&me).canonicalize().unwrap().to_str().unwrap());
+
+    w.fake("spruce", "echo S3NT1NEL; exit 1");
+    w.doctor().is("spruce.path", "machine", "warning/incomplete/unknown");
+    std::fs::remove_file(w.bin.join("spruce")).unwrap();
+    let r = w.doctor();
+    r.is("spruce.path", "machine", "warning/checked/missing");
+    assert!(r.commands("spruce.path", "")[0].starts_with("export PATH="));
+}
+
+#[test]
+fn room_on_the_volumes() {
+    let mut w = World::new();
+    let gib = 1u64 << 30;
+    for (bytes, want) in [
+        (gib, "ok/checked/enough"),
+        (gib - 1, "warning/checked/low"),
+        (1, "warning/checked/low"),
+        (0, "blocker/checked/full"),
+    ] {
+        for volume in ["worktree", "git", "journal"] {
+            w.set("SPRUCE_TEST_DOCTOR", format!("space.{volume}={bytes}"));
+            let r = w.doctor();
+            let c = r.is(&format!("disk.{volume}"), "repository", want);
+            assert_eq!(r.code, i32::from(bytes == 0));
+            if !want.starts_with("ok") {
+                let at = c["path"].as_str().unwrap();
+                assert_eq!(c["commands"], json!([format!("df -h {at}")]));
+            }
+        }
+    }
+}
+
+#[test]
+fn access_to_the_folders() {
+    if is_root() {
+        return;
+    }
+    let mut w = World::new();
+    let spruce = w.app.join(".git/spruce");
+    std::fs::create_dir_all(&spruce).unwrap();
+    for (id, dir) in [
+        ("access.worktree", w.app.clone()),
+        ("access.git", w.app.join(".git/refs")),
+        ("access.spruce", spruce),
+        ("access.journal", w.app.join(".git/objects")),
+    ] {
+        mode(&dir, 0o555);
+        let r = w.doctor();
+        mode(&dir, 0o755);
+        assert_eq!(r.code, 1, "{id}");
+        let c = r.is(id, "repository", "blocker/checked/not_writable");
+        assert_eq!((c["path"].as_str(), &c["commands"]), (dir.to_str(), &json!([format!("ls -ld {}", dir.display())])));
+        // nobody's rights are changed for them
+        mode(&dir, 0o555);
+        let r = w.fix();
+        assert!(r.repairs().is_empty(), "{:#}", r.json["repairs"]);
+        r.is(id, "repository", "blocker/checked/not_writable");
+        mode(&dir, 0o755);
+    }
+    let gone = w.root.join("no such tmp");
+    w.set("TMPDIR", gone.to_str().unwrap());
+    let r = w.doctor();
+    let c = r.is("access.temp", "machine", "blocker/checked/missing").clone();
+    w.follow(&w.app, &c);
+    w.doctor().is("access.temp", "machine", "ok/checked/usable");
+}
+
+// ---- the repository ----
+
+#[test]
+fn a_broken_repository_is_not_none() {
+    let mut w = World::new();
+    let config = w.app.join(".git/config");
+    let good = read(&config);
+    std::fs::write(&config, format!("{good}[S3NT1NEL\n")).unwrap();
+    let r = w.doctor();
+    let c = r.is("repository", "", "blocker/checked/bad_git_config");
+    assert!(c["reason"].as_str().unwrap().contains(&format!("line {}", good.lines().count() + 1)), "{c:#}");
+    assert_eq!(r.code, 1);
+    std::fs::write(&config, &good).unwrap();
+
+    let head = w.app.join(".git/HEAD");
+    let text = read(&head);
+    std::fs::write(&head, "").unwrap();
+    std::fs::create_dir_all(w.app.join("deep/er")).unwrap();
+    let r = w.doctor_in(&w.app.join("deep/er"));
+    let c = r.is("repository", "", "blocker/checked/damaged");
+    assert_eq!(c["path"], w.app.to_str().unwrap());
+    std::fs::write(&head, text).unwrap();
+
+    // spruce's own config, with safe mode in it or not: only the line is told
+    for (text, want) in [
+        ("[journal]\ntoken = S3NT1NEL\n", "blocker/checked/bad_config"),
+        ("[journal]\nmode = [\"S3NT1NEL\"]\n", "blocker/checked/bad_config"),
+        ("safe = \"S3NT1NEL\"\n", "blocker/checked/bad_safe_policy"),
+        ("safe = true\n[x]\ntoken = S3NT1NEL\n", "blocker/checked/bad_safe_policy"),
+    ] {
+        put(&w.app.join(".git/spruce/config.toml"), text);
+        let r = w.doctor();
+        r.is("repository", "", want);
+        assert_eq!(r.code, 1);
+        // the machine is still looked at
+        r.is("git.version", "", "ok/checked/supported");
+    }
+    std::fs::remove_file(w.app.join(".git/spruce/config.toml")).unwrap();
+
+    // a linked worktree whose repository was moved: the command mends it
+    let tree = w.root.join("tree");
+    w.git(&w.app, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    let moved = w.root.join("moved");
+    std::fs::rename(&w.app, &moved).unwrap();
+    let r = w.doctor_in(&tree);
+    let c = r.is("repository", "", "blocker/checked/broken_link").clone();
+    w.follow(&moved, &c);
+    w.doctor_in(&tree).is("repository", "", "ok/checked/open");
+
+    w.set("GIT_DIR", w.root.join("nowhere").to_str().unwrap());
+    w.doctor_in(&w.root).is("repository", "", "blocker/checked/damaged");
+}
+
+#[test]
+fn a_repository_without_spruce_and_a_bare_one() {
+    let w = World::empty();
+    w.git(&w.root, &["init", "-q", "app"]);
+    w.git(&w.app, &["remote", "add", "origin", "/no/such/place"]);
+    let r = w.doctor();
+    assert_eq!(r.code, 0, "nothing of spruce waits for its remote");
+    r.is("remote.project", "", "warning/checked/missing");
+    r.is("journal.mode", "", "-/not_applicable/not_applicable");
+    let c = r.is("repository", "", "warning/checked/not_set_up").clone();
+    assert_eq!(c["commands"], json!([format!("cd {} && spruce init", w.app.display())]));
+
+    let bare = w.root.join("b.git");
+    w.git(&w.root, &["init", "-q", "--bare", "b.git"]);
+    let r = w.doctor_in(&bare);
+    r.is("repository", "", "ok/checked/bare");
+    r.is("driver.lock", "", "-/not_applicable/not_applicable");
+    r.is("access.git", "", "ok/checked/usable");
+    w.ok(&bare, &["merge-driver", "install"]);
+    w.doctor_in(&bare).is("driver.lock", "", "ok/checked/installed");
+}
+
+#[test]
+fn tracked_secrets_are_named_by_path_and_rule() {
+    let w = World::new();
+    std::fs::write(w.app.join(".env"), "TOKEN=S3NT1NEL\n").unwrap();
+    std::fs::write(w.app.join("it's.pem"), "S3NT1NEL\n").unwrap();
+    w.git(&w.app, &["add", "-f", ".env", "it's.pem"]);
+    let r = w.doctor();
+    assert_eq!(r.code, 0);
+    let c = r.is("paths.secrets", "", "warning/checked/tracked").clone();
+    assert_eq!(r.json["tracked_secrets"].as_array().unwrap().len(), 2, "{:#}", r.json["tracked_secrets"]);
+    assert!(c["reason"].as_str().unwrap().contains("it's.pem"));
+    // --fix does not touch the index, the command does and keeps the files
+    let r = w.fix();
+    r.is("paths.secrets", "", "warning/checked/tracked");
+    w.follow(&w.app, &c);
+    assert!(w.app.join(".env").exists() && w.app.join("it's.pem").exists());
+    w.doctor().is("paths.secrets", "", "ok/checked/none");
+}
+
+// ---- merge drivers ----
+
+#[test]
+fn drivers_and_the_rules_that_ask_for_them() {
+    let w = World::new();
+    let set = |k: &str, v: &str| w.git(&w.app, &["config", k, v]);
+    for (kind, key) in [("lock", "merge.spruce-lock"), ("code", "merge.spruce-code")] {
+        let id = format!("driver.{kind}");
+        let r = w.doctor();
+        r.is(&id, "", "ok/checked/installed");
+        r.is("attributes", "", "ok/checked/effective");
+        // another version
+        let other = w.root.join("other v'1");
+        std::fs::create_dir_all(&other).unwrap();
+        write_program(&other.join("spruce"), "echo 'spruce 0.1.0 (0123456789ab)'; echo S3NT1NEL");
+        let quoted = other.join("spruce").display().to_string().replace('\'', "'\\''");
+        set(&format!("{key}.driver"), &format!("'{quoted}' merge-driver {kind} %O %A %B %P"));
+        let r = w.doctor();
+        let c = r.is(&id, "", "warning/checked/other_version").clone();
+        assert!(c["reason"].as_str().unwrap().contains("spruce 0.1.0 (0123456789ab)"));
+        w.fix().is(&id, "", "warning/checked/other_version");
+        w.follow(&w.app, &c);
+        w.doctor().is(&id, "", "ok/checked/installed");
+        // one that is not there
+        set(&format!("{key}.driver"), &format!("'/no/such/spruce' merge-driver {kind} %O %A %B %P"));
+        let r = w.doctor();
+        assert_eq!(r.code, 1);
+        let c = r.is(&id, "", "blocker/checked/unavailable").clone();
+        assert_eq!(w.fix().repair(&id, "repository")["outcome"], "skipped");
+        w.follow(&w.app, &c);
+        // somebody's own: not told, not started, not changed
+        let own = format!("touch {}/ran; S3NT1NEL %A", w.root.display());
+        set(&format!("{key}.driver"), &own);
+        let r = w.fix();
+        r.is(&id, "", "warning/checked/changed");
+        assert_eq!(r.repair(&id, "repository")["outcome"], "skipped");
+        assert_eq!(w.git(&w.app, &["config", &format!("{key}.driver")]), own);
+        assert!(!w.root.join("ran").exists());
+        // none: put back, with the program that runs
+        w.git(&w.app, &["config", "--remove-section", key]);
+        let before = read(&w.app.join(".git/config"));
+        let r = w.doctor();
+        assert_eq!(r.commands(&id, ""), ["spruce doctor --fix"]);
+        r.is(&id, "", "warning/checked/missing");
+        let r = w.fix();
+        r.is(&id, "", "ok/checked/installed");
+        let done = r.repair(&id, "repository").clone();
+        assert_eq!(done["outcome"], "repaired", "{done:#}");
+        let restored = w.cmd("sh", &w.app).args(["-c", done["restore"].as_str().unwrap()]).status().unwrap();
+        assert!(restored.success());
+        assert_eq!(read(&w.app.join(".git/config")), before);
+        w.fix();
+        // only its name is gone: the program that is set stays
+        w.git(&w.app, &["config", "--unset", &format!("{key}.name")]);
+        let command = w.git(&w.app, &["config", &format!("{key}.driver")]);
+        w.doctor().is(&id, "", "warning/checked/partial");
+        w.fix().is(&id, "", "ok/checked/installed");
+        assert_eq!(w.git(&w.app, &["config", &format!("{key}.driver")]), command);
+        // a name of somebody's without a driver
+        w.git(&w.app, &["config", "--unset", &format!("{key}.driver")]);
+        set(&format!("{key}.name"), "S3NT1NEL");
+        assert_eq!(w.fix().repair(&id, "repository")["outcome"], "skipped");
+        w.ok(&w.app, &["merge-driver", "install"]);
+    }
+    // every change left a copy of what was there
+    assert!(
+        std::fs::read_dir(w.app.join(".git"))
+            .unwrap()
+            .flatten()
+            .any(|f| { f.file_name().to_string_lossy().starts_with("config.spruce-backup-") })
+    );
+}
+
+#[test]
+fn the_rules_in_effect_are_those_that_count() {
+    let w = World::new();
+    let file = w.app.join(".gitattributes");
+    let whole = read(&file);
+    // (git reads the one in the index when there is none beside it)
+    std::fs::remove_file(&file).unwrap();
+    w.doctor().is("attributes", "", "ok/checked/effective");
+    w.git(&w.app, &["rm", "-q", "--cached", ".gitattributes"]);
+    let r = w.doctor();
+    let c = r.is("attributes", "", "warning/checked/missing").clone();
+    r.is("driver.lock", "", "ok/checked/installed");
+    // the project's file is not --fix's to write
+    let r = w.fix();
+    assert_eq!(r.repair("attributes", "repository")["outcome"], "skipped");
+    assert!(!file.exists());
+    w.follow(&w.app, &c);
+    assert_eq!(read(&file), whole);
+    // some lines are missing
+    std::fs::write(&file, whole.replace("*.py merge=spruce-code\n", "")).unwrap();
+    let r = w.doctor();
+    let why = r.is("attributes", "", "warning/checked/partial")["reason"].as_str().unwrap().to_string();
+    assert!(why.contains("spruce-doctor.py"), "{why}");
+    // a file further down takes a tracked file out
+    std::fs::write(&file, &whole).unwrap();
+    put(&w.app.join("sub/a.rs"), "fn a() {}\n");
+    put(&w.app.join("sub/Cargo.lock"), "\n");
+    w.git(&w.app, &["add", "-A"]);
+    w.doctor().is("attributes", "", "ok/checked/effective");
+    std::fs::write(w.app.join("sub/.gitattributes"), "*.rs !merge\n").unwrap();
+    let r = w.doctor();
+    let why = r.is("attributes", "", "warning/checked/partial")["reason"].as_str().unwrap().to_string();
+    assert!(why.contains("sub/a.rs"), "{why}");
+    // another rule is the project's choice
+    std::fs::write(w.app.join("sub/.gitattributes"), "*.rs merge=S3NT1NEL\n").unwrap();
+    let r = w.doctor();
+    let why = r.is("attributes", "", "ok/checked/effective")["reason"].as_str().unwrap().to_string();
+    assert!(why.contains("1 tracked file(s) have another rule"), "{why}");
+}
+
+// ---- agents ----
+
+#[test]
+fn agents_that_are_not_here_need_nothing() {
+    let w = World::new();
+    let r = w.doctor();
+    for (a, ..) in AGENTS {
+        r.is(&format!("agent.{a}"), "global", "-/not_applicable/not_applicable");
+        assert!(
+            r.find(&format!("agent.{a}.hooks"), "").is_none()
+                && r.find(&format!("agent.{a}.instructions"), "").is_none()
+        );
+    }
+    // a configuration is a sign of it, also without the program; Antigravity's folder is none of Gemini CLI's
+    std::fs::create_dir_all(w.home.join(".codex")).unwrap();
+    std::fs::create_dir_all(w.home.join(".gemini")).unwrap();
+    let r = w.doctor();
+    r.is("agent.codex", "global", "ok/checked/configured");
+    r.is("agent.codex.hooks", "global", "warning/checked/missing");
+    r.is("agent.gemini", "global", "-/not_applicable/not_applicable");
+    // hooks of a project for an agent that is not here are in nobody's way
+    install(&w, "cursor", "");
+    let hooks = w.app.join(".cursor/hooks.json");
+    std::fs::write(&hooks, read(&hooks).replace("spruce agent", "'/no/such/spruce' agent")).unwrap();
+    let r = w.doctor();
+    r.is("agent.cursor", "global", "-/not_applicable/not_applicable");
+    r.is("agent.cursor.command", "project", "warning/checked/unavailable");
+    assert_eq!(r.code, 0);
+}
+
+#[test]
+fn claude_code_in_each_place() {
+    in_each_place(AGENTS[0]);
+}
+
+#[test]
+fn codex_in_each_place() {
+    in_each_place(AGENTS[1]);
+}
+
+#[test]
+fn gemini_cli_in_each_place() {
+    in_each_place(AGENTS[2]);
+}
+
+#[test]
+fn cursor_in_each_place() {
+    in_each_place(AGENTS[3]);
+}
+
+fn in_each_place((a, config, skill, event): (&str, &str, &str, &str)) {
+    let w = World::new().with_agents();
+    let (hooks, text, run) =
+        (format!("agent.{a}.hooks"), format!("agent.{a}.instructions"), format!("agent.{a}.command"));
+    for (scope, flag, base) in places(&w) {
+        let (config, skill) = (base.join(config), base.join(skill));
+        // nothing anywhere: the user's place is offered
+        let r = w.doctor();
+        r.is(&format!("agent.{a}"), "global", "ok/checked/found");
+        r.is(&hooks, "global", "warning/checked/missing");
+        assert_eq!(r.commands(&hooks, "global"), [format!("spruce agent install {a} --global")]);
+        // one place is enough
+        install(&w, a, flag);
+        let healthy = |when: &str| {
+            let r = w.doctor();
+            r.is(&hooks, scope, "ok/checked/complete");
+            r.is(&run, scope, "ok/checked/available");
+            r.is(&text, scope, "ok/checked/current");
+            let mine = |c: &&Value| c["agent"] == a && c["severity"] != "ok";
+            let bad: Vec<&Value> = r.json["checks"].as_array().unwrap().iter().filter(mine).collect();
+            assert!(bad.is_empty(), "{a} {scope} {when}: {bad:#?}");
+        };
+        healthy("installed");
+        let (good, current) = (read(&config), read(&skill));
+
+        // the instructions: old ones as installed, changed, none of ours, none
+        std::fs::write(&skill, OLD).unwrap();
+        let r = w.doctor();
+        r.is(&text, scope, "warning/checked/old");
+        assert_eq!(r.check(&text, scope)["path"], skill.to_str().unwrap());
+        assert_eq!(r.commands(&text, scope), ["spruce doctor --fix"]);
+        for (mine, outcome) in [(format!("{OLD}\nS3NT1NEL\n"), "changed"), ("S3NT1NEL".into(), "malformed")] {
+            std::fs::write(&skill, &mine).unwrap();
+            let r = w.fix();
+            let c = r.is(&text, scope, &format!("warning/checked/{outcome}")).clone();
+            assert_eq!(r.repair(&text, scope)["outcome"], "skipped");
+            assert_eq!(read(&skill), mine);
+            w.follow(&w.app, &c);
+            assert_eq!(read(&skill), current);
+            // what the person wrote is still there, and hooks were not added
+            let kept = skill.parent().unwrap().parent().unwrap();
+            let copy = |e: std::fs::DirEntry| read_if(&e.path()).is_some_and(|t| t == mine);
+            assert!(std::fs::read_dir(kept).unwrap().flatten().any(copy), "{a} {scope}");
+            healthy(outcome);
+        }
+        std::fs::remove_file(&skill).unwrap();
+        let c = w.doctor().is(&text, scope, "warning/checked/missing").clone();
+        w.follow(&w.app, &c);
+        healthy("instructions again");
+
+        // the hooks: one missing, one changed, one twice, a broken file, a program that is gone
+        let v: Value = serde_json::from_str(&good).unwrap();
+        let mut less = v.clone();
+        less["hooks"].as_object_mut().unwrap().remove(event);
+        std::fs::write(&config, less.to_string()).unwrap();
+        let r = w.doctor();
+        let c = r.is(&hooks, scope, "warning/checked/partial");
+        assert!(c["reason"].as_str().unwrap().contains(event), "{c:#}");
+        assert_eq!(r.commands(&hooks, scope), ["spruce doctor --fix"]);
+
+        let command = "\"command\": \"";
+        std::fs::write(&config, good.replacen(command, &format!("{command}TOKEN=S3NT1NEL "), 1)).unwrap();
+        let r = w.fix();
+        let c = r.is(&hooks, scope, "warning/checked/changed").clone();
+        assert_eq!(r.repair(&hooks, scope)["outcome"], "skipped");
+        assert!(read(&config).contains(SECRET));
+        w.follow(&w.app, &c);
+        healthy("changed hooks");
+
+        let mut twice = v.clone();
+        let list = twice["hooks"][event].as_array_mut().unwrap();
+        list.push(list[0].clone());
+        std::fs::write(&config, twice.to_string()).unwrap();
+        let c = w.doctor().is(&hooks, scope, "warning/checked/duplicate").clone();
+        w.follow(&w.app, &c);
+        healthy("doubled hooks");
+
+        let broken = good.replacen("\"hooks\"", "S3NT1NEL \"hooks\"", 1);
+        std::fs::write(&config, &broken).unwrap();
+        let r = w.fix();
+        let c = r.is(&hooks, scope, "blocker/checked/malformed");
+        assert!(c["reason"].as_str().unwrap().contains("(line "), "{c:#}");
+        assert_eq!((r.code, r.repair(&hooks, scope)["outcome"].as_str()), (1, Some("skipped")));
+        assert_eq!(read(&config), broken);
+
+        let program = if scope == "global" { format!("'{SPRUCE}'") } else { "spruce".into() };
+        assert!(good.contains(&format!("{program} agent hook {a}")), "{good}");
+        std::fs::write(
+            &config,
+            good.replace(&program, "'/no such/spruce'").replace("spruce agent", "'/no such/spruce' agent"),
+        )
+        .ok();
+        let gone = read(&config).replace("'/no such/'/no such/spruce'", "'/no such/spruce'");
+        std::fs::write(&config, gone).unwrap();
+        let r = w.doctor();
+        assert_eq!(r.code, 1);
+        let c = r.is(&run, scope, "blocker/checked/unavailable").clone();
+        w.follow(&w.app, &c);
+        // (the project's then runs this program by its path)
+        healthy("another program");
+        install(&w, a, flag);
+
+        w.ok(&w.app, &[&["agent", "uninstall", a][..], &flag.split_whitespace().collect::<Vec<_>>()].concat());
+    }
+    // both at once
+    install(&w, a, "");
+    install(&w, a, "--global");
+    let r = w.doctor();
+    let c = r.is(&format!("agent.{a}.duplicate"), "project", "warning/checked/duplicate").clone();
+    assert_eq!(c["commands"], json!([format!("spruce agent uninstall {a}")]));
+    w.follow(&w.app, &c);
+    assert!(w.doctor().find(&format!("agent.{a}.duplicate"), "").is_none());
+    w.ok(&w.app, &["agent", "uninstall", a, "--global"]);
+    w.no_agent_was_started();
+}
+
+fn read_if(p: &Path) -> Option<String> {
+    std::fs::read_to_string(p).ok()
+}
+
+#[test]
+fn local_settings_of_claude_code() {
+    let w = World::new().with_agents();
+    install(&w, "claude", "--local");
+    let r = w.doctor();
+    r.is("agent.claude.hooks", "local", "ok/checked/complete");
+    r.is("agent.claude.instructions", "project", "ok/checked/current");
+    let skill = w.app.join(".claude/skills/spruce/SKILL.md");
+    std::fs::write(&skill, format!("{OLD}mine")).unwrap();
+    let c = w.doctor().is("agent.claude.instructions", "project", "warning/checked/changed").clone();
+    w.follow(&w.app, &c);
+    let r = w.doctor();
+    assert!(r.find("agent.claude.hooks", "project").is_none(), "the local hooks stay the only ones");
+    r.is("agent.claude.instructions", "project", "ok/checked/current");
+    // with those of the project, and with all three
+    install(&w, "claude", "");
+    let c = w.doctor().is("agent.claude.duplicate", "", "warning/checked/duplicate").clone();
+    w.follow(&w.app, &c);
+    let r = w.doctor();
+    r.is("agent.claude.hooks", "project", "ok/checked/complete");
+    r.is("agent.claude.instructions", "project", "ok/checked/current");
+    assert!(r.find("agent.claude.duplicate", "").is_none() && r.find("agent.claude.hooks", "local").is_none());
+    install(&w, "claude", "--local");
+    install(&w, "claude", "--global");
+    let c = w.doctor().is("agent.claude.duplicate", "", "warning/checked/duplicate").clone();
+    assert_eq!(c["commands"], json!(["spruce agent uninstall claude --local", "spruce agent uninstall claude"]));
+    w.follow(&w.app, &c);
+    let r = w.doctor();
+    r.is("agent.claude.hooks", "global", "ok/checked/complete");
+    r.is("agent.claude.instructions", "global", "ok/checked/current");
+    assert!(r.find("agent.claude.duplicate", "").is_none());
+}
+
+#[test]
+fn homes_given_by_the_environment_and_programs_by_path() {
+    let mut w = World::new().with_agents();
+    for (k, a, file) in [("CLAUDE_CONFIG_DIR", "claude", "settings.json"), ("CODEX_HOME", "codex", "hooks.json")] {
+        let dir = w.root.join(format!("{a} home"));
+        w.set(k, dir.to_str().unwrap());
+        install(&w, a, "--global");
+        let r = w.doctor();
+        let c = r.is(&format!("agent.{a}.hooks"), "global", "ok/checked/complete");
+        assert_eq!(c["path"], dir.join(file).to_str().unwrap());
+    }
+    install(&w, "gemini", "--absolute");
+    let r = w.doctor();
+    r.is("agent.gemini.command", "project", "ok/checked/available");
+    // another version in PATH, and by its path
+    install(&w, "cursor", "");
+    let other = w.fake("spruce", "echo 'spruce 0.1.0'");
+    let r = w.doctor();
+    r.is("agent.gemini.command", "project", "ok/checked/available");
+    let c = r.is("agent.cursor.command", "project", "warning/checked/other_version");
+    assert_eq!((c["path"].as_str(), &c["commands"]), (other.to_str(), &json!(["command -v spruce"])));
+    std::fs::remove_file(&other).unwrap();
+    let r = w.doctor();
+    assert_eq!(r.code, 1);
+    r.is("agent.cursor.command", "project", "blocker/checked/unavailable");
+    assert!(r.commands("agent.cursor.command", "project")[0].starts_with("export PATH="));
+    // without a home nothing of the user's can be found
+    w.set("HOME", "");
+    w.doctor().is("agent.cursor", "global", "warning/incomplete/no_home");
+    w.no_agent_was_started();
+}
+
+// ---- --fix ----
+
+#[test]
+fn fix_puts_back_what_was_installed_and_nothing_else() {
+    let w = World::new().with_agents();
+    let mut before = vec![];
+    for (a, config, skill, event) in AGENTS {
+        install(&w, a, "--global");
+        let (config, skill) = (w.home.join(config), w.home.join(skill));
+        let mut v: Value = serde_json::from_str(&read(&config)).unwrap();
+        // settings and hooks of the person's own, in their order
+        v["zeta"] = json!({ "token": SECRET });
+        v["alpha"] = json!([1, 2]);
+        let hooks = v["hooks"].as_object_mut().unwrap();
+        hooks.remove(event);
+        hooks.insert("Mine".into(), json!([{ "hooks": [{ "type": "command", "command": "S3NT1NEL" }] }]));
+        std::fs::write(&config, serde_json::to_string(&v).unwrap()).unwrap();
+        mode(&config, 0o600);
+        std::fs::write(&skill, OLD).unwrap();
+        before.push((a, event, config, skill, v));
+    }
+    let (refs, status) = (state_of(&w), w.git(&w.app, &["status", "--porcelain"]));
+    let r = w.fix();
+    assert_eq!((r.code, &r.json["fixed"]), (0, &json!(true)), "{:#}", r.json["checks"]);
+    for (a, event, config, skill, old) in &before {
+        r.is(&format!("agent.{a}.hooks"), "global", "ok/checked/complete");
+        r.is(&format!("agent.{a}.instructions"), "global", "ok/checked/current");
+        let mut now: Value = serde_json::from_str(&read(config)).unwrap();
+        let added = now["hooks"].as_object_mut().unwrap().remove(*event).unwrap().to_string();
+        assert!(added.contains(&format!("'{SPRUCE}' agent hook {a}")), "called as the others are: {added}");
+        assert_eq!(now.to_string(), old.to_string(), "{a}: nothing else changed, not even the order");
+        assert_eq!(std::fs::metadata(config).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!read(skill).contains("0.1.0-only") && read(skill).contains("spruce sparse"));
+        let done = r.repair(&format!("agent.{a}.hooks"), "global");
+        assert_eq!((done["outcome"].as_str(), done["path"].as_str()), (Some("repaired"), config.to_str()));
+        // the command puts back what was there, byte by byte
+        let bytes = read(Path::new(done["backup"].as_str().unwrap()));
+        assert_eq!(bytes, old.to_string());
+    }
+    assert_eq!(
+        (state_of(&w), w.git(&w.app, &["status", "--porcelain"])),
+        (refs, status),
+        "the repository is as it was"
+    );
+    // the instructions three agents share are one file
+    let shared = w.home.join(AGENTS[1].2);
+    assert_eq!(r.repairs().iter().filter(|r| r["path"] == shared.to_str().unwrap()).count(), 1);
+
+    // again: nothing to do, nothing written
+    let files = listing(&w.home);
+    let again = w.fix();
+    assert_eq!((again.repairs().len(), listing(&w.home)), (0, files), "{:#}", again.json["repairs"]);
+
+    for done in r.repairs() {
+        let out = w.cmd("sh", &w.app).args(["-c", done["restore"].as_str().unwrap()]).output().unwrap();
+        assert!(out.status.success(), "{done:#}");
+    }
+    for (_, _, config, skill, old) in &before {
+        assert_eq!((read(config), read(skill)), (old.to_string(), OLD.to_string()));
+    }
+    w.no_agent_was_started();
+}
+
+/// Refs, config and settings of the repository and what its remote has.
+fn state_of(w: &World) -> Vec<String> {
+    let refs = |d: &Path| w.git(d, &["for-each-ref"]);
+    let config = read_if(&w.app.join(".git/spruce/config.toml")).unwrap_or_default();
+    vec![refs(&w.app), refs(&w.root.join("r.git")), config, read(&w.app.join(".git/config"))]
+}
+
+/// Every file with its size and time.
+fn listing(dir: &Path) -> Vec<String> {
+    let mut all = vec![];
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let (p, m) = (e.path(), e.path().symlink_metadata().unwrap());
+        all.push(format!("{} {} {:?}", p.display(), m.len(), m.modified().unwrap()));
+        if m.is_dir() {
+            all.extend(listing(&p));
+        }
+    }
+    all.sort();
+    all
+}
+
+#[test]
+fn fix_leaves_tracked_files_links_and_comments() {
+    let w = World::new().with_agents();
+    install(&w, "claude", "");
+    let (config, skill) = (w.app.join(".claude/settings.json"), w.app.join(".claude/skills/spruce/SKILL.md"));
+    let less = |p: &Path, event: &str| {
+        let mut v: Value = serde_json::from_str(&read(p)).unwrap();
+        v["hooks"].as_object_mut().unwrap().remove(event);
+        std::fs::write(p, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        read(p)
+    };
+    let text = less(&config, "Stop");
+    std::fs::write(&skill, OLD).unwrap();
+    w.git(&w.app, &["add", "-f", ".claude"]);
+    let r = w.fix();
+    for id in ["agent.claude.hooks", "agent.claude.instructions"] {
+        let skipped = r.repair(id, "project");
+        assert_eq!(skipped["outcome"], "skipped");
+        assert!(skipped["reason"].as_str().unwrap().contains("git tracks it"), "{skipped:#}");
+        assert_eq!(r.commands(id, "project"), ["spruce agent install claude"]);
+    }
+    assert_eq!((read(&config), read(&skill)), (text, OLD.to_string()));
+    let c = r.check("agent.claude.instructions", "project").clone();
+    w.follow(&w.app, &c);
+    let r = w.doctor();
+    r.is("agent.claude.hooks", "project", "ok/checked/complete");
+    r.is("agent.claude.instructions", "project", "ok/checked/current");
+
+    // a home that is kept in a repository of its own, and a link into one
+    install(&w, "codex", "--global");
+    let hooks = w.home.join(".codex/hooks.json");
+    let text = less(&hooks, "Stop");
+    w.git(&w.home, &["init", "-q"]);
+    w.git(&w.home, &["add", "-f", ".codex/hooks.json"]);
+    let r = w.fix();
+    assert!(r.repair("agent.codex.hooks", "global")["reason"].as_str().unwrap().contains("git tracks it"));
+    std::fs::remove_dir_all(w.home.join(".git")).unwrap();
+    let there = w.root.join("dotfiles.json");
+    std::fs::rename(&hooks, &there).unwrap();
+    std::os::unix::fs::symlink(&there, &hooks).unwrap();
+    let r = w.fix();
+    assert!(r.repair("agent.codex.hooks", "global")["reason"].as_str().unwrap().contains("link"));
+    assert_eq!(read(&there), text);
+    assert!(hooks.is_symlink());
+
+    // Gemini CLI allows comments, which would be lost
+    install(&w, "gemini", "--global");
+    let settings = w.home.join(".gemini/settings.json");
+    w.doctor().is("agent.gemini.hooks", "global", "ok/checked/complete");
+    let text = format!("// S3NT1NEL\n{}", less(&settings, "AfterAgent"));
+    std::fs::write(&settings, &text).unwrap();
+    let r = w.fix();
+    r.is("agent.gemini.hooks", "global", "warning/checked/partial");
+    assert!(r.repair("agent.gemini.hooks", "global")["reason"].as_str().unwrap().contains("comments"));
+    assert_eq!(read(&settings), text);
+}
+
+#[test]
+fn one_repair_that_fails_does_not_stop_the_others() {
+    if is_root() {
+        return;
+    }
+    let w = World::new().with_agents();
+    install(&w, "claude", "--global");
+    install(&w, "codex", "--global");
+    let (one, two) = (w.home.join(AGENTS[0].2), w.home.join(AGENTS[1].2));
+    std::fs::write(&one, OLD).unwrap();
+    std::fs::write(&two, OLD).unwrap();
+    mode(one.parent().unwrap(), 0o555);
+    let text = w.spruce(&w.app, &["doctor", "--fix"]);
+    let text = String::from_utf8_lossy(&text.stdout).into_owned();
+    // (the two that have no hooks are left without)
+    assert!(text.contains("--fix: 1 repaired, 2 skipped, 1 failed"), "{text}");
+    std::fs::write(&two, OLD).unwrap();
+    let r = w.fix();
+    mode(one.parent().unwrap(), 0o755);
+    let failed = r.repair("agent.claude.instructions", "global");
+    assert_eq!((failed["outcome"].as_str(), &failed["restore"]), (Some("failed"), &Value::Null), "{failed:#}");
+    r.is("agent.claude.instructions", "global", "warning/checked/old");
+    assert_eq!(r.repair("agent.codex.instructions", "global")["outcome"], "repaired");
+    r.is("agent.codex.instructions", "global", "ok/checked/current");
+    assert_eq!(read(&one), OLD);
+}
+
+// ---- remotes ----
+
+/// A remote on a host, reached with a fake ssh that says `err` and fails.
+fn on_a_host(w: &World) {
+    w.git(&w.app, &["remote", "set-url", "origin", "git@github.com:o/r.git"]);
+}
+
+/// The script of an ssh that answers `-G` and says something else otherwise.
+fn ssh(says: &str) -> String {
+    format!("case \" $* \" in *' -G '*) echo 'hostname github.com'; exit 0;; esac\n{says}")
+}
+
+#[test]
+fn a_remote_that_cannot_be_read() {
+    let w = World::new();
+    w.doctor().is("remote.project", "", "ok/checked/reachable");
+    on_a_host(&w);
+    w.fake("gh", "echo '{\"visibility\": \"private\", \"private\": true}'");
+    for (says, want, code) in [
+        ("ssh: Could not resolve hostname github.com: Name or service not known", "blocker/checked/offline", 6),
+        ("ssh: connect to host github.com port 22: Network is unreachable", "blocker/checked/offline", 6),
+        ("ssh: connect to host github.com port 22: Connection timed out", "warning/incomplete/timeout", 0),
+        ("git@github.com: Permission denied (publickey).", "blocker/checked/not_authorized", 6),
+        ("Host key verification failed.", "blocker/checked/host_key", 6),
+        ("ERROR: Repository not found.", "blocker/checked/missing_or_denied", 1),
+        ("fatal: '/o/r.git' does not appear to be a git repository", "blocker/checked/missing", 1),
+        ("something else", "warning/incomplete/unknown", 0),
+    ] {
+        w.fake("ssh", &ssh(&format!("echo \"{says} S3NT1NEL\" >&2; exit 255")));
+        let before = state_of_clone(&w);
+        let r = w.doctor();
+        assert_eq!(r.code, code, "{says}");
+        let c = r.is("remote.project", "repository", want);
+        assert!(!c["commands"].as_array().unwrap().is_empty());
+        assert_eq!(
+            c["cause"],
+            match want.rsplit('/').next().unwrap() {
+                "offline" => json!("network"),
+                "not_authorized" | "host_key" => json!("auth"),
+                _ => Value::Null,
+            }
+        );
+        assert_eq!(state_of_clone(&w), before, "no ref changed");
+    }
+    // with another blocker beside it, it is not only the network
+    w.fake("ssh", &ssh("echo 'ssh: Could not resolve hostname x' >&2; exit 255"));
+    w.git(&w.app, &["config", "merge.spruce-lock.driver", "'/no/spruce' merge-driver lock %O %A %B %P"]);
+    let r = w.doctor();
+    r.is("remote.project", "", "blocker/checked/offline");
+    assert_eq!((r.code, r.json["error"]["kind"].as_str()), (1, Some("doctor_blocked")));
+}
+
+fn state_of_clone(w: &World) -> Vec<String> {
+    vec![w.git(&w.app, &["for-each-ref"]), read(&w.app.join(".git/config"))]
+}
+
+#[test]
+fn nobody_is_asked_for_a_login() {
+    let mut w = World::new();
+    on_a_host(&w);
+    // what ssh is told, and that it has no terminal and no program to ask with
+    let log = w.root.join("ssh.log");
+    let tell = format!("echo \"$* askpass=$SSH_ASKPASS/$SSH_ASKPASS_REQUIRE\" >> '{}'; exit 255", log.display());
+    w.fake("ssh", &ssh(&tell));
+    w.set("SSH_ASKPASS", "/bin/S3NT1NEL");
+    w.doctor();
+    let said = read(&log);
+    assert!(
+        said.contains("BatchMode=yes") && said.contains("askpass=/never") && !said.contains("IdentityAgent"),
+        "{said}"
+    );
+    // an agent that shows a window is not used, and what fails without it is not called a missing login
+    let denied = "echo 'git@github.com: Permission denied (publickey).' >&2; exit 255";
+    w.fake("ssh", &ssh(&format!("echo \"$*\" >> '{}'; {denied}", log.display())));
+    w.set("SSH_AUTH_SOCK", "/home/x/.1password/agent.sock");
+    let r = w.doctor();
+    r.is("remote.project", "", "warning/incomplete/may_ask");
+    assert!(read(&log).contains("IdentityAgent=none"));
+    // a command of the person's own is left as it is
+    w.set("GIT_SSH_COMMAND", format!("'{}'", w.fake("my-connect", denied).display()));
+    w.doctor().is("remote.project", "", "blocker/checked/not_authorized");
+}
+
+#[test]
+fn a_path_without_a_repository_and_no_remote() {
+    let w = World::new();
+    std::fs::rename(w.root.join("r.git"), w.root.join("moved.git")).unwrap();
+    let r = w.doctor();
+    r.is("remote.project", "", "blocker/checked/missing");
+    assert_eq!(r.code, 1);
+    let w = World::empty();
+    w.ok(&w.root, &["init", "app", "--local-main"]);
+    let r = w.doctor();
+    r.is("remote.project", "", "-/not_applicable/not_applicable");
+    r.is("journal.delivery", "", "ok/checked/never_sent");
+    assert_eq!(r.code, 0);
+}
+
+// ---- the journal ----
+
+const PUBLIC: &str = "echo '{\"visibility\": \"public\", \"private\": false, \"x\": \"S3NT1NEL\"}'";
+const PRIVATE: &str = "echo '{\"visibility\": \"private\", \"private\": true}'";
+
+fn personal(w: &World, text: &str) {
+    put(&w.app.join(".git/spruce/config.toml"), text);
+}
+
+#[test]
+fn where_the_journal_goes_and_who_sees_it() {
+    let w = World::new();
+    on_a_host(&w);
+    w.fake("ssh", &ssh("exit 1"));
+    for (gh, seen, delivery, content) in [
+        (Some(PUBLIC), "ok/checked/public", "warning/checked/public", "warning/checked/full_public"),
+        (Some(PRIVATE), "ok/checked/private", "ok/checked/private", "ok/checked/full"),
+        (
+            Some("echo 'gh: Not Found (HTTP 404) S3NT1NEL' >&2; exit 1"),
+            "warning/incomplete/unknown",
+            "warning/incomplete/unknown",
+            "warning/checked/full_public",
+        ),
+        (
+            Some("echo '{\"visibility\": \"private\", \"private\": false}'"),
+            "warning/incomplete/unknown",
+            "warning/incomplete/unknown",
+            "warning/checked/full_public",
+        ),
+        (
+            Some("echo 'please run: gh auth login' >&2; exit 4"),
+            "warning/incomplete/no_login",
+            "warning/incomplete/unknown",
+            "warning/checked/full_public",
+        ),
+        (None, "warning/incomplete/no_provider", "warning/incomplete/unknown", "warning/checked/full_public"),
+    ] {
+        match gh {
+            Some(s) => drop(w.fake("gh", s)),
+            None => std::fs::remove_file(w.bin.join("gh")).unwrap(),
+        }
+        personal(&w, "");
+        let r = w.doctor();
+        r.is("visibility.project", "", seen);
+        r.is("journal.mode", "", "ok/checked/normal");
+        r.is("journal.delivery", "", delivery);
+        let c = r.is("journal.content", "", content);
+        assert_eq!(c["reason"].as_str().unwrap().contains("FULL CONTENT"), content.ends_with("full_public"));
+        let j = &r.json["journal"];
+        assert_eq!((&j["push"], &j["sent"]), (&json!("all"), &json!(true)));
+        assert_eq!(j["destination"], "git@github.com:o/r.git");
+        // less of it, and nothing
+        personal(&w, "[journal]\npush = \"metadata\"\n");
+        let r = w.doctor();
+        r.is("journal.delivery", "", delivery);
+        r.is("journal.content", "", "ok/checked/metadata");
+        for (config, mode) in [("[journal]\npush = \"none\"\n", "normal"), ("[journal]\nmode = \"local\"\n", "local")] {
+            personal(&w, config);
+            let r = w.doctor();
+            r.is("journal.mode", "", &format!("ok/checked/{mode}"));
+            r.is("journal.delivery", "", "ok/checked/never_sent");
+            r.is("journal.content", "", "-/not_applicable/not_applicable");
+            r.is("journal.unsent", "", "-/not_applicable/not_applicable");
+            assert_eq!((&r.json["journal"]["sent"], &r.json["journal"]["visibility"]), (&json!(false), &Value::Null));
+        }
+        personal(&w, "[journal]\nenabled = false\n");
+        w.doctor().is("journal.mode", "", "ok/checked/disabled");
+    }
+}
+
+#[test]
+fn records_that_stay_here_keep_the_journal_here() {
+    let w = World::new();
+    personal(&w, "records = \"local\"\n");
+    let r = w.doctor();
+    r.is("journal.delivery", "", "ok/checked/never_sent");
+    r.is("journal.unsent", "", "-/not_applicable/not_applicable");
+    r.is("repository.metadata", "", "ok/checked/local");
+    assert_eq!(r.json["records"]["mode"], "local");
+}
+
+#[test]
+fn a_journal_repository_of_its_own() {
+    let w = World::new();
+    // at a path
+    let own = w.root.join("journal.git");
+    w.git(&w.root, &["init", "-q", "--bare", own.to_str().unwrap()]);
+    let remote = |url: &str| personal(&w, &format!("[journal]\nmode = \"remote\"\nremote = \"{url}\"\n"));
+    remote(own.to_str().unwrap());
+    let r = w.doctor();
+    r.is("journal.mode", "", "ok/checked/remote");
+    r.is("remote.journal", "", "ok/checked/reachable");
+    r.is("visibility.journal", "", "-/not_applicable/not_applicable");
+    r.is("journal.delivery", "", "ok/checked/path");
+    assert!(!w.app.join(".git/spruce/journal-remotes").exists(), "nothing is made by looking");
+    // on a host: the project's repository is private, this one is not
+    remote("git@github.com:o/journal.git");
+    w.fake("ssh", &ssh("echo 'Permission denied (publickey).' >&2; exit 255"));
+    w.fake("gh", &format!("case \"$*\" in *o/journal*) {PUBLIC};; *) {PRIVATE};; esac"));
+    let r = w.doctor();
+    r.is("remote.project", "", "ok/checked/reachable");
+    r.is("remote.journal", "", "blocker/checked/not_authorized");
+    r.is("visibility.journal", "", "warning/checked/public");
+    r.is("journal.delivery", "", "warning/checked/public");
+    r.is("journal.content", "", "warning/checked/full_public");
+    assert_eq!((r.code, r.json["journal"]["mode"].as_str()), (6, Some("remote")));
+    // what is set cannot be used: told in general words
+    for (config, want) in [
+        ("[journal]\nmode = \"S3NT1NEL\"\n".to_string(), "blocker/checked/bad_mode"),
+        ("[journal]\nmode = \"remote\"\n".into(), "blocker/checked/bad_remote"),
+        ("[journal]\nmode = \"remote\"\nremote = \"https://u:S3NT1NEL@h/o/r\"\n".into(), "blocker/checked/bad_remote"),
+        (
+            format!("[journal]\nmode = \"remote\"\nremote = \"{}\"\n", w.root.join("r.git").display()),
+            "blocker/checked/remote_is_project",
+        ),
+        ("[journal]\npush = \"S3NT1NEL\"\n".into(), "warning/checked/bad_push"),
+    ] {
+        personal(&w, &config);
+        let r = w.doctor();
+        r.is("journal.mode", "", want);
+        assert_eq!(r.code, i32::from(want.starts_with("blocker")));
+    }
+    // only the person says where journals go
+    personal(&w, "");
+    put(&w.app.join(".spruce/config.toml"), "[journal]\nmode = \"remote\"\nremote = \"git@github.com:o/x.git\"\n");
+    let r = w.doctor();
+    let why = r.is("journal.mode", "", "blocker/checked/bad_remote")["reason"].as_str().unwrap().to_string();
+    assert!(why.contains("only taken from your own settings"), "{why}");
+}
+
+/// Lines of a Claude Code transcript.
+fn line(kind: &str, id: &str, text: &str) -> String {
+    let content = if kind == "user" { json!(text) } else { json!([{ "type": "text", "text": text }]) };
+    let message = json!({ "role": kind, "id": id, "model": "m", "content": content,
+                          "usage": { "input_tokens": 3, "output_tokens": 4 } });
+    json!({ "type": kind, "uuid": id, "timestamp": "2026-12-20T10:00:00Z", "message": message }).to_string() + "\n"
+}
+
+fn hook(w: &World, payload: Value) {
+    use std::io::Write;
+    let mut c = w.cmd(SPRUCE, &w.app).args(["agent", "hook", "claude"]).stdin(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+    assert!(c.wait().unwrap().success());
+}
+
+#[test]
+fn steps_that_wait_are_missing_and_were_not_sent_are_three_counts() {
+    let mut w = World::new();
+    let counts = |w: &World| {
+        let r = w.doctor();
+        let j = &r.json["journal"];
+        let waiting = r.json["unrecorded"][0]["pending"].as_u64().unwrap();
+        let of = |k: &str| j[k].as_u64().unwrap_or(99);
+        ([waiting, of("unrecorded_steps"), of("affected_subagents"), of("affected_sessions"), of("unsent_sessions")], r)
+    };
+    assert_eq!(counts(&w).0, [0, 0, 0, 0, 0]);
+    let t = w.root.join("s1.jsonl");
+    std::fs::write(&t, line("user", "u1", "One") + &line("assistant", "a1", "Done one")).unwrap();
+    let ev = |name: &str, more: Value| {
+        let mut v = json!({ "session_id": "s1", "cwd": w.app, "transcript_path": t, "hook_event_name": name });
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        v
+    };
+    hook(&w, ev("SessionStart", json!({ "source": "startup" })));
+    hook(&w, ev("UserPromptSubmit", json!({ "prompt": "One" })));
+    hook(&w, ev("Stop", json!({})));
+    w.ok(&w.app, &["journal", "resync", "--all"]);
+    let (base, r) = counts(&w);
+    assert_eq!(base[..4], [0, 0, 0, 0]);
+    r.is("journal.transcripts", "", "ok/checked/complete");
+
+    // steps the hooks did not see: a turn that ended, and a line that is still being written
+    let more = line("user", "u2", "Two S3NT1NEL") + &line("assistant", "a2", "Done two") + "{\"type\": \"assist";
+    std::fs::write(&t, read(&t) + &more).unwrap();
+    let files = listing(&w.app.join(".git"));
+    let (now, r) = counts(&w);
+    assert_eq!(now, [0, 2, 0, 1, base[4]], "{:#}", r.json["journal"]);
+    let c = r.is("journal.transcripts", "", "warning/checked/missing_steps").clone();
+    assert_eq!(c["commands"], json!(["spruce journal resync --all"]));
+    let r = w.fix();
+    assert_eq!(r.json["journal"]["unrecorded_steps"], 2, "--fix imports nothing");
+    assert_eq!(listing(&w.app.join(".git")), files, "looking changed nothing");
+    w.follow(&w.app, &c);
+    assert_eq!(counts(&w).0[..4], [0, 0, 0, 0]);
+
+    // a subagent whose work is not counted
+    let sub = w.root.join("agent-1.jsonl");
+    std::fs::write(&sub, line("user", "x1", "Look")).unwrap();
+    hook(&w, ev("SubagentStop", json!({ "agent_transcript_path": sub })));
+    std::fs::write(&sub, read(&sub) + &line("assistant", "x2", "Seen")).unwrap();
+    let (now, r) = counts(&w);
+    assert_eq!(now[..4], [0, 0, 1, 1], "{:#}", r.json["journal"]);
+    w.ok(&w.app, &["journal", "resync", "--all"]);
+    assert_eq!(counts(&w).0[..4], [0, 0, 0, 0]);
+
+    // one that waits: only there; doctor does not write it
+    w.set("SPRUCE_TEST_JOURNAL", "publish=enospc");
+    let args = ["journal", "record", "--session", "s2", "--type", "note", "--no-snapshot"];
+    assert!(w.spruce(&w.app, &args).status.success());
+    w.env.clear();
+    for _ in 0..2 {
+        let (now, r) = counts(&w);
+        assert_eq!(now[..4], [1, 0, 0, 0]);
+        r.is("journal.queue", "", "warning/checked/waiting");
+    }
+    w.ok(&w.app, &["status"]);
+    assert_eq!(counts(&w).0[0], 0);
+
+    // what is in the journal and was not sent; the push sends it
+    let before = counts(&w).0[4];
+    w.ok(&w.app, &["journal", "record", "--session", "s3", "--type", "note", "--no-snapshot"]);
+    let (now, r) = counts(&w);
+    assert_eq!((now[..4].to_vec(), now[4]), (vec![0; 4], before + 1));
+    let c = r.is("journal.unsent", "", "warning/checked/unsent").clone();
+    assert_eq!(c["commands"], json!(["spruce push"]));
+
+    // the history is gone: nothing is known, which is not that nothing is missing
+    std::fs::remove_file(&t).unwrap();
+    let r = w.doctor();
+    r.is("journal.transcripts", "", "warning/incomplete/unavailable");
+    assert_eq!(r.json["journal"]["unchecked_sessions"], 1);
+}
+
+// ---- signing ----
+
+/// A machine whose git config says what `config` does, with fakes of the key stores.
+fn signing(config: &str) -> World {
+    let w = World::new();
+    let file = w.root.join("gitconfig");
+    std::fs::write(&file, read(&file) + config).unwrap();
+    std::fs::create_dir_all(w.home.join(".gnupg/private-keys-v1.d")).unwrap();
+    w
+}
+
+#[test]
+fn keys_of_gpg() {
+    const ON: &str = "[commit]\n\tgpgsign = true\n[user]\n\tsigningkey = S3NT1NEL\n";
+    const GRIP: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
+    let list = |validity: &str, caps: &str| {
+        format!(
+            "echo 'pub:{validity}:255:22:S3NT1NEL:1:::u:::{caps}:::'; echo 'grp:::::::::{GRIP}:'; echo S3NT1NEL >&2"
+        )
+    };
+    let info = |what: &str| format!("echo 'S KEYINFO {GRIP} {what} - - -'; echo OK");
+    let (fine, no_agent) = (list("u", "scESC"), "exit 2".to_string());
+    for (gpg, agent, file, want) in [
+        (&fine, info("D - - 1 P"), None, "ok/checked/ready"),
+        (&fine, info("D - - - C"), None, "ok/checked/ready"),
+        (&fine, info("D - - - P"), None, "warning/checked/locked"),
+        (&fine, info("T - - - -"), None, "warning/incomplete/unknown"),
+        (&fine, no_agent.clone(), Some("(21:protected-private-key S3NT1NEL"), "warning/checked/locked"),
+        (&fine, no_agent.clone(), Some("(11:private-key S3NT1NEL"), "ok/checked/ready"),
+        (&fine, no_agent.clone(), Some("(20:shadowed-private-key"), "warning/incomplete/unknown"),
+        (&fine, no_agent.clone(), None, "blocker/checked/missing"),
+        (&list("e", "scESC"), info("D - - 1 P"), None, "blocker/checked/missing"),
+        (&list("u", "cC"), info("D - - 1 P"), None, "blocker/checked/missing"),
+        (
+            &"echo 'gpg: error reading key: S3NT1NEL' >&2; exit 2".to_string(),
+            no_agent.clone(),
+            None,
+            "blocker/checked/missing",
+        ),
+    ] {
+        let w = signing(ON);
+        // it is never asked to sign, to start an agent or to ask
+        let guard = "case \"$*\" in *sign*|*-bsau*) exit 99;; *--no-autostart*) ;; *) exit 98;; esac\n";
+        w.fake("gpg", &format!("{guard}{gpg}"));
+        w.fake("gpg-connect-agent", &format!("{guard}{agent}"));
+        if let Some(f) = file {
+            put(&w.home.join(format!(".gnupg/private-keys-v1.d/{GRIP}.key")), f);
+        }
+        let r = w.doctor();
+        r.is("signing", "repository", want);
+        assert_eq!(r.code, i32::from(want.starts_with("blocker")), "{want}");
+    }
+    // without a ring of keys none is made; a program of another kind is not asked
+    let w = signing(ON);
+    std::fs::remove_dir_all(w.home.join(".gnupg")).unwrap();
+    w.fake("gpg", "mkdir \"$HOME/.gnupg\"");
+    w.doctor().is("signing", "", "blocker/checked/missing");
+    assert!(!w.home.join(".gnupg").exists());
+    let w = signing(&format!("{ON}[gpg]\n\tprogram = my-signer\n"));
+    let ran = w.root.join("ran");
+    w.doctor().is("signing", "", "blocker/checked/missing");
+    w.fake("my-signer", &format!("touch '{}'", ran.display()));
+    w.doctor().is("signing", "", "warning/incomplete/unknown");
+    assert!(!ran.exists());
+    for format in ["x509", "S3NT1NEL"] {
+        signing(&format!("{ON}[gpg]\n\tformat = {format}\n")).doctor().is("signing", "", "warning/incomplete/unknown");
+    }
+    // a key that is set and not needed is in nobody's way
+    let w = signing("[user]\n\tsigningkey = S3NT1NEL\n");
+    w.fake("gpg", "exit 2");
+    let r = w.doctor();
+    r.is("signing", "", "warning/checked/missing");
+    assert_eq!(r.code, 0);
+}
+
+#[test]
+fn keys_of_ssh() {
+    let on =
+        |key: &str| format!("[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = \"{key}\"\n");
+    const PUB: &str = "ssh-ed25519 AAAAS3NT1NEL me";
+    let locked = "echo 'Load key: incorrect passphrase supplied to decrypt private key S3NT1NEL' >&2; exit 255";
+    let open = "echo 'ssh-ed25519 AAAAS3NT1NEL'";
+    let (held, empty, none) = (format!("echo '{PUB}'"), "echo 'The agent has no identities.'; exit 1", "exit 2");
+    for (key, agent, keygen, files, want) in [
+        ("key::ssh-ed25519 AAAAS3NT1NEL", held.as_str(), locked, "", "ok/checked/ready"),
+        (PUB, empty, locked, "", "blocker/checked/missing"),
+        ("~/k.pub", none, locked, "pub", "blocker/checked/missing"),
+        ("~/k.pub", none, locked, "pub key", "warning/checked/locked"),
+        ("~/k.pub", &held, locked, "pub key", "ok/checked/ready"),
+        ("~/k", none, locked, "key", "warning/checked/locked"),
+        ("~/k", &held, locked, "key", "warning/incomplete/unknown"),
+        ("~/k", none, open, "key", "ok/checked/ready"),
+        ("~/k", none, "echo 'S3NT1NEL permissions are too open' >&2; exit 255", "key", "warning/incomplete/unknown"),
+        ("~/k", none, open, "", "blocker/checked/missing"),
+        ("key::sk-ssh-ed25519@openssh.com AAAA", none, open, "", "warning/incomplete/unknown"),
+        ("", none, open, "", "blocker/checked/missing"),
+    ] {
+        let w = signing(&on(key));
+        w.fake("ssh-add", &format!("[ \"$*\" = -L ] || exit 99\n{agent}"));
+        w.fake("ssh-keygen", &format!("case \"$*\" in *sign*) exit 99;; esac\n{keygen}"));
+        if files.contains("pub") {
+            put(&w.home.join("k.pub"), PUB);
+        }
+        if files.contains("key") {
+            put(&w.home.join("k"), "-----BEGIN OPENSSH PRIVATE KEY-----\nS3NT1NEL\n");
+        }
+        let r = w.doctor();
+        r.is("signing", "repository", want);
+        if want.ends_with("locked") {
+            assert_eq!(r.commands("signing", ""), [format!("ssh-add {}", w.home.join("k").display())]);
+        }
+    }
+}
+
+// ---- time ----
+
+/// Whether a process is still there.
+fn alive(pid: &str) -> bool {
+    Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success()
+}
+
+#[test]
+fn what_takes_too_long_is_stopped_and_the_rest_is_told() {
+    let mut w = World::new();
+    on_a_host(&w);
+    let pids = w.root.join("pids");
+    // each leaves a child behind, which has to go too; the test's own process is not theirs to stop
+    let slow = format!("sleep 60 & echo $! >> '{0}'; echo $$ >> '{0}'; echo S3NT1NEL >&2; wait", pids.display());
+    w.fake("ssh", &ssh(&slow));
+    w.fake("gh", &slow);
+    let mut other = w.cmd("sleep", &w.root).arg("60").spawn().unwrap();
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=700");
+    let start = Instant::now();
+    let r = w.report(&w.app, &["--json", "doctor"]);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert_eq!(r.code, 0);
+    r.is("remote.project", "", "warning/incomplete/timeout");
+    r.is("visibility.project", "", "warning/incomplete/timeout");
+    r.is("attributes", "", "ok/checked/effective");
+    r.is("journal.transcripts", "", "ok/checked/complete");
+    std::thread::sleep(Duration::from_millis(200));
+    let started = read(&pids);
+    assert!(started.lines().count() >= 4 && started.lines().all(|p| !alive(p)), "{started}");
+    assert!(other.try_wait().unwrap().is_none(), "a process of somebody else was stopped");
+    other.kill().unwrap();
+    other.wait().unwrap();
+
+    // the time for all of it is over before that of one: nothing is lost of what was found by then
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=60000;round_ms=1500");
+    let start = Instant::now();
+    let r = w.report(&w.app, &["--json", "doctor"]);
+    assert!(start.elapsed() < Duration::from_secs(6), "{:?}", start.elapsed());
+    r.is("remote.project", "", "warning/incomplete/timeout");
+    r.is("git.version", "", "ok/checked/supported");
+    assert!(read(&pids).lines().all(|p| !alive(p)));
+}
+
+#[test]
+fn a_git_that_hangs_holds_nothing_up() {
+    let mut w = World::empty();
+    w.fake("git", "sleep 60");
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=300");
+    let start = Instant::now();
+    let r = w.report(&w.root, &["--json", "doctor"]);
+    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    r.is("git.version", "", "warning/incomplete/timeout");
+    r.is("repository", "", "warning/incomplete/timeout");
+    r.is("spruce.path", "", "ok/checked/same");
+    assert_eq!(r.code, 0);
+}
+
+#[test]
+fn slow_probes_run_at_the_same_time() {
+    let mut w = World::new();
+    on_a_host(&w);
+    w.fake("ssh", &ssh("sleep 1; exit 1"));
+    w.fake("gh", &format!("sleep 1; {PRIVATE}"));
+    w.fake("spruce", "sleep 1; echo 'spruce 0.1.0'");
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=10000");
+    let start = Instant::now();
+    let r = w.report(&w.app, &["--json", "doctor"]);
+    r.is("spruce.path", "", "warning/checked/other_version");
+    r.is("visibility.project", "", "ok/checked/private");
+    // three seconds of sleep one after the other
+    assert!(start.elapsed() < Duration::from_millis(2700), "{:?}", start.elapsed());
+}
+
+#[test]
+fn ctrl_c_takes_the_probes_along() {
+    let w = World::new();
+    on_a_host(&w);
+    let pid = w.root.join("pid");
+    w.fake("ssh", &ssh(&format!("echo $$ > '{}'; sleep 60", pid.display())));
+    let mut c = w.cmd(SPRUCE, &w.app).args(["doctor"]).stdout(Stdio::null()).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !pid.exists() || read(&pid).trim().is_empty() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Command::new("kill").args(["-INT", &c.id().to_string()]).status().unwrap();
+    assert_eq!(c.wait().unwrap().code(), Some(130));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!alive(read(&pid).trim()));
+}
+
+// ---- the reminder ----
+
+const REMINDER: &str = "from an older spruce";
+
+fn reminders(out: &Output) -> usize {
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(REMINDER));
+    err.lines().filter(|l| l.contains(REMINDER)).count()
+}
+
+#[test]
+fn a_reminder_once_a_day() {
+    let mut w = World::new().with_agents();
+    install(&w, "claude", "--global");
+    install(&w, "codex", "--global");
+    let (one, shared) = (w.home.join(AGENTS[0].2), w.home.join(AGENTS[1].2));
+    let day = 24 * 60 * 60;
+    let at = |w: &mut World, t: u64| w.set("SPRUCE_TEST_DOCTOR", format!("now={t}"));
+    at(&mut w, 1_800_000_000);
+    // current ones, and those somebody changed: nothing to say
+    assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 0);
+    std::fs::write(&one, format!("{OLD}mine")).unwrap();
+    assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 0);
+
+    std::fs::write(&one, OLD).unwrap();
+    std::fs::write(&shared, OLD).unwrap();
+    // what programs read, and what is about the installation itself, says nothing and does not use the day up
+    let quiet: [&[&str]; 12] = [
+        &["--json", "log"],
+        &["doctor"],
+        &["--version"],
+        &["--help"],
+        &["help", "log"],
+        &["completions", "bash"],
+        &["agent", "hook", "claude"],
+        &["merge-driver", "lock", "a", "b", "c", "Cargo.lock"],
+        &["merge-driver", "install", "--no-attributes"],
+        &["worktree", "prune", "--auto"],
+        &["agent", "flush", "--session", "x"],
+        &["journal", "record", "--session", "x", "--type", "note", "--no-snapshot"],
+    ];
+    for args in quiet {
+        assert_eq!(reminders(&w.spruce(&w.app, args)), 0, "{args:?}");
+    }
+    // many at once, in two projects: one line of one of them
+    w.ok(&w.root, &["init", "app2", "--local-main"]);
+    let all: Vec<Output> = std::thread::scope(|s| {
+        let w = &w;
+        let run = |n: usize| w.spruce(&w.root.join(if n < 6 { "app" } else { "app2" }), &["log"]);
+        let all: Vec<_> = (0..12).map(|n| s.spawn(move || run(n))).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert!(all.iter().all(|o| o.status.success()));
+    let said: Vec<String> = all
+        .iter()
+        .flat_map(|o| String::from_utf8_lossy(&o.stderr).lines().map(String::from).collect::<Vec<_>>())
+        .filter(|l| l.contains(REMINDER))
+        .collect();
+    // (two installations: two processes may have taken one each)
+    assert!((1..=2).contains(&said.len()), "{said:?}");
+    let said = said.join("\n");
+    assert!(said.contains("Claude Code") && said.contains("Codex") && said.contains("`spruce doctor --fix`"), "{said}");
+
+    at(&mut w, 1_800_000_000 + day - 1);
+    assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 0);
+    at(&mut w, 1_800_000_000 + day);
+    let out = w.spruce(&w.app, &["log"]);
+    assert_eq!(reminders(&out), 1, "one line for both");
+    assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 0);
+    // after the update there is nothing to say
+    at(&mut w, 1_800_000_000 + 3 * day);
+    w.fix();
+    assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 0);
+}
+
+#[test]
+fn the_reminder_of_a_project_is_one_for_its_worktrees() {
+    let w = World::new().with_agents();
+    install(&w, "cursor", "");
+    std::fs::write(w.app.join(AGENTS[3].2), OLD).unwrap();
+    w.git(&w.app, &["add", "-f", ".agents", ".cursor"]);
+    w.git(&w.app, &["commit", "-qm", "old"]);
+    let tree = w.root.join("tree");
+    w.git(&w.app, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    std::fs::create_dir_all(w.app.join("deep")).unwrap();
+    let out = w.spruce(&w.app.join("deep"), &["log"]);
+    assert_eq!(reminders(&out), 1);
+    // every agent here that reads the shared folder
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains("Cursor") && err.contains("Codex") && !err.contains("Claude"), "{err}");
+    assert_eq!(reminders(&w.spruce(&tree, &["log"])), 0);
+}
+
+#[test]
+fn a_reminder_that_cannot_be_noted_changes_nothing() {
+    let mut w = World::new().with_agents();
+    install(&w, "claude", "--global");
+    let good = w.spruce(&w.app, &["log"]);
+    std::fs::write(w.home.join(AGENTS[0].2), OLD).unwrap();
+    // the folder for it is a file
+    std::fs::write(w.root.join("file"), "").unwrap();
+    w.set("SPRUCE_CACHE_DIR", w.root.join("file/cache").to_str().unwrap());
+    let out = w.spruce(&w.app, &["log"]);
+    assert_eq!((out.status.code(), &out.stdout, &out.stderr), (good.status.code(), &good.stdout, &good.stderr));
+    // and a command that fails fails as it did
+    let out = w.spruce(&w.app, &["branch", "show", "no-such"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+// ---- secrets ----
+
+/// The `you check` of the Ticket: a repository and a home full of secrets, seen as text, as JSON and through `--fix`.
+#[test]
+fn nothing_secret_is_ever_told() {
+    let mut w = World::new().with_agents();
+    let s = SECRET;
+    for (a, config, skill, event) in AGENTS {
+        for flag in ["", "--global"] {
+            install(&w, a, flag);
+            let base = if flag.is_empty() { &w.app } else { &w.home };
+            let mut v: Value = serde_json::from_str(&read(&base.join(config))).unwrap();
+            v["hooks"].as_object_mut().unwrap().remove(event);
+            v["env"] = json!({ "API_KEY": s });
+            std::fs::write(base.join(config), v.to_string()).unwrap();
+            std::fs::write(base.join(skill), if flag.is_empty() { format!("{OLD}{s}") } else { OLD.into() }).unwrap();
+        }
+    }
+    put(&w.home.join(".codex/auth.json"), s);
+    put(&w.home.join(".claude/.credentials.json"), s);
+    put(&w.app.join(".env"), &format!("TOKEN={s}\n"));
+    w.git(&w.app, &["add", "-f", ".env"]);
+    let t = w.root.join("t.jsonl");
+    std::fs::write(&t, line("user", "u1", s)).unwrap();
+    hook(&w, json!({ "session_id": "s1", "cwd": w.app, "transcript_path": t, "hook_event_name": "SessionStart" }));
+    std::fs::write(&t, read(&t) + &line("assistant", "a1", s)).unwrap();
+    w.git(&w.app, &["remote", "set-url", "origin", &format!("https://user:{s}@github.com/o/r.git?token={s}")]);
+    let config = w.root.join("gitconfig");
+    let more = format!(
+        "[commit]\n\tgpgsign = true\n[user]\n\tsigningkey = {s}\n[http]\n\textraHeader = \"Authorization: {s}\"\n"
+    );
+    std::fs::write(&config, read(&config) + &more).unwrap();
+    std::fs::create_dir_all(w.home.join(".gnupg")).unwrap();
+    // every tool says it, on both sides
+    let loud = format!("echo '{s}'; echo '{s}' >&2; exit 1");
+    for tool in ["gpg", "gpg-connect-agent", "gh", "ssh", "ssh-add", "ssh-keygen"] {
+        w.fake(tool, &loud);
+    }
+    let git = std::fs::canonicalize(w.bin.join("git")).unwrap();
+    let real = format!("'{}' \"$@\"", git.display());
+    let failing =
+        format!("echo \"fatal: Authentication failed for 'https://user:{s}@github.com/o/r.git'\" >&2; exit 128");
+    w.fake("git", &format!("case \" $* \" in *' ls-remote '*) {failing};; esac\nexec {real}"));
+    w.set("GH_TOKEN", s);
+    w.set("GITHUB_TOKEN", s);
+    // (each run is searched for it, on stdout and on stderr)
+    let r = w.doctor();
+    r.is("remote.project", "", "blocker/checked/not_authorized");
+    assert!(r.json.to_string().contains("https://github.com/o/r.git"), "the address without what opens it");
+    let out = w.spruce(&w.app, &["doctor", "--fix"]);
+    let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+    assert!(said.contains("repaired") && !said.contains(s), "{said}");
+    w.fix();
+    // what doctor asks itself
+    for part in ["place", "contents", "journal", "daemons"] {
+        let out = w.spruce(&w.app, &["doctor", "--part", part]);
+        let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+        assert!(said.starts_with('{') && !said.contains(s), "{part}: {said}");
+    }
+    w.set("SPRUCE_SAFE", "1");
+    w.doctor();
+    w.no_agent_was_started();
+}
+
+#[test]
+fn errors_of_the_command_line_keep_their_code() {
+    let w = World::new();
+    let out = w.spruce(&w.app, &["doctor", "--nothing"]);
+    assert_eq!(out.status.code(), Some(2));
+    let r = w.report(&w.app, &["--json", "--safe", "doctor"]);
+    assert_eq!(r.code, 0);
+}

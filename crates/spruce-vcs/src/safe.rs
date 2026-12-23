@@ -40,6 +40,11 @@ pub fn ask() {
     unsafe { std::env::set_var(safe::ENV, "1") };
 }
 
+/// A process started from here found a repository in safe mode.
+pub fn turn_on() {
+    ON.store(true, Relaxed);
+}
+
 pub fn asked() -> bool {
     ASKED.load(Relaxed)
 }

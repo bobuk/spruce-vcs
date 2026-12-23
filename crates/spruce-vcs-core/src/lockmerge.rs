@@ -424,20 +424,61 @@ pub fn configure(repo: &Repo, exe: &Path) -> Result<()> {
     configure_git_dir(&repo.git_dir, exe)
 }
 
+/// What git's config has for one of spruce's merge drivers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverConfig {
+    /// The driver's name in `.gitattributes` ([`DRIVER`], [`CODE_DRIVER`]).
+    pub driver: &'static str,
+    /// `lock` or `code`: `spruce merge-driver <kind>`.
+    pub kind: &'static str,
+    /// `merge.<driver>.name`.
+    pub title: &'static str,
+}
+
+impl DriverConfig {
+    /// `merge.<driver>.name`.
+    pub fn name_key(&self) -> String {
+        format!("merge.{}.name", self.driver)
+    }
+
+    /// `merge.<driver>.driver`.
+    pub fn command_key(&self) -> String {
+        format!("merge.{}.driver", self.driver)
+    }
+
+    /// The command line git runs, with `exe` quoted for the shell git runs it in.
+    pub fn command(&self, exe: &Path) -> String {
+        let quoted = format!("'{}'", exe.display().to_string().replace('\'', "'\\''"));
+        format!("{quoted}{}", self.arguments())
+    }
+
+    /// What comes after the program in the command line.
+    pub fn arguments(&self) -> String {
+        format!(" merge-driver {} %O %A %B %P", self.kind)
+    }
+}
+
+/// The merge drivers of spruce as [`configure_git_dir`] installs them and `spruce doctor` looks for them.
+pub const DRIVERS: [DriverConfig; 2] = [
+    DriverConfig { driver: DRIVER, kind: "lock", title: "spruce: regenerate lock files from merged manifests" },
+    DriverConfig { driver: CODE_DRIVER, kind: "code", title: "spruce: structural merge of source files" },
+];
+
+/// Write one driver into the config of `git_dir` (see [`configure_git_dir`]).
+pub fn configure_driver(git_dir: &Path, d: &DriverConfig, exe: &Path) -> Result<()> {
+    let git_dir = absolute(git_dir);
+    let dir = format!("--git-dir={}", git_dir.display());
+    let git = Git::new(&git_dir);
+    git.run(&[&dir, "config", &d.name_key(), d.title])?;
+    git.run(&[&dir, "config", &d.command_key(), &d.command(exe)])?;
+    Ok(())
+}
+
 /// `configure` for a git dir, bare or not (no work tree needed): the four keys `merge.spruce-lock.{name,driver}`
 /// and `merge.spruce-code.{name,driver}`, written with `git --git-dir=<git_dir> config`; `exe` is quoted for the
 /// shell git runs the driver line in.
 pub fn configure_git_dir(git_dir: &Path, exe: &Path) -> Result<()> {
-    let quoted = format!("'{}'", exe.display().to_string().replace('\'', "'\\''"));
-    let git_dir = absolute(git_dir);
-    let dir = format!("--git-dir={}", git_dir.display());
-    let git = Git::new(&git_dir);
-    let set = |k: String, v: &str| git.run(&[&dir, "config", &k, v]).map(|_| ());
-    set(format!("merge.{DRIVER}.name"), "spruce: regenerate lock files from merged manifests")?;
-    set(format!("merge.{DRIVER}.driver"), &format!("{quoted} merge-driver lock %O %A %B %P"))?;
-    set(format!("merge.{CODE_DRIVER}.name"), "spruce: structural merge of source files")?;
-    set(format!("merge.{CODE_DRIVER}.driver"), &format!("{quoted} merge-driver code %O %A %B %P"))?;
-    Ok(())
+    DRIVERS.iter().try_for_each(|d| configure_driver(git_dir, d, exe))
 }
 
 /// Add to `<root>/.gitattributes` a `<lock> merge=spruce-lock` line for every known lock file and, after them, a

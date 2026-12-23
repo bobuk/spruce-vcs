@@ -7,7 +7,7 @@
 //! (`…/brain/<conversation>/.system_generated/logs/transcript_full.jsonl`), whose `step_index` the hooks name.
 
 use super::history::{History, Item, UNKNOWN_MODEL, Usage, What, counter};
-use super::{Adapter, Hook, Layout, Step, home, opt_id, opt_path, s, tool_summary};
+use super::{Adapter, Hook, Layout, Step, dot_dir, opt_id, opt_path, s, tool_summary};
 use serde_json::{Value, json};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::journal::sanitize_session;
@@ -55,8 +55,8 @@ pub const ADAPTER: Adapter = Adapter {
 };
 
 /// `<repo>/.agents`, or `~/.gemini/config`.
-fn config_dir(global: bool) -> Result<PathBuf> {
-    Ok(if global { home()?.join(".gemini/config") } else { crate::open_repo()?.root.join(".agents") })
+fn config_dir(project: Option<&Path>) -> Result<PathBuf> {
+    dot_dir(project, if project.is_some() { ".agents" } else { ".gemini/config" })
 }
 
 /// The prompt of a turn is the last one before this step ([`crate::native`] looks it up).

@@ -249,12 +249,28 @@ pub(crate) fn fetch_active(repo: &Repo) {
 
 /// Sessions of the store with steps its repository does not have, by the push policy.
 pub(crate) fn pending(repo: &Repo, r: &RemoteStore) -> usize {
-    if repo.config.journal.push == "none" || !r.exists() {
-        return 0;
+    if repo.config.journal.push == "none" || !r.exists() { 0 } else { not_there(&r.repo) }
+}
+
+/// Sessions with recorded steps the place journals go to does not have, as this clone knows it (nothing is asked, sent
+/// or written): of the project's remote with `journal.mode = "normal"`, of the journal repository with `remote`.
+/// `None`: by the configuration none are sent.
+pub fn unsent(repo: &Repo) -> Result<Option<usize>> {
+    if !matches!(repo.config.journal.push.as_str(), "all" | "metadata") {
+        return Ok(None);
     }
-    let tracked = list_all(&r.repo, &BOTH.map(|ns| ns.tracking(&r.repo)));
-    let sources = if repo.config.journal.push == "metadata" { meta_sources(&r.repo) } else { BTreeMap::new() };
-    list(&r.repo, PREFIX)
+    Ok(match store::active(repo)? {
+        Store::Project if repo.has_remote() && !repo.local_records() => Some(not_there(repo)),
+        Store::Remote(r) if !repo.opts.local_records => Some(pending(repo, &r)),
+        _ => None,
+    })
+}
+
+/// Sessions in the refs of `repo` that its remote does not have as they are, by the push policy.
+fn not_there(repo: &Repo) -> usize {
+    let tracked = list_all(repo, &BOTH.map(|ns| ns.tracking(repo)));
+    let sources = if repo.config.journal.push == "metadata" { meta_sources(repo) } else { BTreeMap::new() };
+    list(repo, PREFIX)
         .iter()
         .filter(|(s, c)| {
             let sent = sources.get(*s).filter(|(m, _)| tracked[1].get(*s) == Some(m)).and_then(|(_, src)| src.as_ref());
