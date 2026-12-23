@@ -81,7 +81,8 @@ impl Tokens {
         }
     }
 
-    /// The counters `message.usage` of a transcript line should have and does not.
+    /// The counters `message.usage` of a transcript line should have and does not. (Claude Code leaves out those of the
+    /// cache when a request did not use it.)
     pub fn missing_in(u: &Value) -> Vec<String> {
         ["input", "output"].into_iter().filter(|k| !u[format!("{k}_tokens")].is_u64()).map(String::from).collect()
     }
