@@ -6,29 +6,13 @@ use std::io::Write;
 pub use std::path::{Path, PathBuf};
 pub use std::process::{Command, Stdio};
 
+pub mod github;
+use github::{path_with_gh, private_remotes};
+
 pub struct Env {
     _tmp: tempfile::TempDir,
     pub root: PathBuf,
     pub gitconfig: PathBuf,
-}
-
-/// Git config that makes the bare repositories under `root` private ones on GitHub, as far as a push can tell: it goes to
-/// `git@github.com:fixture/<path>`, which is that folder, and `gh` ([`path_with_gh`]) says that it is private. So full
-/// records and journals are exchanged, which nothing else than a private destination gets.
-pub fn private_remotes(root: &Path) -> String {
-    let ssh = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/ssh.sh");
-    format!(
-        "[url \"git@github.com:fixture/\"]\n\tpushInsteadOf = {root}/\n[core]\n\tsshCommand = \"sh '{ssh}' '{root}'\"\n\
-         [ssh]\n\tvariant = simple\n",
-        root = root.display(),
-        ssh = ssh.display()
-    )
-}
-
-/// `PATH` with the `gh` of the tests first (`common/bin/gh`).
-pub fn path_with_gh() -> String {
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/bin");
-    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
 }
 
 impl Env {
@@ -48,6 +32,13 @@ impl Env {
         )
         .unwrap();
         Env { _tmp: tmp, root, gitconfig }
+    }
+
+    /// What [`Env::cmd`] sets, for `Options::git_env` of a repository opened in the test itself.
+    pub fn git_env(&self) -> Vec<(String, String)> {
+        let mut env = github::env(&self.root);
+        env.push(("GIT_CONFIG_GLOBAL".into(), self.gitconfig.to_string_lossy().into_owned()));
+        env
     }
 
     pub fn cmd(&self, program: &str, dir: &Path, args: &[&str]) -> Command {

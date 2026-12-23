@@ -41,11 +41,10 @@ impl World {
     }
 
     fn open_with(&self, dir: &Path, change: impl Fn(&mut Options)) -> Repo {
-        let git_env = [("GIT_CONFIG_GLOBAL", self.env.gitconfig.to_str().unwrap()), ("GIT_CONFIG_NOSYSTEM", "1")];
         let identity = Identity { name: "Tester".into(), email: "t@example.com".into(), signing_key: None };
         let mut o = Options {
             identity: Some(identity),
-            git_env: git_env.map(|(k, v)| (k.to_string(), v.to_string())).to_vec(),
+            git_env: self.env.git_env(),
             ..Options::default()
         };
         change(&mut o);
