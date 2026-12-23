@@ -89,6 +89,45 @@
     ],
     "source": "string"
   },
+  "journal resync": {
+    "added": "number",
+    "agent": "string",
+    "journal": {
+      "mode": "string",
+      "pushed": "bool",
+      "source": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "session": "string",
+    "source": "string",
+    "transcript": "string"
+  },
+  "journal resync all": {
+    "added": "number",
+    "journal": {
+      "mode": "string",
+      "pushed": "bool",
+      "source": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "sessions": [
+      {
+        "added": "number",
+        "agent": "string",
+        "message": "string",
+        "reason": "string",
+        "session": "string",
+        "skipped": "bool",
+        "source": "string"
+      }
+    ]
+  },
   "journal sessions": {
     "ok": "bool",
     "recommended_next_commands": [],
@@ -326,6 +365,99 @@
     "sparse": "null",
     "status": "string",
     "unresolved_conflicts": []
+  },
+  "usage": {
+    "by_branch": [
+      {
+        "branch": "string",
+        "cache_read": "null|number",
+        "cache_write": "null|number",
+        "cache_write_1h": "null|number",
+        "cost_status": "string",
+        "cost_usd": "number",
+        "input": "null|number",
+        "missing_counters": [
+          "string"
+        ],
+        "output": "null|number",
+        "requests": "number",
+        "tokens_status": "string",
+        "total_tokens": "number",
+        "unmeasured_sessions": "number",
+        "unpriced_tokens": "number"
+      }
+    ],
+    "by_model": [
+      {
+        "cache_read": "number",
+        "cache_write": "number",
+        "cache_write_1h": "number",
+        "cost_status": "string",
+        "cost_usd": "number",
+        "input": "number",
+        "missing_counters": [
+          "string"
+        ],
+        "model": "string",
+        "output": "null|number",
+        "requests": "number",
+        "tokens_status": "string",
+        "total_tokens": "number",
+        "unpriced_tokens": "number"
+      }
+    ],
+    "by_session": [
+      {
+        "cache_read": "null|number",
+        "cache_write": "null|number",
+        "cache_write_1h": "null|number",
+        "cost_status": "string",
+        "cost_usd": "number",
+        "input": "null|number",
+        "missing_counters": [
+          "string"
+        ],
+        "output": "null|number",
+        "requests": "number",
+        "session": "string",
+        "tokens_status": "string",
+        "total_tokens": "number",
+        "unmeasured_sessions": "number",
+        "unpriced_tokens": "number"
+      }
+    ],
+    "cost_is_estimate": "bool",
+    "filter": {
+      "branch": "null",
+      "session": "null",
+      "since": "null"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [],
+    "total": {
+      "cache_read": "number",
+      "cache_write": "number",
+      "cache_write_1h": "number",
+      "cost_status": "string",
+      "cost_usd": "number",
+      "input": "number",
+      "missing_counters": [
+        "string"
+      ],
+      "output": "number",
+      "requests": "number",
+      "scope": "string",
+      "tokens_status": "string",
+      "total_tokens": "number",
+      "unmeasured_sessions": "number",
+      "unpriced_tokens": "number"
+    },
+    "unmeasured_sessions": [
+      "string"
+    ],
+    "unpriced_models": [
+      "string"
+    ]
   },
   "verify": {
     "accepted": "number",

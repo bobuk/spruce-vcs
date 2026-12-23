@@ -1,6 +1,8 @@
-//! Token usage read from Claude Code transcripts into the journal's `usage` events, and `journal resync`.
+//! Token usage read from Claude Code transcripts into the journal's `usage` events, and `journal resync` of every agent
+//! (the histories of the others are read by `crate::native`).
 
 use crate::agent;
+use crate::agents::{self, history::Format};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use spruce_vcs_core::error::{Error, Result, USAGE};
@@ -66,7 +68,7 @@ fn is_prompt_line(j: &Value) -> bool {
 /// derived from transcripts.
 type BranchAt<'a> = &'a dyn Fn(i64, Option<i64>) -> Option<String>;
 
-fn journal_branches(evs: &[(String, journal::Event)], main: &str) -> Vec<(i64, String)> {
+pub(crate) fn journal_branches(evs: &[(String, journal::Event)], main: &str) -> Vec<(i64, String)> {
     evs.iter()
         .map(|(_, e)| e)
         .filter(|e| e.kind != "usage")
@@ -74,7 +76,7 @@ fn journal_branches(evs: &[(String, journal::Event)], main: &str) -> Vec<(i64, S
         .collect()
 }
 
-fn branch_in(marks: &[(i64, String)], from: i64, to: Option<i64>) -> Option<String> {
+pub(crate) fn branch_in(marks: &[(i64, String)], from: i64, to: Option<i64>) -> Option<String> {
     marks.iter().find(|(t, _)| *t >= from && to.is_none_or(|to| *t < to)).map(|(_, b)| b.clone())
 }
 
@@ -136,7 +138,8 @@ fn tally(
             continue;
         }
         let tier = pricing.tier(model, u, &now);
-        pending.push(Row { model: model.to_string(), tier, branch: git_branch(&j), tokens: delta });
+        let missing = Tokens::missing_in(u);
+        pending.push(Row { model: model.to_string(), tier, branch: git_branch(&j), tokens: delta, missing });
         last = j["timestamp"].as_str().map(String::from).or(last);
     }
     settle(&mut rows, &mut pending, st, None);
@@ -175,6 +178,9 @@ pub fn import_transcript(repo: &Repo, session: &str, lines: &[&str], start: usiz
 /// Count a subagent transcript as a whole (its stream replaces what it recorded before). `live`: called from
 /// the hook, so the current branch is the one the subagent worked for.
 pub fn import_subagent(repo: &Repo, session: &str, path: &Path, live: bool) -> Result<usize> {
+    if let Some(added) = crate::native::count_subagent(repo, session, path, live)? {
+        return Ok(added);
+    }
     let Ok(text) = std::fs::read_to_string(path) else { return Ok(0) };
     let lines: Vec<&str> = text.lines().collect();
     let mut st = State::default();
@@ -217,30 +223,68 @@ pub fn resync_subagents(repo: &Repo, session: &str) -> Result<usize> {
     Ok(added)
 }
 
-/// Re-read a session's transcript from the start and add prompts and replies the journal lacks; recount the
-/// session's token usage (main transcript and subagent transcripts).
+/// What `journal resync` can do for a session.
+enum Source {
+    /// The history is here and spruce reads it.
+    Known(PathBuf),
+    /// Not: (a word for programs, why).
+    Not(String, String),
+}
+
+/// The transcript of a session the journal knows of, checked before anything is changed.
+fn source(repo: &Repo, session: &str, given: Option<&Path>) -> Result<Source> {
+    let agent = agent::agent_of(repo, session)?;
+    let adapter = agent.as_deref().and_then(agents::of_journal);
+    if let Some(a) = adapter.filter(|a| !a.history) {
+        let why = format!("spruce does not read the session history of {}", a.title);
+        return Ok(Source::Not("unsupported_transcript".into(), why));
+    }
+    let Some(path) = given.map(Path::to_path_buf).or(journal_state(repo, session).transcript.map(PathBuf::from)) else {
+        return Ok(Source::Not(
+            "no_transcript".into(),
+            "this session's transcript path is unknown; pass --transcript".into(),
+        ));
+    };
+    if !path.exists() {
+        return Ok(Source::Not("no_transcript".into(), format!("the transcript is not here: {}", path.display())));
+    }
+    match crate::native::check(session, agent.as_deref(), &path) {
+        Ok(_) => Ok(Source::Known(path)),
+        Err(e) => Ok(Source::Not(e.slug.clone(), e.message.clone())),
+    }
+}
+
+/// Re-read a session's transcript from the start and add the steps the journal lacks; recount the session's token usage
+/// (main transcript and subagent transcripts).
 pub fn resync_cmd(repo: &Repo, session: Option<String>, transcript: Option<PathBuf>, all: bool) -> Result<Out> {
     if all {
         let (mut rows, mut human, mut total) = (vec![], String::new(), 0);
         for (s, _) in sessions(repo)? {
             // a session of another journal source stays as it is
             let closed = journal_store::appendable(repo, &s).is_err();
-            let known =
-                !closed && journal_state(repo, &s).transcript.is_some_and(|t| std::path::Path::new(&t).exists());
-            let added = if known { resync_one(repo, &s, None)? } else { 0 };
-            total += added;
-            human.push_str(&format!(
-                "{s}  {}\n",
-                if known {
+            let from = if closed {
+                Source::Not("other_source".into(), "not in the active journal source".into())
+            } else {
+                source(repo, &s, None)?
+            };
+            let mut row = json!({ "session": s, "source": journal_store::source_of(repo, &s), "added": 0,
+                                  "skipped": true, "agent": agent::agent_of(repo, &s)? });
+            let told = match from {
+                Source::Known(path) => {
+                    let added = resync_one(repo, &s, &path)?;
+                    total += added;
+                    row["added"] = json!(added);
+                    row["skipped"] = json!(false);
                     format!("{added} added")
-                } else if closed {
-                    "not in the active journal source".into()
-                } else {
-                    "transcript not here".into()
                 }
-            ));
-            rows.push(json!({ "session": s, "source": journal_store::source_of(repo, &s), "added": added,
-                              "skipped": !known }));
+                Source::Not(reason, why) => {
+                    row["reason"] = json!(reason);
+                    row["message"] = json!(why);
+                    why
+                }
+            };
+            human.push_str(&format!("{s}  {told}\n"));
+            rows.push(row);
         }
         let pushed = try_push_journals(repo)?;
         return Ok(Out::new(
@@ -251,20 +295,30 @@ pub fn resync_cmd(repo: &Repo, session: Option<String>, transcript: Option<PathB
     }
     let s = journal::resolve_session(repo, session)?;
     journal_store::appendable(repo, &s)?;
-    let source = journal_store::source_of(repo, &s);
-    if transcript.is_none() && journal_state(repo, &s).transcript.is_none() {
-        return Err(Error::new(USAGE, "no_transcript", "this session's transcript path is unknown; pass --transcript"));
-    }
-    let added = resync_one(repo, &s, transcript.as_deref())?;
+    let path = match source(repo, &s, transcript.as_deref())? {
+        Source::Known(path) => path,
+        Source::Not(slug, why) => return Err(Error::new(USAGE, &slug, why)),
+    };
+    let added = resync_one(repo, &s, &path)?;
     let pushed = try_push_journals(repo)?;
     Ok(Out::new(
         format!("added {added} event(s) to {s}"),
-        json!({ "session": s, "source": source, "added": added, "journal": pushed }),
+        json!({ "session": s, "source": journal_store::source_of(repo, &s), "added": added, "journal": pushed,
+                "agent": agent::agent_of(repo, &s)?, "transcript": path }),
     )
     .next(format!("spruce usage --session {s}")))
 }
 
-fn resync_one(repo: &Repo, s: &str, transcript: Option<&std::path::Path>) -> Result<usize> {
-    let added = agent::reread_transcript(repo, s, transcript)?;
+fn resync_one(repo: &Repo, s: &str, path: &Path) -> Result<usize> {
+    let agent = agent::agent_of(repo, s)?;
+    let native = match crate::native::check(s, agent.as_deref(), path)? {
+        Some(f) => f != Format::Claude,
+        None => agent.is_some_and(|a| a != AGENT),
+    };
+    let added = if native {
+        crate::native::import(repo, s, Some(path), crate::native::Part::Whole)?
+    } else {
+        agent::reread_transcript(repo, s, Some(path))?
+    };
     Ok(added + resync_subagents(repo, s)?)
 }
