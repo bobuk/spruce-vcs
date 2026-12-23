@@ -39,6 +39,12 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "excerpt source"):
             check.artifacts(self.root)
 
+    def test_excerpt_order(self):
+        # Line 5 closes "merged", line 10 closes "structural"; the row "]" is a part of both.
+        self.change("manifest.json", '"line": 10,\n          "text": "]"', '"line": 5,\n          "text": "]"')
+        with self.assertRaisesRegex(ValueError, "excerpt order"):
+            check.artifacts(self.root)
+
     def test_incorrect_timing(self):
         self.change("narration-ru.md", "| 39s", "| 93s")
         with self.assertRaisesRegex(ValueError, "timing/order"):

@@ -77,11 +77,17 @@ def artifacts(root):
             require(" ".join(prose.split()) in " ".join(page.get_text().split()), f"stale PDF body on {key}")
             blocks = re.findall(r"```\w*\n(.*?)\n```", body, re.S)
             rows = [line for block in blocks for line in block.splitlines()]
+            reached = {}
             for row, loc in zip(rows, slide["excerpts"], strict=True):
                 require(row == loc["text"] and row.strip() in page.get_text(), "excerpt " + row)
                 if "record" in loc:
                     record = records[loc["record"]]
                     require(key == "opening" or record["scene"] == slide["scene"], "wrong capture scene")
+                    # A short row such as "]" is a part of many lines: the order catches a wrong one.
+                    # Two rows may share a line.
+                    output = (loc["record"], loc["field"])
+                    require(loc["line"] >= reached.get(output, 1), "excerpt order " + row)
+                    reached[output] = loc["line"]
                     original = record[loc["field"]].splitlines()[loc["line"]-1]
                 else:
                     require(key == "install" and loc["source"] == "../../README.md", "installation source")
