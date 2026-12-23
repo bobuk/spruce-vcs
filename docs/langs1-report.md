@@ -189,8 +189,17 @@ conflicts were merged again after each change. With the measured revision:
 | swift | 672 | 67 | 22 | 308 | 297 | 127 |
 | all | 4482 | 529 | 259 | 2375 | 1578 | 599 |
 
+- The repositories, all on github.com: Alamofire/Alamofire, App-vNext/Polly, AutoMapper/AutoMapper, catchorg/Catch2,
+  composer/composer, DapperLib/Dapper, fmtlib/fmt, gabime/spdlog, google/gson, h2o/h2o, Humanizr/Humanizer,
+  JetBrains/Exposed, jqlang/jq, junit-team/junit-framework, Kotlin/kotlinx.coroutines, ktorio/ktor, libuv/libuv,
+  micropython/micropython, mockito/mockito, NLog/NLog, onevcat/Kingfisher, Quick/Nimble, raysan5/raylib,
+  ReactiveX/RxJava, ReactiveX/RxSwift, realm/SwiftLint, sebastianbergmann/phpunit, serilog/serilog, SFML/SFML,
+  spring-projects/spring-security, square/kotlinpoet, square/okio, square/retrofit, symfony/console,
+  symfony/http-foundation, symfony/http-kernel, Tencent/rapidjson, twigphp/Twig, vapor/vapor, yhirose/cpp-httplib. To
+  repeat it: `cargo run --release -p spruce-vcs-merge --example replay -- <clone> --lang <language> --dump <folder>`;
+  histories go on, so later clones hold more merges.
 - The 270 clean results that differ from the commit were compared with it and both sides in a diff that shows which side
-  each line is from (for long ones, its first 24 to 30 lines). The person who merged had added, sorted or reworded
+  each line is from (of long ones, only the beginning). The person who merged had added, sorted or reworded
   something, or placed additions in another order. Wrong ones found on the way (an import edited on one side and removed on
   the other) became a rule and a test. In the final state no lost or doubled code was found; this is a reading of diffs,
   no build or test run of those projects.
