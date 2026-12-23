@@ -11,7 +11,7 @@
 //!   changed it wrote it ([`preserved`]).
 
 use super::{Body, Chunk, File, More, content, file, items, line_start, merge3, share, squash};
-use crate::lang::{Lang, Role, Strict, text};
+use crate::lang::{Added, Lang, Role, Strict, text};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Parser, Tree};
 
@@ -21,24 +21,31 @@ use tree_sitter::{Node, Parser, Tree};
 pub(crate) struct Form {
     bom: bool,
     crlf: bool,
+    /// Markdown: some version does not end its last line, which its grammar takes for an error. Whether the merge does.
+    last_line: Option<bool>,
 }
 
 impl Form {
     pub fn differs(&self) -> bool {
-        self.bom || self.crlf
+        self.bom || self.crlf || self.last_line.is_some()
     }
     pub fn strip(&self, s: &str) -> String {
         let s = if self.bom { s.trim_start_matches('\u{feff}') } else { s };
-        if self.crlf { s.replace("\r\n", "\n") } else { s.to_string() }
+        let mut s = if self.crlf { s.replace("\r\n", "\n") } else { s.to_string() };
+        if self.last_line.is_some() && !s.ends_with('\n') {
+            s.push('\n');
+        }
+        s
     }
     pub fn restore(&self, s: &str) -> String {
+        let s = if self.last_line == Some(false) { s.strip_suffix('\n').unwrap_or(s) } else { s };
         let s = if self.crlf { s.replace('\n', "\r\n") } else { s.to_string() };
         if self.bom { format!("\u{feff}{s}") } else { s }
     }
 }
 
 /// The form of the three versions, or why no merge of them can be sure of its text.
-pub(crate) fn form(texts: [&str; 3]) -> Result<Form, String> {
+pub(crate) fn form(lang: Lang, texts: [&str; 3]) -> Result<Form, String> {
     let marker = |l: &str| {
         ["<<<<<<<", "|||||||", "=======", ">>>>>>>"]
             .iter()
@@ -64,7 +71,10 @@ pub(crate) fn form(texts: [&str; 3]) -> Result<Form, String> {
     if boms.iter().any(|b| *b != boms[0]) {
         return Err("only some versions start with a byte order mark".into());
     }
-    Ok(Form { bom: boms[0], crlf })
+    let ended = texts.map(|s| s.is_empty() || s.ends_with('\n'));
+    let cut = lang == Lang::Markdown && ended.contains(&false);
+    let last_line = cut.then(|| wanted(ended[0], ended[1], ended[2]).unwrap_or(true));
+    Ok(Form { bom: boms[0], crlf, last_line })
 }
 
 /// The three versions parse without an error, read as this language, and their directives pair up.
@@ -154,6 +164,35 @@ fn agree<'a>(
 
 // ---------- cutting ----------
 
+/// The children of `parent`, those of the nodes that only hold a part of the list ([`Strict::flat`]) in their stead,
+/// without the closing bracket where the grammar makes it a node with a name.
+pub(crate) fn kids<'t>(s: &Strict, parent: Node<'t>) -> Vec<Node<'t>> {
+    let mut out = vec![];
+    for k in (0..parent.child_count()).filter_map(|i| parent.child(i)) {
+        if s.flat.contains(&k.kind()) {
+            out.extend(kids(s, k));
+        } else if k.kind() != "block_end" {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// The declaration at `kids[at]` goes on in later nodes ([`Strict::cluster`]), comments and attributes between them:
+/// the index of the last one, and where it ends.
+pub(crate) fn cluster(lang: Lang, s: &Strict, kids: &[Node], at: usize, src: &[u8]) -> Option<(usize, usize)> {
+    let key = (s.cluster)(kids[at], src)?;
+    let mut last = None;
+    for (i, k) in kids.iter().enumerate().skip(at + 1) {
+        if (s.cluster)(*k, src).as_ref() == Some(&key) {
+            last = Some((i, k.end_byte()));
+        } else if k.is_named() && !matches!(lang.role(*k, src), Role::Trivia) {
+            break;
+        }
+    }
+    last
+}
+
 fn comment(n: Node) -> bool {
     n.kind().contains("comment")
 }
@@ -188,7 +227,7 @@ pub(crate) fn members_start(lang: Lang, src: &str, body: Node) -> Option<usize> 
     let kids: Vec<Node> = (0..body.child_count()).filter_map(|i| body.child(i)).collect();
     let (mut open, mut header, mut members) = (body.start_byte(), false, 0);
     for k in &kids {
-        if matches!(k.kind(), "}" | "#endif") {
+        if matches!(k.kind(), "}" | "#endif" | "end" | "block_end") {
             break;
         }
         if lang.header_part(body, *k) {
@@ -203,10 +242,14 @@ pub(crate) fn members_start(lang: Lang, src: &str, body: Node) -> Option<usize> 
             open = k.end_byte();
         }
     }
-    if members == 0 && header && !body.kind().starts_with("preproc_") {
+    if members == 0 && header && body.kind().starts_with("enum") {
         return None;
     }
     let inside: Vec<Node> = kids.into_iter().filter(|k| k.start_byte() >= open && k.is_named()).collect();
+    // a body that begins with its first member (indentation, no bracket): the line of that member is its own
+    if open == body.start_byte() && inside.first().is_some_and(|k| k.start_byte() == open) {
+        return Some(line_start(src, open, 0));
+    }
     Some(after_opening(src, open, &inside, body.end_byte()))
 }
 
@@ -234,9 +277,12 @@ pub(crate) fn signature_end(src: &str, n: Node, end: usize) -> usize {
     fn body(n: Node) -> Option<Node> {
         n.child_by_field_name("body").or_else(|| {
             let mut kids = (0..n.named_child_count()).filter_map(|i| n.named_child(i));
-            let holds = ["function_body", "compound_statement", "block"];
+            let holds = ["function_body", "compound_statement", "block", "do_block"];
             match n.kind() {
                 "template_declaration" => kids.next_back().and_then(body),
+                "member_declaration" => kids.next().and_then(body),
+                // `f <- function(x) { ... }`
+                "binary_operator" => n.child_by_field_name("rhs").and_then(body),
                 _ => kids.find(|c| holds.contains(&c.kind())),
             }
         })
@@ -249,7 +295,9 @@ pub(crate) fn signature_end(src: &str, n: Node, end: usize) -> usize {
 /// How far the prefix of the first declaration is the file's header: up to the last blank line between comments (not
 /// inside one).
 pub(crate) fn header_end(lang: Lang, src: &str, root: Node, prefix: usize) -> Option<usize> {
-    let mut ends: Option<usize> = None;
+    // `#!` counts only as the first line: it stays there, whatever becomes of the declaration below it
+    let first = |c: Node| matches!(c.kind(), "comment" | "script_tag") && src.starts_with("#!");
+    let mut ends: Option<usize> = root.child(0).filter(|c| first(*c)).and_then(|_| src.find('\n')).map(|i| i + 1);
     let mut at = 0;
     let mut gap = |from: usize, to: usize| {
         if let Some(i) = src[from..to].rfind("\n\n") {
@@ -502,7 +550,6 @@ fn path(c: &Chunk) -> Vec<String> {
 /// no agreement to remove it.
 pub(crate) fn edited_imports(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), String> {
     let at = |l: &[Chunk], k: &str| l.iter().position(|c| c.key == k);
-    let import = |c: &Chunk| c.key.starts_with("import ");
     // what stands in `x` where `b[i]` stood, and is an edit of it
     let edit = |x: &[Chunk], i: usize| -> Option<String> {
         let from = b[..i].iter().rev().find_map(|c| at(x, &c.key)).map_or(0, |p| p + 1);
@@ -529,15 +576,36 @@ pub(crate) fn edited_imports(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<()
     Ok(())
 }
 
-/// Both sides changed statements: each run of them must still stand behind the same declaration.
-pub(crate) fn same_runs(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), String> {
-    let has = |l: &[Chunk], k: &str| l.iter().any(|c| c.key == k);
-    for z in b.iter().filter(|c| c.key.starts_with("the statements ")) {
-        if !has(o, &z.key) || !has(t, &z.key) {
+/// Both sides changed statements: each run of them must still stand behind the same declaration, and what one side
+/// wrote at the end of a run must not meet a declaration the other put right behind it whose order matters.
+pub(crate) fn same_runs(s: &Strict, b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), String> {
+    let at = |l: &[Chunk], k: &str| l.iter().position(|c| c.key == k);
+    let end = |c: &Chunk| c.body.render().lines().map(squash).rfind(|l| !l.is_empty());
+    for z in b.iter().filter(|c| c.key.starts_with(RUN)) {
+        let (Some(i), Some(j)) = (at(o, &z.key), at(t, &z.key)) else {
             return Err(format!("{} moved while both sides changed statements", z.key));
+        };
+        for (x, y, j) in [(&o[i], t, j), (&t[j], o, i)] {
+            if end(x) == end(z) {
+                continue;
+            }
+            let run = Added { key: x.key.clone(), anon: true, text: x.body.render() };
+            for new in y[j + 1..].iter().take_while(|c| at(b, &c.key).is_none()) {
+                if !new.key.starts_with(RUN) && !((s.apart)(&run, &added(new)) && !runs_too(new)) {
+                    return Err(format!("the order of {} and {}, which the other side adds, matters", z.key, new.key));
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// What the key of a run of statements starts with (`lib.rs`, `runs`).
+pub(crate) const RUN: &str = "the statements ";
+
+/// A declaration that is computed where it stands, as statements are.
+fn runs_too(c: &Chunk) -> bool {
+    c.anon || ["field ", "property ", "var ", "val "].iter().any(|w| c.key.starts_with(w))
 }
 
 /// A name added by both sides, by one of them inside a branch of `#if` and by the other outside it or in another.
@@ -694,9 +762,17 @@ pub(crate) fn arrange(
     }
     in_order(s, b, o, t, &out)?;
     one_value(b, o, t)?;
-    apart(b, o, t, &out)?;
+    apart(s, b, o, t, &out)?;
     one_name(b, o, t, &out)?;
     Ok(out)
+}
+
+fn added(c: &Chunk) -> Added {
+    Added { key: c.key.clone(), anon: c.anon, text: c.body.render() }
+}
+
+fn import(c: &Chunk) -> bool {
+    c.key.starts_with("import ")
 }
 
 fn free(s: &Strict, c: &Chunk) -> bool {
@@ -721,7 +797,7 @@ fn in_order(s: &Strict, b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) ->
     let places: Vec<[Option<usize>; 3]> = out.iter().map(|c| [&pb, &po, &pt].map(|p| p.get(&c.key).copied())).collect();
     for (j, y) in out.iter().enumerate() {
         for (i, x) in out[..j].iter().enumerate() {
-            if free(s, x) && free(s, y) {
+            if (free(s, x) && free(s, y)) || (import(x) && import(y) && (s.apart)(&added(x), &added(y))) {
                 continue;
             }
             let before = |v: usize| Some(places[i][v]? < places[j][v]?);
@@ -776,8 +852,7 @@ fn kind(c: &Chunk) -> Kind<'_> {
 
 /// Whether two declarations can stand in either order: ours adds one and theirs the other at the same place.
 fn independent(x: &Chunk, y: &Chunk) -> bool {
-    let runs = |c: &Chunk| c.anon || ["field ", "property ", "var "].iter().any(|w| c.key.starts_with(w));
-    if (x.anon && runs(y)) || (y.anon && runs(x)) {
+    if (x.anon && runs_too(y)) || (y.anon && runs_too(x)) {
         return false;
     }
     // two new cases of an enum with one value
@@ -841,7 +916,8 @@ fn one_value(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), String> {
 
 /// What ours and theirs add between the same two declarations stands in an order nobody wrote: fine only for what
 /// does not depend on it.
-fn apart(b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) -> Result<(), String> {
+fn apart(s: &Strict, b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) -> Result<(), String> {
+    let independent = |x: &Chunk, y: &Chunk| independent(x, y) && (s.apart)(&added(x), &added(y));
     let keys = |l: &[Chunk]| -> HashSet<String> { l.iter().map(|c| c.key.clone()).collect() };
     let (kb, ko, kt) = (keys(b), keys(o), keys(t));
     for between in out.split(|c| ko.contains(&c.key) && kt.contains(&c.key)) {
@@ -884,6 +960,7 @@ fn one_name(b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) -> Result<(), 
 pub(crate) fn preserved(lang: Lang, [b, o, t]: [&File; 3], m: &File, moved: &HashSet<String>) -> Result<(), String> {
     let Some(s) = lang.strict() else { return Ok(()) };
     same_text("the file's header", [&b.header, &o.header, &t.header], &m.header)?;
+    header_once([b, o, t], m)?;
     lists(s, [&b.members, &o.members, &t.members], &m.members, moved)?;
     same_text("the file's end", [&b.footer, &o.footer, &t.footer], &m.footer)
 }
@@ -904,6 +981,19 @@ fn same_text(what: &str, [b, o, t]: [&str; 3], m: &str) -> Result<(), String> {
     match wanted(b, o, t) {
         Some(w) if squash(w) != squash(m) => Err(format!("the merge would change {what}")),
         _ => Ok(()),
+    }
+}
+
+/// A comment that is the file's header on one side and stands right on the first declaration on the other is one
+/// comment: the merge must not have it at both places.
+fn header_once(versions: [&File; 3], m: &File) -> Result<(), String> {
+    let count = |f: &File, l: &str| -> usize {
+        let of = |s: &str| s.lines().filter(|x| x.trim() == l).count();
+        of(&f.header) + f.members.iter().map(|c| of(&c.prefix)).sum::<usize>()
+    };
+    match content(&m.header).into_iter().find(|l| versions.iter().all(|f| count(f, l) < count(m, l))) {
+        Some(l) => Err(format!("the merge would have the header line {l:?} twice")),
+        None => Ok(()),
     }
 }
 

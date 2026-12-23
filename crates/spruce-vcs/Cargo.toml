@@ -22,6 +22,7 @@ path = "src/main.rs"
 default = [
     "javascript", "typescript", "python", "rust", "go", "lua", "ruby", "json", "toml",
     "java", "kotlin", "swift", "c", "cpp", "csharp", "php",
+    "scala", "dart", "elixir", "zig", "bash", "markdown", "hcl", "haskell", "r",
 ]
 javascript = ["spruce-vcs-merge/javascript"]
 typescript = ["spruce-vcs-merge/typescript"]
@@ -39,6 +40,15 @@ c = ["spruce-vcs-merge/c"]
 cpp = ["spruce-vcs-merge/cpp"]
 csharp = ["spruce-vcs-merge/csharp"]
 php = ["spruce-vcs-merge/php"]
+scala = ["spruce-vcs-merge/scala"]
+dart = ["spruce-vcs-merge/dart"]
+elixir = ["spruce-vcs-merge/elixir"]
+zig = ["spruce-vcs-merge/zig"]
+bash = ["spruce-vcs-merge/bash"]
+markdown = ["spruce-vcs-merge/markdown"]
+hcl = ["spruce-vcs-merge/hcl"]
+haskell = ["spruce-vcs-merge/haskell"]
+r = ["spruce-vcs-merge/r"]
 
 [dependencies]
 spruce-vcs-core.workspace = true
