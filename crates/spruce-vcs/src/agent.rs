@@ -108,6 +108,13 @@ automatically into the git journal by hooks — you do not need to do anything f
 - When done: `spruce finish --desc "<final description>"` (commit + push + ready).
 - Humans review in the viewer or with `spruce review`. Before finishing, check `spruce status` and
   `spruce review`: address requested changes (they show up there), then `spruce finish` again.
+- Reviewers also comment on lines. `spruce status` lists the threads nobody resolved (JSON: `review_threads`), each
+  with its id, the file and lines where they are now, and the text; an outdated one shows the lines as they were
+  reviewed. `spruce review --thread <id>` shows one whole. Answer with
+  `spruce review --reply <id> --comment "<text>"`; when it is done, `spruce review --resolve <id>`.
+  A thread that requests a fix (`blocking`) keeps the branch from landing until it is resolved: a push, a reply or an
+  approval does not end it. Fix it, checkpoint, say in a reply what you did, then resolve it; when you disagree, reply
+  and leave it open for the human.
 - To wait for a human after `spruce finish`, `spruce branch wait --timeout 600` blocks until the branch is merged,
   closed or reviewed (`--for main` also wakes on a move of main); exit 3 = nothing yet: rerun the
   `recommended_next_commands` wait (its `--from` keeps what happened in between).
@@ -130,7 +137,8 @@ automatically into the git journal by hooks — you do not need to do anything f
 - `spruce revert <task>` undoes a merged task through a new branch (a human merges it).
 - GitHub PRs (through the user's `gh` login): `spruce pr sync` keeps a task's PR discussion in its records;
   `spruce pr show` prints it (comment ids, line comments, CI, attachments: `--files <dir>` writes them out); a
-  review that requested changes shows in `spruce review`/`spruce status` like a spruce one. Answer with
+  review that requested changes shows in `spruce review`/`spruce status` like a spruce one. Threads on lines go both
+  ways with a sync: answer and resolve them as above, then `spruce pr sync`. Answer other comments with
   `spruce pr reply --to <id> --body "<text>"`. `spruce pr open` only when the user asks; it pushes code only.
 - To try another approach from an earlier point of a session: `spruce start --from-step N "<summary>"` (see
   `spruce journal list`); the new task starts from the working tree at that step.
@@ -163,6 +171,7 @@ pub(crate) const OLD_SKILLS: &[&str] = &[
     "37dc20dd6645990d17bffc67b0ecade6b8ada091", // 0.7.0
     "5b06cbae9384cd4b0ec54a62317c2b4d947795ac",
     "cd889447cd13794e03cf91b077ceb3a8fb1806e3",
+    "0240683aca37cc792a91f359a9389c1d8a2eeedf",
 ];
 
 /// `<repo>/.claude`; without a project `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
@@ -362,6 +371,9 @@ fn record_hook(agent: &str, h: &Hook, from_cursor: bool) -> Result<Option<String
     let done = handle_step(&repo, agent, h);
     if let Err(e) = &done {
         log(&repo, &format!("{}: {} ({})", h.event, e.message, e.slug));
+    }
+    for line in repo.take_publication_notices() {
+        log(&repo, &line);
     }
     if done.is_ok() && journal_spool::anything_waits(&repo.root) {
         repo.journal_replay();
@@ -931,6 +943,9 @@ pub fn flush_cmd(session: String, transcript: Option<PathBuf>, delay: u64) -> Re
     if done.as_ref().is_err_and(|e: &Error| e.slug == "unknown_session") {
         pruned(&repo); // meanwhile
         return Ok(());
+    }
+    for line in repo.take_publication_notices() {
+        log(&repo, &line);
     }
     if let Err(e) = &done {
         log(&repo, &format!("late flush: {} ({})", e.message, e.slug));

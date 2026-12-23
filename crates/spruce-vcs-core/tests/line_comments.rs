@@ -1,6 +1,10 @@
 //! Threads on lines of a branch's diff through the library: making them, following their lines through what happens to
 //! the branch, and the requested fixes that keep it from landing.
 
+#[path = "../../spruce-vcs/tests/common/github.rs"]
+#[allow(dead_code)]
+mod github;
+
 use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::meta::{self, Status};
 use spruce_vcs_core::ops::{branch, setup, work};
@@ -19,7 +23,9 @@ fn isolated() -> Vec<(String, String)> {
         ("GIT_CONFIG_VALUE_0", "false"),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
-    .to_vec()
+    .into_iter()
+    .chain([("PATH".to_string(), github::path_with_gh())])
+    .collect()
 }
 
 fn opts(who: &str) -> Options {
@@ -53,6 +59,7 @@ impl World {
         std::fs::write(dir.join("gone.txt"), "going\n").unwrap();
         std::fs::write(dir.join("logo.bin"), b"\0\x01\x02").unwrap();
         setup::init(dir.clone(), None, Some(root.join("remote.git")), DEFAULT_CONFIG, opts("Dev")).unwrap();
+        github::make_private(&dir);
         let w = World { _tmp: tmp, dir };
         branch::start(&w.dev(), vec!["Task".into()], Some("t1".into()), false, None).unwrap();
         w.write("a.txt", &numbered(10).replace("line 5\n", "line five\n").replace("line 8\n", ""));
@@ -355,6 +362,7 @@ fn replies_at_the_same_time_are_all_kept() {
         let dir = w.dir.parent().unwrap().join(format!("c{n}"));
         let from = w.dir.parent().unwrap().join("remote.git");
         setup::clone(from.to_str().unwrap().into(), dir.clone(), opts("Dev")).unwrap();
+        github::make_private(&dir);
         dir
     };
     let dirs: Vec<PathBuf> = (0..2).map(clone).chain([w.dir.clone(), w.dir.clone()]).collect();

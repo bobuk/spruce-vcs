@@ -4,13 +4,14 @@
 //! `--remote` it is always the active one, on its own remote: the project's with `journal.mode = "normal"`, the
 //! journal repository with `remote`.
 
+use crate::anonymous::{Ids, Kind};
 use crate::error::{Error, GENERAL, LOCKED, Result, USAGE};
 use crate::journal::{self, PREFIX};
 use crate::journal_cache::{self as cache, Want};
 use crate::journal_dest as dest;
 use crate::journal_spool::Spool;
 use crate::journal_store::{self as store, Left, LocalStore, Removed, Store};
-use crate::journal_sync::{self as sync, BOTH, META_PREFIX};
+use crate::journal_sync::{self as sync, BOTH, META_PREFIX, Ns};
 use crate::meta::{self, Status};
 use crate::output::Out;
 use crate::repo::Repo;
@@ -87,6 +88,16 @@ fn evaluate(repo: &Repo, from: &Store, remote: bool, limit_ms: i64) -> Vec<Verdi
     let mut refs: BTreeMap<String, (Refs, Refs)> = BTreeMap::new();
     let mut lists = sync::list_all(j, &BOTH.map(|ns| ns.local().to_string()));
     lists.extend(sync::list_all(j, &BOTH.map(|ns| ns.tracking(j))));
+    // the public copies of journals that are here: they go with the journal and say nothing it does not
+    let ids = Ids::existing(j);
+    let own: BTreeMap<String, String> =
+        ids.iter().flat_map(|i| lists[0].keys().map(|s| (i.id(Kind::Session, s), s.clone()))).collect();
+    let mut copies: BTreeMap<String, (Refs, Refs)> = BTreeMap::new();
+    for (id, c) in sync::list(j, sync::PUBLIC_PREFIX) {
+        if let Some(s) = own.get(&id) {
+            copies.entry(s.clone()).or_default().0.push((format!("{}{id}", sync::PUBLIC_PREFIX), c));
+        }
+    }
     let mut lists = lists.into_iter();
     for (ns, list) in BOTH.iter().zip(lists.by_ref()) {
         for (s, c) in list {
@@ -96,6 +107,10 @@ fn evaluate(repo: &Repo, from: &Store, remote: bool, limit_ms: i64) -> Vec<Verdi
     for (ns, list) in BOTH.iter().zip(lists) {
         let prefix = ns.tracking(j);
         for (s, c) in list {
+            if let Some(session) = own.get(&s).filter(|_| *ns == Ns::Meta) {
+                copies.entry(session.clone()).or_default().1.push((format!("{prefix}{s}"), c));
+                continue;
+            }
             // without --remote, tracking refs only add evidence for sessions we have locally
             if remote || refs.contains_key(&s) {
                 refs.entry(s.clone()).or_default().1.push((format!("{prefix}{s}"), c));
@@ -112,7 +127,14 @@ fn evaluate(repo: &Repo, from: &Store, remote: bool, limit_ms: i64) -> Vec<Verdi
         let evs = events.by_ref().take(local.len() + tracking.len()).map(|e| e.unwrap_or_default()).collect();
         (s, local, tracking, evs)
     });
-    judge(repo, found, waiting, limit_ms)
+    let mut all = judge(repo, found, waiting, limit_ms);
+    for v in &mut all {
+        if let Some((local, tracking)) = copies.remove(&v.session) {
+            v.local.extend(local);
+            v.tracking.extend(tracking);
+        }
+    }
+    all
 }
 
 /// The verdicts on sessions: (session, local refs, tracking refs, the events of each of its journals), and the steps
@@ -127,7 +149,16 @@ fn judge(
     // every record at once; when one of them cannot be read, each by itself
     let all: std::cell::OnceCell<Option<BTreeMap<String, Status>>> = Default::default();
     let all = || {
-        let list = || Some(meta::list(&repo.git).ok()?.into_iter().map(|(m, _)| (m.name, m.status)).collect());
+        let list = || {
+            let mut all: BTreeMap<String, Status> =
+                meta::list(&repo.git).ok()?.into_iter().map(|(m, _)| (m.name, m.status)).collect();
+            // (a public copy of a journal that was pruned here names this clone's tasks as others see them)
+            if let Some(ids) = Ids::existing(repo) {
+                let named: Vec<(String, Status)> = all.iter().map(|(n, s)| (ids.id(Kind::Task, n), *s)).collect();
+                all.extend(named);
+            }
+            Some(all)
+        };
         all.get_or_init(list).as_ref()
     };
     let mut status: BTreeMap<String, Option<Status>> = BTreeMap::new();
@@ -407,6 +438,7 @@ pub fn prune_source_cmd(
         if let Some(j) = from.refs_repo(repo) {
             files.extend(taken.iter().map(|s| crate::search::cache_file(j, s)));
             files.extend(cache::files_of(j, taken.iter()));
+            sync::forget_copies(j, taken.iter());
         }
         let rest = store::erase(files);
         let mut cleared = cleared?;
@@ -465,7 +497,8 @@ fn sizes(repo: &Repo, from: &Store) -> (u64, u64) {
     }
     let Some(j) = from.refs_repo(repo) else { return (0, 0) };
     let (full, meta) = (PREFIX.trim_end_matches('/'), META_PREFIX.trim_end_matches('/'));
-    (disk_usage(j, &[full, meta]), disk_usage(j, &[meta]))
+    let public = sync::PUBLIC_PREFIX.trim_end_matches('/');
+    (disk_usage(j, &[full, meta, public]), disk_usage(j, &[meta, public]))
 }
 
 /// Disk usage of objects reachable from `globs` and not from code (branches, main, metadata, marks).

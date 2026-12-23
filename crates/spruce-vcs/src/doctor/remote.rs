@@ -26,8 +26,25 @@ pub enum Reach {
     Unknown,
 }
 
-/// Sort what git, ssh and curl say (in English: `LC_ALL=C`).
-fn sorted(err: &str, local: bool) -> Reach {
+impl Reach {
+    /// As an outcome.
+    pub fn word(self) -> &'static str {
+        match self {
+            Reach::Reached => "reachable",
+            Reach::Offline => "offline",
+            Reach::Auth => "not_authorized",
+            Reach::HostKey => "host_key",
+            Reach::Missing => "missing",
+            Reach::MissingOrDenied => "missing_or_denied",
+            Reach::MayAsk => "may_ask",
+            Reach::Timeout => "timeout",
+            Reach::Unknown => "unknown",
+        }
+    }
+}
+
+/// Sort what git, ssh and curl say of the remote at `url` (in English: `LC_ALL=C`).
+pub fn sorted(err: &str, url: &str) -> Reach {
     let err = err.to_ascii_lowercase();
     let says = |words: &[&str]| words.iter().any(|w| err.contains(w));
     if says(&["host key verification failed", "remote host identification has changed"]) {
@@ -63,7 +80,7 @@ fn sorted(err: &str, local: bool) -> Reach {
     } else if says(&["does not appear to be a git repository", "no such file or directory"]) {
         Reach::Missing
     } else if says(&["repository not found", "' not found", "returned error: 404", "could not be found"]) {
-        if local { Reach::Missing } else { Reach::MissingOrDenied }
+        if is_local(url) { Reach::Missing } else { Reach::MissingOrDenied }
     } else {
         Reach::Unknown
     }
@@ -116,31 +133,45 @@ fn plain_ssh(dir: &Path, limit: Limit) -> Option<String> {
     (Path::new(program).file_name()? == "ssh").then_some(command)
 }
 
-/// Ask `to` (the name of a remote, or an address) for its HEAD.
-fn reach(dir: &Path, to: &str, url: &str, limit: Limit) -> Reach {
-    let mut c = git(dir);
-    c.args(["-c", "credential.interactive=never", "ls-remote", "--quiet", "--", to, "HEAD"]);
-    let mut asks = false;
-    if let Some(host) = ssh_host(url)
-        && let Some(ssh) = plain_ssh(dir, limit)
-    {
+/// An ssh that asks nobody, for git.
+pub struct Unasked {
+    pub command: String,
+    /// The key agent may ask the person, so it is left out: a login that fails may be good with it.
+    pub without_agent: bool,
+}
+
+/// `None`: no address of `urls` is one of ssh, or git runs another program than plain ssh here, which is left as it is.
+pub fn unasked(dir: &Path, urls: &[&str], limit: Limit) -> Option<Unasked> {
+    let hosts: Vec<String> = urls.iter().filter_map(|u| ssh_host(u)).collect();
+    let ssh = if hosts.is_empty() { None } else { plain_ssh(dir, limit) }?;
+    let without_agent = hosts.iter().any(|host| {
         let mut how = Command::new("ssh");
-        how.args(["-G", "--", &host]);
+        how.args(["-G", "--", host]);
         quiet(&mut how);
         let said = limit.run(&mut how).text().unwrap_or_default();
         let agent = said.lines().find_map(|l| l.strip_prefix("identityagent ")).unwrap_or("SSH_AUTH_SOCK");
         let socket = if agent == "SSH_AUTH_SOCK" { std::env::var(agent).unwrap_or_default() } else { agent.into() };
-        asks = may_ask(&socket);
-        let mut ssh = format!("{ssh} -o BatchMode=yes -o ConnectTimeout=2 -o ControlMaster=no -o UpdateHostKeys=no");
-        if asks {
-            ssh.push_str(" -o IdentityAgent=none");
-        }
-        c.env("GIT_SSH_COMMAND", ssh);
+        may_ask(&socket)
+    });
+    let mut command = format!("{ssh} -o BatchMode=yes -o ConnectTimeout=2 -o ControlMaster=no -o UpdateHostKeys=no");
+    if without_agent {
+        command.push_str(" -o IdentityAgent=none");
+    }
+    Some(Unasked { command, without_agent })
+}
+
+/// Ask `to` (the name of a remote, or an address) for its HEAD.
+fn reach(dir: &Path, to: &str, url: &str, limit: Limit) -> Reach {
+    let mut c = git(dir);
+    c.args(["-c", "credential.interactive=never", "ls-remote", "--quiet", "--", to, "HEAD"]);
+    let ssh = unasked(dir, &[url], limit);
+    if let Some(ssh) = &ssh {
+        c.env("GIT_SSH_COMMAND", &ssh.command);
     }
     match limit.run(&mut c) {
         Ran::Done { ok: true, .. } => Reach::Reached,
-        Ran::Done { err, .. } => match sorted(&String::from_utf8_lossy(&err), is_local(url)) {
-            Reach::Auth if asks => Reach::MayAsk,
+        Ran::Done { err, .. } => match sorted(&String::from_utf8_lossy(&err), url) {
+            Reach::Auth if ssh.is_some_and(|s| s.without_agent) => Reach::MayAsk,
             r => r,
         },
         Ran::Timeout => Reach::Timeout,
@@ -157,46 +188,48 @@ fn reach_check(id: &str, what: &str, to: &str, url: &str, found: Option<Reach>) 
         (None, Some(g)) if g.host == "github.com" => "gh auth login --hostname github.com".into(),
         _ => ask.clone(),
     };
-    match found.unwrap_or(Reach::Timeout) {
-        Reach::Reached => Check::ok(id, R, "reachable", format!("{what} ({at}) can be read")),
+    let found = found.unwrap_or(Reach::Timeout);
+    let word = found.word();
+    match found {
+        Reach::Reached => Check::ok(id, R, word, format!("{what} ({at}) can be read")),
         Reach::Offline => {
             let why = format!(
                 "the machine of {what} ({at}) cannot be reached: check the network, a VPN or a proxy, then ask again"
             );
-            Check::blocker(id, R, "offline", why).because(Cause::Network).run(ask)
+            Check::blocker(id, R, word, why).because(Cause::Network).run(ask)
         }
         Reach::Auth => {
             let why = format!("{what} ({at}) does not accept the login of this machine, or there is none: log in");
-            Check::blocker(id, R, "not_authorized", why).because(Cause::Auth).run(login)
+            Check::blocker(id, R, word, why).because(Cause::Auth).run(login)
         }
         Reach::HostKey => {
             let why = format!(
                 "the key of the machine of {what} ({at}) is not known here, or it is another one than before: compare it with \
                  the one its owner publishes before you accept it"
             );
-            Check::blocker(id, R, "host_key", why).because(Cause::Auth).run(login)
+            Check::blocker(id, R, word, why).because(Cause::Auth).run(login)
         }
         Reach::Missing => {
             let why =
                 format!("there is no repository at the address of {what} ({at}): correct the address or make it again");
-            Check::blocker(id, R, "missing", why).run(ask)
+            Check::blocker(id, R, word, why).run(ask)
         }
         Reach::MissingOrDenied => {
             let why = format!(
                 "the host says that {what} ({at}) is not there; it says the same of a private one this login may not see: \
                  check the address, then the login"
             );
-            Check::blocker(id, R, "missing_or_denied", why).run(ask).run(login)
+            Check::blocker(id, R, word, why).run(ask).run(login)
         }
         Reach::MayAsk => {
             let why = format!("{what} ({at}) needs a key of an agent that may ask you first, so it was not tried");
-            Check::incomplete(id, R, "may_ask", why).run(ask)
+            Check::incomplete(id, R, word, why).run(ask)
         }
         Reach::Timeout => Check::timed_out(id, R, &format!("{what} ({at})")).run(ask),
         Reach::Unknown => {
             let why =
                 format!("{what} ({at}) cannot be read, and what git says fits no known reason: the command shows it");
-            Check::incomplete(id, R, "unknown", why).run(ask)
+            Check::incomplete(id, R, word, why).run(ask)
         }
     }
 }
@@ -314,7 +347,7 @@ fn seen_check(id: &str, what: &str, urls: &[String], found: Option<Seen>) -> Che
 
 // ---- both repositories ----
 
-fn strings(v: &Value) -> Vec<String> {
+pub fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
 }
 
@@ -333,6 +366,10 @@ pub fn probes(facts: &Shared, repo: &Value, root: &Path) -> Vec<Probe> {
         all.push(asks(facts, move |l| reach(&at, &name, &url, l), |f, v| f.project = Some(v)));
         let urls = strings(&repo["push_urls"]);
         all.push(asks(facts, move |l| seen_all(&to, &urls, l), |f, v| f.project_seen = Some(v)));
+        if repo["spruce"] == true {
+            let (at, urls) = (root.to_path_buf(), strings(&repo["push_urls"]));
+            all.push(asks(facts, move |l| publications::ask(&at, &urls, l), |f, v| f.publications = v));
+        }
     }
     if let Some(url) = journal_url(repo) {
         let (at, to, same) = (root.to_path_buf(), root.to_path_buf(), url.clone());
@@ -354,7 +391,7 @@ pub fn checks(f: &Facts) -> Vec<Check> {
         let url = strings(&repo["fetch_urls"]).into_iter().next().unwrap_or_default();
         all.push(reach_check("remote.project", "the project's remote", name, &url, f.project).at_most(most));
         let urls = strings(&repo["push_urls"]);
-        all.push(seen_check("visibility.project", "the project's repository", &urls, f.project_seen));
+        all.push(seen_check("visibility.project", "the project's repository", &urls, f.seen_by()));
     } else {
         let why = if f.repo().is_some() { "this repository has no remote" } else { "there is no repository here" };
         all.extend(["remote.project", "visibility.project"].map(|id| Check::not_applicable(id, R, why)));
@@ -704,8 +741,9 @@ mod tests {
             ("fatal: Could not read from remote repository.", Reach::Unknown),
             ("SECRET", Reach::Unknown),
         ] {
-            assert_eq!(sorted(says, false), want, "{says}");
+            assert_eq!(sorted(says, "git@github.com:o/r.git"), want, "{says}");
         }
+        assert_eq!(sorted("fatal: repository '/x' not found", "/x"), Reach::Missing);
     }
 
     #[test]

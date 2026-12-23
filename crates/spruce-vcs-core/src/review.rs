@@ -328,6 +328,8 @@ fn edit<T>(
         repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
         Ok((m, r, done))
     };
+    // the retries too are one publication
+    let _publication = repo.publication();
     let mut n = 0;
     loop {
         match repo.holding(attempt) {

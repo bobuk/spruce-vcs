@@ -440,6 +440,7 @@ fn change_from<T>(
         repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
         Ok(m)
     };
+    let _publication = repo.publication();
     for n in 0..3 {
         match repo.holding(|| attempt(fetched && n == 0)) {
             Ok(m) => return Ok(m),

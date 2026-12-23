@@ -30,6 +30,7 @@ exit codes and suggests `recommended_next_commands`.
 - [Core concepts](#core-concepts)
 - [Command reference](#command-reference)
 - [Configuration](#configuration)
+- [Public repositories](#public-repositories)
 - [Safe mode](#safe-mode)
 - [Protecting main](#protecting-main)
 - [The viewer](#the-viewer)
@@ -206,6 +207,7 @@ refs/spruce/branches/<branch>     branch metadata history: branch.toml, descript
 refs/spruce/journal/<session>     agent journal: one commit per step, snapshots as second parents
 refs/spruce/marks/<mark>          mark history: mark.toml, one commit per event, the target as second parent
 refs/marks/<mark>                 the commit the mark points to (`git checkout marks/<mark>`)
+refs/spruce/journal-meta/<id>     a journal without its text, on a remote that others can read
 .spruce/config.toml (in main)     repository policy, see Configuration
 <git dir>/spruce/config.toml      personal overrides (not committed)
 ```
@@ -213,7 +215,8 @@ refs/marks/<mark>                 the commit the mark points to (`git checkout m
 Each metadata commit's message is the event (`start`, `push <sha>`, `desc`, `ready`, `close`, `merge <sha>`) and
 its parents are the previous metadata commit and the branch head, so merged and closed branches stay reachable and
 `git log refs/spruce/branches/<branch>` is the audit log of a task. They come with
-spruce's own fetches, not with a plain `git fetch`.
+spruce's own fetches, not with a plain `git fetch`. A remote that is not known to be private has anonymous copies of
+records and marks instead, under names like `task-<id>`: see [Public repositories](#public-repositories).
 
 A record written here that the remote has not taken (a refused push, no network) stays through every fetch and goes out
 with the next `spruce push` that succeeds; `spruce status` and `spruce doctor` say how many wait. When a record was changed
@@ -227,7 +230,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 
 | Command | What it does |
 |---|---|
-| `spruce init [PATH] [--remote URL \| --create-remote PATH] [--local-main] [--no-lock-driver]` | Set up spruce in a directory (runs `git init` if needed) and add the refspecs of journals. If the remote has no `main`, seed it: an empty repository gets a default `.spruce/config.toml` and an initial commit. Ends detached at `main`. `--create-remote` creates a bare repository and uses it as the remote. `--local-main` keeps `main` as a local branch (`main = "local"`): no remote is needed, merges move the local branch with compare-and-swap, fetch never moves it; with a remote, task branches and their metadata still go there, main does not. Also sets up the lock-file merge driver (below) unless `--no-lock-driver`: `.gitattributes` lines (in the initial commit of a new repository, else left for you to commit) and git config. |
+| `spruce init [PATH] [--remote URL \| --create-remote PATH] [--local-main] [--no-lock-driver]`, also `spruce setup` | Set up spruce in a directory (runs `git init` if needed) and add the refspecs of journals. Says who can read the remote and what it will get ([Public repositories](#public-repositories)). If the remote has no `main`, seed it: an empty repository gets a default `.spruce/config.toml` and an initial commit. Ends detached at `main`. `--create-remote` creates a bare repository and uses it as the remote. `--local-main` keeps `main` as a local branch (`main = "local"`): no remote is needed, merges move the local branch with compare-and-swap, fetch never moves it; with a remote, task branches and their metadata still go there, main does not. Also sets up the lock-file merge driver (below) unless `--no-lock-driver`: `.gitattributes` lines (in the initial commit of a new repository, else left for you to commit) and git config. |
 | `spruce clone URL [DEST] [--path DIR]...` | Clone a spruce repository and leave it detached at `main`; configures the lock-file merge driver when `.gitattributes` asks for it. With `--path`, a partial clone (`--filter=blob:none`) with a sparse checkout of those directories (see [Sparse worktrees](#sparse-worktrees)). |
 | `spruce merge-driver install [--no-attributes]` | Set up the lock-file and structural merge drivers in this repository: git config, and `.gitattributes` lines for every known lock file and source file type (commit them; or, with `--no-attributes`, put the lines in `<git dir>/info/attributes`: see [No spruce files in the tree](#no-spruce-files-in-the-tree)). In a bare repository only the git config (see [Merging through `git merge-tree`](#merging-through-git-merge-tree-programs-such-as-the-cm-train)). |
 | `spruce merge-driver code O A B PATH` | The structural merge driver, run by git (`%O %A %B %P`) for source files: a line merge first, and where that conflicts a merge by declarations (see "Code merges by declarations"); exit 1 on a conflict. |
@@ -251,12 +254,13 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `repository`, `attributes`, `driver.lock`, `driver.code` | A repository that is broken, not just absent; the `.gitattributes` rules in effect and the merge drivers they name |
 | `disk.*`, `access.*` | Room (a warning below 1 GiB, a blocker at none) and the right to read and write, for the worktree, git, spruce, journal and temporary folders |
 | `remote.project`, `remote.journal` | Whether the remotes can be read: `offline`, `timeout`, `not_authorized`, `missing`, or `missing_or_denied` when the host does not say which |
-| `visibility.*`, `journal.delivery`, `journal.content` | Where the journal goes and whether everybody may read it there (asked with `gh`); full content in a public place is pointed out by itself |
+| `visibility.*`, `journal.delivery`, `journal.content` | Where the journal goes, whether everybody may read it there (asked with `gh`), and how much of it is sent by the policy in force; full content in a public place is pointed out by itself |
+| `publications` | What the project's remote has of journals, records and marks already. Full ones that others may read are a warning, with the commands that take them away ([Public repositories](#public-repositories)) |
 | `journal.mode`, `.queue`, `.transcripts`, `.unsent` | The settings in effect; steps that wait to be written, finished steps the journal lacks (`spruce journal resync --all` adds them), and sessions not sent yet: three separate counts |
 | `signing` | Whether the key git signs with is ready, locked or missing. Nothing is signed |
 | `fsmonitor`, `paths.secrets`, `repository.metadata` | git's fsmonitor daemons whose repository is gone (macOS); tracked files whose [path class](#path-classes) is `local`; records not on the remote |
 
-It reads only. No agent is started, no ref fetched, no step imported or sent, and nobody is asked for a password. Slow
+It reads only. No agent is started, no ref changes, no step is imported or sent, and nobody is asked for a password. Slow
 questions run at the same time, 3 seconds each and 10 in all; what does not answer by then is stopped and reported.
 Contents of files, keys, logins and what tools print are never shown.
 
@@ -410,8 +414,8 @@ approve, or someone with write access to `main` pushes there. Afterwards `spruce
 files names the reviews it went by (the trailer `Spruce-Review`, a commit of the branch's metadata, which stays when the
 branch is gone), and verify asks these reviews again, by the rules of that time. It reports the commit and the files
 when approvals are missing (`owner_approvals_missing`), when there is no such record (`owner_evidence_missing`: a push
-with plain git, or a program that did not ask), and never by what is approved later. Landings from before the file are
-fine.
+with plain git, a program that did not ask, or a clone of a remote that gets [no reviews](#public-repositories)), and
+never by what is approved later. Landings from before the file are fine.
 
 ### GitHub pull requests
 
@@ -591,7 +595,8 @@ message = ""                # message of checkpoint commits; empty = no message,
 enabled = true              # record every agent step
 mode = "normal"             # normal: refs/spruce/journal/<session> here | local: files in .git/spruce | remote: a git
                             # database of its own, exchanged with the private repository `remote` names
-push = "all"                # all | metadata (no tool output, thinking, transcripts, snapshots) | none
+# push = "all"              # all | metadata (which steps, when; no text, no names) | none. Not set: all for a private
+                            # repository on github.com, metadata for any other: see "Public repositories"
 fetch = "all"               # all | none: fetch teammates' journals on every fetch and clone
 snapshots = true            # snapshot the working tree after each step (enables `spruce restore --step N`)
 snapshot_ignore = [...]     # folders never snapshotted unless committed: __pycache__, .venv, node_modules, target, ...
@@ -649,7 +654,7 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `journal.enabled` | `true` | Record agent steps at all. |
 | `journal.mode` | `"normal"` | Where journals are kept: `normal` (this repository's git objects), `local` (ordinary files, never sent) or `remote` (a repository of their own). See [Where journals are kept](#where-journals-are-kept). |
 | `journal.remote` | none | With `mode = "remote"`: the journal repository, an absolute path, SSH or HTTPS address. Read from the personal config only. |
-| `journal.push` | `"all"` | `all`: push journals with the branch; `metadata`: push a stripped copy (events without tool output, thinking, transcripts and snapshots); `none`: do not push them (with `mode = "normal"` they still are git objects of this clone). |
+| `journal.push` | by who can read the remote | `all`: push journals with the branch; `metadata`: push a copy that says which steps there were and when, with no text and no names; `none`: do not push them (with `mode = "normal"` they still are git objects of this clone). Not set: `all` when the remote is a private repository on github.com, `metadata` when it is public or unknown; with `mode = "remote"`, `all`. See [Public repositories](#public-repositories). |
 | `journal.fetch` | `"all"` | `all`: fetch the journals others pushed; `none`: never. |
 | `journal.snapshots` | `true` | Working-tree snapshot after each writing step. |
 | `journal.record_messages` | `true` | Store agent replies. |
@@ -793,8 +798,8 @@ one; the output says which. `spruce journal prune --remote` deletes in the activ
   `remote`, neither the clone's git objects nor the project's remote ever get events, attachments, transcripts or
   snapshots, and merge commits have no `Spruce-Journal` line. Journal refspecs that spruce had added to
   `remote.<name>.fetch` are removed; yours stay.
-- What `normal` mode has already published stays published. Remove it with `spruce journal prune --remote` before the
-  change; forks, clones and the host's caches keep what they have. git history is not rewritten.
+- What `normal` mode has already published stays published (`spruce doctor` says what that is). Remove it with
+  `spruce journal prune --remote` before the change; forks, clones and the host's caches keep what they have. git history is not rewritten.
 - Code and tasks are published as ever: checkpoints of the task branch (every file git does not ignore), its name and
   description. A task an agent starts by itself is named after the first words of the prompt: `auto_start = false`
   stops that.
@@ -807,7 +812,8 @@ one; the output says which. `spruce journal prune --remote` deletes in the activ
 
 ### Nothing of spruce leaves my computer
 
-For a public repository, or any remote that should get code and nothing else, set both in the personal config:
+A remote that is public or unknown gets metadata only, by default ([Public repositories](#public-repositories)). For one
+that should get code and nothing else, set both in the personal config:
 
 ```toml
 # .git/spruce/config.toml
@@ -828,7 +834,7 @@ clones the project; the personal file wins.
   share them. A lock or a review binds nobody else; `lock`, `locks` and `review` say so, `status` and `doctor` say that
   records are local. Back up `.git` if you need them.
 - **What was published stays on the remote** until you delete it there: `git push origin --delete <ref>` for each ref
-  `git ls-remote origin 'refs/spruce/*' 'refs/marks/*'` lists. First set `records = "local"` in every clone and run
+  `git ls-remote origin 'refs/spruce/*' 'refs/marks/*'` lists (`spruce doctor` sorts them). First set `records = "local"` in every clone and run
   `spruce records` there, so that no fetch of theirs takes the deletions over.
 - **Switching back** to `"remote"` publishes nothing by itself. The clone stays local until `spruce records publish`
   has shown you what would go and you repeat it with `--yes` (or take the remote's with `spruce records discard`).
@@ -1109,6 +1115,84 @@ Programs that merge without a work tree (the CM train, servers holding bare copi
 - **Exit codes.** `git merge-tree` exits 0 for a clean merge (the first line of its output is the tree) and 1 for a
   conflict: the conflicted paths follow the tree (with `--name-only`), and their blobs in the tree hold standard
   `<<<<<<<` / `=======` / `>>>>>>>` markers.
+
+## Public repositories
+
+Agents' work says a lot about the people behind it: prompts, command output, paths, names. So before every publication
+spruce finds out who can read the place a push really goes to, and **a remote that is public or unknown gets short
+metadata only**.
+
+**Who can read it.** The destination is what `git push` would use: `remote.<name>.pushurl`, else `url`, after
+`insteadOf` and `pushInsteadOf`; with several push URLs the most public one counts. For a repository on github.com
+spruce asks the installed GitHub CLI, for exactly that repository: `gh repo view` (no prompts, at most 5 seconds). Only the
+answer "private" makes it private. No `gh`, not logged in, no answer in time, an answer spruce does not understand, a
+repository that was renamed, one that all of an enterprise can read, another host, a folder: unknown, handled like
+public. The answer holds for one publication with its retries; the next one asks again, so a repository made public gets
+nothing more from then on.
+
+| What | Private repository on github.com | Public or unknown |
+|---|---|---|
+| Journals, `journal.push` not set | `all`: full journals | `metadata` |
+| Journals, `journal.push` set | as set | as set |
+| Task records and marks | as they are | anonymous copies, always |
+| Lock table | as it is | as it is: people, branches, paths, reasons |
+| Branches, commits, trailers, authors, files | ordinary git | ordinary git, unchanged |
+
+A command that publishes to a public or unknown remote says so in one line on stderr, with what goes there; with
+`--json`, stdout stays one JSON document, and its field `publication` has the same
+([docs/json.md](docs/json.md)).
+
+**What is in the metadata.** For each step of a journal: its number, time (UTC, seconds), kind (`prompt`, `tool`, ...; a
+kind spruce does not know is `other`), whether it changed files, whether the session is kept, and identifiers of the
+session, the agent and the task. For a task: status, commit ids, revisions, times, its parent task. For a mark: target,
+paused or not, time. No names, prompts, summaries, output, paths, descriptions, reviews, reasons, snapshots or
+transcripts, and no reasoning steps at all. The names are identifiers such as `task-<32 hex digits>`, made with a secret
+that stays in this clone (`.git/spruce/anonymous.key`): nobody can test a guessed name against them. The commits are by
+`spruce <spruce@public>`, say only the kind of event, and have no other commit behind them than copies like these.
+
+Your own clone keeps and shows everything in full, under the real names. Other clones see the copies: `spruce branch list`,
+`spruce mark list` and `spruce journal sessions` have them under the identifiers, with the right statuses and targets,
+and `git checkout marks/mark-<id>` works. What somebody does with such a mark or task arrives in your clone under its name.
+
+Reviews are not in the copies. What `merge.required_approvals` and
+[path owners](#path-owners-spruceowners) ask for is therefore counted in the clone that lands: approvals given there, and
+those of the pull request (`spruce pr sync`). In another clone, also in CI, `spruce verify` has no reviews to look at and
+reports landings of protected files as `owner_evidence_missing`: run it in the clone that landed them.
+
+**Choosing.** The first of these that is set decides about journals: a program's `Options::journal_push`,
+`.git/spruce/config.toml` (yours), `.spruce/config.toml` (the project's), then the table above. To send full journals to
+a public or unknown remote anyway, for example to a private server that is not GitHub, choose it personally:
+
+<!-- journal-example: normal -->
+```toml
+# .git/spruce/config.toml
+[journal]
+push = "all"                # or "metadata", or "none"
+```
+
+- `push = "all"` never publishes full task or mark records: it is about journals only. To publish no records at all,
+  see [Nothing of spruce leaves my computer](#nothing-of-spruce-leaves-my-computer).
+- **Configs from before.** Up to 0.9.2 the template that `spruce init` wrote had `push = "all"` in it. Nobody chose that
+  line, so it does not count: it is recognised by its comment, or by the first line of the template when the comment is
+  gone. In doubt it does not count either, and the line about the remote says so. spruce never rewrites a config. The
+  same words in the personal config always count.
+- `journal.mode = "local"` and `"remote"` work as before: nothing is sent, or everything goes to the journal repository
+  you named (`push` defaults to `all` there; with `metadata` it gets the same copies).
+
+**What is there already.** `spruce doctor` (its check `publications`) lists the refs on the server itself and tells apart full
+journals, old metadata (up to 0.9.2 it held prompts and tool input), metadata as it is now, full and anonymous records,
+marks and the lock table: how many, which refs, and the command that takes the unsafe ones away. It tells an empty remote
+from one it cannot reach. A copy counts as safe once all of its history was looked at; what could not be read in time is
+counted as the worse kind, and no command names it. It never deletes anything there, with `--fix` neither, and does not put
+such a command among the ones it recommends to run next: run it yourself, for example
+
+```sh
+git push origin --delete refs/spruce/journal/<session> refs/spruce/branches/<branch>
+```
+
+This cannot guarantee that the data is gone: a server may keep the objects and serve them by id, and forks, caches,
+backups and every clone made before have them. Ask the host to purge them, and revoke each credential that was published.
+Your clone keeps its full records and journals.
 
 ## Safe mode
 
@@ -1551,7 +1635,7 @@ The typed methods on `Repo` are the API for programs:
 | Area | Methods |
 |---|---|
 | Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`, `override_reason`; typed `Merged` / `MergeError`), `merge_blockers(name, head)` (what the [merge policy](#merge-policy), path owners included, has against landing it: ask before moving main yourself), `branch_merged(name, merged_as, merged_by)` |
-| Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push`, `journal_sources`, `journal_source(session)`, `journal_sessions_in(source)`, `take_journal_warnings`, `journal_export(&Select, have, &mut writer)`, `journal_import(&mut reader, &ImportOpts)`, `journal_have(&Select, into, &mut writer)` (`spruce_vcs_core::journal_stream`: one content at a time in memory) |
+| Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push`, `journal_policy` (what a push would send now, and who decided), `last_publication` and `take_publication_notices` (who can read what was sent), `journal_sources`, `journal_source(session)`, `journal_sessions_in(source)`, `take_journal_warnings`, `journal_export(&Select, have, &mut writer)`, `journal_import(&mut reader, &ImportOpts)`, `journal_have(&Select, into, &mut writer)` (`spruce_vcs_core::journal_stream`: one content at a time in memory) |
 | History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
 | Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |
 | Worktrees | `prepare_worktree(dir, rules)` (dependencies cloned or installed per language) |

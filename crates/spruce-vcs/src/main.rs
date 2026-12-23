@@ -86,6 +86,7 @@ enum Cmd {
         cmd: safe::SafeCmd,
     },
     /// Set up spruce in a directory; seeds main on the remote if it is empty
+    #[command(visible_alias = "setup")]
     Init {
         path: Option<PathBuf>,
         /// Any git URL (GitHub, GitLab, ssh, a local path)
@@ -1352,7 +1353,7 @@ fn prints_contents(cmd: &Cmd) -> bool {
 fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
     // these look for finished worktrees to remove, in the background (d-0017)
     let prune = matches!(cmd, Cmd::Status | Cmd::Start { .. } | Cmd::Commit { .. });
-    let out = match op_name(&cmd) {
+    let mut out = match op_name(&cmd) {
         Some(name) => {
             let args: Vec<String> = std::env::args().skip(1).collect();
             repo.op(name, &args, || run_cmd(repo, cmd))
@@ -1364,6 +1365,15 @@ fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
     }
     for w in repo.take_journal_warnings() {
         safe::say(&format!("warning: {w}"));
+    }
+    // who can read what this command sent, when others can
+    for line in repo.take_publication_notices() {
+        safe::say(&line);
+    }
+    if let (Ok(out), Some(p)) = (&mut out, repo.last_publication())
+        && let Some(data) = out.data.as_object_mut()
+    {
+        data.entry("publication").or_insert(p);
     }
     out
 }

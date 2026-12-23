@@ -102,10 +102,7 @@ fn task_cycle_with_slash_names() {
     env.git(&a, &["switch", "-q", "--detach"]);
     let opts = Options {
         identity: Some(Identity { name: "CM".into(), email: "cm@example.com".into(), signing_key: None }),
-        git_env: vec![
-            ("GIT_CONFIG_GLOBAL".into(), env.gitconfig.to_string_lossy().into_owned()),
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        ],
+        git_env: env.git_env(),
         ..Options::default()
     };
     let repo = Repo::open(&a, opts).unwrap();

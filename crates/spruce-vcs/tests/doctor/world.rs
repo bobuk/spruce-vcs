@@ -15,6 +15,9 @@ pub const SECRET: &str = "S3NT1NEL";
 pub const SPRUCE: &str = env!("CARGO_BIN_EXE_spruce");
 /// The instructions of spruce 0.1.0, which knew no `run`, `pr` and `sparse`.
 pub const OLD: &str = include_str!("../fixtures/doctor/SKILL-0.1.0.md");
+/// Time enough for every probe on a machine that is busy with other tests as well. The tests of what happens when there
+/// is not enough set limits of their own.
+pub const PATIENT: &str = "probe_ms=60000;round_ms=120000";
 
 pub struct World {
     _tmp: tempfile::TempDir,
@@ -70,7 +73,7 @@ impl World {
         c.current_dir(dir).env_clear().stdin(Stdio::null());
         c.env("HOME", &self.home).env("PATH", &self.bin).env("TMPDIR", self.root.join("tmp"));
         c.env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
-        c.env("SPRUCE_CACHE_DIR", self.root.join("cache"));
+        c.env("SPRUCE_CACHE_DIR", self.root.join("cache")).env("SPRUCE_TEST_DOCTOR", PATIENT);
         c.envs(self.env.iter().map(|(k, v)| (k, v)));
         c
     }

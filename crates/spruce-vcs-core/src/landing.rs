@@ -159,12 +159,14 @@ fn violation(kind: &str, message: String) -> Violation {
 
 /// Which of the landings `checked` (newest first; `before`: the commit below the last one) changed protected files
 /// without their owners: each by the rules of the commit it went onto, by what it changed on main, and by the reviews of
-/// the metadata commit it names. `metas`: the branches and their metadata commits.
+/// the metadata commit it names. `metas`: the branches and their metadata commits; `copies`: the landings of which only a
+/// public copy of the record is here, which has no reviews.
 fn owner_violations(
     repo: &Repo,
     checked: &[Landing],
     before: Option<&Landing>,
     metas: &HashMap<String, (meta::BranchMeta, String)>,
+    copies: &HashMap<&str, &meta::BranchMeta>,
 ) -> Result<HashMap<String, Violation>> {
     let git = &repo.git;
     let mut found = HashMap::new();
@@ -213,7 +215,11 @@ fn owner_violations(
             continue;
         };
         let Some((name, (m, record))) = l.branch.as_deref().and_then(|b| metas.get_key_value(b)) else {
-            report(evidence, protected, "protected, and the branch with the reviews has no metadata".into());
+            let why = match copies.contains_key(l.commit.as_str()) {
+                true => "the record here is a public copy, which has no reviews: verify it in the clone that landed it",
+                false => "the branch with the reviews has no metadata",
+            };
+            report(evidence, protected, format!("protected, and {why}"));
             continue;
         };
         if !records.contains_key(name.as_str()) {
@@ -319,6 +325,16 @@ pub fn verify(repo: &Repo) -> Result<Report> {
     let (people_file, verify_file) = (people_file.map(|(_, f)| f), verify_file.map(|(_, f)| f));
     let metas: HashMap<String, (meta::BranchMeta, String)> =
         meta::list(&repo.git)?.into_iter().map(|(m, c)| (m.name.clone(), (m, c))).collect();
+    // a record that only came as a public copy has another name: it is the one that says it landed as this commit
+    let copies: HashMap<&str, &meta::BranchMeta> = metas
+        .values()
+        .map(|(m, _)| m)
+        .filter(|m| crate::anonymous::is_id(crate::anonymous::Kind::Task, &m.name))
+        .flat_map(|m| {
+            let as_was = m.reverted.iter().map(|r| r.merged_as.as_str());
+            m.merged_as.as_deref().into_iter().chain(as_was).map(move |c| (c, m))
+        })
+        .collect();
     // newest first; everything after the oldest spruce landing is checked
     let first = all.iter().rposition(|l| l.branch.is_some());
     let (checked_part, before) = match first {
@@ -335,14 +351,14 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         Some(None) => true,
         None => false,
     };
-    let mut unowned = owner_violations(repo, checked_part, all.get(checked_part.len()), &metas)?;
+    let mut unowned = owner_violations(repo, checked_part, all.get(checked_part.len()), &metas, &copies)?;
     let mut checked = vec![];
     for l in checked_part {
         let mut v = vec![];
         let mut pending = false;
         match &l.branch {
             None => v.push(violation("no_trailers", "a commit on main that is not a spruce landing".into())),
-            Some(b) => match metas.get(b).map(|(m, _)| m) {
+            Some(b) => match metas.get(b).map(|(m, _)| m).or_else(|| copies.get(l.commit.as_str()).copied()) {
                 None if local_only(&l.commit) => pending = true,
                 None => v.push(violation("no_meta", format!("no metadata for branch {b}"))),
                 // a landing that was reverted later (`spruce op undo`): the branch was reopened or closed since

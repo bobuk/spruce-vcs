@@ -2,6 +2,10 @@
 //! (ready, no standing change request, enough approvals), what an override lets past and what it leaves in the record,
 //! and what a program that lands without spruce (CM's train) has to ask itself.
 
+#[path = "../../spruce-vcs/tests/common/github.rs"]
+#[allow(dead_code)]
+mod github;
+
 use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::meta::{self, BranchMeta, Status};
 use spruce_vcs_core::ops::{autopull, branch, merge, setup, work};
@@ -28,7 +32,9 @@ fn isolated() -> Vec<(String, String)> {
         ("GIT_CONFIG_VALUE_0", "false"),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
-    .to_vec()
+    .into_iter()
+    .chain([("PATH".to_string(), github::path_with_gh())])
+    .collect()
 }
 
 fn opts(who: &str) -> Options {
@@ -78,6 +84,7 @@ impl World {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         setup::init(dir.clone(), None, Some(remote.clone()), &config(&required.to_string()), opts("Dev")).unwrap();
+        github::make_private(&dir);
         World { _tmp: tmp, root, dir, remote, safe: false }
     }
 
@@ -662,6 +669,7 @@ fn an_override_lands_and_stays_in_the_record() {
     assert!(!git(&w.remote, &["for-each-ref", "--format=%(refname)"]).contains("refs/heads/t1"));
     let c = w.root.join("fresh");
     setup::clone(w.remote.to_string_lossy().into(), c.clone(), opts("Bob")).unwrap();
+    github::make_private(&c);
     let repo = Repo::open(&c, opts("Bob")).unwrap();
     assert_eq!(repo.branch("t1").unwrap().policy_override.as_ref(), Some(&want));
     let shown = branch::show(&repo, Some("t1".into())).unwrap();
@@ -891,6 +899,7 @@ fn train_world(tmp: &Path, names: &[&str]) -> (PathBuf, PathBuf, Repo) {
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-q", "-m", "start"]);
     git(&work, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    github::make_private(&work);
     git(&work, &["push", "-q", "origin", "main"]);
     let repo = Repo::open(&work, Options { main: Some(Main::Local("main".into())), ..opts("CM") }).unwrap();
     for name in names {

@@ -1,6 +1,10 @@
 //! Path owners (`.spruce/owners`) through the library: the rules, whose approval counts for which change, every way to
 //! land, stacks, and what `verify` finds in what has landed.
 
+#[path = "../../spruce-vcs/tests/common/github.rs"]
+#[allow(dead_code)]
+mod github;
+
 use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::meta::{self, BranchMeta, Status};
 use spruce_vcs_core::ops::{branch, merge, setup, work};
@@ -32,7 +36,9 @@ fn isolated() -> Vec<(String, String)> {
         ("GIT_CONFIG_VALUE_0", "false"),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
-    .to_vec()
+    .into_iter()
+    .chain([("PATH".to_string(), github::path_with_gh())])
+    .collect()
 }
 
 /// `Ann`: Ann <ann@example.com>; `Ann <a@b>`: just that.
@@ -93,6 +99,7 @@ impl World {
         }
         let config = DEFAULT_CONFIG.replace("required_approvals = 0 ", &format!("required_approvals = {required} "));
         setup::init(dir.clone(), None, Some(remote.clone()), &config, opts("Dev")).unwrap();
+        github::make_private(&dir);
         World { _tmp: tmp, root, dir, remote, safe: false }
     }
 
@@ -1139,6 +1146,7 @@ fn train_world(tmp: &Path, names: &[&str]) -> (PathBuf, Repo) {
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-q", "-m", "start"]);
     git(&work, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    github::make_private(&work);
     git(&work, &["push", "-q", "origin", "main"]);
     let repo = open(&work, "CM");
     for name in names {

@@ -1,6 +1,10 @@
 //! `spruce pr` through the library, against a fake `gh` that serves canned GitHub answers (no network) and local
 //! bare repositories as remotes.
 
+#[path = "../../spruce-vcs/tests/common/github.rs"]
+#[allow(dead_code)]
+mod github;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use spruce_vcs_core::config::DEFAULT_CONFIG;
@@ -16,6 +20,7 @@ fn isolated() -> Vec<(String, String)> {
     vec![
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("PATH".into(), github::path_with_gh()),
         // no fsmonitor daemon for test repositories
         ("GIT_CONFIG_COUNT".into(), "1".into()),
         ("GIT_CONFIG_KEY_0".into(), "core.fsmonitor".into()),
@@ -207,6 +212,7 @@ fn world(tmp: &Path) -> (Repo, PathBuf, String) {
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("README.md"), "hi\n").unwrap();
     setup::init(work.clone(), None, Some(bare.clone()), DEFAULT_CONFIG, opts()).unwrap();
+    github::make_private(&work);
     // the contributor's commit, only in the remote's PR ref
     git(&work, &["switch", "-q", "-c", "contrib", "origin/main"]);
     std::fs::write(work.join("greet.txt"), "hello\n").unwrap();
