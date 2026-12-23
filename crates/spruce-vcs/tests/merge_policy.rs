@@ -3,6 +3,7 @@
 
 mod common;
 use common::*;
+use spruce_vcs_core::{BlockerKind, MergeError, MergeOpts, NewCheck, Options, Outcome, Repo};
 
 /// A project with a remote; `required` approvals in its config, on main.
 fn project(required: u32) -> (Env, PathBuf) {
@@ -302,6 +303,227 @@ fn the_viewer_shows_the_blockers_and_asks_again() {
     assert_eq!(env.ok(&dir, &["branch", "show", "t1"])["status"], "merged");
 }
 
+/// `[merge] required_checks` of this clone's own config.
+fn require(dir: &Path, names: &str) {
+    let config = dir.join(".git/spruce/config.toml");
+    std::fs::write(config, format!("[git]\nfetch_fresh_secs = 0\n[merge]\nrequired_checks = {names}\n")).unwrap();
+}
+
+fn check(env: &Env, dir: &Path, task: &str, name: &str, outcome: &str) {
+    env.ok(dir, &["check", "record", name, "--outcome", outcome, "--task", task, "--commit", task]);
+}
+
+#[test]
+fn required_checks_block_until_each_succeeded_at_the_head() {
+    let (env, dir) = project(0);
+    task(&env, &dir, "t1");
+    env.ok(&dir, &["ready"]);
+    // no list, or an empty one, asks for nothing
+    env.ok(&dir, &["merge", "t1", "--dry-run"]);
+    require(&dir, "[]");
+    env.ok(&dir, &["merge", "t1", "--dry-run"]);
+    require(&dir, r#"["test", "lint all"]"#);
+    let both = ["missing_checks"];
+    for args in [&["merge", "t1"][..], &["merge", "t1", "--dry-run"], &["merge", "t1", "--dry-run", "--offline"]] {
+        let v = refused(&env, &dir, args, &both);
+        assert_eq!(v["blockers"][0]["checks"], json!(["test", "lint all"]), "{v:#}");
+        let hints =
+            ["spruce run --check test -- <command>   # on t1", "spruce run --check 'lint all' -- <command>   # on t1"];
+        assert_eq!((&v["blockers"][0]["next"], &v["recommended_next_commands"]), (&json!(hints), &json!(hints)));
+    }
+    let (code, _, err) = raw(&env, &dir, &["merge", "t1"]);
+    assert_eq!(code, 9);
+    assert!(
+        err.contains("t1 has no result of the required check(s) test, lint all at") && err.contains("--check test"),
+        "{err}"
+    );
+    // status knows it too, and does not say merge
+    let v = env.ok(&dir, &["status"]);
+    assert!(v["recommended_next_commands"].to_string().contains("--check test"), "{v:#}");
+    assert!(!v["recommended_next_commands"].to_string().contains("spruce merge"), "{v:#}");
+
+    check(&env, &dir, "t1", "test", "success");
+    check(&env, &dir, "t1", "lint all", "failure");
+    let v = refused(&env, &dir, &["merge", "t1"], &["failed_checks"]);
+    assert_eq!(v["blockers"][0]["checks"], json!(["lint all"]), "{v:#}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("the required check(s) lint all of t1 failed at"),
+        "{v:#}"
+    );
+    // a retry: the last one counts, whichever way it went
+    check(&env, &dir, "t1", "lint all", "success");
+    env.ok(&dir, &["merge", "t1", "--dry-run"]);
+    check(&env, &dir, "t1", "test", "failure");
+    refused(&env, &dir, &["merge", "t1"], &["failed_checks"]);
+    check(&env, &dir, "t1", "test", "success");
+    // another name, or another case of it, is another check
+    check(&env, &dir, "t1", "Test", "failure");
+    env.ok(&dir, &["merge", "t1", "--dry-run"]);
+
+    // a new head has no results; the message says where the old ones are
+    let old = env.git(&dir, &["rev-parse", "t1"]);
+    push(&env, &dir, "t1", "2\n");
+    env.ok(&dir, &["ready"]);
+    let v = refused(&env, &dir, &["merge", "t1"], &["missing_checks"]);
+    let said = v["error"]["message"].as_str().unwrap();
+    assert!(said.contains(&format!("test (the last result, success, is of {})", &old[..10])), "{said}");
+    // one missing and one failed: two blockers
+    check(&env, &dir, "t1", "test", "failure");
+    refused(&env, &dir, &["merge", "t1"], &["missing_checks", "failed_checks"]);
+    let run =
+        |name: &str| env.cmd(env!("CARGO_BIN_EXE_spruce"), &dir, &["run", "--check", name, "--", "true"]).output();
+    assert!(run("test").unwrap().status.success() && run("lint all").unwrap().status.success());
+    let v = env.ok(&dir, &["merge", "t1"]);
+    assert!(v["policy_override"].is_null(), "{v:#}");
+    assert_eq!(env.ok(&dir, &["verify"])["violations"], 0);
+}
+
+#[test]
+fn a_branch_or_a_person_cannot_take_a_required_check_away() {
+    let (env, dir) = project(0);
+    let file = dir.join(".spruce/config.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\nrequired_checks = [] "), "a new project's config names the key");
+    let with = |names: &str| {
+        let new = text.replace("\nrequired_checks = [] ", &format!("\nrequired_checks = {names} "));
+        std::fs::write(&file, new).unwrap();
+    };
+    env.ok(&dir, &["start", "--name", "policy", "Checks"]);
+    with(r#"["test"]"#);
+    env.ok(&dir, &["finish", "--desc", "Checks"]);
+    // the branch's own list holds for its landing already
+    refused(&env, &dir, &["merge", "policy"], &["missing_checks"]);
+    check(&env, &dir, "policy", "test", "success");
+    env.ok(&dir, &["merge", "policy"]);
+    env.ok(&dir, &["switch", "--detach"]);
+    env.ok(&dir, &["start", "--name", "t1", "No checks"]);
+    with("[]");
+    env.ok(&dir, &["finish", "--desc", "No checks"]);
+    require(&dir, "[]");
+    let v = refused(&env, &dir, &["merge", "t1"], &["missing_checks"]);
+    assert_eq!(v["blockers"][0]["checks"], json!(["test"]), "{v:#}");
+    // a personal one adds
+    require(&dir, r#"["mine", "test"]"#);
+    let v = refused(&env, &dir, &["merge", "t1"], &["missing_checks"]);
+    let mut names: Vec<&str> =
+        v["blockers"][0]["checks"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["mine", "test"], "{v:#}");
+    for bad in ["\"test\"", "[1]", "[\"\"]", "[\"a\\nb\"]"] {
+        require(&dir, bad);
+        let (code, v) = env.spruce(&dir, &["status"]);
+        assert_eq!((code, &v["error"]["kind"]), (2, &json!("bad_merge_policy")), "{bad}: {v:#}");
+    }
+}
+
+#[test]
+fn an_override_lets_checks_past_but_not_owners() {
+    let (env, dir) = project(0);
+    env.ok(&dir, &["start", "--name", "owners", "Owners"]);
+    std::fs::write(dir.join(".spruce/owners"), "/t2.txt  ann@example.com\n").unwrap();
+    env.ok(&dir, &["finish", "--desc", "Owners"]);
+    env.ok(&dir, &["merge", "owners"]);
+    require(&dir, r#"["test", "lint"]"#);
+    env.ok(&dir, &["switch", "--detach"]);
+    task(&env, &dir, "t1");
+    env.ok(&dir, &["ready"]);
+    check(&env, &dir, "t1", "lint", "failure");
+    let want = json!({ "reason": "CI is down", "bypassed": ["missing_checks", "failed_checks"] });
+    let v = env.ok(&dir, &["merge", "t1", "--dry-run", "--override", "CI is down"]);
+    assert_eq!(v["policy_override"], want, "{v:#}");
+    assert_eq!(env.ok(&dir, &["merge", "t1", "--override", "CI is down"])["policy_override"], want);
+    assert_eq!(env.ok(&dir, &["branch", "show", "t1"])["policy_override"], want);
+    env.ok(&dir, &["switch", "--detach"]);
+    task(&env, &dir, "t2");
+    env.ok(&dir, &["ready"]);
+    refused(&env, &dir, &["merge", "t2"], &["missing_checks", "missing_owner_approvals"]);
+    refused(&env, &dir, &["merge", "t2", "--override", "CI is down"], &["missing_owner_approvals"]);
+}
+
+#[test]
+fn each_task_of_a_stack_needs_its_own_checks() {
+    let (env, dir) = project(0);
+    require(&dir, r#"["test"]"#);
+    task(&env, &dir, "p");
+    env.ok(&dir, &["ready"]);
+    env.ok(&dir, &["start", "--on", "p", "--name", "c", "Task c"]);
+    push(&env, &dir, "c", "1\n");
+    env.ok(&dir, &["ready"]);
+    // a result of c, at the commit of p too, says nothing of p
+    check(&env, &dir, "c", "test", "success");
+    env.ok(&dir, &["check", "record", "test", "--outcome", "success", "--task", "c", "--commit", "p"]);
+    let v = refused(&env, &dir, &["merge", "--stack", "c"], &["missing_checks"]);
+    assert_eq!((&v["blockers"][0]["branch"], &v["blockers"][0]["checks"]), (&json!("p"), &json!(["test"])), "{v:#}");
+    check(&env, &dir, "p", "test", "failure");
+    refused(&env, &dir, &["merge", "--stack", "c"], &["failed_checks"]);
+    check(&env, &dir, "p", "test", "success");
+    let v = env.ok(&dir, &["merge", "--stack", "c"]);
+    assert_eq!(v["merged"], json!(["p", "c"]), "{v:#}");
+}
+
+#[test]
+fn the_library_and_the_viewer_ask_for_checks_on_every_attempt() {
+    let (env, dir) = project(0);
+    require(&dir, r#"["test", "lint"]"#);
+    task(&env, &dir, "t1");
+    env.ok(&dir, &["ready"]);
+    let head = env.git(&dir, &["rev-parse", "t1"]);
+    let repo = Repo::open(&dir, Options { git_env: env.git_env(), ..Options::from_config() }).unwrap();
+    let kinds =
+        |found: &[spruce_vcs_core::Blocker]| found.iter().map(|b| (b.kind, b.checks.clone())).collect::<Vec<_>>();
+    let test = || vec!["test".to_string()];
+    let both = || vec!["test".to_string(), "lint".to_string()];
+    assert_eq!(kinds(&repo.merge_blockers("t1", None).unwrap()), [(BlockerKind::MissingChecks, both())]);
+    let record = |outcome, name: &str| {
+        repo.record_check(&NewCheck {
+            task: Some("t1".into()),
+            commit: Some(head.clone()),
+            ..NewCheck::new(name, outcome)
+        })
+    };
+    record(Outcome::Failure, "test").unwrap();
+    record(Outcome::Success, "lint").unwrap();
+    let before = refs(&env, &dir);
+    let e = repo.branch_merge("t1", &MergeOpts::default()).unwrap_err();
+    let MergeError::Policy { blockers } = &e else { panic!("{e:?}") };
+    assert_eq!(kinds(blockers), [(BlockerKind::FailedChecks, test())]);
+    assert_eq!((e.slug(), refs(&env, &dir)), ("merge_policy", before.clone()));
+
+    // the viewer: the page says why, the button does not land it
+    let v = env.viewer(&dir, false);
+    let (_, page) = v.get("/branch/t1");
+    assert!(page.contains("data-blocker=\"failed_checks\"") && page.contains("spruce run --check test"), "{page}");
+    let (_, to) = v.post("/branch/t1/merge", &page, &[("override", "now")]);
+    assert!(v.get(&to).1.contains("the required check(s) test of t1 failed"));
+    assert_eq!(refs(&env, &dir), before);
+    record(Outcome::Success, "test").unwrap();
+    let (_, page) = v.get("/branch/t1");
+    assert!(!page.contains("data-blocker"), "{page}");
+    // a failure that came after the page was made, from another clone
+    env.ok(&env.root, &["clone", "remote.git", "other"]);
+    let other = env.root.join("other");
+    env.ok(&other, &["check", "record", "lint", "--outcome", "failure", "--task", "t1", "--commit", &head]);
+    let main = || env.git(&env.root.join("remote.git"), &["rev-parse", "main"]);
+    let was = main();
+    let (_, to) = v.post("/branch/t1/merge", &page, &[]);
+    assert!(v.get(&to).1.contains("the required check(s) lint of t1 failed"));
+    assert_eq!(main(), was);
+    record(Outcome::Success, "lint").unwrap();
+    repo.branch_merge("t1", &MergeOpts::default()).unwrap();
+    assert_ne!(main(), was);
+}
+
+#[test]
+fn an_undo_of_a_landing_needs_checks_too() {
+    let (env, dir) = project(0);
+    task(&env, &dir, "t1");
+    env.ok(&dir, &["ready"]);
+    env.ok(&dir, &["merge", "t1"]);
+    require(&dir, r#"["test"]"#);
+    let v = refused(&env, &dir, &["op", "undo"], &["missing_checks"]);
+    assert!(v["error"]["message"].as_str().unwrap().contains("the results of required checks"), "{v:#}");
+}
+
 #[test]
 fn help_and_documents_say_so() {
     let env = Env::new();
@@ -319,7 +541,7 @@ fn help_and_documents_say_so() {
     has(
         "merge --help",
         &merge,
-        &["--override <REASON>", "merge.required_approvals", "exit 9", "Nothing else is bypassed"],
+        &["--override <REASON>", "merge.required_approvals", "required_checks", "exit 9", "Nothing else is bypassed"],
     );
     let review = help("review");
     has("review --help", &review, &["--approve", "ends a change request", "cannot land until an approval"]);
@@ -329,9 +551,13 @@ fn help_and_documents_say_so() {
     let doc = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
     let ids =
         ["merge_policy", "not_ready", "changes_requested", "missing_approvals", "required_approvals", "--override"];
+    let checks = ["missing_checks", "failed_checks", "required_checks"];
     for p in ["README.md", "SPEC.md", "docs/json.md"] {
         has(p, &doc(p), &ids);
+        has(p, &doc(p), &checks);
     }
+    has("docs/ci.md", &doc("docs/ci.md"), &checks);
+    has("CHANGELOG.md", &doc("CHANGELOG.md"), &checks);
     has("README.md", &doc("README.md"), &["| 9 |", "9 `MergePolicy`", "merge_blockers", "bad_merge_policy"]);
     has("SPEC.md", &doc("SPEC.md"), &["exit 9", "Repo::merge_blockers", "policy_override"]);
     has("docs/json.md", &doc("docs/json.md"), &["policy_override", "bypassed", "bad_override", "ready_head"]);

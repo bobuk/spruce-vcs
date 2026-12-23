@@ -746,6 +746,14 @@ pub fn status(repo: &Repo) -> Result<Out> {
     if !ready {
         blockers.clear();
     }
+    // of the commit that is worked on: what is not pushed yet has not been checked by what was
+    let checks = match (&meta, &record) {
+        (Some(m), Some(c)) => {
+            let here = head.clone().filter(|_| m.status == Status::Open && ahead > 0);
+            crate::checks::of_task(repo, m, c, &here.unwrap_or_else(|| crate::review::head_of(repo, m)))
+        }
+        _ => Default::default(),
+    };
     let unresolved: Vec<Conflict> = meta.as_ref().map(|m| m.conflicts.clone()).unwrap_or_default();
     let parent = meta.as_ref().and_then(|m| crate::stack::parent(repo, m).ok().flatten());
     // locks this branch holds, and other branches' locks on files it changes (committed or not)
@@ -867,6 +875,9 @@ pub fn status(repo: &Repo) -> Result<Out> {
     for l in path_owners.iter().flat_map(crate::owners::PathOwners::lines) {
         human.push_str(&format!("  {l}\n"));
     }
+    for l in checks.lines() {
+        human.push_str(&format!("  {l}\n"));
+    }
     if merging {
         human.push_str("pull in progress\n");
     }
@@ -910,6 +921,7 @@ pub fn status(repo: &Repo) -> Result<Out> {
             "changes_requested": requested,
             "review_threads": threads,
             "path_owners": path_owners,
+            "checks": checks.json(true),
             "overlaps": crate::overlap::to_json(&overlaps),
             "fetched_secs_ago": crate::fetched::secs_ago(repo, Some(&b)),
             "sparse": crate::sparse::to_json(&sparse),

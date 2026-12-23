@@ -214,6 +214,7 @@ main > .card + .card, main > section + section { margin-top: 24px; }
 .pill.merged { color: var(--merged); background: var(--merged-soft); }
 .pill.closed { color: var(--closed); background: var(--closed-soft); }
 .pill.warn { color: var(--warn); background: var(--warn-soft); }
+.pill.failed { color: #b23a2b; background: var(--del); }
 .pill.plain { box-shadow: none; background: var(--surface-2); }
 
 .diffstat { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
@@ -221,7 +222,7 @@ main > .card + .card, main > section + section { margin-top: 24px; }
 .diffstat .d { color: #b23a2b; margin-left: 6px; }
 @media (prefers-color-scheme: dark) {
   .diffstat .a { color: #5fd08a; }
-  .diffstat .d { color: #f0857a; }
+  .diffstat .d, .pill.failed { color: #f0857a; }
 }
 
 /* description text */

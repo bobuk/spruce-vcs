@@ -598,15 +598,20 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
         description,
         ..Default::default()
     };
-    // the reverse is a landing like any other; where that needs approvals, nothing of it is published to wait for them
+    // the reverse is a landing like any other; where that needs approvals or checks, nothing of it is published to wait for them
     let required = crate::policy::required_approvals(repo, Some(&main_now));
     let mut blockers = crate::policy::blockers(&m, &Default::default(), &commit, required);
+    blockers.extend(crate::policy::check_blockers(repo, &m, None, &commit, Some(&main_now)));
     let owners = crate::owners::evaluate(&repo.git, &name, None, &main_now, &tree)?;
     blockers.extend(crate::policy::owner_blockers(repo, &m, None, &commit, owners.as_ref()));
     if !blockers.is_empty() {
-        let who = match blockers.iter().any(|b| b.kind == crate::BlockerKind::MissingApprovals) {
-            true => format!("{required} approval(s)"),
-            false => "the approval of path owners".to_string(),
+        let has = |kind| blockers.iter().any(|b| b.kind == kind);
+        let who = if has(crate::BlockerKind::MissingApprovals) {
+            format!("{required} approval(s)")
+        } else if has(crate::BlockerKind::MissingChecks) {
+            "the results of required checks".to_string()
+        } else {
+            "the approval of path owners".to_string()
         };
         for b in &mut blockers {
             b.next = vec![format!("spruce revert {}", short(after))];

@@ -167,6 +167,23 @@ class Repo:
         in `status()`). `override_reason` (one line) lands it anyway, each branch of a `stack` too, but not past path
         owners (`missing_owner_approvals`, `invalid_owner_rules`); `policy_override` (`reason`, `bypassed`) says so in the result and in
         `branch(name)`. `stack` with `dry_run` is a `ValueError`."""
+    def record_check(
+        self,
+        name: str,
+        outcome: str,
+        task: Optional[str] = None,
+        commit: Optional[str] = None,
+        completed_at: Optional[str] = None,
+        link: Optional[str] = None,
+        output: Optional[str] = None,
+    ) -> JSON:
+        """Record the result of a check (`outcome`: "success" or "failure") of `task` (default: the current one) at
+        `commit` (default: HEAD): `check` with `id`, `task`, `commit`, `name`, `outcome`, `time`, `actor`, `link` and
+        `shared` (others get it from the remote). Text and link are redacted before they are stored; `output` stays in this
+        clone. The last result of a name at a commit counts for `[merge] required_checks`: `merge` refuses with blockers
+        of kind `missing_checks` and `failed_checks`, their names in `checks`."""
+    def checks(self, task: str) -> list[JSON]:
+        """Every recorded result of `task`, oldest first, as this clone knows them."""
     def close(self, names: Optional[Sequence[str]] = None, reason: Optional[str] = None) -> JSON: ...
     def reopen(self, name: str) -> JSON: ...
     def switch(self, name: Optional[str] = None, detach: bool = False) -> JSON: ...

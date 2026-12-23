@@ -11,7 +11,7 @@ use spruce_vcs_core::marks;
 use spruce_vcs_core::ops::{branch as br, merge as mg, setup, work};
 use spruce_vcs_core::output::ok_json;
 use spruce_vcs_core::prepare::Rule;
-use spruce_vcs_core::{Adopt, ErrorKind, Identity, JournalPush, Main, Options, Out, Step};
+use spruce_vcs_core::{Adopt, ErrorKind, Identity, JournalPush, Main, NewCheck, Options, Out, Outcome, Step};
 use std::path::PathBuf;
 
 create_exception!(
@@ -660,6 +660,39 @@ impl Repo {
             }
         };
         if dry_run { self.run_out(py, go) } else { self.run_out(py, || repo.op("merge", &args, go)) }
+    }
+
+    /// Record the result of a check, like `spruce check record`: `outcome` is "success" or "failure"; `task` defaults to
+    /// the current one, `commit` to HEAD, `completed_at` to now. The last result of a name at a commit counts.
+    #[pyo3(signature = (name, outcome, task=None, commit=None, completed_at=None, link=None, output=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn record_check<'py>(
+        &self,
+        py: Python<'py>,
+        name: String,
+        outcome: &str,
+        task: Option<String>,
+        commit: Option<String>,
+        completed_at: Option<String>,
+        link: Option<String>,
+        output: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let outcome = match outcome {
+            "success" => Outcome::Success,
+            "failure" => Outcome::Failure,
+            _ => return Err(PyValueError::new_err("outcome is \"success\" or \"failure\"")),
+        };
+        let new = NewCheck { task, commit, completed_at, link, output, ..NewCheck::new(name, outcome) };
+        let repo = &self.inner;
+        self.run_out(py, || {
+            repo.record_check(&new).map(|r| Out::new(r.human(), serde_json::json!({ "check": r.json() })))
+        })
+    }
+
+    /// Every recorded result of a task, oldest first (no fetch).
+    fn checks<'py>(&self, py: Python<'py>, task: &str) -> PyResult<Bound<'py, PyAny>> {
+        let repo = &self.inner;
+        call(py, || repo.checks(task).map(|all| all.iter().map(|c| c.json()).collect::<Vec<_>>()))
     }
 
     /// Close branches (default: the current one) without merging, like `spruce close`.
