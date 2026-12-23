@@ -134,17 +134,60 @@ impl World {
 
     /// No file of the git directories holds the token: no log, no cache, no state.
     fn nowhere(&self) {
-        fn walk(d: &Path, text: &[u8]) {
-            for e in std::fs::read_dir(d).unwrap().flatten() {
-                if e.file_type().unwrap().is_dir() {
-                    walk(&e.path(), text);
-                } else if let Ok(b) = std::fs::read(e.path()) {
-                    assert!(!b.windows(text.len()).any(|w| w == text), "{}", e.path().display());
-                }
-            }
+        for (p, b, _) in [self.a.join(".git"), self.remote.clone()].iter().flat_map(|d| files(d)) {
+            assert!(!holds(&b, &token()), "{}", p.display());
         }
-        for d in [self.a.join(".git"), self.remote.clone()] {
-            walk(&d, token().as_bytes());
+    }
+
+    /// The journal repository of `journal.mode = "remote"`.
+    fn journals(&self) -> PathBuf {
+        self.env.root.join("journals.git")
+    }
+
+    /// Personal settings `safe`, and journals kept beside the project's git database.
+    fn journals_in(&self, mode: &str, safe: &str) {
+        if !self.journals().exists() {
+            self.env.git(&self.env.root, &["init", "-q", "--bare", "journals.git"]);
+        }
+        let to = if mode == "remote" { format!("remote = \"{}\"\n", self.journals().display()) } else { String::new() };
+        self.personal(&format!("{safe}[journal]\nmode = \"{mode}\"\n{to}push = \"all\"\n"));
+    }
+
+    /// Every object, ref, step (a waiting one too) and snapshot index of those journals. Not the marks of who writes
+    /// or why a push failed, nor the read cache: any reader makes that anew from the journal, and the flush a finished
+    /// turn leaves behind is one, whenever it runs. What may not be in the cache is for [`World::not_cached`].
+    fn kept(&self) -> Files {
+        let base = self.a.join(".git/spruce");
+        let passing = ["writers", "push-error", "fetch-error", "FETCH_HEAD", "journal-cache"];
+        let mut all = files(&base);
+        all.retain(|(p, _, _)| {
+            let of = p.strip_prefix(&base).unwrap();
+            let kinds = ["journal-local/", "journal-remotes/", "journal-spool/", "snapshot-"];
+            kinds.iter().any(|d| of.to_str().unwrap().starts_with(d))
+                && !of.iter().any(|c| passing.contains(&c.to_str().unwrap()))
+        });
+        all.extend(files(&self.journals()));
+        all
+    }
+
+    /// Those journals are as they were.
+    fn same(&self, had: &Files, what: &str) {
+        let now = self.kept();
+        let changed: Vec<&PathBuf> = now.symmetric_difference(had).map(|(p, _, _)| p).collect();
+        assert!(changed.is_empty(), "{what}: {changed:?}");
+    }
+
+    /// The read caches of all journals.
+    fn caches(&self) -> Files {
+        let mut all = files(&self.a.join(".git/spruce"));
+        all.extend(files(&self.journals()));
+        all.retain(|(p, _, _)| p.iter().any(|c| c == "journal-cache"));
+        all
+    }
+
+    fn not_cached(&self, text: &str) {
+        for (p, b, _) in self.caches() {
+            assert!(!holds(&b, text), "{}", p.display());
         }
     }
 
@@ -284,18 +327,37 @@ fn commands_that_publish() {
 
 // ---- spruce safe check ------------------------------------------------------------------------------------------
 
-/// Every file of a folder with its bytes and times.
-fn files(dir: &Path) -> BTreeSet<(PathBuf, Vec<u8>, std::time::SystemTime)> {
-    let mut all = BTreeSet::new();
-    for e in std::fs::read_dir(dir).unwrap().flatten() {
-        let p = e.path();
-        if e.file_type().unwrap().is_dir() {
-            all.extend(files(&p));
-        } else {
-            all.insert((p.clone(), std::fs::read(&p).unwrap_or_default(), e.metadata().unwrap().modified().unwrap()));
+/// Files with their bytes and times.
+type Files = BTreeSet<(PathBuf, Vec<u8>, std::time::SystemTime)>;
+
+/// Every file of a folder. Another process may be at work there: its locks and half-written files that go away
+/// meanwhile are none.
+fn files(dir: &Path) -> Files {
+    fn there<T>(r: std::io::Result<T>) -> Option<T> {
+        match r {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            r => Some(r.unwrap()),
         }
     }
+    fn walk(dir: &Path, all: &mut Files) {
+        for e in there(std::fs::read_dir(dir)).into_iter().flatten().flatten() {
+            let p = e.path();
+            if there(e.file_type()).is_some_and(|t| t.is_dir()) {
+                walk(&p, all);
+            } else {
+                let bytes = std::fs::read(&p).unwrap_or_default();
+                all.extend(there(e.metadata()).map(|m| (p, bytes, m.modified().unwrap())));
+            }
+        }
+    }
+    assert!(dir.is_dir(), "{}", dir.display());
+    let mut all = Files::new();
+    walk(dir, &mut all);
     all
+}
+
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
 }
 
 #[test]
@@ -568,25 +630,6 @@ fn journals_beside_the_project_are_guarded_too() {
     let rule = "safe = true\n[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n";
     for mode in ["local", "remote"] {
         let w = World::new();
-        let journals = w.env.root.join("journals.git");
-        w.env.git(&w.env.root, &["init", "-q", "--bare", journals.to_str().unwrap()]);
-        let set = |safe: &str| {
-            let to = if mode == "remote" { format!("remote = \"{}\"\n", journals.display()) } else { String::new() };
-            w.personal(&format!("{safe}[journal]\nmode = \"{mode}\"\n{to}push = \"all\"\n"));
-        };
-        // every object, step and snapshot index of those journals (not the marks of who writes, why a push failed, nor
-        // the read cache, which any reader makes anew from the journal; `nowhere` looks into it for the secret)
-        let kept = || {
-            let mut all = files(&w.a.join(".git/spruce"));
-            let passing = ["writers", "push-error", "fetch-error", "FETCH_HEAD", "journal-cache"];
-            all.retain(|(p, _, _)| {
-                let of = p.strip_prefix(w.a.join(".git/spruce")).unwrap().to_str().unwrap();
-                ["journal-local/", "journal-remotes/", "snapshot-"].iter().any(|d| of.starts_with(d))
-                    && !p.iter().any(|c| passing.contains(&c.to_str().unwrap()))
-            });
-            all.extend(files(&journals));
-            all
-        };
         let refused = |r: Ran, what: &str| {
             let r = r.silent();
             assert!(![0, 2].contains(&r.code) && r.err.contains(what), "{mode}: {} {}", r.code, r.err);
@@ -603,7 +646,7 @@ fn journals_beside_the_project_are_guarded_too() {
                         "tool_response": { "stdout": out } }),
             )
         };
-        set("safe = true\n");
+        w.journals_in(mode, "safe = true\n");
         // clean turns go as ever: the code to the project's remote, the journal where it belongs
         assert_eq!(hook("SessionStart", json!({ "source": "startup" })).code, 0);
         assert_eq!(hook("UserPromptSubmit", json!({ "prompt": "Add a file" })).code, 0);
@@ -612,14 +655,9 @@ fn journals_beside_the_project_are_guarded_too() {
         let r = hook("Stop", json!({}));
         assert_eq!(r.code, 0, "{}", r.err);
         assert_eq!(w.env.git(&w.remote, &["show", "t1:one.txt"]), "1", "the checkpoint is pushed");
-        assert_eq!(w.env.git(&journals, &["for-each-ref"]).contains("journal/s1"), mode == "remote");
+        assert_eq!(w.env.git(&w.journals(), &["for-each-ref"]).contains("journal/s1"), mode == "remote");
         // what is refused leaves nothing in any of them
-        let same = |had: &BTreeSet<(PathBuf, Vec<u8>, std::time::SystemTime)>| {
-            let now = kept();
-            let changed: Vec<&PathBuf> = now.symmetric_difference(had).map(|(p, _, _)| p).collect();
-            assert!(changed.is_empty(), "{mode}: {changed:?}");
-        };
-        let (before, had) = (w.state(), kept());
+        let (before, had) = (w.state(), w.kept());
         refused(tool(&t), "safe mode");
         refused(hook("UserPromptSubmit", json!({ "prompt": format!("use {t}") })), "safe mode");
         w.write("bad.txt", &t);
@@ -627,7 +665,7 @@ fn journals_beside_the_project_are_guarded_too() {
         std::fs::remove_file(w.a.join("bad.txt")).unwrap();
         refused(w.run(&["run", "--", "true", &t]), "safe mode");
         assert!(w.state() == before, "{mode}");
-        same(&had);
+        w.same(&had, mode);
         assert!(w.log().contains("safe_blocked"), "{}", w.log());
         w.nowhere();
         // a command that may be recorded is, and says where
@@ -636,7 +674,7 @@ fn journals_beside_the_project_are_guarded_too() {
         assert_eq!((v["journal"]["error"].is_null(), v["journal"]["step"].is_u64()), (true, true), "{v:#}");
 
         // recorded before the project had the rule: the audit finds it and names the place
-        set("");
+        w.journals_in(mode, "");
         w.ok(&["journal", "record", "--type", "note", "--session", "old", "--summary", old]);
         w.personal(rule);
         let r = w.run(&["safe", "check", "--history"]);
@@ -647,20 +685,85 @@ fn journals_beside_the_project_are_guarded_too() {
         assert!(source.starts_with(mode) && (mode == "remote" || revision == "old:1"), "{f:#}");
         assert!(r.err.contains(&format!("event.json#summary:1 in {source}:")), "{}", r.err);
         // it does not go to the journal repository, and the code waits; files go nowhere and stop nothing
-        set(rule);
+        w.journals_in(mode, rule);
         w.write("two.txt", "2\n");
         w.ok(&["commit"]);
-        let (before, had) = (w.state(), kept());
+        let (before, had) = (w.state(), w.kept());
         let r = w.run(&["push"]);
         let sources = w.ok(&["journal", "sources"]).out;
         assert!(!format!("{} {} {sources}", r.out, r.err).contains(old), "{} {}", r.out, r.err);
         if mode == "remote" {
             assert!(r.code == 1 && r.err.contains("custom/codename"), "{} {}", r.code, r.err);
             assert!(w.state() == before);
-            same(&had);
+            w.same(&had, mode);
         } else {
             assert_eq!((r.code, w.env.git(&w.remote, &["show", "t1:two.txt"]).as_str()), (0, "2"), "{}", r.err);
         }
+        w.not_cached(old);
+        w.nowhere();
+    }
+}
+
+/// The flush a finished turn leaves behind reads the journal at any time, also between the two looks at the journals
+/// that say a refused step left nothing: what it caches is not taken for that, anything else still is.
+#[test]
+fn a_late_flush_between_two_looks_at_the_journals() {
+    let t = token();
+    for mode in ["local", "remote"] {
+        let w = World::new();
+        w.journals_in(mode, "safe = true\n");
+        assert_eq!(w.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Add a file" })).code, 0);
+        assert_eq!(w.hook(json!({ "hook_event_name": "Stop" })).code, 0);
+        // the flush of that turn, in the worst moment: it finds no cache and writes one
+        let late_flush = || {
+            for (p, _, _) in w.caches() {
+                let _ = std::fs::remove_file(p);
+            }
+            w.ok(&["agent", "flush", "--session", "s1", "--delay", "0"]);
+            let read = w.caches().iter().any(|(p, b, _)| p.ends_with("s1.full") && holds(b, "Add a file"));
+            assert_eq!(read, mode == "remote", "only a git database of journals has a cache");
+        };
+
+        let had = w.kept();
+        late_flush();
+        let prompt = json!({ "hook_event_name": "UserPromptSubmit", "prompt": format!("use {t}") });
+        assert!(![0, 2].contains(&w.hook(prompt).silent().code));
+        w.same(&had, mode);
+        w.not_cached(&t);
+        w.nowhere();
+
+        // the same around a push that is refused for a journal
+        let old = "about zebra-7 now";
+        w.journals_in(mode, "");
+        w.ok(&["journal", "record", "--type", "note", "--session", "old", "--summary", old]);
+        w.journals_in(mode, "safe = true\n[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n");
+        w.write("two.txt", "2\n");
+        w.ok(&["commit"]);
+        let had = w.kept();
+        late_flush();
+        assert_eq!(w.run(&["push"]).code, i32::from(mode == "remote"));
+        w.same(&had, mode);
+        w.not_cached(old);
+
+        // whatever else is left there is noticed: an object, a ref, a waiting step, a snapshot index
+        let spruce = w.a.join(".git/spruce");
+        let store = match mode {
+            "local" => spruce.join("journal-local"),
+            _ => std::fs::read_dir(spruce.join("journal-remotes")).unwrap().next().unwrap().unwrap().path(),
+        };
+        let mut left = vec![spruce.join("snapshot-x.index")];
+        left.extend(["objects/ab/cd", "refs/spruce/x", "spool/pending/x"].map(|f| store.join(f)));
+        left.extend(["objects/ab/cd", "refs/spruce/x"].map(|f| w.journals().join(f)));
+        for p in left {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+            let new: Vec<PathBuf> = w.kept().difference(&had).map(|(p, _, _)| p.clone()).collect();
+            assert_eq!(new, std::slice::from_ref(&p), "{mode}");
+            std::fs::remove_file(p).unwrap();
+        }
+        // and a step that is recorded
+        w.ok(&["journal", "record", "--type", "note", "--session", "s1", "--summary", "fine"]);
+        assert!(w.kept() != had, "{mode}");
     }
 }
 
