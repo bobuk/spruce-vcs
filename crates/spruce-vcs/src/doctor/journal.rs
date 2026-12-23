@@ -242,7 +242,7 @@ fn delivery_check(j: &Journal, me: &str) -> Check {
             Some(Seen::Private) => ("private", "which is private"),
             Some(Seen::Path) => ("path", "a path"),
             Some(Seen::Public) => ("public", "which everybody can read"),
-            _ => ("unknown", "and it is handled as if everybody could read that, for whether they can is not known"),
+            _ => ("unknown", "handled as public, for it is not known who can read that"),
         };
         return Check::ok(ID, R, outcome, format!("pushes take copies without text or names to {to}, {who}; {stop}"));
     }

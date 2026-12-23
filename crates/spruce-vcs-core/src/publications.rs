@@ -198,7 +198,8 @@ fn bring(git: &Git, url: &str, refs: &mut [Found], doubtful: Vec<(usize, String)
         let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"];
         args.extend(["--no-auto-maintenance", "--refmap=", "--", url]);
         args.extend(some.iter().map(|(i, _)| refs[*i].name.as_str()));
-        if within(place.git(), &args, None, until)?.is_none() {
+        if !matches!(within(place.git(), &args, None, until), Ok(Some(_))) {
+            // (what came before it is looked at all the same)
             break;
         }
     }
@@ -236,12 +237,14 @@ fn file_of(r: &str) -> &'static str {
 /// file. `None`: not all of that is in the store of `git`, or the time was over.
 fn all_public(git: &Git, refs: &[(&str, &str)], until: Instant) -> Vec<Option<bool>> {
     let mut answers = vec![None; refs.len()];
-    for file in ["event.json", "branch.toml", "mark.toml"] {
+    // the few before the many: a journal has a commit for each step
+    for file in ["mark.toml", "branch.toml", "event.json"] {
         let these: Vec<usize> = (0..refs.len()).filter(|i| file_of(refs[*i].0) == file).collect();
         let Some(one) = these.first().map(|i| refs[*i].0) else { continue };
         let tips: String = these.iter().map(|i| format!("{}\n", refs[*i].1)).collect();
-        // (a last commit that is not here is left out; what is missing below one that is here makes git fail)
-        let listed = within(git, &["rev-list", "--ignore-missing", "--stdin"], Some(&tips), until);
+        // one history after the other, so that when time runs out some are known to their ends (a last commit that is not
+        // here is left out; what is missing below one that is here makes git fail)
+        let listed = within(git, &["rev-list", "--ignore-missing", "--topo-order", "--stdin"], Some(&tips), until);
         let Ok(Some(listed)) = listed else { continue };
         let commits: Vec<&str> = listed.lines().collect();
         let mut read: HashMap<&str, (Option<bool>, Option<String>)> = HashMap::new();

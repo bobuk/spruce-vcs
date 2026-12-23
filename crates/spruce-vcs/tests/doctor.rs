@@ -1025,6 +1025,34 @@ fn what_is_published_and_who_can_read_it() {
 }
 
 #[test]
+fn copies_only_others_have_are_read_aside() {
+    let mut w = World::new();
+    w.ok(&w.root, &["clone", w.root.join("r.git").to_str().unwrap(), "mate"]);
+    w.ok(&w.root.join("mate"), &["start", "--name", "t1", "T1"]);
+    let state = |w: &World| (listing(&w.app.join(".git")), listing(&w.root.join("tmp")));
+    let before = state(&w);
+    let r = w.doctor();
+    r.is("publications", "", "ok/checked/anonymous");
+    let refs = r.json["publications"]["servers"][0]["refs"].as_array().unwrap().clone();
+    assert!(refs.len() == 1 && refs[0]["kind"] == "tasks_anonymous" && refs[0]["checked"] == true, "{refs:?}");
+    assert_eq!(state(&w), before, "nothing of it stays here");
+
+    // not read in time: it is taken for the worse, and no command that deletes names it
+    // (the server lists its refs, and takes forever to send what is in them)
+    w.fake("slow-pack", "sleep 60");
+    let config = w.root.join("gitconfig");
+    std::fs::write(&config, read(&config) + "[uploadpack]\n\tpackObjectsHook = slow-pack\n").unwrap();
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=4000");
+    let r = w.report(&w.app, &["--json", "doctor"]);
+    let c = r.is("publications", "", "warning/incomplete/unread");
+    assert!(c["reason"].as_str().unwrap().contains("1 not looked at: taken for the worse"), "{c:#}");
+    let s = &r.json["publications"]["servers"][0];
+    assert_eq!((&s["refs"][0]["kind"], &s["refs"][0]["checked"]), (&json!("tasks_full"), &json!(false)), "{s:#}");
+    assert_eq!((&s["cleanup"], &r.json["publications"]["warning"]), (&json!([]), &Value::Null));
+    assert_eq!(state(&w), before, "nor when it was stopped");
+}
+
+#[test]
 fn records_that_stay_here_keep_the_journal_here() {
     let w = World::new();
     personal(&w, "records = \"local\"\n");

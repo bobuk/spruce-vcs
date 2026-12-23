@@ -897,5 +897,5 @@ A number is `null` when it was not found out.
 | `servers[].error` | string or null | Why it is `unreachable`, in one word: an outcome of `remote.project`. |
 | `servers[].counts` | object or null | Refs of each kind: `journals_full`, `journals_legacy_metadata` (up to 0.9.2: may hold prompts and commands), `journals_metadata`, `tasks_full`, `tasks_anonymous`, `marks_full`, `marks_anonymous` (a mark has two refs), `locks`, `other`. `null` when it is `unreachable`. |
 | `servers[].refs` | array of object | `ref`, `kind` (a key of `counts`) and `checked` (`false`: its content was not looked at, for time ran out or it could not be read, so it is taken for the worse). |
-| `servers[].cleanup` | array of string | Commands that delete the full and the old ones on the server; not those that were not looked at. They are nowhere else: not in `commands`, not in `recommended_next_commands`. |
+| `servers[].cleanup` | array of string | Commands that delete the full and the old ones on the server; not those that were not looked at. The `reason` of the check has the first of them; `commands` and `recommended_next_commands` have none. |
 | `warning` | string or null | What deleting them does not do; `null` when there is nothing to delete. |
