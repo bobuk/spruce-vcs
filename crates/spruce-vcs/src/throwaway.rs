@@ -182,7 +182,8 @@ fn finish(repo: &Repo, t: &Throwaway, ran: &Ran, check: Option<Checked>, json: b
 /// The commit is the one that was checked out, wherever its branch is by now.
 fn record_check(repo: &Repo, t: &Throwaway, ran: &Ran, c: Checked) -> Result<Recorded> {
     let outcome = if ran.exit == 0 { Outcome::Success } else { Outcome::Failure };
-    let new = NewCheck { task: Some(c.task), commit: Some(t.commit.clone()), ..NewCheck::new(&c.name, outcome) };
+    let new =
+        NewCheck { task: Some(c.task.clone()), commit: Some(t.commit.clone()), ..NewCheck::new(&c.name, outcome) };
     let done = repo.record_check(&new);
     for w in repo.take_journal_warnings() {
         crate::safe::say(&format!("warning: {w}"));
@@ -204,10 +205,12 @@ fn record_check(repo: &Repo, t: &Throwaway, ran: &Ran, c: Checked) -> Result<Rec
                 e.data = serde_json::json!({});
             }
             e.data["run"] = throwaway::to_json(t, ran);
+            // the task is always named: the current one may be another, or none
             Err(e.next(format!(
-                "spruce check record {} --outcome {} --commit {}",
+                "spruce check record {} --outcome {} --task {} --commit {}",
                 spruce_vcs_core::util::sh_quote(&c.name),
                 outcome.as_str(),
+                spruce_vcs_core::util::sh_quote(&c.task),
                 t.commit
             )))
         }

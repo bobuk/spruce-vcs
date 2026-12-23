@@ -412,15 +412,32 @@ fn what_cannot_be_recorded_does_not_run() {
 #[test]
 fn a_result_that_cannot_be_stored_is_an_error() {
     let (env, dir) = project();
+    let first = env.git(&dir, &["rev-parse", "HEAD"]);
+    env.ok(&dir, &["start", "--name", "it's-t2", "Task t2"]);
+    let head = push(&env, &dir, "2\n");
     std::fs::rename(env.root.join("remote.git"), env.root.join("gone.git")).unwrap();
-    let head = env.git(&dir, &["rev-parse", "HEAD"]);
     let (code, out, _) = raw(&env, &dir, &["--json", "run", "--check", "test", "--", "sh", "-c", "echo hi"]);
     let v: Value = serde_json::from_str(out.strip_prefix("hi\n").unwrap()).unwrap();
     assert_eq!((code, &v["ok"]), (6, &json!(false)), "the command succeeded, the record did not: {v:#}");
     assert!(v["error"]["message"].as_str().unwrap().contains("the check test was not recorded"), "{v:#}");
     assert_eq!((&v["run"]["exit"], &v["run"]["rev"]), (&json!(0), &json!(head)), "{v:#}");
-    let retry = v["recommended_next_commands"].to_string();
-    assert!(retry.contains(&format!("spruce check record test --outcome success --commit {head}")), "{retry}");
+    let hint = format!(r"spruce check record test --outcome success --task 'it'\''s-t2' --commit {head}");
+    assert_eq!(v["recommended_next_commands"][0], json!(hint), "{v:#}");
+    // of another task than the current one: the hint names the one the run was checked for
+    let retry_of = |args: &[&str]| {
+        let args = [&["--json", "run", "--check", "unit tests"][..], args, &["--", "false"]].concat();
+        let (code, out, _) = raw(&env, &dir, &args);
+        assert_eq!(code, 1, "{out}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["recommended_next_commands"][0].as_str().unwrap().to_string()
+    };
+    let hint = format!("spruce check record 'unit tests' --outcome failure --task t1 --commit {first}");
+    assert_eq!(retry_of(&["--rev", "t1"]), hint);
+    assert_eq!(retry_of(&["--rev", &first, "--task", "t1"]), hint);
+    assert_eq!(retry_of(&["--task", "t1"]), hint.replace(&first, &head));
+    env.git(&dir, &["checkout", "-q", "--detach", "t1"]);
+    assert_eq!(retry_of(&["--task", "t1"]), hint, "on a detached HEAD");
+    env.git(&dir, &["checkout", "-q", "it's-t2"]);
     // the exit code of a command that failed stays its own
     let (code, _, err) = raw(&env, &dir, &["run", "--check", "test", "--", "sh", "-c", "exit 3"]);
     assert_eq!(code, 3);
