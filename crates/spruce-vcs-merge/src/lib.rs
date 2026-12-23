@@ -551,7 +551,8 @@ fn elements(
     while !lang.order_free(list.kind()) {
         list = list.parent()?;
     }
-    if list.has_error() {
+    // the conflict reaches out of the list (its opening or closing bracket is part of it)
+    if list.has_error() || list.start_byte() > s || list.end_byte() < e {
         return None;
     }
     let src = probe.as_bytes();
@@ -1250,6 +1251,7 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], cx: &mut Merging) -> Result
     }
     if cx.strict.is_some() {
         strict::unambiguous(b, o, t)?;
+        strict::edited_imports(b, o, t)?;
     }
     let find = |l: &[Chunk], k: &str| l.iter().position(|c| c.key == k);
     // declarations one side moved (renamed, or extracted into a new one) while the other changed them in place

@@ -484,6 +484,50 @@ pub(crate) fn unambiguous(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), S
     Ok(())
 }
 
+/// The words of an import, without what every file name ends with: `import a.B as C` is `import a B as C`.
+fn path(c: &Chunk) -> Vec<String> {
+    let text = c.body.render();
+    let code = text.split("//").next().unwrap_or(&text).to_string();
+    let mut words: Vec<String> =
+        code.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(String::from).collect();
+    if words.len() > 2 && words.last().is_some_and(|w| ["h", "hpp", "hh", "hxx"].contains(&w.as_str())) {
+        words.pop();
+    }
+    words
+}
+
+/// An import is known by all of its text, so one side changing it (its alias, its module, its last name) looks like
+/// an import removed and another one added. The other side removing that import, or changing it to something else, is
+/// no agreement to remove it.
+pub(crate) fn edited_imports(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), String> {
+    let at = |l: &[Chunk], k: &str| l.iter().position(|c| c.key == k);
+    let import = |c: &Chunk| c.key.starts_with("import ");
+    // what stands in `x` where `b[i]` stood, and is an edit of it
+    let edit = |x: &[Chunk], i: usize| -> Option<String> {
+        let from = b[..i].iter().rev().find_map(|c| at(x, &c.key)).map_or(0, |p| p + 1);
+        let to = b[i + 1..].iter().find_map(|c| at(x, &c.key)).unwrap_or(x.len());
+        let old = path(&b[i]);
+        let like = |c: &&Chunk| {
+            let new = path(c);
+            let (on, nn) = (old.len(), new.len());
+            on > 1 && nn > 1 && (old[on - 1] == new[nn - 1] || (on > 2 && old[..on - 1] == new[..nn - 1]))
+        };
+        x.get(from..to)?.iter().filter(|c| import(c) && at(b, &c.key).is_none()).find(like).map(|c| c.key.clone())
+    };
+    for (i, z) in b.iter().enumerate().filter(|(_, z)| import(z)) {
+        if at(o, &z.key).is_some() || at(t, &z.key).is_some() {
+            continue;
+        }
+        let (x, y) = (edit(o, i), edit(t, i));
+        // the same edit on both sides, wherever the other put it, is one
+        let alone = |e: &Option<String>, other: &[Chunk]| e.as_ref().is_some_and(|k| at(other, k).is_none());
+        if alone(&x, t) || alone(&y, o) {
+            return Err(format!("{} was changed on one side, and changed otherwise or removed on the other", z.key));
+        }
+    }
+    Ok(())
+}
+
 /// Both sides changed statements: each run of them must still stand behind the same declaration.
 pub(crate) fn same_runs(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), String> {
     let has = |l: &[Chunk], k: &str| l.iter().any(|c| c.key == k);
