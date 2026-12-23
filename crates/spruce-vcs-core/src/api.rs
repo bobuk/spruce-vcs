@@ -3,6 +3,7 @@
 
 use crate::error::{Error, Result, USAGE};
 use crate::journal::{self, Event, Restored, StepDiff};
+use crate::journal_spool::{StepId, StepOutcome};
 use crate::meta::{self, BranchMeta, Status, meta_ref};
 use crate::repo::{RefUpdate, Repo};
 use crate::util::now;
@@ -176,7 +177,43 @@ impl Repo {
     /// The step goes to the active journal source (`journal.mode`, see [`crate::journal_store`]). A session that
     /// began in another one is refused (`session_source`), as is everything while the configuration is not valid
     /// (`journal_mode`, `journal_remote`, ...): nothing is written elsewhere instead.
+    ///
+    /// What is returned is in the journal. When the disk, a lock or git is in the way, that is an error
+    /// (`journal_queued`: the step is safe and comes later; `journal_skipped`: it was not kept). A program that has to
+    /// tell these apart, or tries again, uses [`Repo::journal_accept`].
     pub fn journal_record(&self, step: Step) -> Result<Event> {
+        self.journal_step(step)?.event()
+    }
+
+    /// [`Repo::journal_record`], also telling what became of a step that is not in the journal (yet).
+    pub fn journal_step(&self, step: Step) -> Result<StepOutcome> {
+        self.journal_put(StepId::New, step)
+    }
+
+    /// [`Repo::journal_step`] with an `id` of the caller's own (1 to 128 letters, digits and `- _ . : /`; one step of
+    /// one session), so that a step can be handed over again when nobody knows what became of it: after a crash of the
+    /// caller, or an answer that never came. The session gets the step once, and every call returns the same event.
+    ///
+    /// The step is kept when this returns [`StepOutcome::Recorded`] or [`StepOutcome::Queued`]: the caller may forget
+    /// it. [`StepOutcome::Skipped`]: it is not; the loss is counted ([`Repo::journal_unrecorded`]), and the same id may be
+    /// tried again. An error is about what was given, the configuration or safe mode: trying again does not help.
+    pub fn journal_accept(&self, id: &str, step: Step) -> Result<StepOutcome> {
+        self.journal_put(StepId::Own(id), step)
+    }
+
+    /// Publish the steps that wait ([`StepOutcome::Queued`]), in every journal source, each in the source it was
+    /// accepted for. Nothing is taken from a worktree, nothing is sent anywhere. For a program that runs no `spruce`
+    /// commands: at its start, and now and then while [`Replay::pending`](crate::journal_spool::Replay) is not 0.
+    pub fn journal_replay(&self) -> crate::journal_spool::Replay {
+        crate::journal_spool::replay(self)
+    }
+
+    /// The steps that are not in the journals, by source: those that wait, and those that were lost.
+    pub fn journal_unrecorded(&self) -> Vec<crate::journal_spool::Counts> {
+        crate::journal_spool::counts(self)
+    }
+
+    fn journal_put(&self, id: StepId, step: Step) -> Result<StepOutcome> {
         if step.session.trim().is_empty() {
             return Err(Error::new(USAGE, "no_session", "a step needs a session id"));
         }
@@ -206,7 +243,7 @@ impl Repo {
             (None, None) => None,
         };
         let agent = step.agent.unwrap_or_else(|| "external".into());
-        journal::append_from(self, &session, &agent, r, snap)
+        journal::append_step(self, id, &session, &agent, r, snap)
     }
 
     /// Make the worktree at `dir` ready to build and test (see `prepare.rs`): by `rules`, else by the config and

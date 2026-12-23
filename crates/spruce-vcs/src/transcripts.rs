@@ -156,7 +156,7 @@ pub fn import_transcript(repo: &Repo, session: &str, lines: &[&str], start: usiz
     let reset = known.is_none();
     let start = if reset { 0 } else { start.min(lines.len()) };
     let mut st = known.unwrap_or_default();
-    let evs = journal::read_events(repo, session).unwrap_or_default();
+    let evs = agent::so_far(repo, session).unwrap_or_default();
     let marks = journal_branches(&evs, &repo.main);
     let at = |from: i64, to: Option<i64>| branch_in(&marks, from, to);
     let (rows, last) = tally(&lines[start..], &mut st, &pricing, &repo.main, true, &at);
@@ -192,7 +192,7 @@ pub fn import_subagent(repo: &Repo, session: &str, path: &Path, live: bool) -> R
         });
     }
     let stream = path.to_string_lossy().into_owned();
-    let evs = journal::read_events(repo, session).unwrap_or_default();
+    let evs = agent::so_far(repo, session).unwrap_or_default();
     let before = stream_rows(&evs, &stream);
     if canon(&rows) == canon(before.as_deref().unwrap_or_default()) {
         return Ok(0);

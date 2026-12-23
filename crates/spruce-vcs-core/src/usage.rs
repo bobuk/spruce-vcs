@@ -10,7 +10,7 @@
 //! ([`Status`]).
 
 use crate::error::{Error, Result, USAGE};
-use crate::journal::{self, Event, Rec, record};
+use crate::journal::{self, Event, Rec};
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::ts_ms;
@@ -358,7 +358,7 @@ pub fn record_rows(
     let mut r = Rec::new("usage", &summary, Value::Object(data));
     r.time = time;
     r.branch = branch;
-    record(repo, session, agent, r)?;
+    crate::journal::record_step(repo, crate::journal_spool::StepId::New, session, agent, r)?.kept()?;
     Ok(1)
 }
 

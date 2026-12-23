@@ -664,6 +664,13 @@ spruce push                 # sends them once the journal repository answers
 Journals are only ever fast-forwarded: when two clones added different steps to one session, the second push is
 refused, not forced, and both keep what they have.
 
+**When the disk is full.** An agent goes on when its step cannot be written. The step waits in a private queue next to the
+journals of its source (`.git/spruce/journal-spool/`, or `spool/` inside the folder of a `local` or `remote` source), and
+the next successful spruce command, whatever it is, writes it as it was: its time, its contents, its snapshot. The queue
+is checked and masked like the journal itself, never sent, and pruned with its session. A step that not even the queue
+takes is lost, and says so: `spruce journal` and `spruce doctor` count the pending and the skipped steps of each source,
+and `spruce journal` lists when, in which session, what kind and why, never what was in it.
+
 **Changing the mode.** New sessions go to the new place. Old ones stay where they are, readable and restorable; nothing
 is moved, copied or sent again, and only the active source is exchanged. A session that began in another source is not
 continued: start a new agent session. Each place is a *source* with a stable id (`normal`, `local`,

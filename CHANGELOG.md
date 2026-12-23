@@ -24,6 +24,35 @@
   (`None`); `usage::Group` has private fields now, build it with `Default`. `usage::report` and `usage::entries` stay;
   `usage::counted` with `usage::report_of` also know the sessions without tokens. `Options`, `Identity` and `Adopt` are as
   they were, and nothing was renamed or removed. A reader of `spruce usage --json` must accept `null` in the counters.
+- **A journal step that cannot be written is kept and written later.** A full disk, a journal somebody else holds locked
+  or a process stopped half-way left a hole in the history of the agent and in `spruce why`. Now a step is first accepted
+  into a private queue of its journal source, then published; what stays in the queue is written by the next successful
+  `spruce` command, whatever it is, in its order and as it was: its time, attachments and snapshot, once, whatever was
+  stopped in between. Nothing is sent by it.
+  - A step that not even the queue takes is **skipped**, and noted without its contents in a file whose room was taken in
+    advance. A hook, `spruce journal record` and `spruce agent flush` go on, with a warning.
+  - `spruce journal`, `spruce journal sources` and `spruce doctor` count the pending and the skipped steps of each source;
+    `spruce journal` lists the losses. JSON: `unrecorded`, `sources[].pending_steps` and `skipped_steps`; `journal record`
+    has `outcome`, `id`, `reason`, `noted`, and `event` is null when the step is not in the journal (yet); `event.id`.
+  - Masks, limits and safe mode hold before the first byte is written and again when a step is written later, by the rules
+    of that moment. What they refuse never waits. `spruce safe check --history` looks into the queue.
+  - `spruce journal prune` takes the waiting steps of a session with it (`pruned[].pending`).
+
+  **What CM changes.**
+  - To build: `journal::Event` has the new field `id: Option<String>`, `journal_store::Source` the new fields
+    `pending_steps` and `skipped_steps`: a literal needs them. `Options`, `Identity`, `Adopt` and `Step` are as they were,
+    nothing was renamed or removed, and `Repo::journal_record(Step) -> Result<Event>` returns only events that are in the
+    journal. It has two new errors, `journal_queued` (do **not** record the step again: it is safe) and `journal_skipped`.
+  - To lose no step: give each step an id of its own and save it with the step **before** the first call, then call the new
+    `Repo::journal_accept(&id, step) -> Result<StepOutcome>`. `Recorded` and `Queued`: spruce has it, forget it. `Skipped`,
+    or no answer because the daemon stopped: call again with the same id, the session gets the step once. An `Err` is about
+    the step, the configuration or safe mode: report it, do not repeat it. Set `Step.time`, so that a repeated call has the
+    time of the step.
+  - Call `Repo::journal_replay()` when the daemon opens a repository, and now and then while its `pending` is not 0: a
+    daemon that uses the library runs no `spruce` command that would do it. `Repo::journal_unrecorded()` has the counts;
+    `Repo::take_journal_warnings()` has the warnings, which are safe to log.
+  - Install the same version on the Machines. An older `spruce` reads the new events, but neither writes nor prunes what
+    waits.
 
 - **One merge policy for every landing: ready, no open change request, enough approvals.** `spruce merge`, `--stack`,
   `--dry-run`, the viewer's button, `Repo::branch_merge` and Python's `merge()` now ask the same of exactly the commit

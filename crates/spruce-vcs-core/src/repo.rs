@@ -395,6 +395,11 @@ impl Repo {
         self
     }
 
+    /// See [`Repo::completing`].
+    pub(crate) fn completes(&self) -> bool {
+        self.completing
+    }
+
     /// Whether a step may be added to a session (`there`: it has steps); see [`Repo::completing`].
     pub(crate) fn check_completing(&self, session: &str, there: bool) -> Result<()> {
         if self.completing && !there {
@@ -409,7 +414,8 @@ impl Repo {
             return Ok(());
         }
         let bare = crate::journal_store::split(session).1;
-        self.check_completing(bare, crate::journal_store::active(self)?.has(self, bare))
+        let store = crate::journal_store::active(self)?;
+        self.check_completing(bare, crate::journal_store::known(self, &store, bare))
     }
 
     /// Note a journal exchange that failed: the operation it was part of goes on.

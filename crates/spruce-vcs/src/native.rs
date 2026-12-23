@@ -8,15 +8,17 @@
 //! What the journal has already is worked out anew every time, over the whole history and under the session's lock:
 //! first by what the source calls the step (`data.source_id`, a tool call's id), then, for steps recorded without that,
 //! by the same words in the same turn, one event for one step, in order. So nothing depends on how far an earlier
-//! import got, and the same words said twice are two steps. The read position ([`journal::State::transcript_lines`])
+//! import got, and the same words said twice are two steps. Steps that wait to be written ([`journal_spool`]) count as
+//! recorded; one that not even waits stays unread, and those after it with it. The read position ([`journal::State::transcript_lines`])
 //! only keeps what safe mode refused from being tried with every hook.
 
-use crate::agent::{Lock, put_off};
+use crate::agent::{Lock, passing, put_off, so_far};
 use crate::agents::antigravity::{self, BEFORE};
 use crate::agents::history::{Format, History, Item, What, best_file};
 use serde_json::{Value, json};
 use spruce_vcs_core::error::{Error, Result, USAGE};
-use spruce_vcs_core::journal::{self, Event, Rec, is_system_text, record};
+use spruce_vcs_core::journal::{self, Event, Rec, is_system_text, record_step};
+use spruce_vcs_core::journal_spool::{self, StepId, StepOutcome};
 use spruce_vcs_core::journal_store;
 use spruce_vcs_core::redact::Redactor;
 use spruce_vcs_core::repo::Repo;
@@ -295,6 +297,14 @@ struct Added {
     events: usize,
     /// What safe mode refused first of it.
     refused: Option<Error>,
+    /// Why a step was lost (a full disk): it and the ones after it are left to the next reader.
+    stuck: Option<Error>,
+}
+
+/// The id of a step of the history in the journal's queue: the same whenever it is read.
+fn step_id(session: &str, r: &Rec) -> String {
+    let id = format!("{session}\n{}\n{}", r.kind, r.data["source_id"]);
+    format!("transcript-{}", journal_spool::digest(id.as_bytes()))
 }
 
 /// Record the steps of the history in `range` that the journal lacks.
@@ -316,7 +326,15 @@ fn complete(
         }
         let Some(mut r) = event_of(repo, i) else { continue };
         r.branch = branches.of(i, just_now);
-        added.events += put_off(record(repo, &held.session, format.agent(), r).map(|_| 1), &mut added.refused)?;
+        let id = step_id(&held.session, &r);
+        let done = record_step(repo, StepId::Unseen(&id), &held.session, format.agent(), r).and_then(StepOutcome::kept);
+        match put_off(done.map(|()| 1), &mut added.refused) {
+            Err(e) if passing(&e) => {
+                added.stuck = Some(e);
+                break;
+            }
+            n => added.events += n?,
+        }
     }
     Ok(added)
 }
@@ -331,7 +349,8 @@ fn next_line(repo: &Repo, held: &Held, known: &[Option<usize>], from: usize) -> 
 /// A step a hook delivers, at its place: what comes before it is in the journal. The session is held until this is
 /// dropped; the hook records its step, then calls [`Placed::settle`].
 pub struct Placed {
-    held: Held,
+    /// `None`: its place could not be found out (a full disk, a lock nobody gives back). It is recorded without.
+    held: Option<Held>,
     /// The journal has it already.
     pub known: bool,
     pub source_id: Option<String>,
@@ -356,18 +375,51 @@ fn repeated(evs: &Events, live: &Live, text: &str) -> bool {
         && both(id_of(e), live.source_id.as_deref())
 }
 
-/// Find the place of `live` and complete the journal up to it.
-pub fn place(repo: &Repo, session: &str, path: Option<&Path>, mut live: Live) -> Result<Placed> {
+impl Placed {
+    /// A step whose place is not known. What it lacks before it comes with the next one.
+    fn nowhere(live: Live) -> Placed {
+        let source_id = live.source_id.map(|id| match asked_before(&id) {
+            Some(n) => antigravity::step_id(n.saturating_sub(1)),
+            None => id,
+        });
+        Placed { held: None, known: false, source_id, turn: live.turn, refused: None, next: 0 }
+    }
+}
+
+/// The step of the history a prompt comes right before, where the hook tells no more.
+fn asked_before(id: &str) -> Option<u64> {
+    id.strip_prefix(BEFORE)?.parse().ok()
+}
+
+/// Find the place of `live` and complete the journal up to it. When the journal cannot be read or written now, the
+/// step is recorded all the same; the reason goes to `log`.
+pub fn place(repo: &Repo, session: &str, path: Option<&Path>, live: Live, log: impl Fn(&Error)) -> Result<Placed> {
+    match find_place(repo, session, path, live.clone(), &log) {
+        Err(e) if passing(&e) => {
+            log(&e);
+            Ok(Placed::nowhere(live))
+        }
+        r => r,
+    }
+}
+
+fn find_place(
+    repo: &Repo,
+    session: &str,
+    path: Option<&Path>,
+    mut live: Live,
+    log: &impl Fn(&Error),
+) -> Result<Placed> {
     let words = Words::new(repo)?;
     let text = words.of(&live.text);
     let until = Instant::now() + SIBLINGS;
     loop {
         let held = hold(repo, session, path, false)?;
-        let evs = journal::read_events(repo, &held.session)?;
+        let evs = so_far(repo, &held.session)?;
         let items = held.items();
         let known = matched(&evs, items, &words);
         let of_kind = |i: &&Item| i.what.kind() == Some(live.kind);
-        if let Some(n) = live.source_id.as_deref().and_then(|id| id.strip_prefix(BEFORE)?.parse::<u64>().ok()) {
+        if let Some(n) = live.source_id.as_deref().and_then(asked_before) {
             let asked = items.iter().filter(of_kind).rfind(|i| i.at < n).map(|i| i.id.clone());
             live.source_id = asked.or_else(|| Some(antigravity::step_id(n.saturating_sub(1))));
         }
@@ -430,14 +482,20 @@ pub fn place(repo: &Repo, session: &str, path: Option<&Path>, mut live: Live) ->
             continue;
         }
         let added = complete(repo, &held, &evs, &known, 0..before, true)?;
-        let next = next_line(repo, &held, &known, at.map_or(before, |n| n + 1));
+        let next = match &added.stuck {
+            Some(e) => {
+                log(e);
+                held.start
+            }
+            None => next_line(repo, &held, &known, at.map_or(before, |n| n + 1)),
+        };
         return Ok(Placed {
             next,
             known: is_known,
             source_id: live.source_id,
             turn: live.turn,
             refused: added.refused,
-            held,
+            held: Some(held),
         });
     }
 }
@@ -454,19 +512,20 @@ impl Placed {
     }
 
     pub fn settle(&self, repo: &Repo) -> Result<()> {
-        self.held.settle(repo, self.next)
+        self.held.as_ref().map_or(Ok(()), |h| h.settle(repo, self.next))
     }
 
     /// Count the tokens of the history so far; those of the turn that is going on belong to the branch checked out.
     pub fn count(&self, repo: &Repo) -> Result<usize> {
-        let evs = journal::read_events(repo, &self.held.session)?;
-        count_main(repo, &self.held, &evs, self.held.items(), true)
+        let Some(held) = &self.held else { return Ok(0) };
+        let evs = so_far(repo, &held.session)?;
+        count_main(repo, held, &evs, held.items(), true)
     }
 
     /// The agent's reply is in the journal since the last prompt.
-    pub fn has_reply(&self, repo: &Repo, text: &str) -> Result<bool> {
+    pub fn has_reply(&self, repo: &Repo, session: &str, text: &str) -> Result<bool> {
         let text = Words::new(repo)?.of(text);
-        let evs = journal::read_events(repo, &self.held.session)?;
+        let evs = so_far(repo, session)?;
         let turn = evs.iter().rev().take_while(|(_, e)| e.kind != "prompt");
         Ok(turn.into_iter().any(|(_, e)| e.kind == "message" && text_of(e) == text))
     }
@@ -503,7 +562,7 @@ pub fn import(repo: &Repo, session: &str, path: Option<&Path>, part: Part) -> Re
     if part == Part::Whole {
         held.start = 0;
     }
-    let evs = journal::read_events(repo, &held.session)?;
+    let evs = so_far(repo, &held.session)?;
     let items = held.items();
     let known = matched(&evs, items, &Words::new(repo)?);
     let end = match part {
@@ -511,8 +570,11 @@ pub fn import(repo: &Repo, session: &str, path: Option<&Path>, part: Part) -> Re
         _ => items.len(),
     };
     let mut added = complete(repo, &held, &evs, &known, 0..end, part == Part::New)?;
-    let evs = journal::read_events(repo, &held.session)?;
+    let evs = so_far(repo, &held.session)?;
     added.events += count_main(repo, &held, &evs, &items[..end], part == Part::New)?;
+    if let Some(e) = added.stuck {
+        return Err(e);
+    }
     held.settle(repo, next_line(repo, &held, &vec![None; items.len()], end))?;
     added.refused.map_or(Ok(added.events), Err)
 }
@@ -571,7 +633,7 @@ pub fn count_subagent(repo: &Repo, session: &str, path: &Path, live: bool) -> Re
     let Some((format, h)) = Format::of(&lines).and_then(|f| Some((f, f.read(&path, &lines)?))) else {
         return Ok(None);
     };
-    let evs = journal::read_events(repo, session)?;
+    let evs = so_far(repo, session)?;
     let stream = path.to_string_lossy();
     // later, the branch it worked for is the one it was counted for first, or that of the turn it ran in
     let before = stream_rows(&evs, &stream).unwrap_or_default().into_iter().find_map(|r| r.branch);

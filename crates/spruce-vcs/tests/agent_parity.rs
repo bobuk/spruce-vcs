@@ -43,6 +43,7 @@ each! {
     a_line_still_being_written_is_read_when_it_is_whole: codex antigravity pi;
     an_import_that_was_stopped_goes_on: codex antigravity pi;
     hooks_flushes_and_resyncs_at_once_record_every_step_once: codex antigravity pi;
+    a_step_the_journal_cannot_take_waits_or_comes_from_the_history: codex antigravity pi;
     global_hooks_leave_other_repositories_alone: codex antigravity pi cursor;
 }
 
@@ -105,6 +106,15 @@ impl Session {
 
     fn name(hook: &Value) -> &str {
         ["hook_event_name", "hookEventName", "event"].iter().find_map(|k| hook[*k].as_str()).unwrap()
+    }
+
+    /// A hook while the disk is full: for the journal, or (`all`) also for its queue.
+    fn hook_on_a_full_disk(&self, payload: &Value, all: bool) {
+        let mut c = self.env.cmd(env!("CARGO_BIN_EXE_spruce"), &self.repo, &["agent", "hook", self.agent]);
+        c.env("SPRUCE_TEST_JOURNAL", if all { "queue=enospc;publish=enospc" } else { "publish=enospc" });
+        let mut c = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        std::io::Write::write_all(&mut c.stdin.take().unwrap(), payload.to_string().as_bytes()).unwrap();
+        assert!(c.wait().unwrap().success(), "{}: the agent goes on", self.agent);
     }
 
     fn hook(&self, payload: &Value) -> Value {
@@ -376,6 +386,31 @@ fn hooks_flushes_and_resyncs_at_once_record_every_step_once(agent: &'static str)
     check_usage(&s);
 }
 
+fn a_step_the_journal_cannot_take_waits_or_comes_from_the_history(agent: &'static str) {
+    for lost in [false, true] {
+        // every hook of the first turn after the prompt, then none
+        let s = Session::new(agent);
+        let end = s.hooks.iter().position(|(_, h)| Session::name(h).to_lowercase() == "stop").unwrap();
+        for (n, (lines, payload)) in s.hooks.iter().enumerate() {
+            s.grow(*lines);
+            s.act(payload);
+            if (2..=end).contains(&n) {
+                s.hook_on_a_full_disk(payload, lost);
+            } else {
+                s.hook(payload);
+            }
+        }
+        let evs = s.events();
+        assert_eq!(steps(&evs), whole_session(), "{agent}, lost: {lost}");
+        // what waited is what the hook saw; what was lost has only the words of the history
+        let edit = evs.iter().find(|e| e["type"] == "tool" && e.to_string().contains("hello from the agent")).unwrap();
+        assert_eq!((edit["snapshot"].is_null(), edit["data"]["source"] == "transcript"), (lost, lost), "{edit:#}");
+        check_usage(&s);
+        let v = s.env.ok(&s.repo, &["journal", "resync", "--session", SID]);
+        assert_eq!(v["added"], 0, "{agent}, lost: {lost}: {v:#}");
+    }
+}
+
 fn global_hooks_leave_other_repositories_alone(agent: &'static str) {
     let env = Env::new();
     let repo = env.root.join("plain");
@@ -414,7 +449,7 @@ fn a_history_that_cannot_be_read_is_explained_and_harms_nothing() {
         std::fs::write(&p, text).unwrap();
         p
     };
-    refused("cur-1", &s.history, "unsupported_transcript", "not documented");
+    refused("cur-1", &s.history, "unsupported_transcript", "does not read");
     refused(
         SID,
         &file("notes.txt", "some\nnotes\n"),
@@ -932,7 +967,7 @@ fn the_readme_says_what_the_tests_expect() {
         let words = ["yes", "unsupported", "unverified"];
         for (name, want) in cap.iter().filter(|(_, v)| v.as_str().is_some_and(|v| words.contains(&v))) {
             let said = cell(name);
-            let word = said.split([' ', ',', ':', '(']).next().unwrap().trim_matches('*').to_string();
+            let word = said.split([' ', ',', ':', ';', '(']).next().unwrap().trim_matches('*').to_string();
             assert_eq!(word, want.as_str().unwrap(), "{agent}, {name}: {said}");
         }
     }

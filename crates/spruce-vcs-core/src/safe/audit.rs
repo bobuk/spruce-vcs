@@ -9,6 +9,7 @@ use super::{BLOCKED, Batch, Guard, NOT_INSPECTED, Policy, Report, Stats, Status}
 use crate::error::{Error, GENERAL, INTEGRITY, Result};
 use crate::git::Git;
 use crate::journal::{self, Event};
+use crate::journal_spool;
 use crate::journal_store::{self, GITLINK, LocalStore};
 use crate::repo::Repo;
 use serde_json::json;
@@ -163,17 +164,33 @@ fn other_journals(repo: &Repo, git: &Git, batch: &mut Batch<'_>) -> Result<usize
     let mut count = 0;
     let base = repo.common_dir.join("spruce");
     let databases = journal_store::remote_dirs(&repo.common_dir);
+    let queued = journal_store::queued_dirs(&repo.common_dir);
     for dir in folders(&base.join("journal-remotes"), batch) {
-        if !databases.iter().any(|(d, _, _)| *d == dir) {
+        if !databases.iter().chain(&queued).any(|(d, _, _)| *d == dir) {
             batch.failed(name(&dir).as_bytes(), "a journal database that spruce does not know as one");
         }
     }
+    // steps that wait to be published: the snapshots of those in a git database are looked at below, or are the
+    // project's, where they are in no history yet
+    batch.within(Some("normal"));
+    let mut own: Vec<(String, String)> = vec![];
+    for shot in journal_spool::audit(&base.join(journal_spool::PROJECT_SPOOL), batch) {
+        own.extend(shot.commit.map(|c| ("pending".to_string(), c)));
+    }
+    history::walk(git, &own, &[], batch)?;
+    for (dir, id, _) in &queued {
+        batch.within(Some(id));
+        journal_spool::audit(&dir.join(journal_spool::SPOOL), batch);
+    }
     for (dir, id, _) in databases {
         batch.within(Some(&id));
+        let waiting = journal_spool::audit(&dir.join(journal_spool::SPOOL), batch);
+        let waiting: Vec<(String, String)> =
+            waiting.into_iter().filter_map(|s| Some(("pending".to_string(), s.commit?))).collect();
         let own = Git::with_envs(&dir, repo.git.envs().to_vec()).only_in(&dir);
         let own = history::plain(&own.vetted());
         let sources = refs(&own, &[], batch)?;
-        history::walk(&own, &sources, &[], batch)?;
+        history::walk(&own, &[sources.clone(), waiting].concat(), &[], batch)?;
         cached_journals(&dir, &own, batch);
         count += sources.len();
     }
@@ -227,6 +244,9 @@ fn name(p: &Path) -> String {
 fn ordinary_files(store: &LocalStore, git: &Git, batch: &mut Batch<'_>) -> Result<usize> {
     batch.also_in(&store.odb);
     let mut snapshots = Snapshots { store, seen: HashSet::new(), files: vec![] };
+    for shot in journal_spool::audit(&store.dir.join(journal_spool::SPOOL), batch) {
+        snapshots.look(shot.commit, "pending", batch);
+    }
     let sessions = folders(&store.dir.join("sessions"), batch);
     for dir in &sessions {
         let session = name(dir);
