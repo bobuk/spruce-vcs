@@ -278,7 +278,7 @@ fn metadata_push() {
     std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stderr.take().unwrap()), &mut line).unwrap();
     let addr = line.split("http://").nth(1).unwrap().split('/').next().unwrap().to_string();
     let mut s = std::net::TcpStream::connect(&addr).unwrap();
-    write!(s, "GET /session/sess-m HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    write!(s, "GET /session/sess-m HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
     let mut resp = String::new();
     std::io::Read::read_to_string(&mut s, &mut resp).unwrap();
     assert!(resp.starts_with("HTTP/1.1 200"), "{}", &resp[..resp.len().min(200)]);

@@ -167,13 +167,26 @@ pub fn page(repo_name: &str, active: &str, title: &str, body: &str) -> String {
          </head><body><header class=\"top\"><div class=\"wrap\"><a class=\"brand\" href=\"/\">{LOGO}<span>spruce</span>\
          <span class=\"sep\">/</span><span>{}</span></a><nav>{links}</nav>\
          <form class=\"search\" action=\"/search\" role=\"search\"><input type=\"search\" name=\"q\" \
-         placeholder=\"Search the journal\" aria-label=\"Search the journal\"></form>{}</div></header>\
+         placeholder=\"Search the journal\" aria-label=\"Search the journal\"></form>{}{}</div></header>\
          <main class=\"wrap\">{body}</main>\
          <footer class=\"wrap\">spruce · read straight from git, nothing cached</footer></body></html>",
         esc(title),
         esc(repo_name),
         esc(repo_name),
+        if super::auth::current().guest() { "<a class=\"theme\" href=\"/login\">Log in</a>" } else { "" },
         theme_switch()
+    )
+}
+
+/// A page for who may not read the repository: it names nothing of it, and links to nothing.
+pub fn bare_page(title: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{0} · spruce</title>\
+         <link rel=\"stylesheet\" href=\"/style.css\"><link rel=\"icon\" href=\"/favicon.svg\"></head><body>\
+         <header class=\"top\"><div class=\"wrap\"><span class=\"brand\">{LOGO}<span>spruce</span></span></div></header>\
+         <main class=\"wrap\"><div class=\"head\"><h1>{0}</h1></div>{body}</main></body></html>",
+        esc(title)
     )
 }
 

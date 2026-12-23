@@ -289,7 +289,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce branch trailers NAME [--by "Name <email>"]` | Print the trailers a landing commit made by another program should end with: `Spruce-Branch`, `Spruce-Head`, `Spruce-Author`, `Spruce-Merged-By`. Library: `spruce_vcs_core::trailers(&BranchMeta)`. |
 | `spruce branch merged NAME --commit SHA [--by "Name <email>"]` | Record that another program landed the branch on main as `SHA`: status `merged`, `merged_as`, `merged_by` (default: you). The commit must be on main. |
 | `spruce revert TARGET [--name NAME]` | Undo a merged task (branch name) or a commit on `main` through a new branch that a human merges. |
-| `spruce serve [--port 7420] [--bind 127.0.0.1] [--open] [--fetch-interval 30] [--read-only]` | Start the web viewer for this repository (one per repository; prints the URL if it already runs). `--port 0` takes any free port; with `--json` the URL, port and pid are printed as one JSON line as soon as it listens. `--read-only` serves pages only: no review, merge or close actions, no background fetch. The theme follows the system; the button at the top right switches auto → light → dark and is remembered in a cookie. |
+| `spruce serve [--port 7420] [--bind 127.0.0.1] [--open] [--fetch-interval 30] [--read-only] [--public-read] [--public-url URL]` | Start the web viewer for this repository (one per repository; prints the URL if it already runs). `--port 0` takes any free port; with `--json` the URL, port and pid are printed as one JSON line as soon as it listens. `--read-only` serves pages only: no review, merge or close actions, no background fetch. `--public-url https://host[:port]` (default: none) names the HTTPS reverse proxy through which one can log in from the network, `--public-read` (default: off) lets the network read without a login ([the viewer from the network](#the-viewer-from-the-network)). The theme follows the system; the button at the top right switches auto → light → dark and is remembered in a cookie. |
 | `spruce serve status` | Whether a viewer is running for this repository. |
 | `spruce serve stop` | Stop it. |
 
@@ -1145,8 +1145,9 @@ Links that stay valid, for tools to point at: `/branch/<name>`, `/journal/<sessi
   agent currently working in each.
 - **Branches** (`/branches`, `/branch/<name>`) — the review page of a task: status, description, the prompts behind it,
   the agent's steps, overlaps with other branches, review comments and the diff against `main`, with buttons to
-  merge, comment, request changes, close and reopen. Forms are protected by a per-server token and an Origin check;
-  the server listens on 127.0.0.1 by default.
+  merge, comment, request changes, close and reopen. Forms are protected by a per-server token and a check that the
+  request comes from a page of this very server (`Origin`, or `Referer` when there is none); the server listens on
+  127.0.0.1 by default.
 - **History** (`/history`, `/commit/<sha>`) — `main` as a list of tasks, with links from trailers to the branch and
   the journal.
 - **Marks** (`/marks`, `/mark/<name>`, linked from History) — every mark with its target, how far behind `main` it
@@ -1160,6 +1161,61 @@ Links that stay valid, for tools to point at: `/branch/<name>`, `/journal/<sessi
 - **Search** (`/search?q=`, the box in the top bar) — prompts, replies and tool calls across all sessions.
 - **Usage** (`/usage`) — tokens and estimated cost by model, branch and session, with the same `?` and `+` as
   `spruce usage`.
+
+### The viewer from the network
+
+On the machine it runs on, at `http://127.0.0.1:7420/` or `http://localhost:7420/`, the viewer needs no login. Everybody
+else is the network, and by default the network sees nothing: spruce cannot know whether a repository is meant to be
+public. To read and act from elsewhere you log in, through an HTTPS reverse proxy on the same machine:
+
+```sh
+spruce serve --public-url https://spruce.example.com
+```
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name spruce.example.com;
+    ssl_certificate     /etc/ssl/spruce.example.com/fullchain.pem;
+    ssl_certificate_key /etc/ssl/spruce.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:7420;
+        proxy_set_header Host spruce.example.com;
+        proxy_set_header Origin $http_origin;
+    }
+}
+```
+
+- **The port of the viewer stays closed to the network.** Without `--bind` it listens on 127.0.0.1 only, and only the
+  proxy reaches it. When 7420 is taken the viewer takes the next free port: the first line it prints says which.
+- **`Host` is fixed** to the host of `--public-url` (with its port, unless that is 443). It is what tells the visitors of
+  the proxy from you: nginx by itself sends the address of `proxy_pass`, and with that **every visitor would count as
+  local and need no login**. After setting it up, open the public address in a private window: it must ask for a code.
+- **`Origin` arrives as the browser sent it.** Without it, or a `Referer` in its place, no form is accepted.
+
+**Logging in.** At its start the viewer prints a one-time code to stderr, once. Type it at the public address. It works
+for **10 minutes and for one login**; the login lasts **8 hours**, however much it is used. Both live in the memory of
+the process: **a restart ends the login and prints a new code** (`spruce serve stop`, then start it again), while
+`spruce serve` next to a running viewer changes nothing about it and prints no code. After 5 failed logins from one
+address, or 30 from all, within a minute the next ones get a 429 until the minute is over. The address is that of the
+connection, so all visitors of the proxy share one.
+
+**Plain HTTP from the network never logs in.** With `--bind 0.0.0.0` or a network address the port answers there too, but
+it neither asks for a code nor takes one, or a session: it shows how to set up the proxy. The proxy has to run on the same
+machine and connect over loopback, for the same reason.
+
+**Keep the code and the login to yourself.** The code is on the terminal, or wherever you send stderr: a service manager
+keeps it in its log. Do not start the viewer from an agent's session, because the output of its commands goes into the
+journal. The login is the cookie `__Host-spruce-session`; both travel in headers and form bodies, never in a URL, so the
+usual access log of a proxy has neither. Do not add `$http_cookie`, `$sent_http_set_cookie` or `$request_body` to it.
+
+**`--public-read`** lets everybody who reaches the viewer read without a login; actions still need one. Think before you
+turn it on: the pages hold more than the code. **The journal has every prompt as it was typed, the agents' replies, and
+the output of the commands they ran**, with whatever these contain: names of customers, addresses of internal machines,
+tokens a command printed. This holds for unfinished branches and sessions kept only on this computer too.
+
+`--read-only` holds for everybody: who is logged in reads, nobody acts, and nothing is fetched.
 
 ## Worktrees and parallel agents
 
