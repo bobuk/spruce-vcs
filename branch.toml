@@ -3,9 +3,11 @@ name = "cm/stepspool-02"
 author = "CM"
 created = "2026-12-23T12:37:22Z"
 base = "19eaa7d2a8c37aee87c9c5c43e62aa1cf162563b"
-status = "open"
+status = "merged"
 head = "53c052ee6118db67578c42f6b23ed18d632135b4"
 ready_head = "53c052ee6118db67578c42f6b23ed18d632135b4"
+merged_as = "1f96c9b3d459c11018550b978b331ce31506bc8b"
+merged_by = "CM <cm@localhost>"
 external_id = "stepspool#02"
 
 [[revisions]]
