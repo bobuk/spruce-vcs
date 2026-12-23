@@ -450,7 +450,8 @@ fn clean(repo: &Repo, s: &str, max: usize) -> String {
 
 // ---- accepting ----
 
-/// Accept a step and publish it with what waits before it. An error: the step is refused (what the caller gave, the configuration, safe mode), and nothing of it is kept.
+/// Accept a step and publish it with what waits before it. An error: the step is refused (what the caller gave, the
+/// configuration, safe mode), and nothing of it is kept.
 pub(crate) fn append(
     repo: &Repo,
     id: StepId,

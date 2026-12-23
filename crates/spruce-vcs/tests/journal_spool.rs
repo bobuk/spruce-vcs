@@ -29,6 +29,7 @@ impl App {
         std::fs::write(dir.join("a.txt"), "first\n").unwrap();
         env.git(&dir, &["add", "-A"]);
         env.git(&dir, &["commit", "-qm", "first"]);
+        env.git(&dir, &["update-ref", "refs/heads/main", "HEAD"]);
         let app = App { env, dir };
         app.set(mode, "");
         app
@@ -232,7 +233,7 @@ impl App {
 
 #[test]
 fn a_full_disk_does_not_stop_the_agent() {
-    for faults in ["publish=enospc", FULL, "queue=enospc;publish=enospc;reserve-create=enospc", "snapshot=enospc"] {
+    for faults in ["publish=enospc", FULL, "queue=enospc;publish=enospc;reserve=enospc", "snapshot=enospc"] {
         let app = App::new("normal");
         let (env, a) = (&app.env, &app.dir);
         let base = |event: &str| json!({ "session_id": "S", "cwd": a, "hook_event_name": event });
