@@ -1145,6 +1145,19 @@ fn git_calls(trace: &Path) -> Vec<String> {
     text.lines().filter_map(of).map(argv).map(|a| a.join(" ")).collect()
 }
 
+/// [`git_calls`] when no more have come for a while.
+fn quiet(trace: &Path) -> Vec<String> {
+    let (mut calls, mut since) = (git_calls(trace), std::time::Instant::now());
+    while since.elapsed().as_millis() < 700 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let more = git_calls(trace);
+        if more.len() != calls.len() {
+            (calls, since) = (more, std::time::Instant::now());
+        }
+    }
+    calls
+}
+
 /// A stamp of long ago: the next command that looks hands a prune to the background.
 fn make_due(w: &World) {
     std::fs::write(w.spruce_file("journal-prune"), "1\n").unwrap();
@@ -1200,23 +1213,36 @@ fn commands_hand_it_over_and_do_not_wait() {
     w.git(&["checkout", "-q", "--detach"]);
     let with = calls(&["start", "--name", "t4", "T"], true);
     assert_eq!(count(&with), count(&without), "start: no git process more");
-    // `serve` too, and it answers meanwhile
-    let _ = std::fs::remove_file(&at);
-    make_due(&w);
-    let mut c = w.cmd(&w.app, &["serve", "--port", "0", "--fetch-interval", "0"]);
-    let mut serve = c.env("SPRUCE_TEST_JOURNAL", &faults).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut std::io::BufReader::new(serve.stdout.take().unwrap()), &mut line).unwrap();
-    assert!(line.contains("port"), "{line}");
-    wait_for(&at);
+    // `serve` looks from a thread of its own. Whatever reads a journal or asks a server does it with git, and until
+    // somebody asks for a page there is no git at all, due or not
+    let serving = |due: bool| -> Viewer {
+        let _ = (std::fs::remove_file(&trace), std::fs::remove_file(&at));
+        let last = now() - if due { 3600 } else { 3000 };
+        std::fs::write(w.spruce_file("journal-prune"), format!("{last}\n")).unwrap();
+        let mut c = w.cmd(&w.app, &["serve", "--port", "0", "--fetch-interval", "0"]);
+        c.env("SPRUCE_TEST_JOURNAL", &faults).env("GIT_TRACE2_EVENT", &trace);
+        let serve = Viewer::start(c);
+        if due {
+            wait_for(&at);
+            assert!(now() - stamp() < 60, "serve took the hour");
+        }
+        assert_eq!(quiet(&trace), none(), "serve, due: {due}");
+        assert!(at.exists() == due && (due || stamp() == last), "serve");
+        serve
+    };
+    drop(serving(false));
+    let serve = serving(true);
+    // it answers while the child is blocked; and the trace does show who looks at the journals: this page
+    assert_eq!(serve.get("/").0, 200);
+    let page = quiet(&trace);
+    assert!(page.iter().any(|c| c.contains("refs/spruce/journal")), "{page:#?}");
     assert_eq!(w.sessions(), ["s1"], "nothing was done yet");
     // free: the task ended moments ago, so it stays; and with no age to speak of, it goes
     w.set("prune_after = \"1s\"");
     std::thread::sleep(std::time::Duration::from_millis(1100));
     std::fs::write(&go, "").unwrap();
     until("the background prunes it", || !w.log().is_empty() && w.sessions().is_empty());
-    let _ = serve.kill();
-    serve.wait().unwrap();
+    drop(serve);
 }
 
 #[test]
