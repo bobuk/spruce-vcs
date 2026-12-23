@@ -1201,6 +1201,8 @@ fn publication(journal: &str, marker: &str) -> (Vec<String>, String, Vec<String>
         assert_eq!(code, 0, "spruce {args:?}: {v:#}\n{err}");
     };
     ok(&["pr", "adopt", "7"]);
+    ok(&["switch", "pr-7"]);
+    ok(&["ready"]);
     ok(&["merge", "pr-7"]);
     ok(&["start", "--name", "t1", "T1"]);
     std::fs::write(app.join("code.txt"), "code\n").unwrap();

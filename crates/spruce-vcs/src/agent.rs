@@ -91,7 +91,8 @@ automatically into the git journal by hooks — you do not need to do anything f
   `recommended_next_commands` wait (its `--from` keeps what happened in between).
 - Do NOT run `spruce merge` unless the user asks: humans merge.
 - Use `--json` for machine-readable output; follow `recommended_next_commands`.
-- Exit codes: 4 = uncommitted/unpushed changes, 5 = conflict (`spruce conflict status`), 6 = network.
+- Exit codes: 4 = uncommitted/unpushed changes, 5 = conflict (`spruce conflict status`), 6 = network, 9 = the merge
+  policy (not ready, changes requested, approvals missing): do not go round it with `--override`, tell the user.
 - `spruce journal` shows your recorded steps; `spruce restore --step N` rolls the working tree back to step N.
 - `spruce journal stats` shows how big the journals are; `spruce journal prune --dry-run` lists journals of
   merged or closed work that can go (`--remote` also deletes them on the remote).

@@ -58,6 +58,10 @@ pub enum MergeError {
     UnresolvedConflicts {
         paths: Vec<String>,
     },
+    /// The merge policy does not allow it: every condition that is not met (see [`crate::policy`]).
+    Policy {
+        blockers: Vec<crate::policy::Blocker>,
+    },
     /// Anything else (bad options, locks, git, network…).
     Other(Error),
 }
@@ -75,13 +79,17 @@ impl MergeError {
             MergeError::Closed => "closed",
             MergeError::NoDescription => "no_description",
             MergeError::UnresolvedConflicts { .. } => "unresolved_conflicts",
+            MergeError::Policy { .. } => crate::policy::SLUG,
             MergeError::Other(e) => &e.slug,
         }
     }
 }
 
 impl From<Error> for MergeError {
-    fn from(e: Error) -> Self {
+    fn from(mut e: Error) -> Self {
+        if let crate::error::ErrorKind::MergePolicy { blockers } = &mut e.kind {
+            return MergeError::Policy { blockers: std::mem::take(blockers) };
+        }
         let s = |k: &str| e.data.get(k).and_then(|v| v.as_str()).map(String::from);
         let paths = || -> Vec<String> {
             match &e.kind {
@@ -119,6 +127,9 @@ impl std::fmt::Display for MergeError {
             MergeError::Closed => write!(f, "closed"),
             MergeError::NoDescription => write!(f, "has no description"),
             MergeError::UnresolvedConflicts { paths } => write!(f, "has conflicted files: {}", paths.join(", ")),
+            MergeError::Policy { blockers } => {
+                write!(f, "{}", blockers.iter().map(|b| b.message.as_str()).collect::<Vec<_>>().join("; "))
+            }
             MergeError::Other(e) => write!(f, "{e}"),
         }
     }
@@ -428,8 +439,24 @@ impl Repo {
         res.map_err(MergeError::from)
     }
 
+    /// What the merge policy has against landing `name` at `head` (default: its published head) now; empty: nothing.
+    /// For a program that moves main itself: `branch_merge` asks this on its own, [`Repo::branch_merged`] never does, it
+    /// records what has happened. As this clone knows the branch: no fetch.
+    pub fn merge_blockers(&self, name: &str, head: Option<&str>) -> Result<Vec<crate::policy::Blocker>> {
+        let (m, commit) = meta::read(&self.git, name)?.ok_or_else(|| meta::not_found(name))?;
+        let head = match head {
+            Some(h) => self
+                .git
+                .rev(&format!("{h}^{{commit}}"))
+                .ok_or_else(|| Error::not_found("commit", format!("no commit {h}")))?,
+            None => crate::review::head_of(self, &m),
+        };
+        Ok(crate::policy::blockers_at(self, &m, &commit, &head, self.main_head().as_deref()))
+    }
+
     /// Record that another program landed `name` on main as commit `merged_as`, by `merged_by` (`Name <email>`;
-    /// default: this repository's identity). The commit must be on main.
+    /// default: this repository's identity). The commit must be on main. Nothing is asked of the merge policy: main has
+    /// moved already ([`Repo::merge_blockers`] is for before).
     pub fn branch_merged(&self, name: &str, merged_as: &str, merged_by: Option<String>) -> Result<BranchMeta> {
         let args = vec!["branch_merged".to_string(), name.to_string(), merged_as.to_string()];
         self.op_noted("merged", &args, || self.branch_merged_now(name, merged_as, merged_by))

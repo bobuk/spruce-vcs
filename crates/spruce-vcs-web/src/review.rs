@@ -6,8 +6,9 @@ use super::html::{ago, enc, esc, pill, text};
 use spruce_vcs_core::error::Error;
 use spruce_vcs_core::journal::{self, Event};
 use spruce_vcs_core::journal_store::short_id;
-use spruce_vcs_core::meta::{self, BranchMeta, Status};
+use spruce_vcs_core::meta::{BranchMeta, Status};
 use spruce_vcs_core::ops::{branch as branch_cmd, merge as merge_cmd};
+use spruce_vcs_core::policy::{self, Blocker};
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::review::{self, Comment, Verdict};
 use spruce_vcs_core::util::{one_line, short};
@@ -305,7 +306,7 @@ pub fn review_card(repo: &Repo, m: &BranchMeta) -> String {
     if let Some(i) = r.open_request(m, &head) {
         let c = &r.comments[i];
         inner.push_str(&format!(
-            "<div class=\"hint warn\"><span>{} requested changes; open until the next push or <code>spruce ready</code></span></div>",
+            "<div class=\"hint warn\"><span>{} requested changes; open until an approval or the next push</span></div>",
             esc(&c.author)
         ));
     }
@@ -341,29 +342,47 @@ pub fn review_card(repo: &Repo, m: &BranchMeta) -> String {
     format!("<section class=\"card\" id=\"review\"><h2>Review · {}</h2>{inner}</section>", r.comments.len())
 }
 
-/// Merge / close / reopen.
-pub fn actions_card(repo: &Repo, m: &BranchMeta) -> String {
+/// What the merge policy has against landing the branch, with what removes it; the way past it is the CLI's alone.
+fn blockers_html(m: &BranchMeta, blockers: &[Blocker]) -> String {
+    let items: String = blockers
+        .iter()
+        .map(|b| {
+            let next: Vec<String> = b.next.iter().map(|n| format!("<code>{}</code>", esc(n))).collect();
+            format!("<li data-blocker=\"{}\">{}: {}</li>", b.kind.as_str(), esc(&b.message), next.join(" · "))
+        })
+        .collect();
+    format!(
+        "<div class=\"hint warn\" id=\"blockers\"><div>It cannot land now:<ul>{items}</ul>\
+         To land it anyway, on the command line: <code>spruce merge {} --override &quot;&lt;reason&gt;&quot;</code></div></div>",
+        esc(&m.name)
+    )
+}
+
+/// Merge / close / reopen. `blockers`: what the merge policy has against landing the branch as the page shows it; the
+/// POST asks again.
+pub fn actions_card(repo: &Repo, m: &BranchMeta, blockers: &[Blocker]) -> String {
     if crate::read_only() {
         return String::new();
     }
     let action = |what: &str| format!("/branch/{}/{what}", enc(&m.name));
     let inner = match m.status {
         Status::Open => {
-            let state = if meta::is_ready(repo, m) {
-                "Marked ready by the agent."
-            } else if review::changes_requested(repo, m) {
-                "Changes requested; not ready."
-            } else {
-                "Not marked ready yet."
+            let has = |k| blockers.iter().any(|b| b.kind == k);
+            let state = match (has(policy::BlockerKind::NotReady), has(policy::BlockerKind::ChangesRequested)) {
+                (false, false) => "Marked ready by the agent.",
+                (false, true) => "Marked ready, changes requested.",
+                (true, true) => "Changes requested; not ready.",
+                (true, false) => "Not marked ready yet.",
             };
             format!(
                 "<form class=\"act\" method=\"post\" action=\"{}\">{}<button class=\"primary\">Squash-merge into {}</button>\
-                 <span class=\"muted\">{state}</span></form>\
+                 <span class=\"muted\">{state}</span></form>{}\
                  <form class=\"act\" method=\"post\" action=\"{}\">{}<input name=\"reason\" placeholder=\"Reason (optional)\">\
                  <button>Close</button></form>",
                 action("merge"),
                 hidden_token(),
                 esc(&repo.main),
+                if blockers.is_empty() { String::new() } else { blockers_html(m, blockers) },
                 action("close"),
                 hidden_token()
             )

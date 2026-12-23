@@ -7,8 +7,8 @@ use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::meta::Status;
 use spruce_vcs_core::ops::{branch, setup, work};
 use spruce_vcs_core::pr::{Gh, OpenPr, PrState};
-use spruce_vcs_core::review::Verdict;
-use spruce_vcs_core::{Identity, MergeOpts, Options, Repo};
+use spruce_vcs_core::review::{self, Verdict};
+use spruce_vcs_core::{Identity, MergeError, MergeOpts, Options, Repo};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -422,6 +422,12 @@ fn after_post(f: &FakeGh, name: &str, pattern: &str, v: &Value) {
     std::fs::write(f.dir.join("posted"), format!("{name}\n{pattern}\n{v}")).unwrap();
 }
 
+/// What the merge policy asks of PR 7 after GitHub's change request: an approval, and ready again.
+fn accept(repo: &Repo, sha: &str) {
+    review::add(repo, "pr-7", Verdict::Approve, "").unwrap();
+    repo.branch_ready("pr-7", Some(sha), None).unwrap();
+}
+
 #[test]
 fn merge_syncs_last_and_adds_the_trailers() {
     let tmp = tempfile::tempdir().unwrap();
@@ -434,6 +440,7 @@ fn merge_syncs_last_and_adds_the_trailers() {
         "api --paginate repos/o/n/issues/7/comments?per_page=100",
         json!([{ "id": 102, "user": user("lead", 1), "created_at": "2026-12-03T11:00:00Z", "body": "last words" }]),
     );
+    accept(&repo, &sha);
     let r = repo.branch_merge("pr-7", &MergeOpts { gh: Some(f.gh()), ..MergeOpts::default() }).unwrap();
     let msg = git(&repo.root, &["log", "-1", "--format=%B", r.commit.as_deref().unwrap()]);
     assert!(msg.contains("\nPR: o/n#7\n"), "{msg}");
@@ -453,6 +460,7 @@ fn merge_lands_when_github_is_unreachable() {
     serve_pr7(&f, &sha);
     repo.pr_adopt(&f.gh(), 7, None, None).unwrap();
     f.fail("11-pr", "api repos/o/n/pulls/7", "error connecting to api.github.com: could not resolve host");
+    accept(&repo, &sha);
     let r = repo.branch_merge("pr-7", &MergeOpts { gh: Some(f.gh()), ..MergeOpts::default() }).unwrap();
     let msg = git(&repo.root, &["log", "-1", "--format=%B", r.commit.as_deref().unwrap()]);
     assert!(msg.contains("PR: o/n#7"), "trailers from the last sync: {msg}");
@@ -652,4 +660,71 @@ fn local_records_keep_every_record_out_of_the_remote() {
     // a fetch does not drop them
     repo.fetch().unwrap();
     assert_eq!(repo.pr_of("feat").unwrap().unwrap().number, 14);
+}
+
+/// GitHub's reviews of PR 7: (id, login, state, time), all at `sha`.
+fn serve_reviews(f: &FakeGh, sha: &str, list: &[(u64, &str, &str, &str)]) {
+    let one = |(id, who, state, at): &(u64, &str, &str, &str)| {
+        json!({ "id": id, "user": user(who, *id), "state": state, "body": "words", "submitted_at": at,
+                "commit_id": sha, "html_url": "u" })
+    };
+    let all: Vec<Value> = list.iter().map(one).collect();
+    f.json("13-reviews", "api --paginate repos/o/n/pulls/7/reviews?per_page=100", json!(all));
+}
+
+#[test]
+fn merge_asks_the_policy_about_the_reviews_it_has_just_synced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, bare, sha) = world(tmp.path());
+    std::fs::create_dir_all(repo.root.join(".git/spruce")).unwrap();
+    std::fs::write(repo.root.join(".git/spruce/config.toml"), "[merge]\nrequired_approvals = 2\n").unwrap();
+    let repo = Repo::open(&repo.root, opts()).unwrap();
+    let f = FakeGh::new(tmp.path());
+    serve_pr7(&f, &sha);
+    let (one, two) =
+        ((201, "one", "APPROVED", "2026-12-01T12:00:00Z"), (202, "two", "APPROVED", "2026-12-01T13:00:00Z"));
+    serve_reviews(&f, &sha, &[one]);
+    repo.pr_adopt(&f.gh(), 7, None, None).unwrap();
+    repo.branch_ready("pr-7", Some(&sha), None).unwrap();
+    let main = git(&bare, &["rev-parse", "main"]);
+    let land = || repo.branch_merge("pr-7", &MergeOpts { gh: Some(f.gh()), ..MergeOpts::default() });
+    let refused = || {
+        let MergeError::Policy { blockers } = land().unwrap_err() else { panic!("another refusal") };
+        assert_eq!(git(&bare, &["rev-parse", "main"]), main);
+        blockers.iter().map(|b| (b.kind.as_str(), b.approvals)).collect::<Vec<_>>()
+    };
+    assert_eq!(refused(), [("missing_approvals", 1)], "the approval on GitHub counts");
+    // the second reviewer asks for changes on GitHub; nobody ran `pr sync`, the landing did
+    let no = (203, "two", "CHANGES_REQUESTED", "2026-12-01T14:00:00Z");
+    serve_reviews(&f, &sha, &[one, two, no]);
+    assert_eq!(refused(), [("not_ready", 1), ("changes_requested", 1), ("missing_approvals", 1)]);
+    // ready again changes nothing about it, also after another sync
+    repo.branch_ready("pr-7", Some(&sha), None).unwrap();
+    assert_eq!(refused(), [("changes_requested", 1), ("missing_approvals", 1)]);
+    // and then approves; both approvals are GitHub's
+    serve_reviews(&f, &sha, &[one, two, no, (204, "two", "APPROVED", "2026-12-01T15:00:00Z")]);
+    land().unwrap();
+    assert_eq!(repo.branch("pr-7").unwrap().status, Status::Merged);
+}
+
+#[test]
+fn an_old_approval_synced_late_does_not_end_a_request_made_here() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _, sha) = world(tmp.path());
+    let f = FakeGh::new(tmp.path());
+    serve_pr7(&f, &sha);
+    serve_reviews(&f, &sha, &[]);
+    repo.pr_adopt(&f.gh(), 7, None, None).unwrap();
+    review::add(&repo, "pr-7", Verdict::RequestChanges, "not yet").unwrap();
+    repo.branch_ready("pr-7", Some(&sha), None).unwrap();
+    // given on GitHub before that request, seen after it
+    serve_reviews(&f, &sha, &[(201, "one", "APPROVED", "2020-01-01T12:00:00Z")]);
+    let e = repo.branch_merge("pr-7", &MergeOpts { gh: Some(f.gh()), ..MergeOpts::default() }).unwrap_err();
+    let MergeError::Policy { blockers } = e else { panic!("{e:?}") };
+    assert_eq!(blockers.iter().map(|b| b.kind.as_str()).collect::<Vec<_>>(), ["changes_requested"]);
+    // a review of an older commit says nothing of this one
+    let old = "d".repeat(40);
+    serve_reviews(&f, &old, &[(205, "one", "APPROVED", "2099-01-01T12:00:00Z")]);
+    let e = repo.branch_merge("pr-7", &MergeOpts { gh: Some(f.gh()), ..MergeOpts::default() }).unwrap_err();
+    assert_eq!(e.slug(), "merge_policy");
 }

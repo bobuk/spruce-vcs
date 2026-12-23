@@ -129,11 +129,13 @@ pub fn pull_into(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main:
 /// [`pull_into`], and what safe mode refused of it: the merge, or the push after it. That one is asked about before the
 /// merge is made; it is still refused after it when the remote is not what it was then.
 fn pull(w: &Repo, b: &str, m: Option<(meta::BranchMeta, String)>, main: &str) -> (Pulled, Option<Error>) {
+    // (with a local main and no remote the branch here is the published one, and the merge moves it)
+    let published = w.remote_head(b);
     let In { old, new, subjects } = match bring_in(w, b, m.as_ref().map(|(m, _)| m), main) {
         Ok(merged) => merged,
         Err(not) => return *not,
     };
-    let (pushed, note, refused) = match w.holding(|| push_if_published(w, b, &old, &new, m)) {
+    let (pushed, note, refused) = match w.holding(|| push_if_published(w, b, published, (&old, &new), m)) {
         Ok((pushed, note)) => (pushed, note, None),
         Err(e) => (false, Some(format!("not pushed: {}", e.message)), Some(e).filter(crate::safe::is_refusal)),
     };
@@ -227,12 +229,11 @@ pub fn publish_turn(w: &Repo) -> Result<Turn> {
         if w.is_safe() && w.head().is_some_and(|h| !w.git.is_ancestor(&main, &h)) {
             work::check_rest(w, true)?;
         }
-        let m = m.map(|(m, _)| m);
         let published = w.remote_head(&b);
-        match bring_in(w, &b, m.as_ref(), &main) {
+        match bring_in(w, &b, m.as_ref().map(|(m, _)| m), &main) {
             Ok(In { old, new, subjects }) => {
                 // ready before, all of it pushed: ready with main in it too, as `spruce merge` would combine them
-                let was = m.is_some_and(|m| m.ready_head.as_ref() == Some(&old)) && published.as_ref() == Some(&old);
+                let was = published.as_ref() == Some(&old) && m.is_some_and(|(m, c)| stays_ready(w, &m, &c, &old));
                 ready = was.then_some((old, format!("pull {} (auto) {}", w.main, short(&new))));
                 pulled = Some(Pulled::Done { head: new, pushed: false, note: None, subjects });
             }
@@ -294,6 +295,14 @@ pub fn end_of_turn(w: &Repo) -> Option<(Pulled, Option<Error>)> {
     Some(pull(w, &b, m, &main))
 }
 
+/// A branch that was ready at `head` is ready with main merged in too, unless a change request stands there: that one is
+/// about `head` only, and main's changes do not answer it. `commit`: the metadata commit of `m`.
+fn stays_ready(w: &Repo, m: &meta::BranchMeta, commit: &str, head: &str) -> bool {
+    m.status == Status::Open
+        && m.ready_head.as_deref() == Some(head)
+        && crate::review::read_at(&w.git, commit).standing_request(head).is_none()
+}
+
 /// Safe mode: what [`push_if_published`] would be refused for when main is merged into `b`, asked before it is.
 fn check_push(w: &Repo, b: &str, head: &str, m: Option<&meta::BranchMeta>) -> Result<()> {
     if w.remote_head(b).as_deref() != Some(head) {
@@ -305,17 +314,17 @@ fn check_push(w: &Repo, b: &str, head: &str, m: Option<&meta::BranchMeta>) -> Re
     w.check_push(&[RefUpdate { src: Some(head.to_string()), dst: format!("refs/heads/{b}"), expect: None }])
 }
 
-/// Push the updated branch when everything it had before was pushed: the agent's unpushed checkpoints stay
+/// Push the updated branch when everything it had before was pushed (`published`: its published head then): the agent's unpushed checkpoints stay
 /// unpublished until it pushes them itself. A branch that was ready stays ready: the merge of main went
 /// through cleanly, exactly as `spruce merge` would combine them.
 fn push_if_published(
     w: &Repo,
     b: &str,
-    old_head: &str,
-    new_head: &str,
+    published: Option<String>,
+    (old_head, new_head): (&str, &str),
     m: Option<(meta::BranchMeta, String)>,
 ) -> Result<(bool, Option<String>)> {
-    let Some(remote) = w.remote_head(b) else { return Ok((false, None)) };
+    let Some(remote) = published else { return Ok((false, None)) };
     if remote != old_head {
         return Ok((false, Some("not pushed: the branch had unpushed or unpulled commits".into())));
     }
@@ -324,7 +333,7 @@ fn push_if_published(
         dst: format!("refs/heads/{b}"),
         expect: Some(remote.clone()),
     }];
-    if let Some((mut m, old)) = m.filter(|(m, _)| meta::is_ready(w, m)) {
+    if let Some((mut m, old)) = m.filter(|(m, c)| stays_ready(w, m, c, old_head)) {
         m.ready_head = Some(new_head.to_string());
         m.head = new_head.to_string();
         let parents = [old.clone(), new_head.to_string()];
@@ -334,5 +343,5 @@ fn push_if_published(
         }
     }
     w.push(&ups)?;
-    Ok((true, None))
+    Ok((w.has_remote(), None))
 }

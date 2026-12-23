@@ -9,6 +9,7 @@ pub const CONFLICT: i32 = 5;
 pub const NETWORK: i32 = 6;
 pub const UNCERTIFIED: i32 = 7;
 pub const INTEGRITY: i32 = 8;
+pub const MERGE_POLICY: i32 = 9;
 
 /// What went wrong, typed. Every CLI exit code (`SPEC.md` §9) is one or more of these; see [`ErrorKind::code`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +39,8 @@ pub enum ErrorKind {
     Uncertified,
     /// 8: an integrity check was inconclusive.
     Integrity,
+    /// 9: the merge policy does not allow the landing, and why (see [`crate::policy`]).
+    MergePolicy { blockers: Vec<crate::policy::Blocker> },
 }
 
 impl ErrorKind {
@@ -51,6 +54,7 @@ impl ErrorKind {
             ErrorKind::Network | ErrorKind::Auth => NETWORK,
             ErrorKind::Uncertified => UNCERTIFIED,
             ErrorKind::Integrity => INTEGRITY,
+            ErrorKind::MergePolicy { .. } => MERGE_POLICY,
         }
     }
 
@@ -63,6 +67,7 @@ impl ErrorKind {
             NETWORK => ErrorKind::Network,
             UNCERTIFIED => ErrorKind::Uncertified,
             INTEGRITY => ErrorKind::Integrity,
+            MERGE_POLICY => ErrorKind::MergePolicy { blockers: vec![] },
             _ => ErrorKind::General,
         }
     }

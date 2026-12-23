@@ -1,17 +1,21 @@
 //! Review comments on a task branch. They live in `review.toml` in the branch's meta commit
 //! (`refs/spruce/branches/<name>`) next to branch.toml; every later meta commit carries the file over.
 //!
-//! A change request is open while the branch head is still the one it was made at and nobody marked
-//! the branch ready (or approved it) since: the next push or `spruce ready` ends it.
+//! A verdict (a change request or an approval) is about the head it was given at. A change request is open while the
+//! branch head is still that one and no approval came after it: neither a comment nor `spruce ready` ends it, the next
+//! push does. The merge policy (`policy.rs`) asks the same.
 
 use crate::error::{Error, Result, USAGE};
 use crate::git::Git;
 use crate::meta::{self, BranchMeta, Status, meta_ref};
 use crate::repo::{RefUpdate, Repo};
-use crate::util::now;
+use crate::util::{now, ts_ms};
 use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = "review.toml";
+
+/// Before the login in the author of a verdict that came with a sync of the task's pull request.
+pub(crate) const SYNCED: &str = "github:@";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -58,15 +62,47 @@ pub struct Review {
 }
 
 impl Review {
+    /// Indexes of the verdicts given at `head`, in the order they were given. That is the order of the record, but for
+    /// a pull request's reviews: a sync appends them when it sees them, so an old approval may stand after a change
+    /// request made here since. Those go by their time.
+    fn verdicts(&self, head: &str) -> Vec<usize> {
+        let mut order: Vec<usize> = vec![];
+        for (i, c) in self.comments.iter().enumerate() {
+            if c.verdict == Verdict::Comment || c.head != head {
+                continue;
+            }
+            let at = match c.author.starts_with(SYNCED) {
+                true => {
+                    order.iter().rposition(|&k| ts_ms(&self.comments[k].time) <= ts_ms(&c.time)).map_or(0, |p| p + 1)
+                }
+                false => order.len(),
+            };
+            order.insert(at, i);
+        }
+        order
+    }
+
+    /// The change request that stands at `head`: the last verdict there, when it is one.
+    pub fn standing_request(&self, head: &str) -> Option<&Comment> {
+        self.standing(head).map(|i| &self.comments[i])
+    }
+
+    fn standing(&self, head: &str) -> Option<usize> {
+        self.verdicts(head).pop().filter(|&i| self.comments[i].verdict == Verdict::RequestChanges)
+    }
+
+    /// How many authors approve `head`: each by the last verdict they gave there.
+    pub fn approvals(&self, head: &str) -> u64 {
+        let mut last: std::collections::HashMap<&str, Verdict> = Default::default();
+        for i in self.verdicts(head) {
+            last.insert(&self.comments[i].author, self.comments[i].verdict);
+        }
+        last.values().filter(|v| **v == Verdict::Approve).count() as u64
+    }
+
     /// Index of the change request still open for `m` at `head`.
     pub fn open_request(&self, m: &BranchMeta, head: &str) -> Option<usize> {
-        let i = self.comments.iter().rposition(|c| c.verdict != Verdict::Comment)?;
-        let c = &self.comments[i];
-        let open = c.verdict == Verdict::RequestChanges
-            && c.head == head
-            && m.status == Status::Open
-            && m.ready_head.as_deref() != Some(head);
-        open.then_some(i)
+        self.standing(head).filter(|_| m.status == Status::Open)
     }
 
     /// The open change request and the comments made after it.

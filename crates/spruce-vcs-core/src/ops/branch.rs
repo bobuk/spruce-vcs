@@ -383,8 +383,10 @@ pub fn ready(repo: &Repo, off: bool) -> Result<Out> {
         crate::locks::check_branch(repo, &b, &m, &head)?;
     }
     meta::mutate_fetched(repo, &b, "ready", |m| set_ready(repo, m, &head, None))?;
-    Ok(Out::new(format!("{b} is ready at {}", short(&head)), json!({ "branch": b, "ready": true, "head": head }))
-        .next(format!("spruce merge {b}   # usually done by a human")))
+    let mut out =
+        Out::new(format!("{b} is ready at {}", short(&head)), json!({ "branch": b, "ready": true, "head": head }));
+    out.next = crate::policy::next_steps(repo, &b);
+    Ok(out)
 }
 
 pub fn mark_ready(repo: &Repo, b: &str, head: &str, new_desc: Option<String>) -> Result<BranchMeta> {
@@ -444,11 +446,12 @@ pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
     changes.push(work::Change { event: "ready".into(), f: Box::new(ready) });
     let (_, m) = work::publish(repo, false, false, &changes)?;
     let head = m.head.clone();
-    Ok(Out::new(
+    let mut out = Out::new(
         format!("{b} pushed and ready at {}: {}", short(&head), first_line(&m.description)),
         json!({ "branch": b, "head": head, "ready": true, "committed": committed, "description": m.description }),
-    )
-    .next(format!("spruce merge {b}   # usually done by a human")))
+    );
+    out.next = crate::policy::next_steps(repo, &b);
+    Ok(out)
 }
 
 fn close_one(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> {
@@ -555,6 +558,7 @@ pub fn meta_json(repo: &Repo, m: &BranchMeta) -> Value {
         "forked_from": m.forked_from,
         "split_from": m.split_from,
         "structural": m.structural,
+        "policy_override": m.policy_override,
     })
 }
 
@@ -683,8 +687,10 @@ pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
             m.conflicts.iter().map(|c| c.path.as_str()).collect::<Vec<_>>().join(", ")
         )
     };
+    let overrode = m.policy_override.as_ref().map(|o| format!("\nlanded over the merge policy ({})", o.human()));
+    let overrode = overrode.unwrap_or_default();
     let mut human = format!(
-        "{} — {}{}{conflicted}\nauthor {}, created {}\n{}\n\n{}\n\nevents:\n",
+        "{} — {}{}{conflicted}{overrode}\nauthor {}, created {}\n{}\n\n{}\n\nevents:\n",
         m.name,
         m.status.as_str(),
         if meta::is_ready(repo, &m) { ", ready" } else { "" },

@@ -2,6 +2,9 @@ use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// The repository's config file, from its root.
+pub const PATH: &str = ".spruce/config.toml";
+
 pub const DEFAULT_CONFIG: &str = r#"# spruce configuration. Personal overrides go to .git/spruce/config.toml (not committed).
 
 main = "remote"             # remote: main lives only on the remote, merges push it | local: main is a local branch
@@ -54,6 +57,8 @@ fetch_fresh_secs = 5        # commands that only show things (status, log, branc
 
 [merge]
 structural = "builtin"      # source files both sides changed: builtin (merge by declarations, see `spruce merge-driver code`) | mergiraf (if installed) | off
+required_approvals = 0      # reviewers who must approve the very commit that lands (`spruce review --approve`, or on its PR);
+                            # a personal config can only raise it
 
 [paths]
 rules = []                  # "<class> <pattern>", first match wins, before the built-in rules (`spruce explain PATH`):
@@ -93,11 +98,13 @@ pub struct Config {
 pub struct Merge {
     /// `builtin` | `mergiraf` | `off`: how `spruce merge-driver code` merges source files a line merge cannot.
     pub structural: String,
+    /// Reviewers who must approve the commit a landing takes (see `policy.rs`); the higher of the two config files.
+    pub required_approvals: u64,
 }
 
 impl Default for Merge {
     fn default() -> Self {
-        Merge { structural: "builtin".into() }
+        Merge { structural: "builtin".into(), required_approvals: 0 }
     }
 }
 
@@ -245,8 +252,9 @@ impl Config {
             ("safe_rules", Some("contents"), vec![]),
             ("safe_rules", Some("blocked_formats"), vec![]),
         ];
-        let names = [".spruce/config.toml", "the personal spruce/config.toml in the git directory"];
-        let files = [(root.join(".spruce/config.toml"), false), (common_dir.join("spruce/config.toml"), true)];
+        let mut approvals: Option<u64> = None;
+        let names = [PATH, "the personal spruce/config.toml in the git directory"];
+        let files = [(root.join(PATH), false), (common_dir.join("spruce/config.toml"), true)];
         for ((p, personal), name) in files.iter().zip(names) {
             use std::io::ErrorKind::{NotADirectory, NotFound};
             let text = match std::fs::read_to_string(p) {
@@ -282,6 +290,7 @@ impl Config {
                 let raw = v.as_table().cloned().unwrap_or_default();
                 crate::safe::Policy::from_config(&Config { raw, ..Config::default() })?;
             }
+            approvals = approvals.max(required_approvals(&v, name)?);
             for (section, key, list) in &mut joined {
                 let part = v.get(*section).and_then(|s| key.map_or(Some(s), |k| s.get(k)));
                 list.extend(part.and_then(|l| l.as_array()).into_iter().flatten().cloned());
@@ -300,6 +309,9 @@ impl Config {
             if let Some(toml::Value::Array(a)) = at {
                 *a = list;
             }
+        }
+        if let (Some(n), Some(toml::Value::Table(m))) = (approvals, merged.get_mut("merge")) {
+            m.insert("required_approvals".into(), toml::Value::Integer(n as i64));
         }
         if let toml::Value::Table(t) = &mut merged
             && (safe || t.contains_key("safe"))
@@ -335,6 +347,19 @@ impl Config {
             Some(v) => Ok(v.clone().try_into()?),
             None => Ok(T::default()),
         }
+    }
+}
+
+/// `merge.required_approvals` of one config file (`name`): a whole number, 0 or more.
+pub(crate) fn required_approvals(config: &toml::Value, name: &str) -> Result<Option<u64>> {
+    let Some(v) = config.get("merge").and_then(|m| m.get("required_approvals")) else { return Ok(None) };
+    match v.as_integer().and_then(|n| u64::try_from(n).ok()) {
+        Some(n) => Ok(Some(n)),
+        None => Err(crate::error::Error::new(
+            crate::error::USAGE,
+            "bad_merge_policy",
+            format!("merge.required_approvals in {name} must be a whole number, 0 or more"),
+        )),
     }
 }
 

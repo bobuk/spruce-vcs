@@ -137,6 +137,12 @@ pub fn scrub_error(mut e: Error) -> Error {
     if let crate::ErrorKind::Git { stderr, .. } = &mut e.kind {
         *stderr = scrub(stderr);
     }
+    if let crate::ErrorKind::MergePolicy { blockers } = &mut e.kind {
+        for b in blockers {
+            b.message = scrub(&b.message);
+            b.next = b.next.iter().map(|n| scrub(n)).collect();
+        }
+    }
     e
 }
 

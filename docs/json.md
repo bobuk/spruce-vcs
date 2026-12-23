@@ -26,7 +26,7 @@ interdiff`, `log`, `locks`, `mark list`, `mark show`, `pr show`, `pr list`, and 
 |---|---|---|
 | `fetched_secs_ago` | number or null | Seconds since the last good fetch, whose state this is (`status`: of the task's record). 0: just now. They do not fetch again within `git.fetch_fresh_secs` (5) of the last one; a larger number: the remote could not be reached. `null`: never fetched by this version, or there is no remote. |
 
-On failure `ok` is `false`, the exit code is 1–8 (see the README) and the object has `error`:
+On failure `ok` is `false`, the exit code is 1–9 (see the README) and the object has `error`:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -50,7 +50,7 @@ On a task branch:
 | `at_main` | bool | Detached only: HEAD is the head of main. |
 | `published` | bool | The branch is on the remote (or main is local and there is nothing to publish). |
 | `status` | string or null | `open`, `merged` or `closed`, from the branch metadata. |
-| `ready` | bool | Marked ready to merge (`spruce finish`). |
+| `ready` | bool | Marked ready to merge at this very head (`spruce finish`). A change request can be open all the same. |
 | `ahead` | number | Commits not pushed yet. |
 | `behind_remote` | number | Commits on the remote copy of the branch that are not here. |
 | `behind_main` | number | Commits on main since the branch's merge base. |
@@ -61,7 +61,7 @@ On a task branch:
 | `parent` | object or null | Stacked branches: the parent's `name` and `status` (`open`: follows it; otherwise `spruce pull` restacks onto main). |
 | `unresolved_conflicts` | array of object | Files a pull left conflicted (committed with markers), as recorded in the branch metadata: `path`, `base`, `ours`, `theirs` (blob ids, empty when that side has no file), `markers` (bool: the file has conflict markers; otherwise resolve it by name), `with` (what was merged in). |
 | `changes` | array of string | Uncommitted paths. |
-| `changes_requested` | array of object | Open review requests: `time`, `author`, `verdict`, `head`, `text`. |
+| `changes_requested` | array of object | The change request open at the published head (an approval or a push ends it; `spruce ready` and comments do not) and what was said after it: `time`, `author`, `verdict`, `head`, `text`. |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
 | `sparse` | object or null | The worktree's sparse checkout: `cone` (bool: directories; `false`: hand-written patterns) and `paths`; `null` when it has every file. |
 | `records` | object | Where task records are kept: `mode` (`remote` or `local`) and, when local, `reason`: `config` (`records = "local"`), `remote_emptied` (a fetch found that the remote lost them, and kept the ones here), `not_published` (local before, `records` is `"remote"` now), `options` (the program asked for it); `null` with `remote`. And how many of them the remote does not have as they are here, as of the last fetch: `pending` (number: accepted for the remote, sent with the next push), `conflicts` (number: changed here and on the remote, sent only after a decision with `spruce records`), `held` (number: only in this clone on purpose, or since before spruce noted what was sent; no push of something else takes them along), and `conflicted` (array of object: one for each conflict, with `ref` (string), `here` and `remote` (string or null: the commit of each version, `null` where it was deleted)). Each record counts once, in one of the three: a task with its reviews and `pr.toml`, a mark together with the commit it points to, the lock table as a whole; a deletion that waits counts too. With `mode` `local` all are 0 and `conflicted` is empty. |
@@ -73,7 +73,7 @@ On a task branch:
 | `branches` | array of object | One per branch, newest first. |
 | `branches[].name` | string | Branch name. |
 | `branches[].status` | string | `open`, `merged` or `closed`. |
-| `branches[].ready` | bool | Marked ready. |
+| `branches[].ready` | bool | Marked ready at its published head. That alone does not let it land: see [the merge policy](#what-the-merge-policy-refuses). |
 | `branches[].author` | string | Who started it. |
 | `branches[].created` | string | When. |
 | `branches[].head` | string | Last known head. |
@@ -87,6 +87,7 @@ On a task branch:
 | `branches[].revisions` | number | How many revisions the task has (`spruce branch revisions`). |
 | `branches[].forked_from` | object or null | Started from a journal step (`spruce start --from-step`): `session`, `step`. |
 | `branches[].structural` | array of string | Files its landing merged by declarations (structural merge driver). |
+| `branches[].policy_override` | object or null | Its landing was let past the merge policy (`spruce merge --override`): `reason` (string) and `bypassed` (array of string: `not_ready`, `changes_requested`, `missing_approvals`). Also in `branch show`, after the branch is gone too. |
 | `branches[].split_from` | string or null | The task it was split off (`spruce split`). |
 | `branches[].parent` | string or null | The branch it is stacked on (`spruce start --on`), until restacked onto main. |
 | `online` | bool | Whether the remote was reachable, now or within `git.fetch_fresh_secs` (otherwise the list is from the last fetch). |
@@ -418,24 +419,46 @@ merge conflicted (empty when none).
 | `tree` | string | The squash commit's tree. |
 | `main_before` | string | Main it was merged into (the squash commit's parent). |
 | `head` | string | The branch head that was landed. |
-| `was_ready` | bool | It was marked ready. |
+| `was_ready` | bool | It was marked ready at `head` (false only with an override). |
 | `stat` | string | `git diff --shortstat` of main and the merged tree. |
 | `journals` | array of string | Journal sessions named in the commit (`Spruce-Journal`). |
 | `auto_pull` | object | `updated`, `skipped`: the other worktrees main was brought into. One in `updated` that was not pushed has a `note`; with it `reason` (`safe_blocked`, `safe_not_inspected`) when safe mode refused the push. |
 | `structural` | array of string | See above. |
+| `policy_override` | object or null | `--override` let it past the merge policy: `reason` and `bypassed`, as in `branch list`; `null` when nothing was in its way, also with `--override`. |
 
 With `--dry-run` (nothing is written): `mergeable` (true), `certified` (bool: not `--offline`), `ready`, `tree` (the
-merged tree), `stat`, `main` (the main it was merged with), `head` (the head it would land), `structural`.
+merged tree), `stat`, `main` (the main it was merged with), `head` (the head it would land), `structural`,
+`policy_override` (what a landing with this `--override` would record).
 A refused merge has `error.kind` `main_moved` (data: `main`, the main now; `tree` and `expected_main` /
 `expected_tree` when the library caller set them), `conflict` (data: `conflict_paths`, `certified`, `main`) or
 `parent_open` (data: `parent`), among others.
+
+### What the merge policy refuses
+
+Every landing, a `--dry-run`, a `--stack` and the viewer's button too, ends with exit 9 and `error.kind` `merge_policy`
+when the branch lacks something at exactly the commit that would land. Nothing is changed then. The object has:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `blockers` | array of object | Every condition that is not met; with `--stack`, those of every branch of the stack. |
+| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request) or `missing_approvals` (fewer than `merge.required_approvals` authors approve it). |
+| `blockers[].branch` | string | The branch. |
+| `blockers[].head` | string | The commit that would land. |
+| `blockers[].ready_head` | string or null | The commit it was marked ready at. |
+| `blockers[].approvals` | number | Authors whose last verdict at `head` is an approval. |
+| `blockers[].required_approvals` | number | How many it takes. |
+| `blockers[].message` | string | For people. |
+| `blockers[].next` | array of string | What removes this blocker; `recommended_next_commands` has those of all. |
+
+A reason of `--override` that is empty or has several lines is `bad_override` (exit 2). A `merge.required_approvals` that
+is no whole number, or below 0, is `bad_merge_policy` (exit 2), from every command.
 
 ## `spruce merge --stack NAME`
 
 | Field | Type | Meaning |
 |---|---|---|
 | `merged` | array of string | The branches landed, bottom of the stack first. |
-| `landings` | array of object | `branch`, `commit` (its landing commit) for each. |
+| `landings` | array of object | `branch`, `commit` (its landing commit) and `policy_override` (as above) for each. |
 
 `spruce start` reports `branch`, `base`, `head` (the first checkpoint when started from a journal step, else
 `base`), `parent` (`--on`: the branch it is stacked on) and `forked_from` (`--from-step`: `session`, `step`).

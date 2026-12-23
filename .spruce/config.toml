@@ -16,3 +16,6 @@ redact = true               # mask things that look like secrets
 attach_transcript = true    # store the full session transcript at session end
 auto_start = true           # start a branch when an agent gets a prompt outside of a branch
 checkpoint_on_stop = true   # checkpoint and push at the end of every agent turn
+
+[merge]
+required_approvals = 0      # reviewers who must approve the very commit that lands; a personal config can only raise it

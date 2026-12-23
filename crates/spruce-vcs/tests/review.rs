@@ -84,19 +84,26 @@ fn review_flow_from_the_cli() {
     assert_eq!(v["ready"], true);
     assert_eq!(env.ok(&b, &["review", "add-feature"])["changes_requested"], false);
 
-    // so does `spruce ready` at the same head
+    // `spruce ready` at the same head does not: the request stands, whoever says the branch is ready
     env.ok(&b, &["review", "add-feature", "--request-changes", "--comment", "One more thing"]);
     assert_eq!(env.ok(&a, &["status"])["changes_requested"][0]["text"], "One more thing");
-    env.ok(&a, &["ready"]);
-    assert_eq!(env.ok(&a, &["status"])["changes_requested"], json!([]));
+    let v = env.ok(&a, &["ready"]);
+    assert_eq!(v["recommended_next_commands"][0], "spruce review add-feature", "{v:#}");
+    let v = env.ok(&a, &["status"]);
+    assert_eq!((&v["ready"], &v["changes_requested"][0]["text"]), (&json!(true), &json!("One more thing")), "{v:#}");
+    let next = v["recommended_next_commands"].to_string();
+    assert!(!next.contains("spruce merge"), "{next}");
+    assert_eq!(env.ok(&b, &["review", "add-feature"])["changes_requested"], true);
 
-    // and an approval
+    // an approval does
     env.ok(&b, &["review", "add-feature", "--request-changes", "--comment", "Again"]);
     let v = env.ok(&b, &["review", "add-feature", "--approve"]);
     assert_eq!(v["verdict"], "approve");
     assert_eq!(env.ok(&b, &["review", "add-feature"])["changes_requested"], false);
 
-    // merge still works and keeps the review readable afterwards
+    // merge works once it is ready again, and keeps the review readable afterwards
+    assert_eq!(env.spruce(&b, &["merge", "add-feature"]).0, 9, "the last request took ready back");
+    env.ok(&a, &["ready"]);
     env.ok(&b, &["merge", "add-feature"]);
     let v = env.ok(&b, &["review", "add-feature"]);
     assert_eq!(v["status"], "merged");
@@ -246,7 +253,17 @@ fn review_actions_from_the_viewer() {
     assert!(page.contains("hint flash warn") && page.contains("conflicts with main"), "{page}");
     assert!(page.contains("<code>README.md</code>"));
 
-    // merge: success
+    // merge: refused while changes are requested, and the page says what is missing
+    let (_, loc) = post(&srv, "/branch/add-feature/merge", &srv.addr, Some(&me), &t);
+    let (_, page) = get(&srv, &loc);
+    assert!(page.contains("hint flash warn") && page.contains("requested changes on add-feature"), "{page}");
+    assert_eq!(env.ok(&b, &["review", "add-feature"])["status"], "open");
+
+    // merge: success, after an approval and ready again
+    let yes = [("token", token.as_str()), ("action", "approve"), ("text", "")];
+    post(&srv, path, &srv.addr, Some(&me), &yes);
+    env.ok(&b, &["switch", "add-feature"]);
+    env.ok(&b, &["ready"]);
     let (_, loc) = post(&srv, "/branch/add-feature/merge", &srv.addr, Some(&me), &t);
     let (_, page) = get(&srv, &loc);
     assert!(page.contains("merged add-feature into main"), "{page}");

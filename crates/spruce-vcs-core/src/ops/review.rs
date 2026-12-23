@@ -74,10 +74,11 @@ pub fn review(
                 "changes_requested": verdict == Verdict::RequestChanges, "status": m.status.as_str() }),
     );
     let out = crate::records::tell(repo, out, "only this clone and its worktrees have the review");
-    Ok(match verdict {
-        Verdict::Approve => out.next(format!("spruce merge {name}   # usually done by a human")),
-        _ => out.next(format!("spruce review {name}")),
-    })
+    let next = match verdict {
+        Verdict::Approve => crate::policy::next_steps(repo, &name),
+        _ => vec![format!("spruce review {name}")],
+    };
+    Ok(next.into_iter().fold(out, Out::next))
 }
 
 fn list(repo: &Repo, name: &str) -> Result<Out> {

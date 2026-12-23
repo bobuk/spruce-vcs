@@ -12,9 +12,10 @@ class SpruceError(Exception):
     """A spruce operation failed."""
 
     kind: str
-    """general | git | usage | not_found | locked | dirty | conflict | ref_moved | network | auth | uncertified | integrity"""
+    """general | git | usage | not_found | locked | dirty | conflict | ref_moved | network | auth | uncertified | integrity |
+    merge_policy (`data["blockers"]`: what is in the way of the landing)"""
     code: int
-    """The CLI exit code of this kind (1-8)."""
+    """The CLI exit code of this kind (1-9)."""
     slug: str
     """Stable short name, e.g. "unknown_branch", "no_session", "dirty"."""
     message: str
@@ -149,8 +150,18 @@ class Repo:
     def ready(self, off: bool = False) -> JSON: ...
     def finish(self, description: Optional[str] = None) -> JSON: ...
     def merge(
-        self, branch: Optional[str] = None, dry_run: bool = False, offline: bool = False, stack: bool = False
-    ) -> JSON: ...
+        self,
+        branch: Optional[str] = None,
+        dry_run: bool = False,
+        offline: bool = False,
+        stack: bool = False,
+        override_reason: Optional[str] = None,
+    ) -> JSON:
+        """Land a branch. A `SpruceError` of kind `merge_policy` (code 9) when it is not ready at its head, a change
+        request is open there or approvals are missing: `data["blockers"]`, each with `kind`, `branch`, `head`,
+        `ready_head`, `approvals`, `required_approvals`, `message` and `next`. `override_reason` (one line) lands it
+        anyway, each branch of a `stack` too; `policy_override` (`reason`, `bypassed`) says so in the result and in
+        `branch(name)`. `stack` with `dry_run` is a `ValueError`."""
     def close(self, names: Optional[Sequence[str]] = None, reason: Optional[str] = None) -> JSON: ...
     def reopen(self, name: str) -> JSON: ...
     def switch(self, name: Optional[str] = None, detach: bool = False) -> JSON: ...

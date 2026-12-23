@@ -266,7 +266,7 @@ fn verdicts(reviews: &[data::PrReview]) -> Vec<Comment> {
             };
             Some(Comment {
                 time: r.time.clone(),
-                author: format!("github:@{}", r.author),
+                author: format!("{}{}", review::SYNCED, r.author),
                 verdict,
                 head: r.commit.clone(),
                 text,
@@ -372,10 +372,11 @@ pub(crate) fn keep(repo: &Repo, branch: &str, pr: &PrRef, news: News) -> Result<
             if !new.is_empty() {
                 let mut r: Review =
                     read_blob(repo, carried, review::FILE).and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+                let known = r.comments.len();
                 r.comments.extend(new.iter().cloned());
-                // a change request on the head as it is now takes back "ready", as `spruce review` does
+                // a new change request on the head as it is now takes back "ready", as `spruce review` does
                 let head = repo.remote_head(&m.name).unwrap_or_else(|| m.head.clone());
-                if r.comments.last().is_some_and(|c| c.verdict == Verdict::RequestChanges && c.head == head) {
+                if r.open_request(m, &head).is_some_and(|i| i >= known) {
                     m.ready_head = None;
                 }
                 let text = toml::to_string(&r)?;

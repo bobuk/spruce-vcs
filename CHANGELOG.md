@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- **One merge policy for every landing: ready, no open change request, enough approvals.** `spruce merge`, `--stack`,
+  `--dry-run`, the viewer's button, `Repo::branch_merge` and Python's `merge()` now ask the same of exactly the commit
+  that lands, on every attempt. Before, a branch nobody had marked ready landed, and so did one with a change request.
+  - What is in the way is one error, `merge_policy`, with the new **exit code 9** and, in JSON, `blockers`: `not_ready`,
+    `changes_requested`, `missing_approvals`, each with the branch, the head, the approvals and what to run. A refusal
+    moves nothing. A stack is checked whole before its first branch lands.
+  - **`spruce ready` no longer ends a change request** at the same head; a later approval or a push does. `review`,
+    `status` and the viewer show the same.
+  - **`merge.required_approvals`** (default 0): how many different reviewers must approve the commit, reviews synced
+    from a PR included. A personal config can only raise it, and a branch does not land by a number it lowers itself. A
+    value that is no whole number, or below 0, is `bad_merge_policy` (exit 2).
+  - **`spruce merge --override "<why>"`** lands anyway, past these three conditions and nothing else. The reason and what
+    was bypassed stay in the task's record (`policy_override`), and `branch show`, `branch list` and the viewer show it.
+  - A PR task needs `spruce ready` before it lands. A new change request synced from its PR takes ready back.
+  - An automatic pull of main keeps a branch ready only when no change request was open at its old head. With a required
+    approval the new head needs new ones.
+  - `spruce op undo` refuses to take a landing off the remote's main when approvals are required: use `spruce revert`.
+  - Python: `merge(..., override_reason=None)`; `stack=True` with `dry_run=True` is a `ValueError` (it landed the stack).
+
+  **What CM changes.**
+  - To build: `MergeOpts` has the new field `override_reason: Option<String>`, `Merged` and `BranchMeta` the new field
+    `policy_override: Option<PolicyOverride>`, `config::Merge` the new field `required_approvals: u64`: a literal without
+    `..Default::default()` needs them (`None`, `0`). `ErrorKind` has the new variant `MergePolicy { blockers }` and
+    `MergeError` the new variant `Policy { blockers }`: a `match` without a wildcard needs an arm. `Options`, `Identity`
+    and `Adopt` are as they were, and nothing was renamed or removed.
+  - `Repo::branch_merge` refuses a branch that is not ready at the head it lands: call `Repo::branch_ready` first, or give
+    `override_reason`.
+  - **The train moves main itself, so spruce cannot refuse it there.** `Repo::branch_merged` goes on recording what has
+    landed and asks nothing. To enforce the policy, call the new `Repo::merge_blockers(name, Some(head))` for each branch
+    of a Batch, after the last `Repo::fetch` and before `Repo::update_local` (or a push) moves main, and leave out the
+    branches with blockers. `branch_ready` alone does not clear a change request any more.
+  - Records with `policy_override` are read by older versions, which drop the field when they write the record again.
+
 - **Fixed: a fetch deleted unsent records, or put the remote's older version over them.** A task record (also a mark or
   a lock) that was written here and that the remote had not taken, for example because signing the push failed, was
   deleted by the next successful fetch; an edit of a published one was undone. `spruce verify` then reported `no_meta`

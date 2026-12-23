@@ -125,6 +125,9 @@ pub struct BranchMeta {
     /// Its GitHub pull request (`spruce pr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<crate::pr::PrRef>,
+    /// Its landing was let past the merge policy (`spruce merge --override`): why, and past what.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_override: Option<crate::policy::PolicyOverride>,
     #[serde(skip)]
     pub description: String,
 }

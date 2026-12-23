@@ -159,7 +159,8 @@ Spruce-Journal: <agent session id>    # one per session that worked on the branc
 ```
 
 **Ready and merge — humans merge.** `spruce ready` (or `spruce finish`) marks the branch ready *at its current
-head*: the flag records the head sha, so any later push makes the branch not-ready again. `spruce merge` squashes the
+head*: the flag records the head sha, so any later push makes the branch not-ready again. `spruce merge` lands only what
+the [merge policy](#merge-policy) allows: a branch that is ready and has no open change request. It squashes the
 branch onto `main` with a single atomic push (it does not need a working copy and retries when `main` moved), closes
 the branch and deletes `refs/heads/<branch>`. Agents publish; a human runs `spruce merge` — the installed agent skill
 tells agents never to merge on their own. `spruce close` abandons a branch (`spruce branch reopen` brings it back);
@@ -274,10 +275,11 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 |---|---|
 | `spruce branch list [--all] [--ready]` | Open branches (`--all`: also merged and closed) with status, ready flag, description and overlaps with other branches. `spruce branch` alone lists too. |
 | `spruce review [BRANCH]` | Review comments of a branch. |
-| `spruce review [BRANCH] -m TEXT [--request-changes \| --approve]` | Comment on a branch; `--request-changes` marks it "changes requested" and un-readies it until its next push or `spruce ready`. The viewer's branch page does the same with buttons. |
+| `spruce review [BRANCH] -m TEXT [--request-changes \| --approve]` | Comment on a branch; `--request-changes` marks it "changes requested" and un-readies it: it cannot land until a later `--approve`, or a push and a new `spruce ready`. The viewer's branch page does the same with buttons. |
 | `spruce branch show [NAME]` | One branch: metadata, description, diffstat against `main` and its event log. |
-| `spruce merge BRANCH --dry-run [--offline]` | Check that the branch merges cleanly into `main` and show the stat; `--offline` skips the fetch. |
-| `spruce merge [BRANCH]` | Squash-merge into `main` with one atomic push; closes the branch. Refuses branches without a description. Then merges the new `main` into clean worktrees of other open branches when that merges cleanly (`worktree.auto_pull`). |
+| `spruce merge BRANCH --dry-run [--offline]` | Check that the branch may land (the same [merge policy](#merge-policy)) and merges cleanly into `main`, and show the stat; `--offline` skips the fetch. |
+| `spruce merge [BRANCH]` | Squash-merge into `main` with one atomic push; closes the branch. Refuses what the [merge policy](#merge-policy) does not allow (exit 9) and branches without a description. Then merges the new `main` into clean worktrees of other open branches when that merges cleanly (`worktree.auto_pull`). |
+| `spruce merge [BRANCH] --override REASON [--stack \| --dry-run]` | Land although the merge policy does not allow it; the reason (one line) and what was bypassed stay in the task's record. |
 | `spruce close NAMES... [--reason TEXT]` | Close branches without merging. |
 | `spruce branch reopen NAME` | Reopen a closed branch. |
 | `spruce branch adopt NAME [--base REV] [--desc TEXT \| --desc-file F] [--external-id ID] [--push]` | Track a branch another program made: writes only its spruce metadata (base, description, `external_id`, an `adopt` event). No worktree, nothing checked out, nothing pushed unless `--push` (with main on the remote, unpublished metadata is dropped by the next fetch). |
@@ -290,6 +292,28 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce serve [--port 7420] [--bind 127.0.0.1] [--open] [--fetch-interval 30] [--read-only]` | Start the web viewer for this repository (one per repository; prints the URL if it already runs). `--port 0` takes any free port; with `--json` the URL, port and pid are printed as one JSON line as soon as it listens. `--read-only` serves pages only: no review, merge or close actions, no background fetch. The theme follows the system; the button at the top right switches auto → light → dark and is remembered in a cookie. |
 | `spruce serve status` | Whether a viewer is running for this repository. |
 | `spruce serve stop` | Stop it. |
+
+### Merge policy
+
+`spruce merge`, `merge --stack`, `merge --dry-run`, the viewer's merge button, `Repo::branch_merge` and Python's
+`merge()` ask the same of exactly the commit that would land:
+
+- it is marked ready (`not_ready`): `spruce ready` or `spruce finish` on the branch;
+- the last verdict on it is not a change request (`changes_requested`). A comment or another `spruce ready` does not end
+  a request; a later approval does, and so does a push, after which the branch needs `spruce ready` again;
+- `merge.required_approvals` different reviewers approve it (`missing_approvals`; default 0). The last verdict of each
+  counts, reviews synced from the task's PR too. The number is the highest of the project's config in the work tree,
+  the one on `main`, and the personal one: neither a personal config nor the branch itself can lower it.
+
+What is not met is one error, `merge_policy` with exit code 9, that names every blocker of every branch and how to
+remove it; nothing has moved. A stack is checked whole before its first branch lands, and each branch again as it
+lands. A PR task (`spruce pr adopt`) needs `spruce ready` too.
+
+`--override "<why>"` lands anyway. It lets past these three conditions and nothing else (not a conflict, a lock, or what
+safe mode refuses); the reason and the bypassed conditions stay in the task's record, also after the branch is gone:
+`spruce branch show <task>`. Reviewers are the names people have in git, not verified accounts: this keeps a team from
+landing something by mistake, it is no access control. A program that moves `main` itself asks `Repo::merge_blockers`
+before it does; `spruce branch merged` and `Repo::branch_merged` only record what has landed.
 
 ### GitHub pull requests
 
@@ -306,7 +330,7 @@ Through your `gh` login (spruce stores no token); nothing else in spruce needs G
 | `spruce pr list` | Open tasks with a PR and its state as last synced. |
 
 `spruce merge` of a task with a PR syncs it once more (not offline; a GitHub that cannot be reached does not stop
-the landing) and adds `PR: owner/name#N` and one `Co-authored-by` per author of the PR's commits. `spruce why`,
+the landing; `merge --stack` does not sync: run `spruce pr sync` first) and adds `PR: owner/name#N` and one `Co-authored-by` per author of the PR's commits. `spruce why`,
 `log` and `search --type pr` show PRs too. `SPRUCE_GH` names another `gh` program.
 
 ### Reading files without a clone
@@ -336,7 +360,7 @@ with its files. The cache can be deleted at any time.
 | Command | What it does |
 |---|---|
 | `spruce op log [-n N]` / `spruce op show N` | The operation log of this clone: every spruce operation that moved refs (start, commit, push, pull, finish, merge, close, reopen, review, adopt, …), with each ref's commit before and after. Kept in `refs/spruce/oplog`, never pushed. The viewer shows it at `/ops`. |
-| `spruce op undo [N] [--force]` | Put back every ref operation N moved (default: the newest one not undone yet). Refused (exit 5) when one of them moved since; `--force` puts local refs back anyway. A branch checked out in a worktree moves with it (`git reset --keep`; the worktree must be clean). Main on the remote is never rewound: undoing a merge lands a revert as its own task (`undo-op-N`) and reopens the branch, so `spruce verify` stays clean; with a local main, main is simply moved back. An undo is an operation too: undo it to redo. |
+| `spruce op undo [N] [--force]` | Put back every ref operation N moved (default: the newest one not undone yet). A landing on the remote's main is refused (exit 9) when `merge.required_approvals` is above 0: `spruce revert` it. Refused (exit 5) when one of them moved since; `--force` puts local refs back anyway. A branch checked out in a worktree moves with it (`git reset --keep`; the worktree must be clean). Main on the remote is never rewound: undoing a merge lands a revert as its own task (`undo-op-N`) and reopens the branch, so `spruce verify` stays clean; with a local main, main is simply moved back. An undo is an operation too: undo it to redo. |
 | `spruce log [-n N]` | Commits on main, newest first (default 20): the task branch each lands, and who landed it (`Spruce-Merged-By`, else the committer). |
 | `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main (else `<git dir>/spruce/people.toml`); landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Violations of landings accepted in [`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) on main are reported (`ok~`) but not counted. Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
 | `spruce why PATH:LINE [--rev REV]` | Which task, agent step and prompt produced a line (also `spruce why PATH --line N`). |
@@ -461,6 +485,7 @@ fetch_fresh_secs = 5        # commands that only show things do not fetch again 
 
 [merge]
 structural = "builtin"      # source files: merge by declarations where a line merge conflicts | mergiraf | off
+required_approvals = 0      # reviewers who must approve the commit that lands; a personal config can only raise it
 
 [paths]
 rules = []                  # "<class> <pattern>", first match wins, before the built-in rules: cache | local | hidden | source
@@ -511,6 +536,7 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `worktree.auto_pull` | `true` | After `spruce merge`, merge the new `main` into clean worktrees of other open branches when it merges cleanly (never leaves a conflict), and push them if they were in sync with the remote. A worktree busy at that moment gets it at the end of its agent's turn, between the turn's checkpoint and its push (with `journal.checkpoint_on_stop`); the agent's next prompt is told what came in, or, when main would conflict, where (once per state of `main`). |
 | `worktree.prune_after` | `"24h"` | Remove a worktree spruce made this long after its task was merged or closed (a duration: `30m`, `24h`, `7d`), when it is clean, holds no commit that is neither on a remote nor in the task, and no file outside the paths of class `cache` or `hidden` (see [Path classes](#path-classes): `target/`, `node_modules/`, `worktree.copy`, ...) changed after the task ended. Looked for at most once an hour by `status`, `start`, `commit` and `serve`, in the background. `"0"`: never. |
 | `merge.structural` | `"builtin"` | How `spruce merge-driver code` merges source files a line merge cannot: `builtin` (by declarations), `mergiraf` (the external tool, when installed; else builtin), `off` (line merge only). |
+| `merge.required_approvals` | `0` | How many different reviewers must approve the very commit a landing takes ([merge policy](#merge-policy)). A whole number, 0 or more, else `bad_merge_policy` (exit 2). The highest of the project's, `main`'s and the personal config counts. |
 | `locks.required` | `[]` | Gitignore-like globs of paths a branch must hold a lock on (`spruce lock`) to checkpoint, finish or merge a change to them. |
 | `agent.command` | `["claude"]` | Command `spruce agent run` launches; extra args after `--` and then the task are appended. |
 | `agent.headless` | `["claude", "-p", "--permission-mode", "auto"]` | Command for `spruce agent run --detach`. |
@@ -1229,10 +1255,11 @@ With `--json` every command prints one JSON object: `"ok": true` plus command-sp
 | 6 | Network or authentication failure talking to the remote |
 | 7 | Merge prediction not certified (reserved) |
 | 8 | Integrity check inconclusive; safe mode could not inspect something |
+| 9 | The [merge policy](#merge-policy) does not allow the landing |
 
 In the library every code is one or more `ErrorKind` variants (`spruce_vcs_core::ErrorKind::code()`): 1 `General`, `Git`;
 2 `Usage`, `NotFound`; 3 `Locked`; 4 `Dirty`; 5 `Conflict`, `RefMoved`; 6 `Network`, `Auth`; 7 `Uncertified`;
-8 `Integrity`.
+8 `Integrity`; 9 `MergePolicy`.
 
 ## Using spruce as a library
 
@@ -1261,7 +1288,7 @@ The typed methods on `Repo` are the API for programs:
 
 | Area | Methods |
 |---|---|
-| Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`; typed `Merged` / `MergeError`), `branch_merged(name, merged_as, merged_by)` |
+| Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`, `override_reason`; typed `Merged` / `MergeError`), `merge_blockers(name, head)` (what the [merge policy](#merge-policy) has against landing it: ask before moving main yourself), `branch_merged(name, merged_as, merged_by)` |
 | Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push`, `journal_sources`, `journal_source(session)`, `journal_sessions_in(source)`, `take_journal_warnings`, `journal_export(&Select, have, &mut writer)`, `journal_import(&mut reader, &ImportOpts)`, `journal_have(&Select, into, &mut writer)` (`spruce_vcs_core::journal_stream`: one content at a time in memory) |
 | History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
 | Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |
