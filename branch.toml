@@ -3,9 +3,11 @@ name = "cm/pathowners-01"
 author = "CM"
 created = "2026-12-23T09:18:25Z"
 base = "9e20c272c94e8e050796d095ca0c75d86056d9a6"
-status = "open"
+status = "merged"
 head = "28cd88818b537fa9c280464ec4660a8d045a0f6e"
 ready_head = "28cd88818b537fa9c280464ec4660a8d045a0f6e"
+merged_as = "457ea1e0d15da139ed1f3cffdad5e74101bfbd32"
+merged_by = "CM <cm@localhost>"
 external_id = "pathowners#01"
 
 [[revisions]]
