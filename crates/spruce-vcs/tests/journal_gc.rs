@@ -1650,6 +1650,11 @@ fn commands_hand_it_over_and_do_not_wait() {
     let w = World::new("normal", "prune_after = \"1d\"");
     // (`status` fetches or not by how long ago the last fetch was: here it always does, however slow the machine is)
     w.env.always_fetch(&w.app);
+    // (git tidies up after a fetch or a push when it finds it is time, here `pack-refs`: that is not spruce's)
+    for dir in [w.app.clone(), w.env.root.join("origin.git")] {
+        w.env.git(&dir, &["config", "maintenance.auto", "false"]);
+        w.env.git(&dir, &["config", "gc.auto", "0"]);
+    }
     // (the first command of a clone starts the clock)
     let first: i64 = std::fs::read_to_string(w.spruce_file("journal-prune")).map_or(0, |s| s.trim().parse().unwrap());
     w.ok(&["status"]);

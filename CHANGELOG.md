@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
 - **`spruce verify`: an agent cannot register itself, nor be registered afterwards.** In a new project (`agent = true`, no
   `.spruce/people.toml` yet) a landing with `spruce merge --agent` that brought the file with its own agent in it passed, and
