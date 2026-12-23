@@ -11,7 +11,8 @@
 //! case: `DIR/<merge>-<n>/{base,ours,theirs,committed,result}.<ext>` with a `case.json` that says where it is from.
 //! At the end a table per language compares the line merge and the merge by declarations on exactly the same files.
 //!
-//! `... -- --recorded tests/fixtures/langs1/manifest.json` scores recorded cases instead, with no repository.
+//! `... -- --recorded tests/fixtures/langs1/manifest.json` (or that of `langs2`) scores recorded cases instead, with no
+//! repository.
 
 #[path = "../tests/support/replay_report.rs"]
 mod replay_report;

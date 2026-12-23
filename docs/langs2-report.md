@@ -159,7 +159,7 @@ with tree-sitter 0.25 (language ABI 14 or 15).
 
 ### Perl
 
-- **Merge unit:** `sub` and `package` would be the unit.
+- **Merge unit:** each `sub` by its name inside its `package` would be the unit.
 - **Benefit:** 114 conflicted files in 4 projects; not in the ranking.
 - **Risks:** `use` and `BEGIN` run while the file is still being read and change how the rest of it is read; prototypes above a call decide how the call parses; a package lasts until the next `package` line. Another grammar, `tree-sitter-perl` 1.1.2 (MIT, github.com/ganezdragon/tree-sitter-perl), needs tree-sitter 0.26, which the workspace does not have.
 - **Decision:** rejected: what a line means depends on code above it that has already run, so a moved or added `sub` can change its neighbours without a syntax error, and the check of the result would not see it.
@@ -168,19 +168,19 @@ with tree-sitter 0.25 (language ABI 14 or 15).
 
 - **Merge unit:** elements; only those with an `id` would have a name.
 - **Benefit:** 342 conflicted files in 9 projects; the grammar is tiny.
-- **Risks:** elements have no names, their order is what the reader sees, and blanks between them can matter. A fifth of the files are templates (Jinja, Liquid, EEx) that no HTML grammar reads.
+- **Risks:** elements have no names, their order is what the reader sees, and blanks between them can matter. A fifth of the current files do not parse, templates (Liquid) among them, which no HTML grammar reads.
 - **Decision:** rejected: without names there is nothing to match by, and two elements added at one place always have an order that only the author knows. That is the case the line merge already reports.
 
 ### CSS
 
-- **Merge unit:** rules by selector would be the unit.
+- **Merge unit:** each rule by its selector, inside its `@media` block, would be the unit.
 - **Benefit:** 234 conflicted files in 5 projects; place 7 of the ranking.
 - **Risks:** of two rules with the same weight the later one wins, whatever their selectors are: which elements both meet is not in the file. The same selector often stands in a file many times. Conflicted versions are full of hacks for old browsers the grammar takes for errors.
 - **Decision:** rejected: the order of rules is their meaning, so rules added by both sides at one place, the case this merge is for, can never be put in an order safely.
 
 ### SQL
 
-- **Merge unit:** statements; `CREATE` would have a name.
+- **Merge unit:** statements; only `CREATE` and `ALTER` have a name to match by.
 - **Benefit:** no conflicted file in the histories searched; migrations are new files, as a rule.
 - **Risks:** statements run in their order, each on the state the one before left: see below. Every database has a dialect of its own, and 38 of 43 files did not parse.
 - **Decision:** rejected: a file of statements is a program in which every line depends on those above it. There is no subset to allow either: also two `CREATE TABLE` can depend on each other by a foreign key, a trigger or a transaction around them. And 13.4 MB for a grammar that reads one file in nine.
@@ -189,14 +189,14 @@ with tree-sitter 0.25 (language ABI 14 or 15).
 
 - **Merge unit:** keys of mappings would be the unit, as in JSON.
 - **Benefit:** 301 conflicted files in the histories searched, most of them CI files and lists of dependencies.
-- **Risks:** where a key belongs is said by blanks alone, an anchor counts for the text below it, of two merge keys the first wins, most conflicts are in lists, whose order counts: see below. A wrong result parses as well as a right one, so the last check of the merge sees nothing.
+- **Risks:** where a key belongs is said by blanks alone, an anchor counts for the text below it, of two merge keys the first wins, entries of lists have an order and no name: see below. A wrong result parses as well as a right one, so the last check of the merge sees nothing.
 - **Decision:** rejected: no subset was found that can be recognized from the file alone. Mappings of unique plain keys without anchors, tags and lists would come closest, but whether the order of keys counts (steps, rules, routes, overrides) is up to the program that reads the file.
 
 ### PowerShell
 
 - **Merge unit:** functions, with runs of commands between them as in Bash.
 - **Benefit:** 137 conflicted files in 4 projects; place 17 of the ranking.
-- **Risks:** the rules of Bash would do. The grammar does not read much ordinary code, such as here-strings and commands with unusual arguments.
+- **Risks:** the rules of Bash would do. The grammar finds errors in one of six current files, and in more of the older ones.
 - **Decision:** rejected for now: in 42 % of the conflicted versions the grammar finds a syntax error, so most files would be git's anyway. To be looked at again when the grammar reads nearly all current files.
 
 ### Objective-C
@@ -290,6 +290,69 @@ release build (`size`), which is about what leaving out its feature saves:
 
 ## Builds with grammars left out
 
+`scripts/langs1_features.sh`, run whole on the same machine at `921dbe62` with the same tools, one process per
+package (`bash scripts/langs1_features.sh --offline --package spruce-vcs-merge`, and the same with `spruce-vcs`); both ended with
+exit code 0. Each row is a build without warnings; the number of grammar crates `cargo tree` resolves, which must be exactly
+those of the features; and tests that run in that very build (for `spruce-vcs-merge` the contract, exact, seeded and recorded
+merges of `langs1` and `langs2`; for `spruce-vcs` `langs1_driver` and `langs2_driver` with the built binary): files of the features
+merge by declarations, files of the others come out as git's line merge.
+
+| Package | Set | Features | Build | Grammars resolved | Recognition |
+|---|---|---|---|--:|---|
+| spruce-vcs-merge | defaults | javascript,typescript,python,rust,go,lua,ruby,json,toml,java,kotlin,swift,c,cpp,csharp,php,scala,dart,elixir,zig,bash,markdown,hcl,haskell,r | ok | 25 | ok |
+| spruce-vcs-merge | none | (none) | ok | 0 | ok |
+| spruce-vcs-merge | java | java | ok | 1 | ok |
+| spruce-vcs-merge | kotlin | kotlin | ok | 1 | ok |
+| spruce-vcs-merge | swift | swift | ok | 1 | ok |
+| spruce-vcs-merge | c | c | ok | 1 | ok |
+| spruce-vcs-merge | cpp | cpp | ok | 1 | ok |
+| spruce-vcs-merge | csharp | csharp | ok | 1 | ok |
+| spruce-vcs-merge | php | php | ok | 1 | ok |
+| spruce-vcs-merge | previous-nine | javascript,typescript,python,rust,go,lua,ruby,json,toml | ok | 9 | ok |
+| spruce-vcs-merge | new-seven | java,kotlin,swift,c,cpp,csharp,php | ok | 7 | ok |
+| spruce-vcs-merge | mixed-1 | python,json,java,cpp | ok | 4 | ok |
+| spruce-vcs-merge | mixed-2 | rust,toml,c,csharp | ok | 4 | ok |
+| spruce-vcs-merge | mixed-3 | typescript,go,kotlin,swift,php | ok | 5 | ok |
+| spruce-vcs-merge | scala | scala | ok | 1 | ok |
+| spruce-vcs-merge | dart | dart | ok | 1 | ok |
+| spruce-vcs-merge | elixir | elixir | ok | 1 | ok |
+| spruce-vcs-merge | zig | zig | ok | 1 | ok |
+| spruce-vcs-merge | bash | bash | ok | 1 | ok |
+| spruce-vcs-merge | markdown | markdown | ok | 1 | ok |
+| spruce-vcs-merge | hcl | hcl | ok | 1 | ok |
+| spruce-vcs-merge | haskell | haskell | ok | 1 | ok |
+| spruce-vcs-merge | r | r | ok | 1 | ok |
+| spruce-vcs-merge | previous-sixteen | javascript,typescript,python,rust,go,lua,ruby,json,toml,java,kotlin,swift,c,cpp,csharp,php | ok | 16 | ok |
+| spruce-vcs-merge | new-nine | scala,dart,elixir,zig,bash,markdown,hcl,haskell,r | ok | 9 | ok |
+| spruce-vcs-merge | mixed-4 | python,json,c,scala,bash,markdown | ok | 6 | ok |
+| spruce-vcs-merge | mixed-5 | rust,java,elixir,zig,hcl,r | ok | 6 | ok |
+| spruce-vcs | defaults | javascript,typescript,python,rust,go,lua,ruby,json,toml,java,kotlin,swift,c,cpp,csharp,php,scala,dart,elixir,zig,bash,markdown,hcl,haskell,r | ok | 25 | ok |
+| spruce-vcs | none | (none) | ok | 0 | ok |
+| spruce-vcs | java | java | ok | 1 | ok |
+| spruce-vcs | kotlin | kotlin | ok | 1 | ok |
+| spruce-vcs | swift | swift | ok | 1 | ok |
+| spruce-vcs | c | c | ok | 1 | ok |
+| spruce-vcs | cpp | cpp | ok | 1 | ok |
+| spruce-vcs | csharp | csharp | ok | 1 | ok |
+| spruce-vcs | php | php | ok | 1 | ok |
+| spruce-vcs | previous-nine | javascript,typescript,python,rust,go,lua,ruby,json,toml | ok | 9 | ok |
+| spruce-vcs | new-seven | java,kotlin,swift,c,cpp,csharp,php | ok | 7 | ok |
+| spruce-vcs | mixed-1 | python,json,java,cpp | ok | 4 | ok |
+| spruce-vcs | mixed-2 | rust,toml,c,csharp | ok | 4 | ok |
+| spruce-vcs | mixed-3 | typescript,go,kotlin,swift,php | ok | 5 | ok |
+| spruce-vcs | scala | scala | ok | 1 | ok |
+| spruce-vcs | dart | dart | ok | 1 | ok |
+| spruce-vcs | elixir | elixir | ok | 1 | ok |
+| spruce-vcs | zig | zig | ok | 1 | ok |
+| spruce-vcs | bash | bash | ok | 1 | ok |
+| spruce-vcs | markdown | markdown | ok | 1 | ok |
+| spruce-vcs | hcl | hcl | ok | 1 | ok |
+| spruce-vcs | haskell | haskell | ok | 1 | ok |
+| spruce-vcs | r | r | ok | 1 | ok |
+| spruce-vcs | previous-sixteen | javascript,typescript,python,rust,go,lua,ruby,json,toml,java,kotlin,swift,c,cpp,csharp,php | ok | 16 | ok |
+| spruce-vcs | new-nine | scala,dart,elixir,zig,bash,markdown,hcl,haskell,r | ok | 9 | ok |
+| spruce-vcs | mixed-4 | python,json,c,scala,bash,markdown | ok | 6 | ok |
+| spruce-vcs | mixed-5 | rust,java,elixir,zig,hcl,r | ok | 6 | ok |
 
 ## Recorded merges
 
@@ -371,15 +434,15 @@ merged again after each change. With the measured revision:
 | Language | Files | Clean, by declarations | Same as committed | Partial | Line merge kept | of these, a version does not parse |
 |---|--:|--:|--:|--:|--:|--:|
 | bash | 115 | 3 | 1 | 74 | 38 | 3 |
-| dart | 147 | 43 | 15 | 80 | 24 | 3 |
-| elixir | 181 | 21 | 13 | 98 | 62 | 36 |
-| haskell | 290 | 29 | 19 | 190 | 71 | 29 |
+| dart | 147 | 43 | 15 | 80 | 24 | 1 |
+| elixir | 181 | 21 | 13 | 98 | 62 | 35 |
+| haskell | 290 | 29 | 19 | 190 | 71 | 13 |
 | hcl | 17 | 5 | 2 | 8 | 4 | 0 |
 | markdown | 973 | 33 | 20 | 657 | 283 | 3 |
-| r | 130 | 27 | 11 | 85 | 18 | 3 |
-| scala | 2460 | 278 | 148 | 1631 | 551 | 108 |
-| zig | 63 | 6 | 2 | 31 | 26 | 15 |
-| all | 4376 | 445 | 231 | 2854 | 1077 | 200 |
+| r | 130 | 27 | 11 | 85 | 18 | 0 |
+| scala | 2460 | 278 | 148 | 1631 | 551 | 23 |
+| zig | 63 | 6 | 2 | 31 | 26 | 9 |
+| all | 4376 | 445 | 231 | 2854 | 1077 | 87 |
 
 - The 64 repositories, all on github.com, those of the rejected candidates included: absinthe-graphql/absinthe,
   AFNetworking/AFNetworking, alphagov/govuk-aws, asdf-vm/asdf, Bash-it/bash-it, bats-core/bats-core, cfug/dio,
@@ -406,3 +469,16 @@ merged again after each change. With the measured revision:
 - Not every case of this table has a verdict of its own; only the recorded ones above do, and only they are repeated by
   the tests.
 - For the rejected candidates only the share of files their grammar reads was counted, on the same histories.
+
+## The sixteen languages before these
+
+2,682 conflicted files of theirs, from 22 public histories (14 of the list above, and fmtlib/fmt, gin-gonic/gin,
+luarocks/luarocks, pallets/flask, psf/requests, trpc/trpc, twigphp/Twig and vuejs/core), were merged in 4
+combinations of their versions with the crate of the baseline and with this one: 10,728 merges.
+
+- JavaScript, TypeScript, Python, Rust, Go, Lua, Ruby, JSON, TOML: 3,036 merges, 0 different (the text, the outcome and the
+  names of the conflicts).
+- Java, Swift, C, C++, C#, PHP: 7,692 merges, 117 different, each in blank lines only: where one side took out or added the
+  blank line in front of a declaration and the other side changed its text, the result now has the blank lines of the
+  first one. Outcomes and names of conflicts are the same in all of them.
+- These histories gave no conflicted Kotlin file; its exact, seeded and recorded merges of `langs1` pass unchanged.
