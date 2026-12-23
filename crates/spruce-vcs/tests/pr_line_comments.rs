@@ -527,7 +527,10 @@ fn an_answer_that_got_lost_is_found_and_nothing_is_sent_twice() {
     let said = |c: &Value| (c["id"].to_string(), c["body"].as_str().unwrap().to_string());
     let expect: Vec<(String, String)> = g.comments.iter().map(said).collect();
     drop(g);
-    let of = |id: &Value| expect.iter().find(|(i, _)| *i == id.to_string()).unwrap().1.clone();
+    let of = |id: &Value| {
+        let id = id.to_string();
+        expect.iter().find(|(i, _)| *i == id).unwrap().1.clone()
+    };
     for id in [&one, &two] {
         let t = w.thread(id);
         assert!(of(&t["github"]["comment_id"]).ends_with(&format!("<!-- spruce:{id} -->")));

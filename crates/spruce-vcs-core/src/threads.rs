@@ -328,6 +328,8 @@ fn hunk(line: &str) -> Option<Hunk> {
 }
 
 type Lines = Rc<Vec<String>>;
+/// By the old path.
+type Changes = Rc<HashMap<String, Change>>;
 
 /// The lines of a text as git counts them.
 pub(crate) fn lines_of(text: &str) -> Vec<String> {
@@ -343,7 +345,7 @@ pub struct Locator<'r> {
     git: &'r Git,
     /// (base, head)
     range: Option<(String, String)>,
-    changes: HashMap<(String, String), Option<Rc<HashMap<String, Change>>>>,
+    changes: HashMap<(String, String), Option<Changes>>,
     texts: HashMap<String, Option<Lines>>,
     hunks: HashMap<(String, String), Rc<Vec<Hunk>>>,
 }
@@ -401,7 +403,7 @@ impl<'r> Locator<'r> {
     }
 
     /// Every file that differs between two commits, by its old path; `None`: one of them is not here.
-    fn changed(&mut self, from: &str, to: &str) -> Option<Rc<HashMap<String, Change>>> {
+    fn changed(&mut self, from: &str, to: &str) -> Option<Changes> {
         let git = self.git;
         self.changes
             .entry((from.to_string(), to.to_string()))

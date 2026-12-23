@@ -122,7 +122,7 @@ fn anchor_of(repo: &Repo, m: &BranchMeta, c: &LineComment, raw: &Value) -> Optio
     Some(a)
 }
 
-fn message<'a>(d: &'a Discussion, comment: u64) -> Option<(&'a PrThread, &'a str)> {
+fn message(d: &Discussion, comment: u64) -> Option<(&PrThread, &str)> {
     d.threads.iter().find_map(|t| {
         if t.comment == Some(comment) {
             return Some((t, t.id.as_str()));
