@@ -1299,7 +1299,9 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], cx: &mut Merging) -> Result
         }
         let d = match (cb, co, ct) {
             (_, Some(x), Some(y)) if same(x, y) => Some(x.clone()),
-            (Some(z), Some(x), Some(y)) if same(z, x) => Some(Chunk { first: x.first || (strict && y.first), ..y.clone() }),
+            (Some(z), Some(x), Some(y)) if same(z, x) => {
+                Some(Chunk { first: x.first || (strict && y.first), ..y.clone() })
+            }
             (Some(z), Some(x), Some(y)) if same(z, y) => Some(x.clone()),
             (z, Some(x), Some(y)) => Some(merge_chunk(z, x, y, cx)?),
             (Some(z), Some(x), None) | (Some(z), None, Some(x)) if strict && !same(z, x) && strict::conditional(k) => {

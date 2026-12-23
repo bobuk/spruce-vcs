@@ -49,7 +49,8 @@ tree-sitter-kotlin-ng = { version = "1.1", optional = true }
 tree-sitter-swift = { version = "0.7", optional = true }
 tree-sitter-c = { version = "0.24", optional = true }
 tree-sitter-cpp = { version = "0.23", optional = true }
-tree-sitter-c-sharp = { version = "0.25", optional = true }
+# not 0.25: it leaves the text of `#else` branches unread, so a merge could not check what it does there
+tree-sitter-c-sharp = { version = "0.23.5", optional = true }
 tree-sitter-php = { version = "0.25", optional = true }
 tempfile.workspace = true
 

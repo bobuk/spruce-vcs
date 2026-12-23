@@ -324,7 +324,7 @@ const SPECS: [Spec; 17] = [
             free: &["class", "interface", "enum", "object", "companion", "fun", "constructor", "typealias", "import"],
             slot: kotlin_slot,
             list_end: &[],
-            misread: |_| false,
+            misread: not_kotlin,
         }),
     },
     Spec {
@@ -1040,8 +1040,42 @@ const KOTLIN: Rules = Rules {
         (&["function_declaration", "secondary_constructor"], Is::By(kotlin_fun)),
         (&["property_declaration"], Is::By(kotlin_property)),
         (&["type_alias"], Is::By(kotlin_alias)),
+        (&["annotated_expression"], Is::By(|n, _| if kotlin_annotation(n) { Role::Trivia } else { Role::Anon })),
     ],
 };
+
+/// The grammar reads `@OptIn(A::class)` in front of a declaration as an expression of its own, `(A::class)`
+/// annotated with `@OptIn`: it is an annotation when a declaration follows.
+fn kotlin_annotation(n: Node) -> bool {
+    let mut last = n;
+    while last.kind() == "annotated_expression" {
+        match kids(last).last() {
+            Some(x) => last = x,
+            None => return false,
+        }
+    }
+    let next = n.next_named_sibling().map(|x| x.kind());
+    last.kind() == "parenthesized_expression"
+        && next.is_some_and(|k| {
+            k == "annotated_expression"
+                || k.ends_with("_declaration")
+                || matches!(k, "type_alias" | "secondary_constructor" | "companion_object")
+        })
+}
+
+/// Any other statement of a file that starts with an annotation is a declaration the grammar did not see.
+fn not_kotlin(root: Node) -> bool {
+    let annotated = |n: Node| {
+        let mut first = n;
+        while let Some(x) = first.child(0).filter(|_| first.kind() != "annotation") {
+            first = x;
+        }
+        first.kind() == "annotation"
+    };
+    let known = |k: &str| k.ends_with("_declaration") || matches!(k, "type_alias" | "file_annotation");
+    kids(root)
+        .any(|n| !known(n.kind()) && annotated(n) && !(n.kind() == "annotated_expression" && kotlin_annotation(n)))
+}
 
 fn kotlin_class<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
     let body = kid(n, &["class_body", "enum_class_body"]);
@@ -1155,7 +1189,10 @@ const SWIFT: Rules = Rules {
         (&["typealias_declaration"], Is::Named("typealias", "name")),
         (&["associatedtype_declaration"], Is::Named("associatedtype", "name")),
         (&["enum_entry"], Is::Named("case", "name")),
-        (&["operator_declaration", "precedence_group_declaration"], Is::By(|n, src| Role::Entity(squash(text(n, src))))),
+        (
+            &["operator_declaration", "precedence_group_declaration"],
+            Is::By(|n, src| Role::Entity(squash(text(n, src)))),
+        ),
     ],
 };
 
@@ -1226,10 +1263,7 @@ const C: Rules = Rules { trivia: &["comment"], decls: C_DECLS };
 
 const C_DECLS: &[(&[&str], Is)] = &[
     (&["preproc_include"], Is::Import),
-    (
-        &["preproc_if", "preproc_ifdef", "preproc_elif", "preproc_elifdef", "preproc_else"],
-        Is::By(conditional),
-    ),
+    (&["preproc_if", "preproc_ifdef", "preproc_elif", "preproc_elifdef", "preproc_else"], Is::By(conditional)),
     (&["preproc_def", "preproc_function_def"], Is::Named("#define", "name")),
     (&["preproc_call"], Is::By(directive)),
     (&["function_definition", "declaration", "field_declaration"], Is::By(c_declaration::<false>)),
@@ -1242,10 +1276,7 @@ const CPP: Rules = Rules {
     trivia: &["comment"],
     decls: &[
         (&["preproc_include", "using_declaration"], Is::Import),
-        (
-            &["preproc_if", "preproc_ifdef", "preproc_elif", "preproc_elifdef", "preproc_else"],
-            Is::By(conditional),
-        ),
+        (&["preproc_if", "preproc_ifdef", "preproc_elif", "preproc_elifdef", "preproc_else"], Is::By(conditional)),
         (&["preproc_def", "preproc_function_def"], Is::Named("#define", "name")),
         (&["preproc_call"], Is::By(directive)),
         (&["function_definition", "declaration", "field_declaration"], Is::By(c_declaration::<true>)),
@@ -1266,8 +1297,9 @@ const CPP: Rules = Rules {
 
 /// `#if`, `#ifdef`, `#elif`, `#else`, ...: a scope of its own, known by its whole directive. C# has the same nodes.
 fn conditional<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
-    let word = n.child(0).map(|c| text(c, src)).unwrap_or("");
-    let word: String = word.split_whitespace().collect();
+    // `#  ifdef X` is `#ifdef X`
+    let word = text(n, src).trim_start_matches('#').trim_start().split(|c: char| !c.is_alphabetic()).next();
+    let word = format!("#{}", word.unwrap_or(""));
     let cond = n.child_by_field_name("condition").or_else(|| n.child_by_field_name("name"));
     let key = match cond {
         Some(c) => format!("{word} {}", tight(&text(c, src).replace("\\\n", " "))),
@@ -1293,15 +1325,21 @@ fn directive<'t>(n: Node<'t>, src: &[u8]) -> Role<'t> {
 fn declared(n: Node, src: &[u8], sig: bool) -> Option<(bool, String)> {
     let inner = || {
         n.child_by_field_name("declarator").and_then(|d| declared(d, src, sig)).or_else(|| {
-            let fields = |c: &Node| !matches!(c.kind(), "type_qualifier" | "attribute_declaration" | "ms_call_modifier");
+            let fields =
+                |c: &Node| !matches!(c.kind(), "type_qualifier" | "attribute_declaration" | "ms_call_modifier");
             kids(n).filter(fields).find_map(|c| declared(c, src, sig))
         })
     };
     match n.kind() {
-        "identifier" | "field_identifier" | "type_identifier" | "destructor_name" | "operator_name"
-        | "template_function" | "template_method" | "structured_binding_declarator" => {
-            Some((false, tight(text(n, src))))
-        }
+        "identifier"
+        | "field_identifier"
+        | "type_identifier"
+        | "primitive_type"
+        | "destructor_name"
+        | "operator_name"
+        | "template_function"
+        | "template_method"
+        | "structured_binding_declarator" => Some((false, tight(text(n, src)))),
         "qualified_identifier" => {
             let mut last = n;
             while let Some(x) = last.child_by_field_name("name") {
@@ -1325,8 +1363,13 @@ fn declared(n: Node, src: &[u8], sig: bool) -> Option<(bool, String)> {
             }
             Some((true, if sig { format!("{name}{}", cpp_signature(n, src)) } else { name }))
         }
-        "init_declarator" | "pointer_declarator" | "array_declarator" | "parenthesized_declarator"
-        | "reference_declarator" | "attributed_declarator" | "pointer_type_declarator" => inner(),
+        "init_declarator"
+        | "pointer_declarator"
+        | "array_declarator"
+        | "parenthesized_declarator"
+        | "reference_declarator"
+        | "attributed_declarator"
+        | "pointer_type_declarator" => inner(),
         _ => None,
     }
 }
@@ -1363,7 +1406,8 @@ fn cpp_signature(f: Node, src: &[u8]) -> String {
     }
     let types = if types == ["void"] { String::new() } else { types.join(",") };
     let after = kids(f).filter(|c| {
-        c.start_byte() >= params.end_byte() && matches!(c.kind(), "type_qualifier" | "ref_qualifier" | "requires_clause")
+        c.start_byte() >= params.end_byte()
+            && matches!(c.kind(), "type_qualifier" | "ref_qualifier" | "requires_clause")
     });
     let after: String = after.map(|c| format!(" {}", tight(text(c, src)))).collect();
     format!("({types}){after}")

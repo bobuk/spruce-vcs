@@ -288,7 +288,8 @@ pub(crate) fn set_gap(l: &mut [Chunk]) {
 /// Whether `next` cannot follow `before` on one line: a directive needs its own, a line comment ends with its.
 pub(crate) fn needs_line(before: &str, next: &str) -> bool {
     let last = before.rsplit('\n').next().unwrap_or("");
-    !last.is_empty() && (next.trim_start().starts_with('#') || last.trim_start().starts_with('#') || last.contains("//"))
+    !last.is_empty()
+        && (next.trim_start().starts_with('#') || last.trim_start().starts_with('#') || last.contains("//"))
 }
 
 /// Names that depend on what stands around a declaration.
@@ -472,9 +473,9 @@ pub(crate) fn unambiguous(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), S
         }
         let like = |x: &Vec<&Chunk>| {
             x.len() == cb.len()
-                && x.iter().zip(cb).all(|(a, z)| {
-                    squash(&a.text()) == squash(&z.text()) || share(&z.text(), &a.text()) >= 0.5
-                })
+                && x.iter()
+                    .zip(cb)
+                    .all(|(a, z)| squash(&a.text()) == squash(&z.text()) || share(&z.text(), &a.text()) >= 0.5)
         };
         if !like(co) || !like(ct) {
             return Err(format!("{k} is declared more than once: it is not clear which is which"));
@@ -644,6 +645,7 @@ pub(crate) fn arrange(
         }
     }
     in_order(s, b, o, t, &out)?;
+    one_value(b, o, t)?;
     apart(b, o, t, &out)?;
     one_name(b, o, t, &out)?;
     Ok(out)
@@ -656,7 +658,8 @@ fn free(s: &Strict, c: &Chunk) -> bool {
 /// Every two declarations stand in the order the side that wrote or changed it gives them, unless both are of a kind
 /// whose order means nothing.
 fn in_order(s: &Strict, b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) -> Result<(), String> {
-    let at = |l: &[Chunk]| -> HashMap<String, usize> { l.iter().enumerate().map(|(i, c)| (c.key.clone(), i)).collect() };
+    let at =
+        |l: &[Chunk]| -> HashMap<String, usize> { l.iter().enumerate().map(|(i, c)| (c.key.clone(), i)).collect() };
     let (pb, po, pt) = (at(b), at(o), at(t));
     let sorted = |p: &HashMap<String, usize>| {
         out.iter().filter_map(|c| p.get(&c.key).copied()).try_fold(None, |last, i| match last {
@@ -667,8 +670,7 @@ fn in_order(s: &Strict, b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) ->
     if sorted(&po).is_ok() && sorted(&pt).is_ok() {
         return Ok(());
     }
-    let places: Vec<[Option<usize>; 3]> =
-        out.iter().map(|c| [&pb, &po, &pt].map(|p| p.get(&c.key).copied())).collect();
+    let places: Vec<[Option<usize>; 3]> = out.iter().map(|c| [&pb, &po, &pt].map(|p| p.get(&c.key).copied())).collect();
     for (j, y) in out.iter().enumerate() {
         for (i, x) in out[..j].iter().enumerate() {
             if free(s, x) && free(s, y) {
@@ -735,11 +737,49 @@ fn independent(x: &Chunk, y: &Chunk) -> bool {
         (_, Kind::Branch(m)) => m.iter().all(|c| independent(x, c)),
         (Kind::Directive, _) | (_, Kind::Directive) => false,
         (Kind::Include, Kind::Define(_) | Kind::Undef(_)) | (Kind::Define(_) | Kind::Undef(_), Kind::Include) => false,
-        (Kind::Define(a), Kind::Define(b) | Kind::Undef(b)) | (Kind::Undef(a), Kind::Define(b)) => a != b,
+        // two new constants with one number: each side took the next free one
+        (Kind::Define(a), Kind::Define(b)) => a != b && (number(x).is_none() || number(x) != number(y)),
+        (Kind::Define(a), Kind::Undef(b)) | (Kind::Undef(a), Kind::Define(b)) => a != b,
         (Kind::Define(a) | Kind::Undef(a), Kind::Plain) => !words(&y.text()).contains(a),
         (Kind::Plain, Kind::Define(b) | Kind::Undef(b)) => !words(&x.text()).contains(b),
         _ => true,
     }
+}
+
+/// The value of an object-like macro.
+fn constant(c: &Chunk) -> Option<String> {
+    let Kind::Define(name) = kind(c) else { return None };
+    let text = c.body.render();
+    let value = text.split_once(name)?.1;
+    (!value.starts_with('(')).then(|| squash(value))
+}
+
+fn number(c: &Chunk) -> Option<String> {
+    constant(c).filter(|v| v.contains(|c: char| c.is_ascii_digit()))
+}
+
+/// Constants defined on neighbouring lines (`VERSION_MINOR`, `VERSION_PATCH`) are one value in parts: ours changing
+/// one and theirs another gives a combination no side wrote.
+fn one_value(b: &[Chunk], o: &[Chunk], t: &[Chunk]) -> Result<(), String> {
+    let changed = |z: &Chunk, l: &[Chunk]| {
+        l.iter().find(|c| c.key == z.key).is_some_and(|c| constant(c).is_some() && constant(c) != constant(z))
+    };
+    let (mut ours, mut theirs): (Option<&str>, Option<&str>) = (None, None);
+    for z in b {
+        if constant(z).is_none() || z.prefix.matches('\n').count() > 1 {
+            (ours, theirs) = (None, None);
+        }
+        if constant(z).is_some() {
+            ours = ours.or(changed(z, o).then_some(&z.key));
+            theirs = theirs.or(changed(z, t).then_some(&z.key));
+        }
+        if let (Some(x), Some(y)) = (ours, theirs)
+            && x != y
+        {
+            return Err(format!("{x} and {y} stand together, and each side changed another one of them"));
+        }
+    }
+    Ok(())
 }
 
 /// What ours and theirs add between the same two declarations stands in an order nobody wrote: fine only for what
@@ -791,7 +831,8 @@ pub(crate) fn preserved(lang: Lang, [b, o, t]: [&File; 3], m: &File, moved: &Has
     same_text("the file's end", [&b.footer, &o.footer, &t.footer], &m.footer)
 }
 
-/// The version of a thing the merge must have: the changed one; `None`: both sides changed it.
+/// The version of a thing the merge must have: the changed one; `None`: both sides changed it (compared as written:
+/// a side that only indents anew changes it too).
 fn wanted<T: PartialEq>(b: T, o: T, t: T) -> Option<T> {
     if o == t || b == t {
         Some(o)
@@ -803,8 +844,8 @@ fn wanted<T: PartialEq>(b: T, o: T, t: T) -> Option<T> {
 }
 
 fn same_text(what: &str, [b, o, t]: [&str; 3], m: &str) -> Result<(), String> {
-    match wanted(squash(b), squash(o), squash(t)) {
-        Some(w) if w != squash(m) => Err(format!("the merge would change {what}")),
+    match wanted(b, o, t) {
+        Some(w) if squash(w) != squash(m) => Err(format!("the merge would change {what}")),
         _ => Ok(()),
     }
 }
@@ -847,8 +888,9 @@ fn lists(s: &Strict, [b, o, t]: [&[Chunk]; 3], m: &[Chunk], moved: &HashSet<Stri
         if [z, x, y].iter().all(Option::is_none) {
             return Err(format!("the merge would make {k} out of something else"));
         }
-        let of = |c: Option<&Chunk>| c.map(|c| squash(&c.text()));
-        match (wanted(of(z), of(x), of(y)), of(w)) {
+        let of = |c: Option<&Chunk>| c.map(|c| c.text().trim_start_matches('\n').to_string());
+        let loose = |c: Option<String>| c.map(|c| squash(&c));
+        match (wanted(of(z), of(x), of(y)).map(loose), loose(of(w))) {
             (Some(None), Some(_)) => return Err(format!("the merge would keep {k}, which a side removed")),
             (Some(Some(_)), None) => return Err(format!("the merge would lose {k}")),
             (Some(want), got) if want != got => return Err(format!("the merge would change {k}")),
