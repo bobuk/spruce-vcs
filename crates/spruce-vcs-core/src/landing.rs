@@ -4,12 +4,18 @@
 //! is the policy.
 
 use crate::accept;
-use crate::error::Result;
+use crate::error::{Error, GENERAL, Result};
 use crate::meta::{self, Status};
+use crate::owners::{self, Change};
 use crate::people::{self, People, Role};
 use crate::repo::Repo;
 use crate::util::short;
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+/// The trailer of a landing that changes protected files (`.spruce/owners`): the commit of the branch's metadata whose
+/// reviews it went by. What is said after the landing is in later ones.
+pub const REVIEW: &str = "Spruce-Review";
 
 /// One first-parent commit of main.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -29,6 +35,9 @@ pub struct Landing {
     pub merged_by_source: String,
     /// `Spruce-Journal` sessions.
     pub journals: Vec<String>,
+    /// `Spruce-Review`: the metadata commit whose reviews path owners were counted by (None: no protected file changed,
+    /// or nobody asked).
+    pub review: Option<String>,
 }
 
 /// A landing checked against the policy.
@@ -51,9 +60,12 @@ pub struct Checked {
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
     /// `no_trailers`, `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`,
-    /// `no_sponsor`.
+    /// `no_sponsor`; about protected files: `owner_approvals_missing`, `owner_evidence_missing`, `owner_rules_invalid`.
     pub kind: String,
     pub message: String,
+    /// The files, for the three about protected ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     /// Accepted by `.spruce/verify.toml`: reported, not counted.
     pub accepted: bool,
 }
@@ -91,7 +103,8 @@ pub struct Report {
 
 const FMT: &str = "%H%x1f%s%x1f%aI%x1f%cn <%ce>%x1f%(trailers:key=Spruce-Branch,valueonly,separator=)%x1f\
 %(trailers:key=Spruce-Head,valueonly,separator=)%x1f%(trailers:key=Spruce-Author,valueonly,separator=)%x1f\
-%(trailers:key=Spruce-Merged-By,valueonly,separator=)%x1f%(trailers:key=Spruce-Journal,valueonly,separator=%x2C)%x1e";
+%(trailers:key=Spruce-Merged-By,valueonly,separator=)%x1f%(trailers:key=Spruce-Journal,valueonly,separator=%x2C)%x1f\
+%(trailers:key=Spruce-Review,valueonly,separator=%x2C)%x1e";
 
 /// First-parent commits of main, newest first (`limit`: at most that many).
 pub fn log(repo: &Repo, limit: Option<usize>) -> Result<Vec<Landing>> {
@@ -117,7 +130,7 @@ fn log_from(repo: &Repo, main: &str, limit: Option<usize>) -> Result<Vec<Landing
         .filter(|r| !r.is_empty())
         .filter_map(|r| {
             let f: Vec<&str> = r.split('\x1f').collect();
-            if f.len() < 9 {
+            if f.len() < 10 {
                 return None;
             }
             let (merged_by, source) = match opt(f[7]) {
@@ -134,13 +147,115 @@ fn log_from(repo: &Repo, main: &str, limit: Option<usize>) -> Result<Vec<Landing
                 merged_by,
                 merged_by_source: source.into(),
                 journals: f[8].split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                review: opt(f[9]),
             })
         })
         .collect())
 }
 
 fn violation(kind: &str, message: String) -> Violation {
-    Violation { kind: kind.into(), message, accepted: false }
+    Violation { kind: kind.into(), message, paths: vec![], accepted: false }
+}
+
+/// Which of the landings `checked` (newest first; `before`: the commit below the last one) changed protected files
+/// without their owners: each by the rules of the commit it went onto, by what it changed on main, and by the reviews of
+/// the metadata commit it names. `metas`: the branches and their metadata commits.
+fn owner_violations(
+    repo: &Repo,
+    checked: &[Landing],
+    before: Option<&Landing>,
+    metas: &HashMap<String, (meta::BranchMeta, String)>,
+) -> Result<HashMap<String, Violation>> {
+    let git = &repo.git;
+    let mut found = HashMap::new();
+    let below = checked.iter().skip(1).chain(before);
+    let pairs: Vec<(&Landing, &str)> = checked.iter().zip(below).map(|(l, p)| (l, p.commit.as_str())).collect();
+    // the versions of the rules, in one process; most landings share one
+    let ids = blob_ids(repo, pairs.iter().flat_map(|(_, p)| [(*p, owners::PATH), (*p, owners::CODEOWNERS)]))?;
+    let version = |i: usize| (ids[2 * i].as_deref(), ids[2 * i + 1].as_deref());
+    let ruled: Vec<usize> = (0..pairs.len()).filter(|i| version(*i).0.is_some()).collect();
+    let mut rules = HashMap::new();
+    for &i in &ruled {
+        if let std::collections::hash_map::Entry::Vacant(e) = rules.entry(version(i)) {
+            e.insert(owners::Source::of(git, pairs[i].1)?.rules(git)?);
+        }
+    }
+    let list: Vec<(&str, &str)> = ruled.iter().map(|&i| (pairs[i].0.commit.as_str(), pairs[i].1)).collect();
+    let changes = owners::changes_of(git, &list)?;
+    // the metadata commits of a branch
+    let mut records: HashMap<&str, HashSet<String>> = HashMap::new();
+    for i in ruled {
+        let (l, parent) = pairs[i];
+        let Some(changes) = changes.get(&l.commit) else { continue };
+        let mut report = |kind: &str, paths: Vec<String>, why: String| {
+            let v = Violation { paths: paths.clone(), ..violation(kind, format!("{}: {why}", some(&paths))) };
+            found.insert(l.commit.clone(), v);
+        };
+        let rules = match &rules[&version(i)] {
+            Ok(r) => r,
+            Err(e) => {
+                let why = format!("landed while the path owner rules could not be used ({e})");
+                report("owner_rules_invalid", changes.iter().map(Change::name).collect(), why);
+                continue;
+            }
+        };
+        let protected: Vec<String> = changes.iter().filter(|c| c.is_protected(rules)).map(Change::name).collect();
+        if protected.is_empty() {
+            continue;
+        }
+        let evidence = "owner_evidence_missing";
+        let Some(review) = l.review.as_deref().filter(|r| owners::is_id(r)) else {
+            report(
+                evidence,
+                protected,
+                format!("protected, and the landing names no reviews ({REVIEW}): it went round spruce"),
+            );
+            continue;
+        };
+        let Some((name, (m, record))) = l.branch.as_deref().and_then(|b| metas.get_key_value(b)) else {
+            report(evidence, protected, "protected, and the branch with the reviews has no metadata".into());
+            continue;
+        };
+        if !records.contains_key(name.as_str()) {
+            records.insert(name, meta::chain(git, record)?.into_iter().map(|w| w.commit).collect());
+        }
+        let other = m.merged_as.as_ref() == Some(&l.commit) && m.landed_review.as_ref().is_some_and(|r| r != review);
+        if other || !records[name.as_str()].contains(review) {
+            let why =
+                format!("protected, and the reviews it names ({}) are not in the metadata of {name}", short(review));
+            report(evidence, protected, why);
+            continue;
+        }
+        let judged = owners::judge(git, rules, changes, parent, Some(review))?;
+        let missing: Vec<String> = judged.into_iter().filter(|p| !p.satisfied).map(|p| p.path).collect();
+        if !missing.is_empty() {
+            let why =
+                format!("landed without the approvals of path owners, by the reviews it names ({})", short(review));
+            report("owner_approvals_missing", missing, why);
+        }
+    }
+    Ok(found)
+}
+
+/// The first few of `paths`, for a message.
+fn some(paths: &[String]) -> String {
+    let more = if paths.len() > 5 { format!(" and {} more", paths.len() - 5) } else { String::new() };
+    paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ") + &more
+}
+
+/// The ids of files of commits (`None`: the commit has no such file), in one process.
+fn blob_ids<'a>(repo: &Repo, files: impl Iterator<Item = (&'a str, &'a str)>) -> Result<Vec<Option<String>>> {
+    let input: Vec<String> = files.map(|(c, p)| format!("{c}:{p}\n")).collect();
+    if input.is_empty() {
+        return Ok(vec![]);
+    }
+    let out = repo.git.run_bytes(&["cat-file", "--batch-check=%(objectname)"], Some(input.concat().as_bytes()))?;
+    let ids: Vec<Option<String>> =
+        String::from_utf8_lossy(&out).lines().map(|l| Some(l.to_string()).filter(|l| owners::is_id(l))).collect();
+    if ids.len() != input.len() {
+        return Err(Error::new(GENERAL, "git", format!("git cat-file answered {} of {}", ids.len(), input.len())));
+    }
+    Ok(ids)
 }
 
 /// Mark the violations `.spruce/verify.toml` accepts; report its entries that accept nothing.
@@ -202,8 +317,8 @@ pub fn verify(repo: &Repo) -> Result<Report> {
     let people = people_file.as_ref().map(|(t, f)| People::parse_file(t, f)).transpose()?;
     let accepts = verify_file.as_ref().map(|(t, f)| accept::Accepts::parse_file(t, f)).transpose()?;
     let (people_file, verify_file) = (people_file.map(|(_, f)| f), verify_file.map(|(_, f)| f));
-    let metas: std::collections::HashMap<String, meta::BranchMeta> =
-        meta::list(&repo.git)?.into_iter().map(|(m, _)| (m.name.clone(), m)).collect();
+    let metas: HashMap<String, (meta::BranchMeta, String)> =
+        meta::list(&repo.git)?.into_iter().map(|(m, c)| (m.name.clone(), (m, c))).collect();
     // newest first; everything after the oldest spruce landing is checked
     let first = all.iter().rposition(|l| l.branch.is_some());
     let (checked_part, before) = match first {
@@ -220,13 +335,14 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         Some(None) => true,
         None => false,
     };
+    let mut unowned = owner_violations(repo, checked_part, all.get(checked_part.len()), &metas)?;
     let mut checked = vec![];
     for l in checked_part {
         let mut v = vec![];
         let mut pending = false;
         match &l.branch {
             None => v.push(violation("no_trailers", "a commit on main that is not a spruce landing".into())),
-            Some(b) => match metas.get(b) {
+            Some(b) => match metas.get(b).map(|(m, _)| m) {
                 None if local_only(&l.commit) => pending = true,
                 None => v.push(violation("no_meta", format!("no metadata for branch {b}"))),
                 // a landing that was reverted later (`spruce op undo`): the branch was reopened or closed since
@@ -242,6 +358,7 @@ pub fn verify(repo: &Repo) -> Result<Report> {
                 Some(_) => {}
             },
         }
+        v.extend(unowned.remove(&l.commit));
         let (mut role, mut sponsor) = (None, None);
         if let (Some(p), Some(file)) = (&people, &people_file) {
             match p.find(&l.merged_by, None) {

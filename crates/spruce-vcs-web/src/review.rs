@@ -10,6 +10,7 @@ use spruce_vcs_core::journal::{self, Event};
 use spruce_vcs_core::journal_store::short_id;
 use spruce_vcs_core::meta::{BranchMeta, Status};
 use spruce_vcs_core::ops::{branch as branch_cmd, merge as merge_cmd};
+use spruce_vcs_core::owners::PathOwners;
 use spruce_vcs_core::policy::{self, Blocker};
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::review::{self, Comment, Verdict};
@@ -308,11 +309,63 @@ fn blockers_html(m: &BranchMeta, blockers: &[Blocker]) -> String {
             format!("<li data-blocker=\"{}\">{}: {}</li>", b.kind.as_str(), esc(&b.message), next.join(" · "))
         })
         .collect();
-    format!(
-        "<div class=\"hint warn\" id=\"blockers\"><div>It cannot land now:<ul>{items}</ul>\
-         To land it anyway, on the command line: <code>spruce merge {} --override &quot;&lt;reason&gt;&quot;</code></div></div>",
-        esc(&m.name)
-    )
+    let past = match blockers.iter().all(|b| b.kind.can_override()) {
+        true => format!(
+            "To land it anyway, on the command line: <code>spruce merge {} --override &quot;&lt;reason&gt;&quot;</code>",
+            esc(&m.name)
+        ),
+        false => String::new(),
+    };
+    format!("<div class=\"hint warn\" id=\"blockers\"><div>It cannot land now:<ul>{items}</ul>{past}</div></div>")
+}
+
+/// The protected files the landing would change: who owns them, who approves, who still can.
+pub fn owners_card(o: &PathOwners) -> String {
+    if o.paths.is_empty() && o.error.is_none() {
+        return String::new();
+    }
+    let mut inner = String::new();
+    if let Some(e) = &o.error {
+        inner.push_str(&format!("<div class=\"hint warn\"><span>{}</span></div>", esc(e)));
+    }
+    let names = |list: &[String]| list.iter().map(|n| esc(n)).collect::<Vec<_>>().join(", ");
+    for p in &o.paths {
+        let state = match p.satisfied {
+            true => pill("ready", "approved"),
+            false => pill("warn", &format!("{} more", p.remaining)),
+        };
+        let mut lines = vec![format!(
+            "{} of {} approval(s) · owners: {} · <code>{}</code> in {}",
+            p.approved_by.len(),
+            p.required_approvals,
+            names(&p.owners),
+            esc(&p.pattern),
+            esc(&p.rule)
+        )];
+        if !p.approved_by.is_empty() {
+            lines.push(format!("Approved by {}", names(&p.approved_by)));
+        }
+        if !p.satisfied {
+            lines.push(format!("Needs {}", esc(&p.wants())));
+        }
+        lines.extend(p.stale.iter().map(|s| format!("Not counted: {}", esc(&s.human()))));
+        inner.push_str(&format!(
+            "<div class=\"rc\" data-owned=\"{}\" data-satisfied=\"{}\"><div class=\"who\"><code>{}</code>{state}\
+             <span>{}</span></div><div class=\"rbody\">{}</div></div>",
+            esc(&p.path),
+            p.satisfied,
+            esc(&p.path),
+            esc(&p.change.replace('_', " ")),
+            lines.join("<br>")
+        ));
+    }
+    if o.paths.iter().any(|p| !p.satisfied) {
+        inner.push_str(&format!(
+            "<div class=\"note\">An owner approves with <code>{}</code></div>",
+            esc(&o.approve_with)
+        ));
+    }
+    format!("<section class=\"card\" id=\"path-owners\"><h2>Path owners · {}</h2>{inner}</section>", o.paths.len())
 }
 
 /// Merge / close / reopen. `blockers`: what the merge policy has against landing the branch as the page shows it; the
@@ -405,4 +458,144 @@ pub fn steps_card(repo: &Repo, m: &BranchMeta, sessions: &[String]) -> String {
         format!("<div class=\"steps\">{rows}</div>")
     };
     format!("<section class=\"card\"><h2>Agent steps · {total}</h2>{inner}</section>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::Via;
+    use spruce_vcs_core::ops::{setup, work};
+    use spruce_vcs_core::{Identity, Options};
+    use std::path::PathBuf;
+
+    struct World {
+        _tmp: tempfile::TempDir,
+        dir: PathBuf,
+    }
+
+    const ACT: Access = Access { via: Via::Local, logged_in: true, read: true, act: true };
+
+    impl World {
+        /// A project with a remote; main has `.spruce/owners` and the ready task `t1` changes `pay/<b>.txt`.
+        fn new(rules: &str) -> World {
+            init().unwrap();
+            auth::set_current(ACT);
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let dir = root.join("app");
+            std::fs::create_dir_all(dir.join(".spruce")).unwrap();
+            std::fs::create_dir_all(dir.join("pay")).unwrap();
+            std::fs::write(dir.join(".spruce/owners"), rules).unwrap();
+            let config = spruce_vcs_core::config::DEFAULT_CONFIG;
+            let w = World { _tmp: tmp, dir };
+            setup::init(w.dir.clone(), None, Some(root.join("remote.git")), config, World::opts("Dev")).unwrap();
+            // for the repository the POST opens by itself
+            for (k, v) in [("user.name", "Web"), ("user.email", "web@example.com"), ("core.fsmonitor", "false")] {
+                w.by("Dev").git.run(&["config", k, v]).unwrap();
+            }
+            branch_cmd::start(&w.by("Dev"), vec!["Task".into()], Some("t1".into()), false, None).unwrap();
+            w.put("pay/<b>.txt", "1\n");
+            w
+        }
+
+        fn opts(who: &str) -> Options {
+            let email = format!("{}@example.com", who.to_lowercase());
+            let git_env = [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")];
+            Options {
+                identity: Some(Identity { name: who.into(), email, signing_key: None }),
+                git_env: git_env.map(|(k, v)| (k.to_string(), v.to_string())).to_vec(),
+                ..Options::default()
+            }
+        }
+
+        fn by(&self, who: &str) -> Repo {
+            Repo::open(&self.dir, World::opts(who)).unwrap()
+        }
+
+        fn put(&self, file: &str, text: &str) {
+            std::fs::write(self.dir.join(file), text).unwrap();
+            work::commit(&self.by("Dev"), vec![], true, false).unwrap();
+            branch_cmd::ready(&self.by("Dev"), false).unwrap();
+        }
+
+        fn review(&self, who: &str, verdict: Verdict) {
+            review::add(&self.by(who), "t1", verdict, "words").unwrap();
+        }
+
+        fn page(&self) -> String {
+            let segs = ["branch".to_string(), "t1".to_string()];
+            crate::pages::route(&self.by("Dev"), &segs, "").unwrap().expect("a page")
+        }
+
+        /// The button of a page loaded any time before; what the next page says.
+        fn merge(&self) -> String {
+            let r = post(&self.dir, "/branch/t1/merge", ACT, format!("token={}&override=now", token()).as_bytes());
+            assert_eq!(r.status, 303, "{}", r.body);
+            let to = r.location.unwrap();
+            flash(to.split_once('?').map(|(_, q)| q.split('#').next().unwrap()).unwrap_or(""))
+        }
+
+        fn refs(&self) -> String {
+            self.by("Dev").git.run(&["ls-remote", "origin"]).unwrap()
+        }
+    }
+
+    #[test]
+    fn path_owners_are_on_the_page_before_and_after_they_approve() {
+        let w = World::new("/pay/ ann@example.com bob@example.com\n");
+        let page = w.page();
+        for part in [
+            "id=\"path-owners\"",
+            "data-blocker=\"missing_owner_approvals\"",
+            "data-owned=\"pay/&lt;b&gt;.txt\" data-satisfied=\"false\"",
+            "owners: ann@example.com, bob@example.com",
+            "Needs 1 more from any of ann@example.com, bob@example.com",
+            "An owner approves with <code>spruce review t1 --approve</code>",
+        ] {
+            assert!(page.contains(part), "{part}: {page}");
+        }
+        assert!(!page.contains("pay/<b>") && !page.contains("--override"), "{page}");
+        w.review("Ann", Verdict::Approve);
+        let page = w.page();
+        assert!(page.contains("data-satisfied=\"true\"") && page.contains("Approved by Ann"), "{page}");
+        assert!(!page.contains("data-blocker") && !page.contains("An owner approves with"), "{page}");
+        w.put("pay/<b>.txt", "2\n");
+        let page = w.page();
+        assert!(page.contains("Not counted: the approval of Ann"), "{page}");
+    }
+
+    #[test]
+    fn path_owners_are_asked_by_the_button() {
+        let w = World::new("/pay/ ann@example.com\n");
+        let before = w.refs();
+        assert!(w.merge().contains("lacks approvals of path owners"), "whatever fields come along");
+        assert_eq!(w.refs(), before);
+        // the page was loaded with the approval there; it was taken back since
+        w.review("Ann", Verdict::Approve);
+        assert!(!w.page().contains("data-blocker"));
+        w.review("Ann", Verdict::RequestChanges);
+        w.review("Dev", Verdict::Approve);
+        branch_cmd::ready(&w.by("Dev"), false).unwrap();
+        let before = w.refs();
+        assert!(w.merge().contains("lacks approvals of path owners"));
+        assert_eq!(w.refs(), before);
+        w.review("Ann", Verdict::Approve);
+        w.merge();
+        assert_ne!(w.refs(), before);
+        assert_eq!(meta_of(&w).status, Status::Merged);
+    }
+
+    #[test]
+    fn path_owners_have_no_card_without_rules_or_protected_files() {
+        for rules in ["", "/other/ ann@example.com\n"] {
+            let w = World::new(rules);
+            assert!(!w.page().contains("path-owners"), "{rules}");
+            w.merge();
+            assert_eq!(meta_of(&w).status, Status::Merged, "{rules}");
+        }
+    }
+
+    fn meta_of(w: &World) -> BranchMeta {
+        spruce_vcs_core::meta::read(&w.by("Dev").git, "t1").unwrap().unwrap().0
+    }
 }

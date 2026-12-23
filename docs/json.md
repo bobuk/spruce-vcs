@@ -62,6 +62,7 @@ On a task branch:
 | `unresolved_conflicts` | array of object | Files a pull left conflicted (committed with markers), as recorded in the branch metadata: `path`, `base`, `ours`, `theirs` (blob ids, empty when that side has no file), `markers` (bool: the file has conflict markers; otherwise resolve it by name), `with` (what was merged in). |
 | `changes` | array of string | Uncommitted paths. |
 | `changes_requested` | array of object | The change request open at the published head (an approval or a push ends it; `spruce ready` and comments do not) and what was said after it: `time`, `author`, `verdict`, `head`, `text`. |
+| `path_owners` | object or null | What the owners of the protected files have to say to landing the branch now, also before it is ready: see [path owners](#path-owners). `null`: main has no `.spruce/owners`. |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
 | `sparse` | object or null | The worktree's sparse checkout: `cone` (bool: directories; `false`: hand-written patterns) and `paths`; `null` when it has every file. |
 | `records` | object | Where task records are kept: `mode` (`remote` or `local`) and, when local, `reason`: `config` (`records = "local"`), `remote_emptied` (a fetch found that the remote lost them, and kept the ones here), `not_published` (local before, `records` is `"remote"` now), `options` (the program asked for it); `null` with `remote`. And how many of them the remote does not have as they are here, as of the last fetch: `pending` (number: accepted for the remote, sent with the next push), `conflicts` (number: changed here and on the remote, sent only after a decision with `spruce records`), `held` (number: only in this clone on purpose, or since before spruce noted what was sent; no push of something else takes them along), and `conflicted` (array of object: one for each conflict, with `ref` (string), `here` and `remote` (string or null: the commit of each version, `null` where it was deleted)). Each record counts once, in one of the three: a task with its reviews and `pr.toml`, a mark together with the commit it points to, the lock table as a whole; a deletion that waits counts too. With `mode` `local` all are 0 and `conflicted` is empty. |
@@ -88,6 +89,7 @@ On a task branch:
 | `branches[].forked_from` | object or null | Started from a journal step (`spruce start --from-step`): `session`, `step`. |
 | `branches[].structural` | array of string | Files its landing merged by declarations (structural merge driver). |
 | `branches[].policy_override` | object or null | Its landing was let past the merge policy (`spruce merge --override`): `reason` (string) and `bypassed` (array of string: `not_ready`, `changes_requested`, `missing_approvals`). Also in `branch show`, after the branch is gone too. |
+| `branches[].landed_review` | string or null | Its landing changed protected files (`.spruce/owners`): the commit of its metadata whose reviews counted, as in the landing's `Spruce-Review`. |
 | `branches[].split_from` | string or null | The task it was split off (`spruce split`). |
 | `branches[].parent` | string or null | The branch it is stacked on (`spruce start --on`), until restacked onto main. |
 | `online` | bool | Whether the remote was reachable, now or within `git.fetch_fresh_secs` (otherwise the list is from the last fetch). |
@@ -323,6 +325,7 @@ A group:
 | `commits[].merged_by` | string | Who landed it: `Spruce-Merged-By`, else the committer. |
 | `commits[].merged_by_source` | string | `trailer` or `committer`. |
 | `commits[].journals` | array of string | Journal sessions of the task (`Spruce-Journal`). |
+| `commits[].review` | string or null | The commit of the branch's metadata whose reviews path owners were counted by (`Spruce-Review`); `null` when the landing names none. |
 | `commits[].pr` | object or null | The GitHub PR of the task that landed it (or attached to the commit with `spruce pr attach`): the `pr` object of [`spruce pr`](#spruce-pr). |
 
 ## `spruce verify`
@@ -339,7 +342,8 @@ below are next to `error`.
 | `people_file` | string or null | The people file read: `.spruce/people.toml` (main's), or the absolute path of the local one; null: neither. |
 | `verify_file` | string or null | The accepted-exceptions file read: `.spruce/verify.toml` (main's), or the absolute path of the local one (`<git common dir>/spruce/verify.toml`); null: neither. |
 | `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
-| `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted), `record_pending` (bool: with a local main, a landing not on the remote's main yet whose record here is missing or still open, as a fetch left it; not a violation). |
+| `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool, and `paths`, array of string, in the kinds about protected files) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted), `record_pending` (bool: with a local main, a landing not on the remote's main yet whose record here is missing or still open, as a fetch left it; not a violation). |
+| `landings[].violations[].kind` | string | `no_trailers` (not a spruce landing), `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`, `no_sponsor`; and about files that `.spruce/owners` of the commit before protects, named in `paths`: `owner_approvals_missing` (the reviews the landing names lack approvals), `owner_evidence_missing` (it names none, or none of its branch), `owner_rules_invalid` (it landed while the rules could not be used). |
 | `marks` | array of object | Every mark, and every `refs/marks/*` without metadata, by name. |
 | `marks[].name` | string | The mark. |
 | `marks[].target` | string | The target in its `mark.toml` (for `no_meta`: what `refs/marks/<name>` points to). |
@@ -494,10 +498,11 @@ merge conflicted (empty when none).
 | `auto_pull` | object | `updated`, `skipped`: the other worktrees main was brought into. One in `updated` that was not pushed has a `note`; with it `reason` (`safe_blocked`, `safe_not_inspected`) when safe mode refused the push. |
 | `structural` | array of string | See above. |
 | `policy_override` | object or null | `--override` let it past the merge policy: `reason` and `bypassed`, as in `branch list`; `null` when nothing was in its way, also with `--override`. |
+| `path_owners` | object or null | The protected files it changed on main and who approved them: see [path owners](#path-owners). `null`: main had no `.spruce/owners`. |
 
 With `--dry-run` (nothing is written): `mergeable` (true), `certified` (bool: not `--offline`), `ready`, `tree` (the
 merged tree), `stat`, `main` (the main it was merged with), `head` (the head it would land), `structural`,
-`policy_override` (what a landing with this `--override` would record).
+`policy_override` (what a landing with this `--override` would record), `path_owners` (as above).
 A refused merge has `error.kind` `main_moved` (data: `main`, the main now; `tree` and `expected_main` /
 `expected_tree` when the library caller set them), `conflict` (data: `conflict_paths`, `certified`, `main`) or
 `parent_open` (data: `parent`), among others.
@@ -510,7 +515,7 @@ when the branch lacks something at exactly the commit that would land. Nothing i
 | Field | Type | Meaning |
 |---|---|---|
 | `blockers` | array of object | Every condition that is not met; with `--stack`, those of every branch of the stack. |
-| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request) or `missing_approvals` (fewer than `merge.required_approvals` authors approve it). |
+| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request), `missing_approvals` (fewer than `merge.required_approvals` authors approve it), `missing_owner_approvals` (owners of protected files have not approved what lands) or `invalid_owner_rules` (`.spruce/owners` on main, or the one the branch brings, cannot be used). `--override` lets the first three past, never the last two. |
 | `blockers[].branch` | string | The branch. |
 | `blockers[].head` | string | The commit that would land. |
 | `blockers[].ready_head` | string or null | The commit it was marked ready at. |
@@ -518,16 +523,39 @@ when the branch lacks something at exactly the commit that would land. Nothing i
 | `blockers[].required_approvals` | number | How many it takes. |
 | `blockers[].message` | string | For people. |
 | `blockers[].next` | array of string | What removes this blocker; `recommended_next_commands` has those of all. |
+| `blockers[].path_owners` | object | Only in the two kinds about path owners: see below. |
 
 A reason of `--override` that is empty or has several lines is `bad_override` (exit 2). A `merge.required_approvals` that
 is no whole number, or below 0, is `bad_merge_policy` (exit 2), from every command.
+
+### Path owners
+
+`path_owners` of `status`, of a landing and its `--dry-run`, and of the blockers, when main has `.spruce/owners`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path_owners.satisfied` | bool | Nothing is missing. |
+| `path_owners.error` | string or null | Why the owners cannot be asked: rules that cannot be used (`<file>:<line>: ...`), or a conflict with main. |
+| `path_owners.paths` | array of object | Every protected file the landing changes on main, those with all their approvals too. A rename is two: one `deleted`, one `added`. |
+| `path_owners.paths[].path` | string | The file. |
+| `path_owners.paths[].change` | string | `added`, `modified`, `mode_changed`, `type_changed` or `deleted`. |
+| `path_owners.paths[].rule` | string | The line that protects it: `.spruce/owners:4` or `.github/CODEOWNERS:2`. |
+| `path_owners.paths[].pattern` | string | The pattern of that line. |
+| `path_owners.paths[].owners` | array of string | Everyone whose approval counts, as the line names them. |
+| `path_owners.paths[].required_approvals` | number | How many different owners must approve. |
+| `path_owners.paths[].approved_by` | array of string | Owners who approve what lands: `Name <email>` or `github:@login`. |
+| `path_owners.paths[].stale` | array of object | Approvals of owners that do not count for this file: `author`, `head` (the commit reviewed) and `reason`: `changed_since` (another version of the file lands), `not_in_review` (that commit did not change the file) or `unverifiable` (the commit or its base is not in this clone). |
+| `path_owners.paths[].remaining` | number | Approvals still missing. |
+| `path_owners.paths[].possible_approvers` | array of string | While some are missing: owners any of whom may give one; not all of them have to. |
+| `path_owners.paths[].satisfied` | bool | None is missing for this file. |
+| `path_owners.approve_with` | string | What an owner runs. |
 
 ## `spruce merge --stack NAME`
 
 | Field | Type | Meaning |
 |---|---|---|
 | `merged` | array of string | The branches landed, bottom of the stack first. |
-| `landings` | array of object | `branch`, `commit` (its landing commit) and `policy_override` (as above) for each. |
+| `landings` | array of object | `branch`, `commit` (its landing commit), `policy_override` and `path_owners` (as above) for each. |
 
 `spruce start` reports `branch`, `base`, `head` (the first checkpoint when started from a journal step, else
 `base`), `parent` (`--on`: the branch it is stacked on) and `forked_from` (`--from-step`: `session`, `step`).
