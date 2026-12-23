@@ -5,4 +5,12 @@ created = "2026-12-23T07:31:32Z"
 base = "b38f399f9a6036fd507e9b40f137fcb1ab647a40"
 status = "open"
 head = "5f69d3b3310cac4ee89e5be4c9d59c7480b1ef18"
+ready_head = "5f69d3b3310cac4ee89e5be4c9d59c7480b1ef18"
 external_id = "journalgc#01"
+
+[[revisions]]
+n = 1
+head = "5f69d3b3310cac4ee89e5be4c9d59c7480b1ef18"
+base = "b38f399f9a6036fd507e9b40f137fcb1ab647a40"
+time = "2026-12-23T07:31:43Z"
+desc = "6140af2b299a6308"
