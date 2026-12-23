@@ -144,6 +144,14 @@ pub fn init(
     }
     let mut data =
         json!({ "root": dir, "remote": url, "main": repo.main, "main_mode": repo.config.main, "seeded_main": seeded });
+    if has_remote {
+        // who can read what the pushes will send
+        repo.destination();
+        for line in repo.take_publication_notices() {
+            human.push_str(&format!("\n{line}"));
+        }
+        data["publication"] = json!(repo.last_publication());
+    }
     tell_warnings(&repo, &mut human, &mut data);
     Ok(Out::new(human, data).next("spruce start \"<summary>\"").next("spruce agent install <agent>"))
 }

@@ -205,22 +205,21 @@ fn metadata_push() {
     let kinds: Vec<&str> = full["events"].as_array().unwrap().iter().map(|e| e["type"].as_str().unwrap()).collect();
     assert!(kinds.contains(&"thinking"), "{kinds:?}");
     let on_remote = env.git(&remote, &["for-each-ref", "--format=%(refname)", "refs/spruce/"]);
-    assert!(on_remote.contains("refs/spruce/journal-meta/sess-m"), "{on_remote}");
-    assert!(!on_remote.contains("refs/spruce/journal/"), "{on_remote}");
+    let copy = on_remote.lines().find(|r| r.starts_with("refs/spruce/journal-meta/session-")).expect("a copy");
+    let id = copy.rsplit('/').next().unwrap();
+    assert!(!on_remote.contains("refs/spruce/journal/") && !on_remote.contains("sess-m"), "{on_remote}");
 
-    let tip = env.git(&remote, &["rev-parse", "refs/spruce/journal-meta/sess-m"]);
+    let tip = env.git(&remote, &["rev-parse", copy]);
     for line in env.git(&remote, &["rev-list", "--parents", &tip]).lines() {
         assert!(line.split(' ').count() <= 2, "no snapshot parents: {line}");
         let c = line.split(' ').next().unwrap();
         assert_eq!(env.git(&remote, &["ls-tree", "--name-only", c]), "event.json", "no attachments");
         let ev: Value = serde_json::from_str(&env.git(&remote, &["show", &format!("{c}:event.json")])).unwrap();
         assert_ne!(ev["type"], "thinking");
-        assert!(ev["snapshot"].is_null());
-        assert!(ev["data"].get("output").is_none(), "{ev}");
-        if ev["type"] == "tool" {
-            assert!(ev["data"]["input"]["content"].as_str().unwrap().len() < 1200);
-        }
-        assert!(env.git(&remote, &["log", "-1", "--format=%B", c]).contains("Spruce-Journal-Source: "));
+        assert_eq!(ev["session"], id);
+        let known = ["format", "seq", "time", "session", "agent", "branch", "type", "changed", "keep"];
+        assert!(ev.as_object().unwrap().keys().all(|k| known.contains(&k.as_str())), "{ev}");
+        assert_eq!(env.git(&remote, &["log", "-1", "--format=%B", c]), ev["type"].as_str().unwrap());
     }
 
     // incremental: the next push extends the copy (fast-forward), and rebuilding it gives the same commits
@@ -232,31 +231,29 @@ fn metadata_push() {
     env.ok(&a, &["start", "Push it"]);
     std::fs::write(a.join("x.txt"), "x\n").unwrap();
     env.ok(&a, &["commit", "--push"]);
-    let tip2 = env.git(&remote, &["rev-parse", "refs/spruce/journal-meta/sess-m"]);
+    let tip2 = env.git(&remote, &["rev-parse", copy]);
     assert_ne!(tip, tip2);
     env.git(&remote, &["merge-base", "--is-ancestor", &tip, &tip2]);
-    env.git(&a, &["update-ref", "-d", "refs/spruce/journal-meta/sess-m"]);
-    env.git(&a, &["update-ref", "-d", "refs/spruce/remotes/origin/journal-meta/sess-m"]);
+    env.git(&a, &["update-ref", "-d", &format!("refs/spruce/public/journal/{id}")]);
+    env.git(&a, &["update-ref", "-d", &format!("refs/spruce/remotes/origin/journal-meta/{id}")]);
     let v = env.ok(&a, &["push"]);
     assert_eq!(v["journal"]["mode"], "metadata", "{v:#}");
-    assert_eq!(env.git(&a, &["rev-parse", "refs/spruce/journal-meta/sess-m"]), tip2);
+    assert_eq!(env.git(&a, &["rev-parse", &format!("refs/spruce/public/journal/{id}")]), tip2);
 
-    // a teammate reads the copy: what happened, without output, thinking or snapshots
+    // a teammate reads the copy: which steps there were, and nothing of what was said or done in them
     let b = env.root.join("b");
     env.ok(&env.root, &["clone", remote.to_str().unwrap(), b.to_str().unwrap()]);
     env.always_fetch(&a);
     env.always_fetch(&b);
-    assert_eq!(sessions(&env, &b), ["sess-m"]);
-    let v = env.ok(&b, &["journal", "--session", "sess-m"]);
+    assert_eq!(sessions(&env, &b), [id]);
+    let v = env.ok(&b, &["journal", "--session", id]);
     let evs = v["events"].as_array().unwrap();
-    assert!(evs.iter().any(|e| e["summary"] == "Write the big file"));
-    assert!(evs.iter().any(|e| e["summary"] == "Done, wrote it."));
+    assert!(evs.iter().any(|e| e["type"] == "prompt") && evs.iter().all(|e| e["summary"] == ""), "{v:#}");
     assert!(evs.iter().all(|e| e["type"] != "thinking"));
     let tool = evs.iter().find(|e| e["type"] == "tool").unwrap()["seq"].as_u64().unwrap().to_string();
-    let v = env.ok(&b, &["journal", "show", &tool, "--session", "sess-m"]);
-    assert_eq!(v["event"]["data"]["tool"], "Write");
-    assert!(v["event"]["data"].get("output").is_none());
-    let v = env.ok(&b, &["journal", "diff", &tool, "--session", "sess-m"]);
+    let v = env.ok(&b, &["journal", "show", &tool, "--session", id]);
+    assert_eq!((&v["event"]["changed"], &v["event"]["data"]), (&json!(true), &Value::Null));
+    let v = env.ok(&b, &["journal", "diff", &tool, "--session", id]);
     assert_eq!(v["diff"], "");
     let st = env.ok(&b, &["journal", "stats"]);
     assert_eq!(st["metadata_only"], 1, "{st:#}");
@@ -278,12 +275,12 @@ fn metadata_push() {
     std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stderr.take().unwrap()), &mut line).unwrap();
     let addr = line.split("http://").nth(1).unwrap().split('/').next().unwrap().to_string();
     let mut s = std::net::TcpStream::connect(&addr).unwrap();
-    write!(s, "GET /session/sess-m HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+    write!(s, "GET /session/{id} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
     let mut resp = String::new();
     std::io::Read::read_to_string(&mut s, &mut resp).unwrap();
     assert!(resp.starts_with("HTTP/1.1 200"), "{}", &resp[..resp.len().min(200)]);
-    assert!(resp.contains("Write the big file"));
-    assert!(!resp.contains("private musings"));
+    assert!(resp.contains(id));
+    assert!(!resp.contains("Write the big file") && !resp.contains("private musings"));
     let _ = server.kill();
     let _ = server.wait();
 }

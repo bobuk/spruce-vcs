@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- **A public repository gets short metadata of agents' work, and nothing people or agents wrote.** Before each publication
+  spruce looks at where the push really goes (push URLs included) and asks the installed `gh` whether that very repository
+  on github.com is private. Public or unknown (no `gh`, an error, a timeout, another host, a folder) is one thing:
+  - **Journals**: with `journal.push` not set, `all` goes to a private repository and `metadata` to a public or unknown
+    one. An explicit `all`, `metadata` or `none` counts as before: `Options::journal_push`, then the personal config, then
+    the project's. The `push = "all"` that `spruce init` wrote up to 0.9.2 is not taken for a choice; it is no longer in the
+    template, and existing configs are not touched. To send full journals to such a remote, set it in the personal config.
+  - **Metadata is a copy made by an allowlist** now: number, time, kind, changed, keep, and anonymous identifiers of
+    session, agent and task. Before, it had summaries, prompts and tool input, under the session's name. Old copies are
+    read, never continued or sent on.
+  - **Task records and marks** go to a public or unknown remote as anonymous copies, `refs/spruce/branches/task-<id>`,
+    `refs/spruce/marks/mark-<id>`, `refs/marks/mark-<id>`: statuses, commit ids, times. `push = "all"` does not change
+    that. This clone keeps the full ones under their names; other clones see the copies. Reviews are not in them:
+    approvals, those of path owners too, count in the clone that lands, and `verify` elsewhere says that it has none.
+  - One line on stderr (hooks: `hook.log`) says who can read the remote and what goes there; JSON has it as `publication`.
+  - **`spruce doctor`** has a check `publications`: what the remote has (full journals, old and new metadata, records,
+    marks), with the commands that remove it. Full ones others may read are a warning. It deletes nothing, and never
+    recommends such a command as the next one to run. JSON: `publications`. Its checks of the journal go by the policy in
+    force: metadata in a public place is `ok`.
+  - `spruce setup` is another name of `spruce init`.
+
+  **What CM changes.**
+  - Nothing to build: `Options`, `Identity`, `Adopt` and the other public structs are as they were, nothing was renamed or
+    removed. New on `Repo`: `journal_policy`, `last_publication`, `take_publication_notices`; new modules `visibility` and
+    `publications` (what `spruce doctor` asks). `journal_sync::strip` has the same signature and returns the new, smaller step.
+  - **Machines need `gh`, logged in, in the `PATH` of the process (or in `Options::git_env`)** for a project whose
+    remote is a private repository on github.com. Without it records go out anonymous, and another Machine or the host
+    sees `task-<id>` instead of the Ticket's branch, with no description, no reviews, no `external_id`. Projects on another
+    host, or with a bare repository in a folder as the remote, are in that case always: exchange records through one
+    clone there, or keep `Options::local_records`.
+  - A program that reads `refs/spruce/branches/<branch>` or `refs/marks/<mark>` on a public remote by name finds nothing
+    new there: use this library in the clone that writes them.
+  - Each publication starts one `gh` (with a network request, at most 5 seconds). Calls with nothing of journals or
+    records to send start none.
+
 - **Path owners: `.spruce/owners` on main names who must approve changes of which files.** Lines are those of CODEOWNERS
   (the last one that matches wins, one without owners takes files out), `include .github/CODEOWNERS` takes them from
   there, and `approvals=N` asks for more than one owner. Owners are `Name <email>`, an exact address, or `@login` of

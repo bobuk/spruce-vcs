@@ -490,6 +490,11 @@ impl Repo {
         self.call(py, || spruce_vcs_core::journal::try_push_journals(&self.inner))
     }
 
+    /// The lines about pushes since the last call that went where others can read them, or nobody can tell who can.
+    fn take_publication_notices<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.call(py, || Ok(self.inner.take_publication_notices()))
+    }
+
     /// Exchanges with the journal repository that failed since the last call (without secrets).
     fn take_journal_warnings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.call(py, || Ok(self.inner.take_journal_warnings()))

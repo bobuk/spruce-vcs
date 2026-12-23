@@ -140,24 +140,35 @@ impl Drop for Place {
 impl Place {
     /// `base`: a scratch folder outside the object store.
     pub(super) fn new(base: &Path, objects: PathBuf) -> Result<Place> {
-        let at = objects.to_string_lossy().into_owned();
-        if at.contains('\n') || at.starts_with('#') || at.starts_with('"') {
-            let why = "the path of the object store cannot be named in an alternates file";
-            return Err(super::cannot("write", "objects", why));
-        }
+        let at = Place::alternate(&objects)?;
         Place::named(base, QUARANTINE, objects)?.with_alternate(&at)
     }
 
     /// [`Place::new`], in the temporary folder of the system when `base` cannot be written: a check that only reads
     /// must work then too.
     pub(super) fn anywhere(base: &Path, objects: PathBuf) -> Result<Place> {
-        let at = objects.to_string_lossy().into_owned();
         Place::new(base, objects.clone()).or_else(|e| {
             if e.slug != "io" {
                 return Err(e);
             }
-            Place::named(&std::env::temp_dir(), "spruce-quarantine", objects).map_err(|_| e)?.with_alternate(&at)
+            Place::outside(objects).map_err(|_| e)
         })
+    }
+
+    /// [`Place::new`] in the temporary folder of the system: nothing in the repository changes, not even for a moment.
+    pub(super) fn outside(objects: PathBuf) -> Result<Place> {
+        let at = Place::alternate(&objects)?;
+        Place::named(&std::env::temp_dir(), "spruce-quarantine", objects)?.with_alternate(&at)
+    }
+
+    /// `objects` as a line of an alternates file.
+    fn alternate(objects: &Path) -> Result<String> {
+        let at = objects.to_string_lossy().into_owned();
+        if at.contains('\n') || at.starts_with('#') || at.starts_with('"') {
+            let why = "the path of the object store cannot be named in an alternates file";
+            return Err(super::cannot("write", "objects", why));
+        }
+        Ok(at)
     }
 
     fn with_alternate(self, at: &str) -> Result<Place> {

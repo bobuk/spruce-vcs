@@ -2,6 +2,10 @@
 //! each fetch once, only what they need (no `refs/heads/*`), and push once. Counted from `GIT_TRACE2_EVENT`, given
 //! to git through `Options.git_env`.
 
+#[path = "../../spruce-vcs/tests/common/github.rs"]
+#[allow(dead_code)]
+mod github;
+
 use spruce_vcs_core::{Adopt, Identity, Main, Options, Repo};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,6 +14,7 @@ fn isolated() -> Vec<(String, String)> {
     vec![
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("PATH".into(), github::path_with_gh()),
         // no fsmonitor daemon for test repositories
         ("GIT_CONFIG_COUNT".into(), "1".into()),
         ("GIT_CONFIG_KEY_0".into(), "core.fsmonitor".into()),
@@ -50,6 +55,7 @@ fn world(tmp: &Path, main: &Main) -> PathBuf {
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-q", "-m", "start"]);
     git(&work, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    github::make_private(&work);
     git(&work, &["push", "-q", "origin", "main"]);
     git(&work, &["switch", "-q", "-c", "task"]);
     std::fs::write(work.join("b.txt"), "b\n").unwrap();

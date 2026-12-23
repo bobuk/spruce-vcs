@@ -199,6 +199,8 @@ pub(crate) fn land(
 }
 
 fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, String, Option<super::autopull::Report>)> {
+    // (one publication for all of its tries)
+    let _publication = repo.publication();
     let no_fetch = opts.offline || opts.local_only;
     let current = repo.current_branch().as_deref() == Some(name.as_str());
     // the PR's last word goes into the record before it lands; GitHub out of reach changes nothing

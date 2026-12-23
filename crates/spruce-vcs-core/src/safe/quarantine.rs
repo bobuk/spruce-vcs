@@ -40,12 +40,21 @@ impl Quarantine {
 
     /// One for work that only reads: nothing of the repository is changed, and it need not be writable.
     pub(crate) fn to_look(git: &Git) -> Result<Quarantine> {
+        Quarantine::made(git, |dir, objects| Place::anywhere(&dir.join("spruce"), objects))
+    }
+
+    /// [`Quarantine::to_look`] outside the repository, where no folder is made for it.
+    pub(crate) fn outside(git: &Git) -> Result<Quarantine> {
+        Quarantine::made(git, |_, objects| Place::outside(objects))
+    }
+
+    fn made(git: &Git, place: impl FnOnce(&Path, PathBuf) -> Result<Place>) -> Result<Quarantine> {
         let args = ["--path-format=absolute", "--git-dir", "--git-path", "objects", "--git-path", "index"];
         let found = git.run(&[&["rev-parse", "--show-object-format"], &args[..]].concat())?;
         let [format, dir, objects, index] = found.lines().collect::<Vec<_>>()[..] else {
             return Err(cannot("write", "objects", "the path of the repository has a line break"));
         };
-        let place = Place::anywhere(&Path::new(dir).join("spruce"), objects.into())?;
+        let place = place(Path::new(dir), objects.into())?;
         let real = git.vetted();
         let git = real.with_env("GIT_OBJECT_DIRECTORY", &place.dir.to_string_lossy());
         let (index, git_dir, sha256) = (index.into(), dir.into(), format == "sha256");

@@ -392,15 +392,19 @@ fn metadata_copies() {
     journal::record(&repo, "run-1", "claude", Rec::new("thinking", "hm", json!({}))).unwrap();
     w.steps("run-1", 4..=4);
     spruce_vcs_core::journal_sync::build_meta(&repo).unwrap();
+    // (as a fetch in another clone has it: a session of its own)
+    let made = git(&w.run, &["for-each-ref", "--format=%(refname)", "refs/spruce/public/journal/"]);
+    let id = made.strip_prefix("refs/spruce/public/journal/").unwrap();
+    git(&w.run, &["update-ref", &format!("refs/spruce/journal-meta/{id}"), &made]);
     git(&w.run, &["update-ref", "-d", "refs/spruce/journal/run-1"]);
-    let stream = w.export("run-1", None).0;
-    assert_eq!(states(&w.import(&stream).unwrap()), [("run-1", State::Imported, 3, 4)]);
-    let tip = |d: &Path| git(d, &["rev-parse", "refs/spruce/journal-meta/run-1"]);
+    let stream = w.export(id, None).0;
+    assert_eq!(states(&w.import(&stream).unwrap()), [(id, State::Imported, 3, 4)]);
+    let tip = |d: &Path| git(d, &["rev-parse", &format!("refs/spruce/journal-meta/{id}")]);
     assert_eq!(tip(&w.run), tip(&w.home));
-    let (_, sent) = w.export("run-1", Some(&w.have("run-1")));
+    let (_, sent) = w.export(id, Some(&w.have(id)));
     assert_eq!((sent.sessions[0].after, sent.sessions[0].sent), (4, 0));
-    assert_eq!(states(&w.import_as(&stream, Some("local")).unwrap()), [("run-1", State::Imported, 3, 4)]);
-    assert_eq!(states(&w.import_as(&stream, Some("local")).unwrap()), [("run-1", State::UpToDate, 0, 4)]);
+    assert_eq!(states(&w.import_as(&stream, Some("local")).unwrap()), [(id, State::Imported, 3, 4)]);
+    assert_eq!(states(&w.import_as(&stream, Some("local")).unwrap()), [(id, State::UpToDate, 0, 4)]);
 }
 
 #[test]

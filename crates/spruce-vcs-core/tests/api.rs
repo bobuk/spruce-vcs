@@ -1,5 +1,9 @@
 //! The library API used directly: no CLI, no process-wide state.
 
+#[path = "../../spruce-vcs/tests/common/github.rs"]
+#[allow(dead_code)]
+mod github;
+
 use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::error::{
     CONFLICT, DIRTY, ErrorKind, GENERAL, INTEGRITY, LOCKED, MERGE_POLICY, NETWORK, UNCERTIFIED, USAGE,
@@ -13,6 +17,7 @@ fn isolated() -> Vec<(String, String)> {
     vec![
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("PATH".into(), github::path_with_gh()),
         // no fsmonitor daemon for test repositories
         ("GIT_CONFIG_COUNT".into(), "1".into()),
         ("GIT_CONFIG_KEY_0".into(), "core.fsmonitor".into()),
@@ -58,6 +63,7 @@ fn two_identities_in_two_threads() {
             std::thread::spawn(move || {
                 let o = opts(&who);
                 setup::clone(url, dir.clone(), o.clone()).unwrap();
+                github::make_private(&dir);
                 let repo = Repo::open(&dir, o).unwrap();
                 let name = format!("task-{}", who.to_lowercase());
                 branch::start(&repo, vec![format!("work of {who}")], Some(name.clone()), false, None).unwrap();
@@ -212,6 +218,7 @@ fn train_world(tmp: &Path) -> (std::path::PathBuf, std::path::PathBuf, Options) 
     git_in(&work, &["add", "-A"]);
     git_in(&work, &["commit", "-q", "-m", "start"]);
     git_in(&work, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    github::make_private(&work);
     git_in(&work, &["push", "-q", "origin", "main"]);
     git_in(&work, &["switch", "-q", "-c", "task"]);
     std::fs::write(work.join("b.txt"), "b\n").unwrap();
@@ -373,9 +380,11 @@ fn a_fetch_of_one_branch_keeps_records_of_an_emptied_remote() {
         git(tmp.path(), &["init", "-q", "-b", "main", "work"]);
         git(&work, &["commit", "-q", "--allow-empty", "-m", "first"]);
         git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        github::make_private(&work);
         git(&work, &["push", "-q", "origin", "main"]);
         let identity = spruce_vcs_core::Identity { name: "T".into(), email: "t@example.com".into(), signing_key: None };
-        let opts = spruce_vcs_core::Options { identity: Some(identity), ..Default::default() };
+        let git_env = vec![("PATH".into(), github::path_with_gh())];
+        let opts = spruce_vcs_core::Options { identity: Some(identity), git_env, ..Default::default() };
         let repo = spruce_vcs_core::Repo::open(&work, opts).unwrap();
         for name in ["a", "b", "c"] {
             git(&work, &["branch", name]);

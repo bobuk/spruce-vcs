@@ -99,6 +99,8 @@ fn check_sent(repo: &Repo, ups: &[RefUpdate], pr: Option<&crate::pr::PrRef>, b: 
 }
 
 pub fn commit(repo: &Repo, paths: Vec<String>, push: bool, no_verify: bool) -> Result<Out> {
+    // (what safe mode asks before is part of the publication)
+    let _publication = repo.publication();
     check_rest(repo, push)?;
     let Some(sha) = commit_in(repo, &paths, no_verify)? else {
         return Ok(Out::new("nothing to commit", json!({ "committed": false })));
@@ -152,6 +154,8 @@ pub(crate) fn resolving(done: &[String]) -> Vec<Change<'_>> {
 pub(crate) fn publish(repo: &Repo, force: bool, fetched: bool, changes: &[Change]) -> Result<(Out, BranchMeta)> {
     let tries = if changes.is_empty() { 1 } else { 3 };
     let mut n = 0;
+    // the check, the push, its retries and the journals that go after it are one publication
+    let _publication = repo.publication();
     loop {
         n += 1;
         match repo.holding(|| publish_now(repo, force, fetched && n == 1, changes)) {

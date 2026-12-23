@@ -165,7 +165,7 @@ fn push_policy_none_keeps_journals_local_and_secrets_are_masked() {
     work::push(&repo, false).unwrap();
     assert_eq!(repo.journal_push()["pushed"], false);
     let remote = repo.git.at(&bare).run(&["for-each-ref", "--format=%(refname)", "refs/spruce/"]).unwrap();
-    assert!(remote.contains("refs/spruce/branches/run"), "{remote}");
+    assert!(remote.contains("refs/spruce/branches/task-") && !remote.contains("run"), "{remote}");
     assert!(!remote.contains("refs/spruce/journal"), "{remote}");
     let ls = repo.git.run(&["ls-remote", &bare.to_string_lossy(), "refs/spruce/journal*"]).unwrap();
     assert!(ls.is_empty(), "{ls}");

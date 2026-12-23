@@ -219,6 +219,8 @@ pub struct Turn {
 /// does, and one push of the branch, its record and the journals. Offline there is neither merge nor push. An error:
 /// safe mode refuses the push of what the turn left, and nothing was merged.
 pub fn publish_turn(w: &Repo) -> Result<Turn> {
+    // (what safe mode asks before is part of the publication)
+    let _publication = w.publication();
     if let Err(e) = w.fetch() {
         return Ok(Turn { pulled: None, refused: None, pushed: Err(e) });
     }
@@ -284,6 +286,8 @@ pub fn at_end_of_turn(w: &Repo) -> Option<Pulled> {
 
 /// [`at_end_of_turn`], and what safe mode refused of it: the merge, or (main is merged in then) the push after it.
 pub fn end_of_turn(w: &Repo) -> Option<(Pulled, Option<Error>)> {
+    // (what safe mode asks before is part of the publication)
+    let _publication = w.publication();
     let (b, m) = follows_main(w)?;
     if w.has_remote() {
         let spec = format!("+refs/heads/{0}:refs/remotes/{1}/{0}", w.main, w.remote);
