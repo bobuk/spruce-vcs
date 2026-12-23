@@ -355,6 +355,22 @@ fn local_of(repo: &Repo, ids: &Ids, unit: &str, found: &str, last: &[String]) ->
     Ok(at)
 }
 
+/// The remote has nothing of the record `unit` that is not in `commit`, a version here: neither under its own name nor as a
+/// public copy. `there`: the commit the remote has of a unit.
+pub(crate) fn is_known(
+    repo: &Repo,
+    ids: Option<&Ids>,
+    unit: &str,
+    commit: &str,
+    there: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let within = |c: &str| c == commit || repo.git.is_ancestor(c, commit);
+    let public = ids.and_then(|i| public_unit(i, unit)).filter(|p| p != unit);
+    let copy = public.and_then(|p| there(&p).map(|c| (p, c)));
+    there(unit).is_none_or(|c| within(&c))
+        && copy.is_none_or(|(p, c)| Pairs::read(repo, &p).local_of(&c).is_some_and(|c| within(c)))
+}
+
 /// The full record `onto` with what a public copy, changed by someone else, says now: the same commit in every fetch.
 fn import(repo: &Repo, kind: Kind, onto: &str, s: &Step) -> Result<String> {
     let file = file_of(kind);

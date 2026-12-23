@@ -118,17 +118,19 @@ impl Drop for Viewer {
 impl Env {
     /// Start the viewer in `dir` on a free port (`read_only`: no actions).
     pub fn viewer(&self, dir: &Path, read_only: bool) -> Viewer {
-        use std::io::BufRead;
         let mut args = vec!["--json", "serve", "--port", "0", "--fetch-interval", "0"];
         if read_only {
             args.push("--read-only");
         }
-        let mut child = self
-            .cmd(env!("CARGO_BIN_EXE_spruce"), dir, &args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        Viewer::start(self.cmd(env!("CARGO_BIN_EXE_spruce"), dir, &args))
+    }
+}
+
+impl Viewer {
+    /// `serve`: a whole command, with `--json`. Returns when it listens.
+    pub fn start(mut serve: Command) -> Viewer {
+        use std::io::BufRead;
+        let mut child = serve.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let mut line = String::new();
         std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"));

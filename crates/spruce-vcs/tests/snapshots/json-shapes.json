@@ -386,6 +386,27 @@
       "unsent_sessions": "number",
       "visibility": "string"
     },
+    "journal_space": {
+      "last_prune": "null",
+      "metadata_size_bytes": "number",
+      "settings": {
+        "prune_after_secs": "number",
+        "prune_local": "bool",
+        "prune_max_bytes": "number",
+        "prune_remote_after_secs": "number",
+        "prune_remote_max_bytes": "number"
+      },
+      "settings_error": "null",
+      "size_bytes": "number",
+      "sources": [
+        {
+          "active": "bool",
+          "id": "string",
+          "size_bytes": "number"
+        }
+      ],
+      "summary_bytes": "number"
+    },
     "leaked": "number",
     "ok": "bool",
     "publications": {
@@ -418,10 +439,18 @@
             "marks_anonymous": "number",
             "marks_full": "number",
             "other": "number",
+            "summaries_anonymous": "number",
+            "summaries_full": "number",
             "tasks_anonymous": "number",
             "tasks_full": "number"
           },
           "error": "null|string",
+          "fetch_first": [
+            "string"
+          ],
+          "only_there": [
+            "string"
+          ],
           "refs": [
             {
               "checked": "bool",
@@ -2198,6 +2227,7 @@
             "time": "string"
           }
         ],
+        "pruned_sessions": [],
         "time": "string",
         "title": "string"
       }
@@ -2213,10 +2243,12 @@
     "path": "string",
     "pr": "null",
     "pr_comments": [],
+    "pruned_sessions": [],
     "recommended_next_commands": [
       "string"
     ],
     "step": {
+      "details_removed": "bool",
       "prompt": {
         "seq": "number",
         "text": "string",

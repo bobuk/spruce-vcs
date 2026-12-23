@@ -301,7 +301,8 @@ null and `events` is empty. `spruce doctor` has the same `unrecorded`.
 `spruce restore --step N` reports `session`, `source`, `step`, `snapshot`, `paths`, and `undo_step` in `undo_session`: the
 tree as it was (null when that step could not be written at once: a warning says so). `undo_session` is `session`, or a new one when that is not in the active source; `spruce undo` has
 `source` and `undo_session` too. `spruce journal prune` has `source`: what was pruned, and in `pruned[].pending` how many
-steps of the session waited to be written (they go too); its
+steps of the session waited to be written (always 0: a session with such a step stays, and `kept[].pending` counts them);
+all its fields are [below](#spruce-journal-prune). Its
 error `prune_incomplete` has `left[]` next to `error`: `path` and `reason` of each file or folder that is still on disk
 (the first 1000). `spruce journal stats` counts
 every source; `sources[]` has `id`, `active`, `sessions`, `events`, `size_bytes`, `prunable` of each. `spruce journal
@@ -324,6 +325,47 @@ With `--all`: `added` and `journal` as above, and `sessions`, an array of `sessi
 `--all`: `no_transcript` (no history file is known or it is gone), `unsupported_transcript` (spruce does not read this
 agent's format), `wrong_transcript` (the file is of another session or agent), and only with `--all` `other_source` (a session of a journal
 source that is not active).
+
+### `spruce journal prune`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `source` | string | The journal source. |
+| `dry_run`, `remote` | bool | What was asked. |
+| `older_than` | string | The age limit. |
+| `pruned`, `kept` | array of object | The sessions that go (or would go), and those that stay. |
+| `….session`, `….branches`, `….last` | | Session id, its tasks, the time of its last event. |
+| `….events`, `….pending` | number | Its steps, and those that wait in the queue. |
+| `….on_remote` | bool | The server has a copy, as far as this clone knows. |
+| `….reason` | string or null | `kept`: why, for people. |
+| `….kind` | string or null | `kept`: why, for programs: `keep`, `open`, `unknown` (a task without a record, or one the server knows more of), `no_task`, `pending`, `unreadable`, `unsent` (the server lacks steps this clone has), `recent`, `metadata_only` (only public copies go to the server, or it has nothing else), `not_on_server`, `server_unavailable`, `permission` (`journal.prune_local` is not set), `changed` (it changed meanwhile), `summary_failed`, `failed`. |
+| `….because` | string or null | `pruned`: `age` or `size`. |
+| `….idle_since` | string or null | What the age is counted from: the last event or the end of its last task, whichever is later. |
+| `state_files_removed` | number | Other files of these sessions that were deleted. |
+| `still_on_remote` | number | Pruned sessions the server still has. |
+
+`--auto` adds:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `auto` | bool | True. |
+| `busy` | bool | Only when another prune of this clone runs: nothing was done. |
+| `settings` | object | `prune_after_secs`, `prune_max_bytes`, `prune_remote_after_secs`, `prune_remote_max_bytes` (0: no limit), `prune_local` (bool). |
+| `pruned[]`, `kept[]` | | Also `where` (`here`, `server`: a session can be in the list for each), `bytes` (what its deletion gives back, an estimate; null when nothing was measured) and `outcome` (`pruned`, `would_prune`, `kept`). |
+| `here`, `server` | object | For each side: `enabled` (bool: a limit is set and it may delete), `limit_bytes` (number or null), `size_bytes` (as `journal stats` counts), `estimated_bytes` (what goes), `size_after_bytes`, `unavoidable_excess_bytes` (what stays over the limit), `server_checked` (bool or null: the server was asked and answered; null: there was no need), `error` (`code`, `message`; or null). The sizes are absent when nothing was measured. |
+
+Errors: `bad_journal_prune` (exit 2: a `journal.prune_*` setting is not valid; nothing is deleted), `summary_failed`
+(exit 1: a summary could not be written, its journal stayed), `locked` (another prune runs), and `prune_incomplete`.
+
+Each prune is a line of JSON in `.git/spruce/journal-prune.log`: `date`, `mode` (`auto`, `manual`), `source`, `sessions`
+(`session`, `where`, `events`, `bytes`, `reason`), `kept` (how many of each kind), `bytes`, and `outcome` (`done`,
+`partial`: something had changed meanwhile, `incomplete`: files are left, or `failed: <code>`).
+
+`spruce doctor` has `journal_space`: `size_bytes`, `metadata_size_bytes`, `summary_bytes`, `sources[]` (`id`, `active`,
+`size_bytes`), `settings` as above (null when not valid, with the reason in `settings_error`), and `last_prune`, the last
+line of the log, or null.
+
+### `spruce journal import`
 
 `spruce journal import [--journal-source S] < STREAM`:
 
@@ -859,6 +901,7 @@ For a file:
 | `tasks[].merge_commit` | string or null | Full sha of the merge commit that landed it on main, or null. |
 | `tasks[].time` | string | When it landed. |
 | `tasks[].prompts` | array of object | Prompts of the task's journal: `session`, `source`, `seq`, `time`, `text`. |
+| `tasks[].pruned_sessions` | array of object | Sessions of the task whose journal was pruned: `session`, `source`, `pruned` (when), `events` (how many it had). Their prompts are not in `prompts`. |
 | `tasks[].pr` | object or null | The task's GitHub PR (the `pr` object of [`spruce pr`](#spruce-pr)). |
 | `prs` | array of object | The PRs of those tasks, each once. |
 
@@ -874,7 +917,8 @@ For a line:
 | `branch` | string | Its task branch. |
 | `branch_from` | string or null | How `branch` was found: `commit` (the commit's own `Spruce-Branch` trailer, as a `spruce merge` squash writes it), `merge` (the trailers of the merge commit that brought the commit onto main: `git merge --no-ff`, a Merge button, a merge train), `metadata` (branch metadata: the branch recorded as landed by that merge or commit, or a branch whose base..head holds the commit), `current_branch` (the current branch: an uncommitted line, or a checkpoint no branch holds). Null when there is no branch. |
 | `merge_commit` | string or null | Full sha of the merge commit on main's first-parent chain that brought the commit in, or null when the commit sits on that chain itself (a squash landing or a direct commit). |
-| `step` | object | The journal step that wrote the line: `session`, `source`, `seq`, `time`, `type`, `summary`, and `prompt` (`seq`, `time`, `text`: the prompt it answered). |
+| `step` | object | The journal step that wrote the line: `session`, `source`, `seq`, `time`, `type`, `summary`, `details_removed` (bool: its journal was pruned, only what is said here is left), and `prompt` (`seq`, `time`, `text`: the prompt it answered; null when the details were removed). |
+| `pruned_sessions` | array of object | As `tasks[].pruned_sessions`, of the line's task. |
 | `pr` | object or null | The task's GitHub PR (the `pr` object of [`spruce pr`](#spruce-pr)). |
 | `pr_comments` | array of object | The PR's line comments on this line (by the PR's diff numbering, then or now): the `line_comment` entries of `pr.toml` (`id`, `author`, `time`, `body`, `path`, `line`, `original_line`, `side`, `commit`, `reply_to`, `url`, ...). |
 
@@ -1084,6 +1128,7 @@ text says the same.
 | `records` | object | As in `status`. |
 | `unrecorded` | array of object | As in `journal`: the steps that wait in the queue or were skipped. |
 | `journal` | object or null | See below. `null` outside a repository set up with spruce. |
+| `journal_space` | object | What the journals take and how they are pruned: see [`spruce journal prune`](#spruce-journal-prune). |
 | `publications` | object | What the project's remote has of journals, records and marks; see below. |
 | `checks` | array of object | See below, always in the same order. `id` and `scope` together name one. |
 | `totals` | object | How many checks there are: |
@@ -1091,15 +1136,15 @@ text says the same.
 | `totals.incomplete`, `totals.not_applicable` | number | Checks with this `status`; the incomplete ones are among the warnings. |
 | `repairs` | array of object | What `--fix` did; empty without it. |
 
-`tracked_secrets`, `records`, `unrecorded` and `publications` are absent when they were not found out: outside a repository
-(`publications`: one set up with spruce), or when time ran out. `recommended_next_commands` has the `commands` of all checks,
+`tracked_secrets`, `records`, `unrecorded`, `journal_space` and `publications` are absent when they were not found out:
+outside a repository (the last two: one set up with spruce), or when time ran out. `recommended_next_commands` has the `commands` of all checks,
 each once.
 
 A check (`checks[]`):
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | string | Stable: `git.version`, `spruce.binary`, `spruce.path`, `repository`, `disk.worktree`, `disk.git`, `disk.journal`, `access.worktree`, `access.git`, `access.spruce`, `access.journal`, `access.temp`, `attributes`, `driver.lock`, `driver.code`, `fsmonitor`, `paths.secrets`, `repository.metadata`, `agent.<name>` (`claude`, `codex`, `gemini`, `cursor`) and, for an agent that is here, `agent.<name>.hooks`, `.command`, `.instructions`, `.duplicate`; `remote.project`, `visibility.project`, `remote.journal`, `visibility.journal`, `signing`, `publications`, `journal.mode`, `journal.delivery`, `journal.content`, `journal.queue`, `journal.transcripts`, `journal.unsent`. |
+| `id` | string | Stable: `git.version`, `spruce.binary`, `spruce.path`, `repository`, `disk.worktree`, `disk.git`, `disk.journal`, `access.worktree`, `access.git`, `access.spruce`, `access.journal`, `access.temp`, `attributes`, `driver.lock`, `driver.code`, `fsmonitor`, `paths.secrets`, `repository.metadata`, `agent.<name>` (`claude`, `codex`, `gemini`, `cursor`) and, for an agent that is here, `agent.<name>.hooks`, `.command`, `.instructions`, `.duplicate`; `remote.project`, `visibility.project`, `remote.journal`, `visibility.journal`, `signing`, `publications`, `journal.mode`, `journal.delivery`, `journal.content`, `journal.queue`, `journal.transcripts`, `journal.unsent`, `journal.space`. |
 | `scope` | string | `machine`, `global` (this user), `project`, `local` (Claude Code's own settings of one person in a project) or `repository`. |
 | `severity` | string or null | `ok`, `warning`, `blocker`; `null` when it does not apply. |
 | `status` | string | `checked`; `incomplete`: not found out, always a warning; `not_applicable`. |
@@ -1145,7 +1190,9 @@ A number is `null` when it was not found out.
 | `servers[].url` | string | Without a login. |
 | `servers[].state` | string | `published`, `no_publications` (code only), `empty` (no refs at all) or `unreachable`. |
 | `servers[].error` | string or null | Why it is `unreachable`, in one word: an outcome of `remote.project`. |
-| `servers[].counts` | object or null | Refs of each kind: `journals_full`, `journals_legacy_metadata` (up to 0.9.2: may hold prompts and commands), `journals_metadata`, `tasks_full`, `tasks_anonymous`, `marks_full`, `marks_anonymous` (a mark has two refs), `locks`, `other`. `null` when it is `unreachable`. |
+| `servers[].counts` | object or null | Refs of each kind: `journals_full`, `journals_legacy_metadata` (up to 0.9.2: may hold prompts and commands), `journals_metadata`, `tasks_full`, `tasks_anonymous`, `marks_full`, `marks_anonymous` (a mark has two refs), `summaries_full`, `summaries_anonymous` (what is left of [journals pruned there](privacy.md#journals-go-away-by-themselves)), `locks`, `other`. `null` when it is `unreachable`. |
 | `servers[].refs` | array of object | `ref`, `kind` (a key of `counts`) and `checked` (`false`: its content was not looked at, for time ran out or it could not be read, so it is taken for the worse). |
 | `servers[].cleanup` | array of string | Commands that delete the full and the old ones on the server; not those that were not looked at. The `reason` of the check has the first of them; `commands` and `recommended_next_commands` have none. |
+| `servers[].only_there` | array of string | Refs `cleanup` deletes that were not found in this clone as the server has them (remote-tracking refs do not count): there may be no other full copy. |
+| `servers[].fetch_first` | array of string | Commands that bring those here, for before `cleanup`. |
 | `warning` | string or null | What deleting them does not do; `null` when there is nothing to delete. |

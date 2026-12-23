@@ -227,8 +227,9 @@ spruce journal stats
 ```
 
 `spruce worktree prune` without `--dry-run` removes folders of landed and closed tasks, most of it build output, and keeps
-those with work that is not saved. `spruce journal prune` deletes the journals of finished work for good. Or make room
-elsewhere. Then repeat the command that failed, and let any spruce command write what waits:
+those with work that is not saved. `spruce journal prune` deletes the journals of finished work for good; the history and
+the tokens stay ([what stays](privacy.md#journals-go-away-by-themselves)), and git gives the room back with its next
+`git gc`. `journal.prune_max_bytes` holds them to a size from then on. Or make room elsewhere. Then repeat the command that failed, and let any spruce command write what waits:
 
 <!-- recovery: disk fix -->
 ```sh

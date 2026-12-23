@@ -1074,8 +1074,18 @@ pub fn resolve_session(repo: &Repo, given: Option<String>) -> Result<String> {
         let hits: Vec<&store::Listed> = all.iter().filter(|l| l.session.starts_with(want)).collect();
         return match hits.as_slice() {
             [one] => Ok(one.name.clone()),
-            [] => Err(Error::new(USAGE, "unknown_session", format!("no journal session '{want}'"))
-                .next("spruce journal sessions")),
+            [] => {
+                let given = given.as_deref().unwrap_or(want);
+                let why = match crate::journal_summary::resolve(repo, given) {
+                    Some((name, p)) => format!(
+                        "the journal of session {name} was pruned ({}): only a summary of it is left, for `spruce \
+                         usage` and `spruce why`",
+                        p.when()
+                    ),
+                    None => format!("no journal session '{want}'"),
+                };
+                Err(Error::new(USAGE, "unknown_session", why).next("spruce journal sessions"))
+            }
             // one id in several sources: naming the source settles it
             [a, rest @ ..] if rest.iter().all(|l| l.session == a.session) => {
                 Err(store::ambiguous(&a.session, &hits.iter().map(|l| l.name.clone()).collect::<Vec<_>>()))

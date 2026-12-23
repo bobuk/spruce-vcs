@@ -1367,7 +1367,8 @@ fn doctor_tells_apart_what_is_published() {
     let s = &v["servers"][0];
     assert_eq!(s["state"], "published", "{v:#}");
     let want = json!({ "journals_full": 1, "journals_legacy_metadata": 3, "journals_metadata": 1, "tasks_full": 1,
-                       "tasks_anonymous": 1, "marks_full": 2, "marks_anonymous": 2, "locks": 1, "other": 0 });
+                       "tasks_anonymous": 1, "marks_full": 2, "marks_anonymous": 2, "summaries_full": 0,
+                       "summaries_anonymous": 0, "locks": 1, "other": 0 });
     assert_eq!(s["counts"], want, "{v:#}");
     let kind = |k: &str| -> BTreeSet<String> {
         let of = s["refs"].as_array().unwrap().iter().filter(|r| r["kind"] == k);
@@ -1393,6 +1394,10 @@ fn doctor_tells_apart_what_is_published() {
     let gone = ["journals_full", "journals_legacy_metadata", "tasks_full", "marks_full"];
     assert_eq!(refs, gone.iter().flat_map(|k| kind(k)).collect());
     assert!(v["warning"].as_str().unwrap().contains("does not guarantee"), "{v:#}");
+    // of these it may have the only copies; the full ones are here too, and further than there
+    let only: BTreeSet<String> =
+        s["only_there"].as_array().unwrap().iter().map(|r| r.as_str().unwrap().into()).collect();
+    assert_eq!(only, legacy.clone().into(), "{s:#}");
 
     // the text says the same, and neither says what is in them
     for says in [

@@ -40,7 +40,8 @@ fn server(s: &Server, to: &str) -> Value {
     let url = shown_url(&s.url);
     let away = |why: Reach| {
         // unknown is not zero
-        json!({ "url": url, "state": "unreachable", "error": why.word(), "counts": null, "refs": [], "cleanup": [] })
+        json!({ "url": url, "state": "unreachable", "error": why.word(), "counts": null, "refs": [], "cleanup": [],
+                "only_there": [], "fetch_first": [] })
     };
     let there = match &s.found {
         Ok(Some(there)) => there,
@@ -60,8 +61,9 @@ fn server(s: &Server, to: &str) -> Value {
     // (what nobody could look at may be a copy that is fine)
     let gone = there.refs.iter().filter(|f| f.class.is_unsafe() && !f.unread);
     let gone: Vec<&str> = gone.map(|f| f.name.as_str()).collect();
+    let lost: Vec<&str> = there.refs.iter().filter(|f| f.only_there).map(|f| f.name.as_str()).collect();
     json!({ "url": url, "state": state, "error": null, "counts": counts, "refs": refs.collect::<Vec<_>>(),
-            "cleanup": core::removal(to, &gone) })
+            "cleanup": core::removal(to, &gone), "only_there": lost, "fetch_first": core::bringing(to, &lost) })
 }
 
 /// Run [`part`] with an ssh that asks nobody.
@@ -93,6 +95,15 @@ pub fn facts(f: &Facts) -> Option<Value> {
 
 fn list<'a>(v: &'a Value, key: &str) -> Vec<&'a Value> {
     v[key].as_array().into_iter().flatten().collect()
+}
+
+/// The first of the commands `all`, for a person.
+fn commands(all: &[&str]) -> Vec<String> {
+    let mut told: Vec<String> = all.iter().take(COMMANDS).map(|c| format!("  {c}")).collect();
+    if all.len() > COMMANDS {
+        told.push(format!("  and {} more commands (--json has all)", all.len() - COMMANDS));
+    }
+    told
 }
 
 /// What `server` has, for a person. The refs others should not read are named, unless the repository is private.
@@ -147,11 +158,22 @@ pub fn check(f: &Facts) -> Check {
     let away = servers.is_empty() || servers.iter().any(|s| s["state"] == "unreachable");
     let unread = servers.iter().flat_map(|s| list(s, "refs")).any(|r| r["checked"] == false);
     let any = servers.iter().any(|s| s["state"] == "published");
-    let cleanup: Vec<&str> = servers.iter().flat_map(|s| list(s, "cleanup")).filter_map(Value::as_str).collect();
+    let words =
+        |key: &str| -> Vec<&str> { servers.iter().flat_map(|s| list(s, key)).filter_map(Value::as_str).collect() };
+    let (cleanup, lost) = (words("cleanup"), words("only_there"));
 
     let mut why = vec![p["line"].as_str().unwrap_or_default().to_string()];
     why.extend(servers.iter().flat_map(|s| lines(s, private)));
     if !cleanup.is_empty() {
+        if let Some(one) = lost.first() {
+            // (a journal goes from a clone by itself when the server has it: `journal.prune_after`)
+            why.push(format!(
+                "{} of those that say too much were not found in this clone, like {one}: there may be no other full copy. \
+                 Bring them here before they are deleted there:",
+                lost.len()
+            ));
+            why.extend(commands(&words("fetch_first")));
+        }
         if private {
             why.push(
                 "before this repository is made public, take away what says too much: publications.servers[].cleanup of \
@@ -163,11 +185,8 @@ pub fn check(f: &Facts) -> Check {
                 true => "everybody can read these. To take them away",
                 false => "who can read these is not known. Unless that is only who should, take them away",
             };
-            why.push(format!("{who} (the full ones stay in this clone):"));
-            why.extend(cleanup.iter().take(COMMANDS).map(|c| format!("  {c}")));
-            if cleanup.len() > COMMANDS {
-                why.push(format!("  and {} more commands (--json has all)", cleanup.len() - COMMANDS));
-            }
+            why.push(format!("{who} (the full ones in this clone stay):"));
+            why.extend(commands(&cleanup));
         }
         why.push(LIMITS.into());
     }

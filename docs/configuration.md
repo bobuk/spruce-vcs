@@ -36,6 +36,11 @@ attach_transcript = true    # store the full session transcript at session end
 auto_start = true           # start a branch when an agent changes files outside of a branch
 checkpoint_on_stop = true   # checkpoint and push at the end of every agent turn
 warn_conflicts = true       # tell an agent right after an edit that would conflict with another open task
+prune_after = "30d"         # journals of finished tasks go away after this long, and what `usage` and `why` need stays; 0 = no
+prune_max_bytes = 0         # soft limit for the journals here: those idle for longest go first; 0 = no
+prune_local = false         # mode = "local" has no other copy: let the two limits delete there too
+prune_remote_after = 0      # the same two limits for the journals on the server; 0 = no
+prune_remote_max_bytes = 0
 
 [worktree]
 dir = "../{repo}-{branch}"  # where new worktrees go, relative to the main worktree
@@ -93,6 +98,11 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `journal.redact` | `true` | Mask tokens, keys, private key blocks, JWTs and password assignments in events and transcripts. |
 | `journal.redact_patterns` | `[]` | Extra regexes to mask; a `(?P<secret>...)` group masks only that part. |
 | `journal.attach_transcript` | `true` | Attach the full transcript when the session ends. |
+| `journal.prune_after` | `"30d"` | A journal of finished tasks goes this long after its last event or the end of its last task, whichever is later (a duration: `12h`, `30d`, `2w`). See [Journals go away by themselves](privacy.md#journals-go-away-by-themselves). `0`: no such limit. |
+| `journal.prune_max_bytes` | `0` | Soft limit in bytes for the journals of the active source in this clone, counted as `spruce journal stats` does: over it, those idle for longest go first. `0`: no limit. |
+| `journal.prune_local` | `false` | Let the two limits delete in `mode = "local"` too, where the journal has no other copy. |
+| `journal.prune_remote_after` | `0` | As `prune_after`, for the journals on the server of the active source, for everyone who uses it. `0`: never. |
+| `journal.prune_remote_max_bytes` | `0` | As `prune_max_bytes`, for the server. `0`: no limit. |
 | `journal.auto_start` | `true` | Start a task branch when an agent changes files outside of one. |
 | `journal.checkpoint_on_stop` | `true` | Checkpoint and push at the end of every agent turn. |
 | `journal.warn_conflicts` | `true` | Right after an agent edits a file, tell it when another open task's version of that file would conflict with its own. |

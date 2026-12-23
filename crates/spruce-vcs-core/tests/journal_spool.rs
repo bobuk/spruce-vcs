@@ -690,37 +690,43 @@ fn prune(repo: &Repo) -> spruce_vcs_core::Result<spruce_vcs_core::Out> {
 }
 
 #[test]
-fn a_prune_takes_what_waits_and_no_replay_brings_it_back() {
+fn a_prune_leaves_what_waits_and_a_replay_publishes_it() {
     for mode in MODES {
         let w = World::new(mode);
         let repo = w.open();
         recorded(repo.journal_accept("1", step("S", "one", Some(&w.app))).unwrap());
+        recorded(repo.journal_accept("1", step("GONE", "PRUNED-TEXT", None)).unwrap());
         failing("publish=enospc", || {
-            queued(repo.journal_accept("2", step("S", "PRUNED-TEXT", None)).unwrap());
-            // of a session with nothing in the journal
-            queued(repo.journal_accept("1", step("T", "PRUNED-TOO", None)).unwrap());
-            // this one is kept
             std::fs::write(w.app.join("a.txt"), "at the step\n").unwrap();
-            let s = Step { keep: true, ..step("K", "kept", Some(&w.app)) };
-            queued(repo.journal_accept("1", s).unwrap());
+            queued(repo.journal_accept("2", step("S", "two", Some(&w.app))).unwrap());
+            // of a session with nothing in the journal
+            queued(repo.journal_accept("1", step("T", "only waits", None)).unwrap());
         });
-        // and one whose process was stopped while it wrote it
+        // and one whose process was stopped while it wrote it: nobody was told that it is kept
         let args = format!("accept-plain {} S HALF-WRITTEN", w.app.display());
         assert_eq!(spawn(&args, "stored=exit").wait().unwrap().code(), Some(86));
         assert!(contains(&files(&w.app.join(".git/spruce")), "HALF-WRITTEN"));
         let out = prune(&repo).unwrap_or_else(|e| panic!("{mode}: {e:?}"));
-        assert_eq!(out.data["pruned"].as_array().unwrap().len(), 2, "{mode}: {}", out.data);
-        assert_eq!(totals(&repo), (1, 0), "{mode}");
+        let named = |key: &str| -> Vec<(String, String)> {
+            let of = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+            out.data[key].as_array().unwrap().iter().map(|v| (of(v, "session"), of(v, "kind"))).collect()
+        };
+        assert_eq!(named("pruned"), [("GONE".to_string(), String::new())], "{mode}: {}", out.data);
+        let pending = |s: &str| (s.to_string(), "pending".to_string());
+        assert_eq!(named("kept"), [pending("S"), pending("T")], "{mode}: {}", out.data);
+        assert_eq!(totals(&repo), (2, 0), "{mode}: nothing is taken from the queue");
         let queue = files(&w.app.join(".git/spruce"));
-        for text in ["PRUNED-TEXT", "PRUNED-TOO", "HALF-WRITTEN"] {
+        for text in ["PRUNED-TEXT", "HALF-WRITTEN"] {
             assert!(!contains(&queue, text), "{mode} {text}");
         }
-        assert_eq!(w.open().journal_replay().published, 1, "{mode}");
+        assert_eq!(w.open().journal_replay().published, 2, "{mode}");
         let repo = w.open();
-        assert_eq!(repo.journal_sessions().unwrap(), ["K"], "{mode}");
+        assert_eq!((ids(&repo, "S"), ids(&repo, "T")), (vec!["1".into(), "2".into()], vec!["1".into()]), "{mode}");
         // the contents of its snapshot were not swept away
         std::fs::write(w.app.join("a.txt"), "later\n").unwrap();
-        assert_eq!(restored(&w, &repo, "K", 1), "at the step\n", "{mode}");
+        assert_eq!(restored(&w, &repo, "S", 2), "at the step\n", "{mode}");
+        // with nothing left to wait, the next prune takes them
+        assert_eq!(prune(&repo).unwrap().data["pruned"].as_array().unwrap().len(), 2, "{mode}");
     }
 }
 
@@ -736,21 +742,46 @@ fn a_prune_and_a_replay_at_once() {
         let at = w.root.join("go.at");
         let mut late = spawn(&format!("replay {}", w.app.display()), &format!("publish=wait:{}", go.display()));
         wait_for(&at);
-        let pruned = std::thread::scope(|s| {
-            let app = &w.app;
-            let t = s.spawn(move || prune(&open_at(app)).map(|_| ()).map_err(|e| e.slug.clone()));
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            assert!(!t.is_finished(), "{mode}: the prune waits for it");
-            std::fs::write(&go, "").unwrap();
-            t.join().unwrap()
-        });
+        // the step waits: the session is not touched, and the prune need not wait for anyone
+        let out = prune(&w.open()).unwrap();
+        assert_eq!(out.data["kept"][0]["kind"], "pending", "{mode}: {}", out.data);
+        std::fs::write(&go, "").unwrap();
         assert!(late.wait().unwrap().success());
-        // the session is not what was judged any more: it stays whole, and the next prune takes it
-        assert_eq!(pruned, Err("locked".to_string()), "{mode}");
         assert_eq!(ids(&repo, "S"), ["1", "2"], "{mode}");
         prune(&w.open()).unwrap();
         w.open().journal_replay();
         assert!(w.open().journal_sessions().unwrap().is_empty(), "{mode}");
+    }
+}
+
+#[test]
+fn a_step_that_comes_while_a_prune_decides_keeps_the_session() {
+    for mode in MODES {
+        // published, or only accepted
+        for faults in ["", "publish=enospc"] {
+            let w = World::new(mode);
+            let repo = w.open();
+            recorded(repo.journal_accept("1", step("S", "one", None)).unwrap());
+            let go = w.root.join("go");
+            let pruned = std::thread::scope(|s| {
+                let (app, go) = (&w.app, &go);
+                let t = s.spawn(move || {
+                    // it has judged the session, and is about to write down what stays of it
+                    failing(&format!("summary=wait:{}", go.display()), || {
+                        prune(&open_at(app)).map(|_| ()).map_err(|e| e.slug.clone())
+                    })
+                });
+                wait_for(&w.root.join("go.at"));
+                failing(faults, || {
+                    let _ = repo.journal_accept("2", step("S", "two", None)).unwrap();
+                });
+                std::fs::write(go, "").unwrap();
+                t.join().unwrap()
+            });
+            assert_eq!(pruned, Err("locked".to_string()), "{mode} {faults}");
+            w.open().journal_replay();
+            assert_eq!(ids(&w.open(), "S"), ["1", "2"], "{mode} {faults}");
+        }
     }
 }
 

@@ -558,7 +558,8 @@ A worktree spruce made goes away by itself `worktree.prune_after` (24h) after it
 the paths of class `cache` or `hidden` changed after the task ended. `spruce status`, `start`, `commit` and
 `spruce serve` look at most once an hour and leave the removal to a background `spruce worktree prune --auto`
 (never slower, never failing); each removal is a line in `.git/spruce/worktree-prune.log`. The task's record and
-journal stay. Worktrees another program made (CM's, say) and the main worktree are never touched.
+journal stay (the journal has [a rule of its own](privacy.md#journals-go-away-by-themselves)). Worktrees another program
+made (CM's, say) and the main worktree are never touched.
 
 New worktrees come ready to build and test. The rule is `worktree.rules` from the config, else detected from the
 files (also `Repo::prepare_worktree(path, rules)` in the library, and `spruce worktree prepare` by hand):

@@ -3,7 +3,7 @@
 
 use crate::agent::{self, Does};
 use crate::doc::{Block, Doc};
-use crate::world::{Path, PathBuf, Value, World, json};
+use crate::world::{Path, PathBuf, Value, World, json, put};
 use std::time::{Duration, Instant};
 
 /// The blocks of "Five minutes" a reader runs when all goes well, and the one for when the agent did not land.
@@ -39,10 +39,11 @@ pub fn blocks(readme: &Doc) -> Result<Vec<(String, Block)>, String> {
 }
 
 impl Walk {
-    /// An empty directory, a home without any git configuration, and the made-up agent.
+    /// An empty directory, a home whose git configuration says nothing but that git makes up nobody to commit as (it does
+    /// on a machine whose name has a dot, such as a Mac), and the made-up agent.
     pub fn begin(does: Does) -> Walk {
         let mut w = World::empty();
-        w.set("GIT_CONFIG_GLOBAL", "/dev/null");
+        put(&w.root.join("gitconfig"), "[user]\n\tuseConfigOnly = true\n");
         agent::install(&mut w, does);
         let cwd = w.root.join("empty");
         std::fs::create_dir(&cwd).unwrap();

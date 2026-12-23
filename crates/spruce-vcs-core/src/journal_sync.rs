@@ -22,12 +22,15 @@ use crate::anonymous::{Ids, Kind};
 use crate::error::{Error, Result};
 use crate::journal::{self, Event, PREFIX};
 use crate::journal_dest as dest;
+use crate::journal_spool::{Spool, hash16};
 use crate::journal_store::{self as store, Mode, RemoteStore, Store};
+use crate::journal_summary as summary;
 use crate::redact::Redactor;
 use crate::repo::{RefUpdate, Repo};
 use crate::safe::hold::Target;
 use crate::safe::quarantine::Quarantine;
 use crate::util::ts_ms;
+use crate::visibility;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,7 +126,9 @@ pub fn apply_ref_cmds(repo: &Repo, cmds: &[String]) -> bool {
 // ---- fetch ----
 
 pub(crate) fn tracking_refspecs(repo: &Repo) -> Vec<String> {
-    BOTH.iter().map(|ns| format!("+{}*:{}*", ns.local(), ns.tracking(repo))).collect()
+    let journals = BOTH.iter().map(|ns| format!("+{}*:{}*", ns.local(), ns.tracking(repo)));
+    // and what is left of those that were pruned there
+    journals.chain([summary::refspec(repo)]).collect()
 }
 
 /// Journals come with every fetch of `repo` (a project whose journals are its own, or a journal store).
@@ -175,12 +180,26 @@ pub fn before_fetch(repo: &Repo) -> Tracked {
 
 /// Bring local journals up to date with the remote-tracking refs that this fetch changed: create new sessions,
 /// fast-forward ones the remote moved, drop pure copies of sessions the remote no longer has. Sessions whose
-/// tracking ref did not change are left alone, so a journal pruned locally stays pruned until it moves again.
+/// tracking ref did not change are left alone, so a journal pruned locally stays pruned until it moves again. A
+/// session with steps that wait to be published stays: they go on where it ends. So does a full journal where only public
+/// copies go: that it is gone from there says nothing of the one here.
 pub fn after_fetch(repo: &Repo, before: Tracked) {
     let Some(before) = before.0 else { return };
+    summary::keep(repo);
     let prefixes: Vec<String> =
         BOTH.iter().map(|ns| ns.tracking(repo)).chain(BOTH.iter().map(|ns| ns.local().to_string())).collect();
     let now = list_all(repo, &prefixes);
+    // (asked when something would go; when it cannot be told, nothing goes)
+    let waiting = std::cell::OnceCell::new();
+    let waits = |s: &str| match waiting.get_or_init(|| Spool::beside_refs(repo).waiting().ok()) {
+        Some(all) => all.contains_key(&hash16(s)),
+        None => true,
+    };
+    let belongs = std::cell::OnceCell::new();
+    let belongs = || {
+        let is_store = || matches!(repo.git.target(), Target::Journal { .. });
+        *belongs.get_or_init(|| is_store() || sends(repo, &Store::Project, Ask::Yes) != Some(Ns::Meta))
+    };
     // the public copies of this clone's own journals: the journals themselves are here
     let ids = Ids::existing(repo);
     let own: BTreeSet<String> =
@@ -189,7 +208,8 @@ pub fn after_fetch(repo: &Repo, before: Tracked) {
         let (after, local) = (&now[i], &now[i + BOTH.len()]);
         let mut cmds = vec![];
         for (s, old) in &before {
-            if !after.contains_key(s) && local.get(s) == Some(old) {
+            let goes = !after.contains_key(s) && local.get(s) == Some(old) && !waits(s);
+            if goes && (*ns == Ns::Meta || belongs()) {
                 cmds.push(format!("delete {}{s} {old}", ns.local()));
             }
         }
@@ -220,6 +240,7 @@ fn fetch_from(repo: &Repo, address: &str) -> Result<()> {
     args.extend(tracking_refspecs(repo));
     repo.git.run_owned(&args)?;
     after_fetch(repo, before);
+    summary::keep(repo);
     Ok(())
 }
 
@@ -266,46 +287,96 @@ pub(crate) fn fetch_active(repo: &Repo) {
 
 /// Sessions of the store with steps its repository does not have, by the push policy.
 pub(crate) fn pending(repo: &Repo, r: &RemoteStore) -> usize {
-    let push = mode(repo);
-    if push == "none" || !r.exists() { 0 } else { not_there(&r.repo, push == "all") }
+    sent_as(&mode(repo)).filter(|_| r.exists()).map_or(0, |ns| not_there(&r.repo, ns).len())
 }
 
 /// Sessions with recorded steps the place journals go to does not have, as this clone knows it (nothing is asked, sent
 /// or written): of the project's remote with `journal.mode = "normal"`, of the journal repository with `remote`.
 /// `None`: by the configuration none are sent.
 pub fn unsent(repo: &Repo) -> Result<Option<usize>> {
-    let full = match crate::visibility::chosen(repo).as_ref().map(|p| p.push.as_str()) {
-        Some("all") => true,
-        // (`None`: who can read the remote decides, and nobody is asked here)
-        Some("metadata") | None => false,
-        Some(_) => return Ok(None),
-    };
+    let ns = sent_as(&mode(repo));
     Ok(match store::active(repo)? {
-        Store::Project if repo.has_remote() && !repo.local_records() => Some(not_there(repo, full)),
-        Store::Remote(r) if !repo.opts.local_records => Some(pending(repo, &r)),
+        Store::Project if repo.has_remote() && !repo.local_records() => ns.map(|ns| not_there(repo, ns).len()),
+        Store::Remote(r) if !repo.opts.local_records && r.exists() => ns.map(|ns| not_there(&r.repo, ns).len()),
+        Store::Remote(_) if !repo.opts.local_records => ns.map(|_| 0),
         _ => None,
     })
 }
 
-/// Sessions in the refs of `repo` that its remote does not have as they are nor, unless they have to go in `full`, as a
-/// public copy of all their steps.
-fn not_there(repo: &Repo, full: bool) -> usize {
-    let tracked = list_all(repo, &BOTH.map(|ns| ns.tracking(repo)));
-    let made = if full { Made::default() } else { Made::read(repo) };
-    let ids = Ids::existing(repo);
-    let copied = |s: &str| {
-        let m = made.0.get(s)?;
-        (tracked[1].get(&ids.as_ref()?.id(Kind::Session, s)) == Some(&m.copy)).then_some(&m.source)
-    };
-    let all = list(repo, PREFIX);
-    all.iter().filter(|(s, c)| tracked[0].get(*s) != Some(*c) && copied(s) != Some(*c)).count()
+/// What a push policy sends. `None`: nothing. Public copies when who can read the remote decides and was not asked.
+fn sent_as(push: &str) -> Option<Ns> {
+    match push {
+        "all" => Some(Ns::Full),
+        "metadata" | AUTO => Some(Ns::Meta),
+        _ => None,
+    }
+}
+
+/// Whether [`sends`] may ask who can read the project's remote.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Ask {
+    No,
+    Yes,
+    /// Something is about to be sent there: it is one publication, and a person is told who can read it.
+    Publishing,
+}
+
+/// What the push policy sends to the server of the journal source `from`.
+pub(crate) fn sends(repo: &Repo, from: &Store, ask: Ask) -> Option<Ns> {
+    if from.is_project() && ask == Ask::Publishing {
+        repo.destination(); // (also when the policy does not depend on it)
+        return sent_as(&repo.journal_policy().push);
+    }
+    let known = mode(repo);
+    if from.is_project() && ask == Ask::Yes && known == AUTO {
+        let to = visibility::ask(repo, visibility::urls(repo, &repo.remote), None);
+        return sent_as(&visibility::policy(repo, &to).push);
+    }
+    sent_as(&known)
+}
+
+/// The journals in the refs of `repo` that its remote has not in full as they are: session → commit. What was pruned
+/// there and did not change since, in full or as a public copy, is not lacking: nothing sends it again.
+fn lacking(repo: &Repo) -> BTreeMap<String, String> {
+    let mut lists = list_all(repo, &[PREFIX.to_string(), Ns::Full.tracking(repo)]);
+    let (tracked, mut left) = (lists.remove(1), lists.remove(0));
+    left.retain(|s, c| tracked.get(s) != Some(c));
+    let gone = if left.is_empty() { Default::default() } else { summary::pruned_there(repo) };
+    if !gone.is_empty() {
+        let (made, ids) = (Made::read(repo), Ids::existing(repo));
+        let copy = |s: &String, c: &String| made.0.get(s).filter(|m| m.source == *c).map(|m| &m.copy);
+        let was = |s: &String, c: &String| {
+            let hidden = || ids.as_ref().is_some_and(|i| gone.contains(&summary::hidden(i, c)));
+            gone.contains(c) || copy(s, c).is_some_and(|copy| gone.contains(copy)) || hidden()
+        };
+        left.retain(|s, c| !was(s, c));
+    }
+    left
+}
+
+/// Sessions in the refs of `repo` whose steps its remote does not have all: in full or, when public copies are what is
+/// sent (`ns`), in one of those.
+pub(crate) fn not_there(repo: &Repo, ns: Ns) -> BTreeSet<String> {
+    let mut left = lacking(repo);
+    if ns == Ns::Meta
+        && !left.is_empty()
+        && let Some(ids) = Ids::existing(repo)
+    {
+        let (made, there) = (Made::read(repo), list(repo, &Ns::Meta.tracking(repo)));
+        let copy = |s: &String, c: &String| made.0.get(s).filter(|m| m.source == *c).map(|m| &m.copy);
+        left.retain(|s, c| copy(s, c).is_none_or(|copy| there.get(&ids.id(Kind::Session, s)) != Some(copy)));
+    }
+    left.into_keys().collect()
 }
 
 // ---- push ----
 
-/// The push policy as far as it is known without asking about the destination: `auto` when it depends on that.
+/// The push policy depends on who can read the destination.
+const AUTO: &str = "auto";
+
+/// The push policy as far as it is known without asking about the destination: [`AUTO`] when it depends on that.
 fn mode(repo: &Repo) -> String {
-    crate::visibility::chosen(repo).map_or_else(|| "auto".into(), |p| p.push)
+    visibility::chosen(repo).map_or_else(|| AUTO.into(), |p| p.push)
 }
 
 /// Push journals as the policy says ([`Repo::journal_policy`]): `all` the full journals, `metadata` their public copies,
@@ -347,8 +418,7 @@ pub(crate) fn check(repo: &Repo) -> Result<()> {
 
 /// There are journals the project's remote does not have in full. When not, nobody has to say who can read it.
 fn something(repo: &Repo) -> bool {
-    let tracked = list(repo, &Ns::Full.tracking(repo));
-    mode(repo) != "none" && list(repo, PREFIX).iter().any(|(s, c)| tracked.get(s) != Some(c))
+    mode(repo) != "none" && !lacking(repo).is_empty()
 }
 
 /// The journals in the refs of `repo` that `address` does not have may be published there.
@@ -366,10 +436,8 @@ fn check_from(repo: &Repo, address: &str, push: &str) -> Result<()> {
 
 /// (ref there, commit) of the journals the remote does not have as they are here, or will be once `copies` are stored.
 fn outgoing(repo: &Repo, ns: Ns, copies: &Copies) -> Result<Vec<(String, String)>> {
-    let mut lists = list_all(repo, &[PREFIX.to_string(), Ns::Full.tracking(repo)]);
-    let (tracked, mut todo) = (lists.remove(1), lists.remove(0));
+    let todo = lacking(repo);
     let named = |s: String, c: String| (format!("{}{s}", ns.local()), c);
-    todo.retain(|s, c| tracked.get(s) != Some(c));
     if ns == Ns::Full {
         return Ok(todo.into_iter().map(|(s, c)| named(s, c)).collect());
     }
@@ -783,6 +851,11 @@ fn publish(e: &Event, ids: &Ids, main: &str) -> Option<Event> {
     })
 }
 
+/// The steps of a journal as a public copy of it has them (those of one stay as they are).
+pub(crate) fn published(evs: &[(String, Event)], ids: &Ids, main: &str) -> Vec<(String, Event)> {
+    evs.iter().filter_map(|(c, e)| Some((c.clone(), publish(e, ids, main)?))).collect()
+}
+
 /// `event.json` of a public copy.
 fn public_json(e: &Event) -> Result<String> {
     Ok(serde_json::to_string_pretty(&Public::of(e))?)
@@ -906,14 +979,13 @@ fn write_copy(repo: &Repo, events: &[Copied], mut parent: Option<String>) -> Res
 
 fn build_copies(repo: &Repo) -> Result<Copies> {
     let mut copies = Copies::default();
-    let lists = list_all(repo, &[PREFIX.to_string(), Ns::Full.tracking(repo)]);
-    // (the remote has the whole journal already: pushed when it could)
-    let todo: Vec<(&String, &String)> = lists[0].iter().filter(|(s, tip)| lists[1].get(*s) != Some(*tip)).collect();
+    // (not of those the remote has whole: pushed when they could be)
+    let todo = lacking(repo);
     if todo.is_empty() {
         return Ok(copies);
     }
     let (ids, made, now) = (Ids::of(repo)?, Made::read(repo), list(repo, PUBLIC_PREFIX));
-    for (s, tip) in todo {
+    for (s, tip) in &todo {
         let id = ids.id(Kind::Session, s);
         let old = now.get(&id);
         // only a copy known to be made from this very journal is continued: no other parent is ever taken

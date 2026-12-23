@@ -3,7 +3,7 @@
 use super::remote::Seen;
 use super::*;
 use crate::transcripts::{self, Missing};
-use spruce_vcs_core::{journal_spool, journal_sync, ops::paths, records};
+use spruce_vcs_core::{journal_gc, journal_spool, journal_sync, ops::paths, records};
 
 const R: &str = "repository";
 
@@ -35,6 +35,15 @@ pub fn missing_part(until: Instant) -> Value {
         Err(_) => json!({ "known": false }),
     };
     json!({ "unsent": unsent, "missing": transcripts::missing(&repo, until).ok() })
+}
+
+/// `spruce doctor --part space`: how much the journals take, as `spruce journal stats` counts it, and how they are pruned.
+/// Nothing is pruned.
+pub fn space_part() -> Value {
+    let Ok(repo) = crate::open_repo() else { return Value::Null };
+    let mut out = Out::new("", json!({}));
+    journal_gc::doctor(&repo, &mut out);
+    json!({ "journal_space": out.data["journal_space"], "lines": out.human.trim() })
 }
 
 /// What a push sends of the journal: `journal.push`, or without one what follows from who can read the project's remote.
@@ -137,13 +146,14 @@ pub fn facts(f: &Facts) -> Value {
 }
 
 pub fn checks(f: &Facts) -> Vec<Check> {
-    const IDS: [&str; 6] = [
+    const IDS: [&str; 7] = [
         "journal.mode",
         "journal.delivery",
         "journal.content",
         "journal.queue",
         "journal.transcripts",
         "journal.unsent",
+        "journal.space",
     ];
     let Some(j) = known(f) else {
         let why = "only a repository set up with spruce has a journal";
@@ -157,6 +167,7 @@ pub fn checks(f: &Facts) -> Vec<Check> {
         queue_check(f, &j, &me),
         transcripts_check(&j, &me),
         unsent_check(&j, &me),
+        space_check(f, &me),
     ];
     all.into()
 }
@@ -364,4 +375,26 @@ fn unsent_check(j: &Journal, me: &str) -> Check {
             Check::warning(ID, R, "unsent", why).run(format!("{me} push"))
         }
     }
+}
+
+/// The space journals take. What deletes them is not among the commands: an agent may run those by itself.
+fn space_check(f: &Facts, me: &str) -> Check {
+    const ID: &str = "journal.space";
+    let Some(part) = &f.space else {
+        return Check::timed_out(ID, R, "measuring the journals").run(format!("{me} journal stats"));
+    };
+    let (space, said) = (&part["journal_space"], part["lines"].as_str().unwrap_or_default());
+    if !space["settings_error"].is_null() {
+        return Check::warning(ID, R, "bad_settings", format!("{said}\ncorrect it {HOW}"));
+    }
+    let active = space["sources"].as_array().into_iter().flatten().find(|s| s["active"] == true);
+    let (size, limit) = (active.and_then(|s| s["size_bytes"].as_u64()), space["settings"]["prune_max_bytes"].as_u64());
+    if let (Some(size), Some(limit)) = (size, limit.filter(|l| *l > 0))
+        && size > limit
+    {
+        let why =
+            format!("{said}\nthe journals take more than journal.prune_max_bytes; what stays all the same, and why:");
+        return Check::warning(ID, R, "over_limit", why).run(format!("{me} journal prune --auto --dry-run"));
+    }
+    Check::ok(ID, R, "measured", said)
 }

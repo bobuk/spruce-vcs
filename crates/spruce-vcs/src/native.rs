@@ -22,7 +22,7 @@ use spruce_vcs_core::journal_spool::{self, StepId, StepOutcome};
 use spruce_vcs_core::journal_store;
 use spruce_vcs_core::redact::Redactor;
 use spruce_vcs_core::repo::Repo;
-use spruce_vcs_core::usage::{MAIN_STREAM, Row, canon, merge_row, record_rows, rows_beyond, stream_rows};
+use spruce_vcs_core::usage::{self, MAIN_STREAM, Row, canon, merge_row, record_rows, rows_beyond, stream_rows};
 use spruce_vcs_core::util::ts_ms;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -629,7 +629,8 @@ fn count(
         return Ok(0);
     }
     let (reset, rows) = match rows_beyond(&rows, &counted) {
-        Some(new) => (false, new),
+        // (what a prune took was counted: this is all of it once more, not something new)
+        Some(new) => (counted.is_empty() && usage::was_pruned(repo, session, stream), new),
         None => (true, rows),
     };
     let on = rows.iter().rev().find_map(|r| r.branch.clone()).unwrap_or_else(|| repo.main.clone());

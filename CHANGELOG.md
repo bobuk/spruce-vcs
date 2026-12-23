@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- **Journals of finished tasks go away by themselves, and the history stays.** `status`, `start`, `commit` and `serve`
+  hand a `spruce journal prune --auto` to the background, at most once an hour per clone. It takes sessions whose tasks
+  are all merged or closed, 30 days after the last event or the end of the last task.
+  - In `normal` and `remote` mode only what the server has completely at that moment goes, and only the copy of this
+    clone; when it does not answer, nothing goes, nor where only metadata is sent (a public or unknown remote, by
+    default). `local` mode needs `journal.prune_local = true`.
+  - New settings: `journal.prune_after` (default `"30d"`, `0` off), `journal.prune_max_bytes`, `journal.prune_local`,
+    and for the server `journal.prune_remote_after` and `journal.prune_remote_max_bytes`, both off.
+  - Before a journal goes, a summary without its contents is kept: `usage`, `log` and `branch list --all` say the same as
+    before, `why` still names the task and the step and says that the details were removed. What is deleted on a server
+    leaves its summaries there, in `refs/spruce/summaries/journal`, for every clone; where only metadata goes, anonymous
+    ones in `refs/spruce/summaries/journal-meta`.
+  - `spruce journal prune --auto --dry-run` shows the decisions, their reasons and the bytes; `spruce doctor` what the
+    journals take (check `journal.space`); `.git/spruce/journal-prune.log` has each prune.
+  - What was pruned on a server is not sent there again, and a fetch no longer takes a full journal away here because it
+    was deleted on a server that gets only metadata.
+  - By hand, `spruce journal prune` keeps the same things: a session with a step in the queue, one whose copy on the
+    server lacks steps of this clone, and one whose task ended later than `--older-than` ago.
+  - A prune that was killed no longer blocks the writers of a `local` or `remote` source for ten minutes.
+  - JSON gains `kept[].kind`, `because`, `idle_since`, `why`: `pruned_sessions` and `step.details_removed`, `doctor`:
+    `journal_space`, and in `publications` the counts `summaries_full` and `summaries_anonymous`, and `only_there` with
+    `fetch_first`. New errors: `bad_journal_prune` (exit 2), `summary_failed` (exit 1).
+  - `spruce doctor` says which full journals and records on a server it does not find in this clone, and how to bring them
+    here, before it says how to delete them there.
+
+  **What CM changes.** Nothing to build: `Options`, `Identity` and `Adopt` are as they were. Of `journal_store::LocalStore`
+  and `journal_spool::Spool`, `remove`, `forget` and the type `Removed` are gone, and `Spool::snapshots` returns a
+  `Result`; use `journal_prune::prune_source_cmd` or the new `prune_source_at`. The library prunes nothing by itself: only
+  the `spruce` binary hands it to the background, and in a clone where agents run `spruce` it will. With
+  `journal.push = "none"` or `"metadata"` nothing has a complete copy on the server, so nothing goes. To turn it off, set
+  `journal.prune_after = 0`. Who reads journals directly from `refs/spruce/journal/*` should expect sessions to be
+  missing, and take tokens from `usage::counted`, which knows the pruned ones; `trajectory` of `journal stats` has only
+  sessions with a journal. Install the same version on the Machines: an older `spruce` does not read the summaries and
+  counts pruned sessions as absent.
 - **A README that is one walkthrough, and reference pages.** `README.md` is an introduction, the installation and five minutes
   from an empty directory to a file an agent landed on the server's `main`. The rest moved to `docs/`: `commands.md`,
   `configuration.md`, `privacy.md` (with what leaves the computer: code, task records, journals, GitHub, the agent's own
@@ -379,7 +413,7 @@
     of that moment. What they refuse never waits. `spruce safe check --history` looks into the queue.
     Safe mode turned on while steps wait looks at each as it was stored, before a mask or a limit would hide a secret in
     it, and at its snapshot also when that is the one of the step before.
-  - `spruce journal prune` takes the waiting steps of a session with it (`pruned[].pending`).
+  - `spruce journal prune` keeps a session with a waiting step (`kept[].pending`) and never deletes from the queue.
 
   **What CM changes.**
   - To build: `journal::Event` has the new field `id: Option<String>`, `journal_store::Source` the new fields

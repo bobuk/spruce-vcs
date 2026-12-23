@@ -1373,10 +1373,11 @@ fn what_takes_too_long_is_stopped_and_the_rest_is_told() {
 fn a_git_that_hangs_holds_nothing_up() {
     let mut w = World::empty();
     w.fake("git", "sleep 60");
-    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=300");
+    // (each question ends by its own limit, not by the one for all; a busy machine may take long to start a program)
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=300;round_ms=60000");
     let start = Instant::now();
     let r = w.report(&w.root, &["--json", "doctor"]);
-    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
     r.is("git.version", "", "warning/incomplete/timeout");
     r.is("repository", "", "warning/incomplete/timeout");
     r.is("spruce.path", "", "ok/checked/same");

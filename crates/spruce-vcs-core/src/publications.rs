@@ -9,12 +9,14 @@
 use crate::anonymous::{Kind, is_id};
 use crate::error::{Error, GENERAL, Result};
 use crate::git::Git;
+use crate::journal_summary as summary;
+use crate::journal_sync::{META_PREFIX, Ns};
 use crate::records::{BRANCHES, LOCKS, MARKS, TARGETS};
 use crate::repo::Repo;
 use crate::util::sh_quote;
 use crate::visibility;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// What a ref on the remote is.
@@ -27,6 +29,8 @@ pub enum Class {
     TaskPublic,
     MarkFull,
     MarkPublic,
+    SummaryFull,
+    SummaryPublic,
     Locks,
     Other,
 }
@@ -34,8 +38,19 @@ pub enum Class {
 use Class::*;
 
 impl Class {
-    pub const ALL: [Class; 9] =
-        [JournalFull, JournalLegacy, JournalPublic, TaskFull, TaskPublic, MarkFull, MarkPublic, Locks, Other];
+    pub const ALL: [Class; 11] = [
+        JournalFull,
+        JournalLegacy,
+        JournalPublic,
+        SummaryFull,
+        SummaryPublic,
+        TaskFull,
+        TaskPublic,
+        MarkFull,
+        MarkPublic,
+        Locks,
+        Other,
+    ];
 
     /// Its name in JSON.
     pub fn key(self) -> &'static str {
@@ -47,6 +62,8 @@ impl Class {
             TaskPublic => "tasks_anonymous",
             MarkFull => "marks_full",
             MarkPublic => "marks_anonymous",
+            SummaryFull => "summaries_full",
+            SummaryPublic => "summaries_anonymous",
             Locks => "locks",
             Other => "other",
         }
@@ -62,6 +79,8 @@ impl Class {
             TaskPublic => "anonymous task(s)",
             MarkFull => "full mark ref(s): names, reasons, people",
             MarkPublic => "anonymous mark ref(s)",
+            SummaryFull => "full summaries of pruned journals: names, paths, tokens",
+            SummaryPublic => "anonymous summaries of pruned journals",
             Locks => "lock table(s): people, branches, paths and reasons, published as they are",
             Other => "other ref(s) of spruce",
         }
@@ -69,7 +88,7 @@ impl Class {
 
     /// It may tell more than a public copy does.
     pub fn is_unsafe(self) -> bool {
-        matches!(self, JournalFull | JournalLegacy | TaskFull | MarkFull)
+        matches!(self, JournalFull | JournalLegacy | TaskFull | MarkFull | SummaryFull)
     }
 
     /// By the name alone; `true`: only its content can tell it is the safe one.
@@ -79,6 +98,8 @@ impl Class {
             (JournalFull, false)
         } else if let Some(name) = r.strip_prefix(crate::journal_sync::META_PREFIX) {
             (JournalLegacy, id(Kind::Session, name))
+        } else if r.starts_with(summary::PREFIX) {
+            (SummaryFull, r == summary::refname(Ns::Meta))
         } else if let Some(name) = r.strip_prefix(BRANCHES) {
             (TaskFull, id(Kind::Task, name))
         } else if let Some(name) = r.strip_prefix(MARKS) {
@@ -101,6 +122,7 @@ impl Class {
             JournalLegacy => JournalPublic,
             TaskFull => TaskPublic,
             MarkFull => MarkPublic,
+            SummaryFull => SummaryPublic,
             c => c,
         }
     }
@@ -113,6 +135,8 @@ pub struct Found {
     pub class: Class,
     /// Its content could not be looked at: `class` is the worse of what it may be.
     pub unread: bool,
+    /// It says too much, and not all that is in it was found in this clone: deleting it loses that.
+    pub only_there: bool,
 }
 
 /// What a server has.
@@ -180,7 +204,7 @@ fn look(git: &Git, url: &str, until: Instant) -> Result<Option<There>> {
             if look {
                 doubtful.push((refs.len(), id.clone()));
             }
-            refs.push(Found { name: name.clone(), class, unread: look });
+            refs.push(Found { name: name.clone(), class, unread: look, only_there: false });
         }
     }
     // most of them are here already: this clone's own, and those a fetch brought
@@ -188,7 +212,50 @@ fn look(git: &Git, url: &str, until: Instant) -> Result<Option<There>> {
     if !doubtful.is_empty() {
         let _ = bring(git, url, &mut refs, doubtful, until);
     }
+    let gone: Vec<usize> = (0..refs.len()).filter(|i| refs[*i].class.is_unsafe() && !refs[*i].unread).collect();
+    let named: Vec<(&str, &str)> =
+        gone.iter().map(|i| (refs[*i].name.as_str(), all[&refs[*i].name].as_str())).collect();
+    let here = here(git, &named, until);
+    for (i, here) in gone.into_iter().zip(here) {
+        refs[i].only_there = !here;
+    }
     Ok(Some(There { empty: all.is_empty(), refs }))
+}
+
+/// Of each of `refs` (name, commit) of a server: whether all that is in it was found in this clone, behind a ref of its
+/// own. Remote-tracking refs do not count: they go when the server's do. Journals go from a clone by themselves when the
+/// server has them ([`crate::journal_gc`]).
+fn here(git: &Git, refs: &[(&str, &str)], until: Instant) -> Vec<bool> {
+    let ask = |args: &[&str], input: Option<&str>| within(git, args, input, until).ok().flatten();
+    let list = ["for-each-ref", "--format=%(refname) %(objectname)", "refs/spruce/", "refs/marks/"];
+    let said = ask(&list, None).unwrap_or_default();
+    let mine: HashMap<&str, &str> = said
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(r, _)| !r.starts_with("refs/spruce/remotes/"))
+        .collect();
+    // (old metadata was made of the journal; a mark that moved here is on a commit of the project all the same)
+    let made_of = |r: &str| r.strip_prefix(META_PREFIX).map(|s| format!("{}{s}", crate::journal::PREFIX));
+    let named = |r: &str, id: &str| {
+        mine.get(r).is_some_and(|c| *c == id || r.starts_with(TARGETS))
+            || made_of(r).is_some_and(|j| mine.contains_key(&*j))
+    };
+    let mut found: Vec<bool> = refs.iter().map(|(r, id)| named(r, id)).collect();
+    let rest: Vec<&str> = refs.iter().zip(&found).filter(|(_, here)| !**here).map(|((_, id), _)| *id).collect();
+    if rest.is_empty() {
+        return found;
+    }
+    // this clone may be further: what is here and behind none of its refs is not in the answer of the second question
+    let known = ask(&["cat-file", "--batch-check=%(objectname)"], Some(&(rest.join("\n") + "\n"))).unwrap_or_default();
+    let known: Vec<&str> = known.lines().filter(|l| !l.contains(' ')).collect();
+    let input: String =
+        known.iter().map(|c| format!("{c}\n")).chain(mine.values().map(|c| format!("^{c}\n"))).collect();
+    let Some(beyond) = ask(&["rev-list", "--ignore-missing", "--stdin"], Some(&input)) else { return found };
+    let beyond: HashSet<&str> = beyond.lines().collect();
+    for ((_, id), here) in refs.iter().zip(&mut found) {
+        *here |= known.contains(id) && !beyond.contains(id);
+    }
+    found
 }
 
 /// Read `doubtful` (indexes into `refs`, with their commits) from the server and settle them.
@@ -229,6 +296,8 @@ fn file_of(r: &str) -> &'static str {
     match () {
         _ if r.starts_with(crate::journal_sync::META_PREFIX) => "event.json",
         _ if r.starts_with(MARKS) => "mark.toml",
+        // (a file for each session: [`summary::is_public`])
+        _ if r.starts_with(summary::PREFIX) => "",
         _ => "branch.toml",
     }
 }
@@ -237,6 +306,9 @@ fn file_of(r: &str) -> &'static str {
 /// file. `None`: not all of that is in the store of `git`, or the time was over.
 fn all_public(git: &Git, refs: &[(&str, &str)], until: Instant) -> Vec<Option<bool>> {
     let mut answers = vec![None; refs.len()];
+    for (i, (_, tip)) in refs.iter().enumerate().filter(|(_, (r, _))| r.starts_with(summary::PREFIX)) {
+        answers[i] = summary::is_public(git, tip, |args| within(git, args, None, until).ok().flatten());
+    }
     // the few before the many: a journal has a commit for each step
     for file in ["mark.toml", "branch.toml", "event.json"] {
         let these: Vec<usize> = (0..refs.len()).filter(|i| file_of(refs[*i].0) == file).collect();
@@ -303,6 +375,15 @@ pub fn removal(to: &str, refs: &[&str]) -> Vec<String> {
     refs.chunks(AT_ONCE).map(command).collect()
 }
 
+/// The commands that bring `refs` from `to` into this clone, under the same names.
+pub fn bringing(to: &str, refs: &[&str]) -> Vec<String> {
+    let command = |some: &[&str]| {
+        let names: Vec<String> = some.iter().map(|r| sh_quote(&format!("{r}:{r}"))).collect();
+        format!("git fetch {} {}", sh_quote(to), names.join(" "))
+    };
+    refs.chunks(AT_ONCE).map(command).collect()
+}
+
 /// What deleting them does not do.
 pub const LIMITS: &str = "Deleting a ref does not guarantee that its data is gone: the server may keep the objects and \
                           serve them by id, and clones, forks, caches and backups made before have them. Ask the host to \
@@ -325,6 +406,8 @@ mod tests {
         assert_eq!(of("refs/marks/prod"), Some((MarkFull, false)));
         assert_eq!(of(&format!("refs/marks/mark-{id}")), Some((MarkPublic, false)));
         assert_eq!(of("refs/spruce/locks/table"), Some((Locks, false)));
+        assert_eq!(of("refs/spruce/summaries/journal"), Some((SummaryFull, false)));
+        assert_eq!(of("refs/spruce/summaries/journal-meta"), Some((SummaryFull, true)));
         assert_eq!(of("refs/heads/main"), None);
     }
 

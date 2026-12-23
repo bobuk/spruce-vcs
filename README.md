@@ -115,7 +115,9 @@ with `landing: agent (Claude`.
   it. That is between the agent and its provider; no setting of spruce changes it.
 - **To your git server**: code, descriptions, names and addresses in commits. Here the server is a folder on your disk.
 - **The journal**, with prompts, replies and copies of files, stays in this clone. Only a private repository on github.com
-  gets it in full by default; every other server gets step numbers, kinds and times without any text.
+  gets it in full by default; every other server gets step numbers, kinds and times without any text. Where the server has
+  all of a journal, the copy here goes 30 days after its tasks have ended; the history and the tokens stay
+  ([Journals go away by themselves](docs/privacy.md#journals-go-away-by-themselves)).
 - spruce itself has no server and sends no statistics.
 
 What was sent cannot be taken back by a setting. Read [Journals and privacy](docs/privacy.md) before you use spruce with a
@@ -182,7 +184,7 @@ step of the agents in the browser.
 |---|---|
 | [Commands](docs/commands.md) | Every command, exit codes, `--json`, spruce as a [Rust](docs/commands.md#using-spruce-as-a-library) and [Python](docs/commands.md#from-python) library |
 | [Configuration](docs/configuration.md) | Every setting, path classes, merging lock files and [code by declarations](docs/configuration.md#code-merges-by-declarations) |
-| [Journals and privacy](docs/privacy.md) | What is recorded, who gets it, how to keep it here, [Safe mode](docs/privacy.md#safe-mode) |
+| [Journals and privacy](docs/privacy.md) | What is recorded, who gets it, how to keep it here, [when it goes away](docs/privacy.md#journals-go-away-by-themselves), [Safe mode](docs/privacy.md#safe-mode) |
 | [Teamwork](docs/teamwork.md) | Tasks, reviews, who may land, [signed landings](docs/teamwork.md#signed-landings), protecting `main`, [parallel agents](docs/teamwork.md#worktrees-and-parallel-agents), the viewer and [The viewer from the network](docs/teamwork.md#the-viewer-from-the-network) |
 | [GitHub](docs/github.md) | Pull requests, what `gh` is used for, rulesets, Actions |
 | [Troubleshooting](docs/troubleshooting.md) | Conflicts, a locked key, no network, a full disk, undoing a landing, stepping back |

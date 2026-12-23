@@ -589,6 +589,8 @@ pub struct Facts {
     daemons: Option<Value>,
     contents: Option<Value>,
     journal: Option<Value>,
+    /// The space journals take, and how they are pruned.
+    space: Option<Value>,
     project: Option<remote::Reach>,
     journal_remote: Option<remote::Reach>,
     project_seen: Option<remote::Seen>,
@@ -702,9 +704,10 @@ fn gather_facts(cwd: PathBuf) -> Facts {
     rest.push(asks(&facts, move |l| remote::signing(&at, l), |f, v| f.signing = Some(v)));
     if let (Some(r), Some(root)) = (now.repo(), now.root()) {
         rest.extend(remote::probes(&facts, r, &root));
-        for (name, keep) in
-            [("contents", (|f, v| f.contents = v) as fn(&mut Facts, Option<Value>)), ("journal", |f, v| f.journal = v)]
-        {
+        type Keep = fn(&mut Facts, Option<Value>);
+        let parts: [(&str, Keep); 3] =
+            [("contents", |f, v| f.contents = v), ("journal", |f, v| f.journal = v), ("space", |f, v| f.space = v)];
+        for (name, keep) in parts {
             let root = root.clone();
             rest.push(asks(&facts, move |l| part(name, &root, l), keep));
         }
@@ -785,6 +788,9 @@ fn report(f: &Facts, checks: &[Check], repairs: &[Repair], fix: bool) -> Out {
         if let Some(v) = f.contents.as_ref().and_then(|c| c.get(key)) {
             data[key] = v.clone();
         }
+    }
+    if let Some(v) = f.space.as_ref().and_then(|s| s.get("journal_space")) {
+        data["journal_space"] = v.clone();
     }
     if let Some(v) = publications::facts(f) {
         data["publications"] = v;
@@ -867,6 +873,7 @@ fn part_of(name: &str) -> Value {
         "daemons" => daemons_part(spruce_vcs_core::fsmonitor::daemons()),
         "contents" => journal::contents_part(),
         "journal" => journal::missing_part(until),
+        "space" => journal::space_part(),
         "publications" => publications::part(until),
         _ => Value::Null,
     }

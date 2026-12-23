@@ -11,6 +11,8 @@
 
 use crate::error::{Error, Result, USAGE};
 use crate::journal::{self, Event, Rec};
+use crate::journal_store as store;
+use crate::journal_summary as summary;
 use crate::output::Out;
 use crate::repo::Repo;
 use crate::util::ts_ms;
@@ -436,21 +438,66 @@ pub fn entries(repo: &Repo, only: Option<&[String]>, since_ms: Option<i64>) -> R
     Ok(counted(repo, only, since_ms)?.entries)
 }
 
-/// [`entries`], and the sessions that have none though an agent worked in them.
+/// [`entries`], and the sessions that have none though an agent worked in them. Sessions whose journals were pruned
+/// count by what was kept of them.
 pub fn counted(repo: &Repo, only: Option<&[String]>, since_ms: Option<i64>) -> Result<Counted> {
     let mut out = Counted::default();
     let keep = |s: &str, tip: &journal::Event| {
         // a day of slack: events imported late carry the transcript's time
         only.is_none_or(|o| o.iter().any(|x| x == s)) && since_ms.is_none_or(|c| ts_ms(&tip.time) >= c - 86_400_000)
     };
+    let mut pruned = summary::all(repo);
     for (s, evs) in journal::all_events_where(repo, keep)? {
-        out.entries.extend(session_entries(&s, &evs));
-        out.unmeasured.extend(unmeasured(&s, &evs, since_ms));
+        let gone = (!pruned.is_empty())
+            .then(|| (store::source_of(repo, &s), store::split(&s).1))
+            .and_then(|(source, bare)| pruned.iter().position(|p| p.source == source && p.session == bare));
+        match gone.map(|i| pruned.swap_remove(i).beside(Some(&evs))) {
+            Some(b) => {
+                let live: &[(String, Event)] = if b.instead { &[] } else { &evs };
+                out.entries.extend(b.pruned.entries(&s, live));
+                out.unmeasured.extend(b.pruned.unmeasured(&s, live, since_ms));
+            }
+            None => {
+                out.entries.extend(session_entries(&s, &evs));
+                out.unmeasured.extend(unmeasured(&s, &evs, since_ms));
+            }
+        }
+    }
+    for p in pruned {
+        let name = p.name(repo);
+        if only.is_none_or(|o| o.contains(&name)) {
+            out.entries.extend(p.entries(&name, &[]));
+            out.unmeasured.extend(p.unmeasured(&name, &[], since_ms));
+        }
     }
     if let Some(c) = since_ms {
         out.entries.retain(|e| ts_ms(&e.time) >= c);
     }
     Ok(out)
+}
+
+/// [`counted`] for the task `branch`: of `sessions` (those with a journal that worked on it) and of those whose journals
+/// were pruned.
+pub fn counted_on(repo: &Repo, sessions: &[String], branch: &str) -> Result<Counted> {
+    let mut only = sessions.to_vec();
+    let pruned = summary::all(repo).into_iter().filter(|p| p.on(branch)).map(|p| p.name(repo));
+    only.extend(pruned.filter(|n| !sessions.contains(n)));
+    Ok(counted(repo, Some(&only), None)?.on_branch(branch))
+}
+
+/// The journal of this session was pruned after tokens of `stream` were counted in it: who counts that stream from the
+/// start again has to say so (`reset`), or they count twice.
+pub fn was_pruned(repo: &Repo, session: &str, stream: &str) -> bool {
+    let all = summary::all(repo);
+    if all.is_empty() {
+        return false;
+    }
+    let (source, bare) = match store::split(session) {
+        (Some(s), bare) => (s.to_string(), bare),
+        // a session that is recorded goes to the active source
+        (None, bare) => (store::active_id(repo).unwrap_or_default(), bare),
+    };
+    all.iter().any(|p| p.source == source && p.session == bare && p.counted(stream))
 }
 
 impl Counted {
@@ -795,9 +842,16 @@ pub fn cmd(
         Some(g) if g.ends_with(':') && crate::journal_store::split(g).0.is_some() => {
             let id = crate::journal_store::by_id(repo, g.trim_end_matches(':'))?.id().to_string();
             let all = crate::journal_store::listed(repo)?;
-            Some(all.into_iter().filter(|l| l.store.id() == id).map(|l| l.name).collect())
+            let mut names: Vec<String> = all.into_iter().filter(|l| l.store.id() == id).map(|l| l.name).collect();
+            let pruned = summary::all(repo).into_iter().filter(|p| p.source == id).map(|p| p.name(repo));
+            let pruned: Vec<String> = pruned.filter(|n| !names.contains(n)).collect();
+            names.extend(pruned);
+            Some(names)
         }
-        Some(g) => Some(vec![journal::resolve_session(repo, Some(g.clone()))?]),
+        Some(g) => Some(vec![journal::resolve_session(repo, Some(g.clone())).or_else(|e| {
+            let pruned = summary::resolve(repo, g).filter(|_| e.slug == "unknown_session");
+            pruned.map(|(name, _)| name).ok_or(e)
+        })?]),
         None => None,
     };
     let mut all = counted(repo, only.as_deref(), since_ms)?;

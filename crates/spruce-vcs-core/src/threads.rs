@@ -308,14 +308,14 @@ enum Change {
 /// One hunk of a diff without context: `old_n` lines from `old` on became `new_n` lines from `new` on. A side without
 /// lines names the line they would stand before.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Hunk {
+pub(crate) struct Hunk {
     old: usize,
     old_n: usize,
-    new: usize,
-    new_n: usize,
+    pub(crate) new: usize,
+    pub(crate) new_n: usize,
 }
 
-fn hunk(line: &str) -> Option<Hunk> {
+pub(crate) fn hunk(line: &str) -> Option<Hunk> {
     let mut parts = line.strip_prefix("@@ -")?.split(' ');
     let side = |s: &str| -> Option<(usize, usize)> {
         let (at, n) = s.split_once(',').unwrap_or((s, "1"));
