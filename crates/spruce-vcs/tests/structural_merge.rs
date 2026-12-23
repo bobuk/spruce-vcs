@@ -88,9 +88,12 @@ fn two_parallel_branches_merge_without_a_conflict() {
 
 #[test]
 fn gitattributes_cover_every_grammar() {
-    let mut want: Vec<&str> = spruce_vcs_merge::Lang::all().iter().flat_map(|l| l.patterns().iter().copied()).collect();
+    let mut want: Vec<&str> =
+        spruce_vcs_merge::Lang::known().iter().flat_map(|l| l.patterns().iter().copied()).collect();
     let mut have: Vec<&str> = spruce_vcs_core::lockmerge::CODE_FILES.to_vec();
     want.sort();
+    // `*.h` belongs to C and to C++
+    want.dedup();
     have.sort();
     assert_eq!(want, have);
 }

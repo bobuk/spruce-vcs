@@ -912,14 +912,31 @@ reason. The tools may need the network to resolve new dependencies, as they do w
 ### Code merges by declarations
 
 Two agents adding a function each at the end of the same file, or a method each to the same class, or an import
-each, conflict as text although nothing clashes. For JavaScript (and JSX), TypeScript (and TSX), Python, Rust, Go,
-Lua, Ruby, JSON and TOML files the merge driver (`spruce merge-driver code`, set up with the lock driver) first merges as git
-would (`git merge-file`); where that conflicts, it parses the three versions with tree-sitter and merges them by
-declarations: functions, classes and their methods, Rust impls/traits/modules and their items, Go import blocks,
-Lua `function M.x` / `M.x = function` / `local function` and `require` locals, Ruby classes/modules and their
-`def`s, and imports. JSON (`package.json`, `tsconfig.json`, …) and TOML (`Cargo.toml`, `pyproject.toml`, …) merge
-key by key: objects and tables member by member, with JSON's commas put right after keys were added at the end of an
-object on both sides. A lock file matched by `*.json` (package-lock.json) still goes to the lock driver.
+each, conflict as text although nothing clashes. For the languages below the merge driver (`spruce merge-driver code`,
+set up with the lock driver) first merges as git would (`git merge-file`); a merge that is clean that way stays as it
+is. Where it conflicts, the driver parses the three versions with tree-sitter and merges them by declarations. JSON
+(`package.json`, `tsconfig.json`, …) and TOML (`Cargo.toml`, `pyproject.toml`, …) merge key by key: objects and tables
+member by member, with JSON's commas put right after keys were added at the end of an object on both sides. A lock file
+matched by `*.json` (package-lock.json) still goes to the lock driver.
+
+| Language | Files | Merged by declarations | Cargo feature | Limits |
+|---|---|---|---|---|
+| JavaScript, JSX | `*.js` `*.mjs` `*.cjs` `*.jsx` | functions, classes and their methods, `const` and `let` declarations, imports | `javascript` | |
+| TypeScript, TSX | `*.ts` `*.mts` `*.cts` `*.tsx` | as JavaScript; interfaces, types, enums, namespaces | `typescript` | |
+| Python | `*.py` `*.pyi` | functions, classes and their methods, imports | `python` | |
+| Rust | `*.rs` | functions, types, impls, traits, modules and their items, `use` | `rust` | |
+| Go | `*.go` | functions, methods, types, import blocks | `go` | |
+| Lua | `*.lua` | `function M.x`, `M.x = function`, `local function`, `require` locals | `lua` | |
+| Ruby | `*.rb` `*.rake` `*.gemspec` | classes, modules and their `def`s, `require` | `ruby` | |
+| JSON | `*.json` | objects, key by key | `json` | |
+| TOML | `*.toml` | tables, key by key | `toml` | |
+| Java | `*.java` | classes, interfaces, enums, records, annotation types, methods, constructors, fields, imports | `java` | strict |
+| Kotlin | `*.kt` `*.kts` | functions, extension functions, classes, interfaces, objects, properties, constructors, imports | `kotlin` | strict; statements of a script (`*.kts`) stay in order |
+| Swift | `*.swift` | functions, methods, initializers, types, protocols, extensions, properties, imports | `swift` | strict |
+| C | `*.c` `*.h` | functions, prototypes, structs, unions, enums, typedefs, macros, includes | `c` | strict; preprocessor and `*.h`: below |
+| C++ | `*.cc` `*.cpp` `*.cxx` `*.hpp` `*.hh` `*.hxx` `*.h` | as C; methods, constructors, destructors, classes, namespaces, templates | `cpp` | strict; preprocessor and `*.h`: below |
+| C# | `*.cs` | namespaces, types, methods, constructors, properties, fields, `using` directives | `csharp` | strict; preprocessor: below |
+| PHP | `*.php` | functions, classes, interfaces, traits, enums, methods, properties, namespaces, `use` declarations | `php` | strict |
 
 - added on one side: taken; added on both sides under different names: both kept (ours first, then theirs, after the
   declaration they follow);
@@ -944,7 +961,7 @@ object on both sides. A lock file matched by `*.json` (package-lock.json) still 
   whose order matters.
 
 A conflict stays where it is: the conflict markers surround only the declaration (or the start or end of the class)
-both sides changed, and the rest of the file is merged. The markers name it (`<<<<<<< ours (fn run)`) and carry the
+both sides changed, and the rest of the file is merged. The markers name it (`<<<<<<< ours (fn run)`, `<<<<<<< ours (method f(int))`) and carry the
 base version (`||||||| base`). With `spruce pull` such a file becomes a conflicted
 checkpoint as usual ("Conflicts as state"): one function to settle instead of the whole file. The result must parse
 with no more syntax errors than the two sides have (with conflicts: both taking ours and taking theirs everywhere),
@@ -955,8 +972,50 @@ often as on that side (with conflicts: for one way of settling them), which catc
 twice. When any check fails, the line merge's result with its conflict markers stands. The files merged this way are listed in `spruce merge` and `spruce
 pull` output (`structural`), in the branch's metadata and as a "structural merge" pill in the viewer.
 `[merge] structural = "off"` keeps plain line merges; `"mergiraf"` uses [mergiraf](https://mergiraf.org) instead when it
-is installed (it is GPL-licensed and never bundled). The grammars are cargo features of the `spruce` crate
-(`javascript`, `typescript`, `python`, `rust`, `go`, `lua`, `ruby`, `json`, `toml`; all on by default).
+is installed (it is GPL-licensed and never bundled).
+
+**The strict languages** (Java, Kotlin, Swift, C, C++, C#, PHP) have overloads, nested scopes and conditional
+compilation, so a declaration is known by its scope, its kind and the parts of its signature that tell overloads
+apart (Java `method f(int)`, Swift `func f(at:Int)`), and more is asked of a merge. The line merge stands, byte for
+byte with its markers and exit code, when
+
+- one of the three versions does not parse without an error, or holds conflict markers or a NUL byte, or they mix line
+  ends;
+- it is not clear which declaration is which: two of the same signature in one scope, declarations both sides moved in
+  different ways, one name given to two things;
+- both sides add something at one place and its order could matter: an `#include` next to a `#define` or `#undef`, a
+  macro next to code that uses it, two new constants or enum cases of one value, a statement next to a field. Anything
+  else added at one place is kept from both sides, ours first;
+- an import was edited on one side and edited otherwise or removed on the other, or a side each changed one of several
+  constants (`#define`) that stand together, such as the parts of a version;
+- the result, parsed again, has an error, or lost, doubled, changed or moved a declaration or a comment.
+
+What a merge by declarations does not see in these languages: whether the merged program compiles or means the same.
+Nothing is compiled, no type is looked up and nothing is formatted, so an import both sides need for different
+reasons may stay unused, and additions may stand in another order than a person would have chosen.
+
+**Preprocessor (C, C++, C#).** No macro is expanded and no condition evaluated. `#if`, `#ifdef`, `#ifndef`, `#elif`,
+`#else` and `#endif` are scopes: when the conditions are the same in all versions, declarations merge inside
+the branch they are in, at any depth, and the same name in two branches is two declarations. A `#define` of several lines is one
+declaration. A changed condition, a directive that opens or closes in the middle of a declaration, or an addition whose
+place among `#include`, `#define` and `#undef` is not given makes the line merge stand. So does text that only parses
+once macros are expanded: a macro in place of a keyword or a brace, and `extern "C" {` opened and closed in two
+`#ifdef __cplusplus` blocks. In such C and C++ code (in projects we tried, 18 to 75 % of the files) the merge is git's.
+
+**`*.h` files** can be C or C++. The driver takes the one grammar that reads all three versions without an error.
+When both do, they must see the same declarations with the same boundaries; when they do not, or neither reads all
+three, the line merge stands. In a build with only one of `c` and `cpp`, that one is tried.
+
+The grammars are cargo features of the `spruce` crate (and of `spruce-vcs-merge`), in the table above; all are on by
+default, and each can be left out. A file whose grammar is not there merges as git merges it; its `.gitattributes`
+line stays the same, so clones with other builds share it. For example only Kotlin, Java and JSON:
+
+```sh
+cargo install --locked spruce-vcs --no-default-features --features kotlin,java,json
+```
+
+What the seven strict languages add to the binary and to its build time, and how they did on real merges, is in
+[docs/langs1-report.md](docs/langs1-report.md).
 
 A merge train merges the same three versions of a file several times (a gate, a check, the Batch itself). The driver
 keeps each result in `<common git dir>/spruce/merge-cache/` (at most 256 entries; the oldest go first), keyed by the

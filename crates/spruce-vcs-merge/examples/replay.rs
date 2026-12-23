@@ -6,7 +6,17 @@
 //!
 //! `... -- <repo> spruce` replays a spruce repository's own merges instead: every squash merge on HEAD (its parent
 //! and the task's head, from the `Spruce-Head` trailer) and every merge inside the tasks (`spruce pull`).
+//!
+//! `--lang NAME` (may repeat) looks only at files of these languages. `--dump DIR` writes every conflicted file as a
+//! case: `DIR/<merge>-<n>/{base,ours,theirs,committed,result}.<ext>` with a `case.json` that says where it is from.
+//! At the end a table per language compares the line merge and the merge by declarations on exactly the same files.
+//!
+//! `... -- --recorded tests/fixtures/langs1/manifest.json` scores recorded cases instead, with no repository.
 
+#[path = "../tests/support/replay_report.rs"]
+mod replay_report;
+
+use replay_report::{Case, Totals, score, table};
 use spruce_vcs_merge::{How, Lang, Mode, line_merge, marked_lines as marked, merge};
 use std::process::Command;
 
@@ -51,8 +61,37 @@ fn squash(b: &[u8]) -> String {
     String::from_utf8_lossy(b).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The cases of a manifest, scored: the same table as a replay's.
+fn recorded(manifest: &str) {
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).expect("the manifest")).unwrap();
+    let root = std::path::Path::new(manifest).parent().unwrap();
+    let mut totals: std::collections::BTreeMap<&str, Totals> = Default::default();
+    for c in json["cases"].as_array().expect("cases") {
+        let (dir, path) = (root.join(c["dir"].as_str().unwrap()), c["path"].as_str().unwrap());
+        let ext = path.rsplit('.').next().unwrap();
+        let read = |n: &str| std::fs::read(dir.join(format!("{n}.{ext}"))).unwrap();
+        let (b, o, t, m) = (read("base"), read("ours"), read("theirs"), read("committed"));
+        let s = score(&Case { path, base: &b, ours: &o, theirs: &t, committed: Some(&m) }).expect("a line conflict");
+        let same = if s.same { "same" } else { "different" };
+        println!("{} {}: {}", c["dir"].as_str().unwrap(), s.how.as_str(), s.note.as_deref().unwrap_or(same));
+        totals.entry(s.lang).or_default().add(&s);
+    }
+    print!("{}", table(&totals));
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let mut option = |name: &str| {
+        let i = args.iter().position(|a| a == name)?;
+        args.remove(i);
+        (i < args.len()).then(|| args.remove(i))
+    };
+    if let Some(m) = option("--recorded") {
+        return recorded(&m);
+    }
+    let dump = option("--dump");
+    let only: Vec<String> = std::iter::from_fn(|| option("--lang")).collect();
+    let mut totals: std::collections::BTreeMap<&str, Totals> = Default::default();
     let repo = &args[1];
     let merges = if args.get(2).is_some_and(|a| a == "spruce") {
         spruce_merges(repo)
@@ -90,6 +129,9 @@ fn main() {
         let mut paths: Vec<&str> = text.lines().skip(1).filter(|l| !l.is_empty()).collect();
         paths.dedup();
         for path in paths {
+            if !only.is_empty() && !Lang::of(path).is_some_and(|l| only.iter().any(|x| x == l.name())) {
+                continue;
+            }
             let Some(lang) = Lang::of(path) else {
                 println!("other {} {path}", &m[..10]);
                 let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().into_owned());
@@ -101,6 +143,30 @@ fn main() {
             let (Some(o), Some(t)) = (show(repo, a, path), show(repo, b, path)) else { continue };
             let bb = show(repo, &base, path).unwrap_or_default();
             files += 1;
+            let committed = show(repo, m, path);
+            let case = Case { path, base: &bb, ours: &o, theirs: &t, committed: committed.as_deref() };
+            if let Some(s) = score(&case) {
+                totals.entry(s.lang).or_default().add(&s);
+                if let Some(d) = &dump {
+                    let dir = std::path::Path::new(d).join(format!("{}-{files}", &m[..10]));
+                    let ext = path.rsplit('.').next().unwrap_or("txt");
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let write = |n: &str, b: &[u8]| std::fs::write(dir.join(format!("{n}.{ext}")), b).unwrap();
+                    write("base", &bb);
+                    write("ours", &o);
+                    write("theirs", &t);
+                    write("result", &s.text);
+                    if let Some(c) = &committed {
+                        write("committed", c);
+                    }
+                    let about = serde_json::json!({
+                        "repo": repo, "base": base, "ours": a, "theirs": b, "merge": m, "path": path,
+                        "lang": s.lang, "how": s.how.as_str(), "note": s.note, "same": s.same,
+                        "parse_failure": s.parse_failure,
+                    });
+                    std::fs::write(dir.join("case.json"), about.to_string()).unwrap();
+                }
+            }
             let e = per_lang.entry(lang.name()).or_default();
             e.0 += 1;
             let r = merge(path, &bb, &o, &t, Mode::Builtin);
@@ -149,4 +215,5 @@ fn main() {
          partial {partial} (lines inside markers: {marked_plain} with the line merge, {marked_partial} partial); \
          all files: {all_plain} lines inside markers with the line merge, {all_ours} left; other files {others:?}"
     );
+    print!("{}", table(&totals));
 }
