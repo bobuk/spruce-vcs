@@ -414,8 +414,8 @@ approve, or someone with write access to `main` pushes there. Afterwards `spruce
 files names the reviews it went by (the trailer `Spruce-Review`, a commit of the branch's metadata, which stays when the
 branch is gone), and verify asks these reviews again, by the rules of that time. It reports the commit and the files
 when approvals are missing (`owner_approvals_missing`), when there is no such record (`owner_evidence_missing`: a push
-with plain git, or a program that did not ask), and never by what is approved later. Landings from before the file are
-fine.
+with plain git, a program that did not ask, or a clone of a remote that gets [no reviews](#public-repositories)), and
+never by what is approved later. Landings from before the file are fine.
 
 ### GitHub pull requests
 
@@ -1153,6 +1153,11 @@ that stays in this clone (`.git/spruce/anonymous.key`): nobody can test a guesse
 Your own clone keeps and shows everything in full, under the real names. Other clones see the copies: `spruce branch list`,
 `spruce mark list` and `spruce journal sessions` have them under the identifiers, with the right statuses and targets,
 and `git checkout marks/mark-<id>` works. What somebody does with such a mark or task arrives in your clone under its name.
+
+Reviews are not in the copies. What `merge.required_approvals` and
+[path owners](#path-owners-spruceowners) ask for is therefore counted in the clone that lands: approvals given there, and
+those of the pull request (`spruce pr sync`). In another clone, also in CI, `spruce verify` has no reviews to look at and
+reports landings of protected files as `owner_evidence_missing`: run it in the clone that landed them.
 
 **Choosing.** The first of these that is set decides about journals: a program's `Options::journal_push`,
 `.git/spruce/config.toml` (yours), `.spruce/config.toml` (the project's), then the table above. To send full journals to

@@ -844,6 +844,7 @@ fn full_record(m: &BranchMeta, main: &str, head: &str) -> BranchMeta {
         reverted: vec![Reverted { merged_as: main.into(), reverted_by: f("by") }],
         pr: Some(serde_json::from_value(pr).unwrap()),
         policy_override: Some(PolicyOverride { reason: f("override"), bypassed: vec![f("bypassed")] }),
+        landed_review: Some(main.into()),
         description: "TALK-CANARY description".into(),
         ..m.clone()
     }
@@ -1143,6 +1144,40 @@ fn undone_closed_and_deleted_there_as_here() {
     assert!(kinds(&w.service(&w.remote)).iter().all(|k| !k.contains("marks")), "{:?}", w.service(&w.remote));
     r.fetch().unwrap();
     assert!(r.marks().unwrap().is_empty());
+    w.assert_no_canary(&w.remote);
+    assert_copies(&w, &w.remote);
+}
+
+#[test]
+fn reviews_of_path_owners_count_here_and_are_not_published() {
+    let w = world("PUBLIC");
+    let land = |name: &str, file: &str, text: &str| {
+        w.ok(&w.app, &["start", "--name", name, "TALK-CANARY"]);
+        add(&w.app.join(file), text);
+        w.ok(&w.app, &["finish", "--desc", "TALK-CANARY"]);
+        w.run(&w.app, &["merge", name])
+    };
+    assert_eq!(land("NAME-CANARY-rules", ".spruce/owners", "/pay/ Tester <t@example.com>\n").code, 0);
+    let refused = land("NAME-CANARY-task", "pay/a.txt", "a\n");
+    assert_eq!((refused.code, &refused.v["blockers"][0]["kind"]), (9, &json!("missing_owner_approvals")));
+    w.ok(&w.app, &["review", "NAME-CANARY-task", "--approve", "--comment", "TALK-CANARY fine"]);
+    w.ok(&w.app, &["merge", "NAME-CANARY-task"]);
+    let landed = w.git(&w.remote, &["rev-parse", "main"]);
+
+    // here the reviews are looked at again; who has only copies is told that there are none in them
+    let v = w.ok(&w.app, &["verify"]).v;
+    assert_eq!(v["violations"], 0, "{v:#}");
+    let mate = w.run(&w.mate("mate"), &["verify"]);
+    let bad: Vec<&Value> =
+        mate.v["landings"].as_array().unwrap().iter().filter(|l| l["violations"] != json!([])).collect();
+    assert!(mate.code == 1 && bad.len() == 1 && bad[0]["commit"] == landed.as_str(), "{:#}", mate.v);
+    let found = &bad[0]["violations"][0];
+    assert_eq!(
+        (&found["kind"], &found["paths"]),
+        (&json!("owner_evidence_missing"), &json!(["pay/a.txt"])),
+        "{found:#}"
+    );
+    assert!(found["message"].as_str().unwrap().contains("a public copy, which has no reviews"), "{found:#}");
     w.assert_no_canary(&w.remote);
     assert_copies(&w, &w.remote);
 }
@@ -1450,6 +1485,7 @@ fn the_documents_say_it() {
         "git push origin --delete",
         "cannot guarantee",
         "`spruce setup`",
+        "Reviews are not in the copies.",
     ] {
         assert!(readme.contains(says), "README.md: {says}");
     }
