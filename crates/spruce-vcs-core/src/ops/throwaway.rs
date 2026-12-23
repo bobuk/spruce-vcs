@@ -175,16 +175,10 @@ pub fn record(repo: &Repo, session: Option<String>, t: &Throwaway, r: &Ran) -> R
             all.into_iter().find(|(_, e)| cur.is_some() && e.branch == cur).map(|(s, _)| s).unwrap_or(SESSION.into())
         }
     };
-    let words: Vec<String> = r.command.iter().map(|w| quote(w)).collect();
+    let words: Vec<String> = r.command.iter().map(|w| crate::util::sh_quote(w)).collect();
     let summary = format!("run `{}` at {} → exit {}", words.join(" "), short(&t.commit), r.exit);
     let agent = repo.opts.agent.as_deref().unwrap_or("user");
     journal::record(repo, &session, agent, Rec::new("run", &summary, to_json(t, r)))
-}
-
-/// A word of a command as a shell would need it, for the journal's summary.
-pub(crate) fn quote(w: &str) -> String {
-    let plain = !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c));
-    if plain { w.to_string() } else { format!("'{}'", w.replace('\'', "'\\''")) }
 }
 
 /// A throwaway worktree some `spruce run` locked: the pid in the lock reason.

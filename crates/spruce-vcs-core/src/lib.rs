@@ -22,6 +22,7 @@ mod journal_dest;
 pub mod journal_history;
 mod journal_private;
 pub mod journal_prune;
+pub mod journal_spool;
 pub mod journal_store;
 pub mod journal_stream;
 pub mod journal_sync;
@@ -64,6 +65,7 @@ pub mod why;
 
 pub use api::{Adopt, MergeError, Step};
 pub use error::{Error, ErrorKind, Result};
+pub use journal_spool::StepOutcome;
 pub use marks::Mark;
 pub use meta::{BranchMeta, trailers};
 pub use ops::merge::{MergeOpts, Merged};

@@ -103,7 +103,8 @@ impl World {
 
     /// `records` of `status` and of `doctor`, which say the same.
     fn left(&self, dir: &Path) -> Value {
-        let (status, doctor) = (self.env.ok(dir, &["status"]), self.env.ok(dir, &["doctor"]));
+        // (doctor tells all it knows also when a remote that is away makes it fail)
+        let (status, (_, doctor)) = (self.env.ok(dir, &["status"]), self.env.spruce(dir, &["doctor"]));
         assert_eq!(status["records"], doctor["records"]);
         status["records"].clone()
     }
@@ -122,7 +123,9 @@ impl World {
         let out = self.env.cmd(env!("CARGO_BIN_EXE_spruce"), dir, &[command]).output().unwrap();
         assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
         let out = String::from_utf8_lossy(&out.stdout).into_owned();
-        out.lines().map(str::trim).filter(|l| l.contains("record")).map(String::from).collect()
+        // (`$ ...`: a command doctor gives for what the lines say)
+        let said = out.lines().map(str::trim).filter(|l| l.contains("record") && !l.starts_with("$ "));
+        said.map(String::from).collect()
     }
 
     /// Task `name` landed on main as a merge train does it: main pushed with plain git, the record only written here.

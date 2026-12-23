@@ -566,10 +566,13 @@ fn the_push_url_is_the_destination() {
     assert_eq!(w.asked().len(), 2);
     assert!(!w.raw(&w.remote).contains("PROMPT-CANARY"));
 
-    // credentials in the address are not shown
+    // credentials in the address are not shown (nobody listens there)
     w.git(&w.app, &["config", "--unset-all", "remote.origin.pushurl"]);
-    w.git(&w.app, &["remote", "set-url", "--push", "origin", "https://me:hunter2hunter2@example.com/x.git"]);
-    let r = w.ok(&w.app, &["doctor"]);
+    w.git(&w.app, &["remote", "set-url", "--push", "origin", "https://me:hunter2hunter2@127.0.0.1:1/x.git"]);
+    let r = w.run_with(&w.app, &[PATIENT], &["doctor"]);
+    let p = &r.v["publications"];
+    assert_eq!(p["destination"]["push_urls"], json!(["https://127.0.0.1:1/x.git"]), "{p:#}");
+    assert_eq!((&p["servers"][0]["state"], &p["servers"][0]["error"]), (&json!("unreachable"), &json!("offline")));
     assert!(!format!("{} {:?}", r.v, r.said).contains("hunter2hunter2"), "{:#}", r.v);
 }
 
@@ -1152,7 +1155,7 @@ fn full_records_survive_a_fetch_from_a_server_that_only_has_copies() {
     // made public, and cleaned as doctor says
     w.say("remote", "PUBLIC");
     w.ok(&w.app, &["desc", "new words"]);
-    let v = w.ok(&w.app, &["doctor"]).v;
+    let v = w.run_with(&w.app, &[PATIENT], &["doctor"]).v;
     let commands = v["publications"]["servers"][0]["cleanup"].as_array().unwrap().clone();
     assert_eq!(commands.len(), 1, "{v:#}");
     let args: Vec<&str> = commands[0].as_str().unwrap().split(' ').skip(1).collect();
@@ -1235,29 +1238,57 @@ fn ordinary_git_data_is_the_same_whoever_reads_it() {
 
 // ---- doctor ------------------------------------------------------------------------------------------------------
 
-/// What `doctor` and `doctor --fix` say, as JSON and as text; nothing on the server or in the refs here changes.
-fn doctor(w: &World) -> (Value, String) {
+/// The limits doctor has are for a person who waits, not for a machine that runs all tests at once.
+const PATIENT: (&str, &str) = ("SPRUCE_TEST_DOCTOR", "probe_ms=60000;round_ms=120000");
+
+struct Told {
+    /// `publications` of the JSON.
+    v: Value,
+    /// The check, as `severity/status/outcome`.
+    check: String,
+    /// Its lines in the text.
+    text: String,
+}
+
+/// What `doctor` and `doctor --fix` say of what is published, both the same as JSON and as text. Nothing on the server or
+/// in the refs here changes, and no command that deletes is among those doctor recommends.
+fn doctor(w: &World) -> Told {
     let state = || {
         let there = w.remote.exists().then(|| w.refs(&w.remote, &["refs"]));
         (there, w.refs(&w.app, &["refs"]))
     };
+    let tmp = w.env.root.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let envs = [PATIENT, ("TMPDIR", tmp.to_str().unwrap())];
     let before = state();
-    let mut said = vec![];
+    let mut told = vec![];
     for args in [&["doctor"][..], &["doctor", "--fix"]] {
-        let json = w.ok(&w.app, args).v;
-        let out = w.env.cmd(env!("CARGO_BIN_EXE_spruce"), &w.app, args).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let r = w.run_with(&w.app, &envs, args);
+        let c = r.v["checks"].as_array().unwrap().iter().find(|c| c["id"] == "publications");
+        let c = c.unwrap_or_else(|| panic!("{:#}", r.v));
+        // (a server that is away is in the way of other things: 1)
+        assert_eq!(r.code != 0, r.v["totals"]["blocker"] != 0, "{:#}", r.v);
+        assert!(!r.v["recommended_next_commands"].to_string().contains("--delete"), "{:#}", r.v);
+        let word = |k: &str| c[k].as_str().unwrap_or("-").to_string();
+        let check = [word("severity"), word("status"), word("outcome")].join("/");
+
+        let mut cmd = w.env.cmd(env!("CARGO_BIN_EXE_spruce"), &w.app, args);
+        let out = cmd.envs(envs).output().unwrap();
+        assert_eq!(out.status.code(), Some(r.code), "{}", String::from_utf8_lossy(&out.stderr));
         let text = String::from_utf8(out.stdout).unwrap();
+        let mut lines = text.lines().skip_while(|l| !l.contains(" publications [repository] "));
+        let mut own = vec![lines.next().unwrap_or_else(|| panic!("{text}"))];
+        own.extend(lines.take_while(|l| l.starts_with(' ')));
+        assert!(own[0].starts_with(&word("severity")) && own[0].contains(&word("outcome")), "{own:#?}");
+        for l in word("reason").lines() {
+            assert!(own.iter().any(|o| o.contains(l)), "{l:?}: {own:#?}");
+        }
         assert_eq!(state(), before, "{args:?} deletes nothing");
-        said.push((json["publications"].clone(), text));
+        told.push(Told { v: r.v["publications"].clone(), check, text: own.join("\n") });
     }
-    let (first, fixed) = (said.remove(0), said.remove(0));
-    assert_eq!(first, fixed, "--fix is not about publications");
-    let left = w.app.join(".git/spruce");
-    let left = std::fs::read_dir(left)
-        .unwrap()
-        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("quarantine"));
-    assert_eq!(left.count(), 0, "what it looked at is gone");
+    let (first, fixed) = (told.remove(0), told.remove(0));
+    assert_eq!((&first.v, &first.check, &first.text), (&fixed.v, &fixed.check, &fixed.text), "--fix is not about this");
+    assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "what it looked at is gone");
     first
 }
 
@@ -1293,7 +1324,8 @@ fn doctor_tells_apart_what_is_published() {
     w.git(&w.app, &["update-ref", "refs/spruce/remotes/origin/journal/GHOST", &old]);
     w.git(&w.app, &["update-ref", "refs/spruce/remotes/origin/branches/GHOST", &old]);
 
-    let (v, text) = doctor(&w);
+    let Told { v, check, text } = doctor(&w);
+    assert_eq!(check, "warning/checked/exposed", "{text}");
     let d = &v["destination"];
     assert_eq!((&d["visibility"], &d["repository"]), (&json!("public"), &json!("fixture/remote")), "{v:#}");
     assert_eq!((&d["journal"]["push"], &d["journal"]["source"]), (&json!("metadata"), &json!("default")));
@@ -1348,7 +1380,8 @@ fn doctor_tells_apart_what_is_published() {
     // done as it says, there is nothing left to do
     let args: Vec<&str> = command.split(' ').skip(1).collect();
     w.git(&w.app, &args);
-    let (v, _) = doctor(&w);
+    let Told { v, check, text } = doctor(&w);
+    assert_eq!(check, "ok/checked/anonymous", "{text}");
     let s = &v["servers"][0];
     assert_eq!((&s["cleanup"], &v["warning"], &s["state"]), (&json!([]), &Value::Null, &json!("published")), "{v:#}");
     assert_eq!(s["counts"]["journals_metadata"], 1);
@@ -1362,21 +1395,24 @@ fn doctor_tells_an_empty_server_from_one_that_is_away() {
     assert!(!w.refs(&w.app, &["refs/spruce/remotes/origin"]).is_empty());
     let kept = w.env.root.join("kept");
     std::fs::rename(&w.remote, &kept).unwrap();
-    let (v, text) = doctor(&w);
+    let Told { v, check, text } = doctor(&w);
+    assert_eq!(check, "warning/incomplete/unreachable", "{text}");
     let s = &v["servers"][0];
     assert_eq!((&s["state"], &s["counts"], &s["refs"]), (&json!("unreachable"), &Value::Null, &json!([])), "{v:#}");
-    assert!(s["error"].as_str().is_some_and(|e| !e.is_empty()));
+    assert_eq!(s["error"], "missing", "{v:#}");
     assert!(text.contains("cannot be reached") && !text.contains("nothing is published"), "{text}");
 
     w.git(&w.env.root, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
-    let (v, text) = doctor(&w);
+    let Told { v, check, text } = doctor(&w);
+    assert_eq!(check, "ok/checked/none", "{text}");
     let s = &v["servers"][0];
     assert_eq!((&s["state"], &s["error"]), (&json!("empty"), &Value::Null), "{v:#}");
     assert!(s["counts"].as_object().unwrap().values().all(|n| n == 0) && s["refs"] == json!([]));
     assert!(text.contains("empty, nothing is published") && !text.contains("cannot be reached"), "{text}");
     // code and nothing of spruce is a third thing
     w.git(&w.app, &["push", "-q", "origin", "refs/remotes/origin/main:refs/heads/main"]);
-    let (v, _) = doctor(&w);
+    let Told { v, check, text } = doctor(&w);
+    assert_eq!(check, "ok/checked/none", "{text}");
     assert_eq!(v["servers"][0]["state"], "no_publications", "{v:#}");
 
     // a private one: said too, with what to do before that ends
@@ -1384,8 +1420,10 @@ fn doctor_tells_an_empty_server_from_one_that_is_away() {
     std::fs::rename(&kept, &w.remote).unwrap();
     w.say("remote", "PRIVATE");
     w.ok(&w.app, &["desc", "more"]);
-    let (v, text) = doctor(&w);
+    let Told { v, check, text } = doctor(&w);
+    assert_eq!(check, "ok/checked/private", "{text}");
     assert_eq!((&v["destination"]["visibility"], &v["destination"]["records"]), (&json!("private"), &json!("full")));
+    assert_eq!(v["servers"][0]["cleanup"].as_array().map(Vec::len), Some(1), "{v:#}");
     assert!(text.contains("origin is private") && text.contains("before this repository is made public"), "{text}");
 }
 

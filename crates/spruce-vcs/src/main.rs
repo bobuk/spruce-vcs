@@ -3,8 +3,10 @@ mod agents;
 mod autoprune;
 mod collide;
 mod color;
+mod doctor;
 mod explain;
 mod merge_cache;
+mod native;
 mod pricing;
 mod print;
 mod run;
@@ -473,6 +475,15 @@ enum Cmd {
         /// Pages only: no review, merge or close actions, no background fetch
         #[arg(long)]
         read_only: bool,
+        /// Let visitors from the network read without a login: the code, the agents' prompts and the output of their
+        /// commands. They never act. Default: without a login the network sees nothing
+        #[arg(long)]
+        public_read: bool,
+        /// The address of the HTTPS reverse proxy on this machine that passes requests to the viewer. Only through it can
+        /// one log in from the network, with the one-time code printed at the start (10 minutes; the login lasts 8 hours).
+        /// Default: none, nobody logs in from the network. Local use needs no login
+        #[arg(long, value_name = "https://HOST[:PORT]")]
+        public_url: Option<String>,
     },
     /// Agent integration
     Agent {
@@ -484,11 +495,17 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<OpCmd>,
     },
-    /// Check this machine for trouble spruce can see: git fsmonitor daemons leaked by repositories that are gone
-    /// (macOS); --fix stops them. In a repository, also tracked secrets (paths of class local git has)
+    /// Check everything the work depends on: git, the spruce programs, agents and their hooks, room and access, merge
+    /// drivers, remotes, the signing key, the journal, tracked secrets. Changes and sends nothing. Exit 1: something is
+    /// in the way; 6: only the network or a login is
     Doctor {
+        /// Put back what spruce installs: old instructions nobody changed, missing hooks and merge drivers. Each file is
+        /// backed up first; no process is stopped
         #[arg(long)]
         fix: bool,
+        /// One part of the report, for doctor itself
+        #[arg(long, hide = true, value_name = "NAME")]
+        part: Option<String>,
     },
     /// Print a shell completion script (e.g. `spruce completions zsh > ~/.zfunc/_spruce`)
     Completions { shell: clap_complete::Shell },
@@ -808,7 +825,8 @@ enum JournalCmd {
         #[arg(long)]
         stat: bool,
     },
-    /// Re-import prompts and replies from the agent transcript that the journal lacks; recount token usage
+    /// Re-import from the agent's session history (Claude Code, Codex, Antigravity, Pi) the steps the journal lacks;
+    /// recount token usage
     Resync {
         #[arg(long, conflicts_with = "all")]
         session: Option<String>,
@@ -1003,14 +1021,14 @@ enum ServeCmd {
 
 #[derive(Subcommand)]
 enum AgentCmd {
-    /// Install journal hooks and the skill for an agent (claude, codex, gemini, cursor)
+    /// Install journal hooks and the skill for an agent (claude, codex, antigravity, pi, cursor, gemini)
     Install {
         agent: String,
         /// Write .claude/settings.local.json instead of settings.json (claude only)
         #[arg(long, conflicts_with = "global")]
         local: bool,
-        /// Install into the user's config (~/.claude or $CLAUDE_CONFIG_DIR, $CODEX_HOME or ~/.codex, ~/.gemini,
-        /// ~/.cursor); acts only in spruce repos
+        /// Install into the user's config (~/.claude or $CLAUDE_CONFIG_DIR, $CODEX_HOME or ~/.codex, ~/.gemini/config
+        /// for antigravity, $PI_CODING_AGENT_DIR or ~/.pi/agent, ~/.cursor, ~/.gemini); acts only in spruce repos
         #[arg(long)]
         global: bool,
         /// Call this binary by absolute path from hooks
@@ -1049,7 +1067,7 @@ enum AgentCmd {
         #[arg(last = true)]
         extra: Vec<String>,
     },
-    /// Hook entry point (reads the agent's hook JSON on stdin; claude, codex, gemini, cursor)
+    /// Hook entry point (reads the agent's hook JSON on stdin; claude, codex, antigravity, pi, cursor, gemini)
     Hook { agent: String },
     /// Import the agent transcript into the journal and push it (run by hooks)
     #[command(hide = true)]
@@ -1125,16 +1143,6 @@ fn run(cmd: Cmd) -> Result<Out> {
         }
         Cmd::Completions { shell } => Ok(completions(shell)),
         Cmd::Safe { cmd } => safe::cmd(open_repo(), &cmd),
-        Cmd::Doctor { fix } => {
-            let mut out = spruce_vcs_core::fsmonitor::doctor_cmd(fix)?;
-            // in a repository: its tracked secrets too
-            if let Ok(repo) = open_repo() {
-                spruce_vcs_core::ops::paths::doctor(&repo, &mut out)?;
-                records::doctor(&repo, &mut out);
-                spruce_vcs_core::publications::doctor(&repo, &mut out);
-            }
-            Ok(out)
-        }
         Cmd::Ls { remote, recursive, rev, path } => {
             let (rev, path) = match (rev, path) {
                 (Some(spec), None) if spec.contains(':') => {
@@ -1160,13 +1168,16 @@ fn run(cmd: Cmd) -> Result<Out> {
 /// Where `--remote` reads are cached: `$SPRUCE_CACHE_DIR`, else `$XDG_CACHE_HOME/spruce`, else
 /// `~/Library/Caches/spruce` on macOS and `~/.cache/spruce` elsewhere; then `remote/`.
 fn remote_cache_root() -> PathBuf {
+    cache_root().join("remote")
+}
+
+/// The folder for what spruce keeps of this user and can do without.
+fn cache_root() -> PathBuf {
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
     let home = || var("HOME").unwrap_or_else(std::env::temp_dir);
-    let base =
-        var("SPRUCE_CACHE_DIR").or_else(|| var("XDG_CACHE_HOME").map(|d| d.join("spruce"))).unwrap_or_else(|| {
-            if cfg!(target_os = "macos") { home().join("Library/Caches/spruce") } else { home().join(".cache/spruce") }
-        });
-    base.join("remote")
+    var("SPRUCE_CACHE_DIR").or_else(|| var("XDG_CACHE_HOME").map(|d| d.join("spruce"))).unwrap_or_else(|| {
+        if cfg!(target_os = "macos") { home().join("Library/Caches/spruce") } else { home().join(".cache/spruce") }
+    })
 }
 
 /// What `ls` and `cat` read: with `--remote`, its cache (a repository here is only asked for the remote's URL);
@@ -1278,6 +1289,29 @@ fn op_name(cmd: &Cmd) -> Option<&'static str> {
     })
 }
 
+/// A person or an agent reads what the command says: it is not run by a program for itself, and it is not about the
+/// installation (see [`doctor::remind`]).
+fn tells_people(cmd: &Cmd) -> bool {
+    !matches!(
+        cmd,
+        Cmd::MergeDriver { .. }
+            | Cmd::Completions { .. }
+            | Cmd::Doctor { .. }
+            | Cmd::Agent { cmd: AgentCmd::Hook { .. } | AgentCmd::Flush { .. } }
+            | Cmd::Agent { cmd: AgentCmd::Install { .. } | AgentCmd::Uninstall { .. } }
+            | Cmd::Worktree { cmd: Some(WorktreeCmd::Prune { auto: true, .. }) }
+            | Cmd::Journal {
+                cmd: Some(
+                    JournalCmd::Export { .. }
+                        | JournalCmd::Have { .. }
+                        | JournalCmd::Import { .. }
+                        | JournalCmd::Record { .. }
+                ),
+                ..
+            }
+    )
+}
+
 /// The command prints what files hold, as asked: everything else is masked while safe mode is on.
 fn prints_contents(cmd: &Cmd) -> bool {
     matches!(
@@ -1316,6 +1350,19 @@ fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
         data.entry("publication").or_insert(p);
     }
     out
+}
+
+/// A command succeeded: the journal steps that wait are written now, whatever the command was. This never fails it, and
+/// nothing is sent anywhere.
+fn write_waiting() {
+    if !spruce_vcs_core::journal_spool::anything_waits(&cwd()) {
+        return;
+    }
+    let Ok(repo) = open_repo() else { return };
+    repo.journal_replay();
+    for w in repo.take_journal_warnings() {
+        safe::say(&format!("warning: {w}"));
+    }
 }
 
 /// `journal export` and `journal have`: the stream on stdout, what was sent on stderr.
@@ -1371,13 +1418,12 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         | Cmd::Clone { .. }
         | Cmd::Completions { .. }
         | Cmd::Safe { .. }
-        | Cmd::Doctor { .. }
         | Cmd::MergeDriver { .. }
         | Cmd::Ls { .. }
         | Cmd::Cat { .. } => {
             unreachable!("handled in run")
         }
-        Cmd::Run { .. } => {
+        Cmd::Run { .. } | Cmd::Doctor { .. } => {
             unreachable!("handled in main")
         }
         Cmd::Start { summary, name, on, from_step, session, journal_source, worktree, dir, paths, full } => {
@@ -1585,11 +1631,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                         step.session = s;
                     }
                     step.worktree = step.worktree.map(|w| cwd().join(w));
-                    let e = repo.journal_record(step)?;
-                    Ok(Out::new(
-                        format!("recorded step {} in {}", e.seq, e.session),
-                        serde_json::json!({ "event": journal::brief(&e), "source": journal_store::active_id(repo) }),
-                    ))
+                    journal::outcome_out(repo, repo.journal_step(step)?)
                 }
                 JournalCmd::Record { step: None, kind, session, agent, summary, data, no_snapshot, keep } => {
                     let kind = kind.unwrap_or_default();
@@ -1624,7 +1666,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         }
         Cmd::Serve { cmd: Some(ServeCmd::Stop), .. } => spruce_vcs_web::stop(repo),
         Cmd::Serve { cmd: Some(ServeCmd::Status), .. } => spruce_vcs_web::status(repo),
-        Cmd::Serve { cmd: None, port, bind, open, fetch_interval, read_only } => {
+        Cmd::Serve { cmd: None, port, bind, open, fetch_interval, read_only, public_read, public_url } => {
             // with --json, the address goes out as soon as the server listens (it then serves until stopped)
             let json = JSON.load(std::sync::atomic::Ordering::Relaxed);
             let ready: Option<spruce_vcs_web::Ready> = json.then(|| {
@@ -1651,6 +1693,8 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                     fetch_interval,
                     pricing: pricing::of(repo),
                     read_only,
+                    public_read,
+                    public_url,
                     ready,
                 },
             )
@@ -1873,13 +1917,24 @@ fn main() {
         });
     }
     if let Cmd::Agent { cmd: AgentCmd::Flush { session, transcript, delay } } = &cli.cmd {
-        std::process::exit(match agent::flush_cmd(session.clone(), transcript.clone(), *delay) {
+        let done = agent::flush_cmd(session.clone(), transcript.clone(), *delay);
+        if done.is_ok() {
+            write_waiting();
+        }
+        std::process::exit(match done {
             Err(e) if safe::on() => {
                 print::print_err(&e, false, cli.color);
                 e.code()
             }
             _ => 0,
         });
+    }
+    // it only looks: the steps that wait are not written either
+    if let Cmd::Doctor { fix, part } = &cli.cmd {
+        std::process::exit(doctor::main(*fix, part.as_deref(), cli.json, cli.color));
+    }
+    if !cli.json && tells_people(&cli.cmd) {
+        doctor::remind(&cache_root());
     }
     if let Cmd::Cat { remote, spec } = &cli.cmd
         && !cli.json
@@ -1888,6 +1943,7 @@ fn main() {
             print::print_err(&e, false, cli.color);
             std::process::exit(e.code());
         }
+        write_waiting();
         std::process::exit(0);
     }
     // their output is not text for a person
@@ -1902,13 +1958,22 @@ fn main() {
                 }
                 e.code()
             },
-            |()| 0,
+            |()| {
+                write_waiting();
+                0
+            },
         );
         std::process::exit(code);
     }
     if let Cmd::Run { rev, takes, keep, command } = cli.cmd {
         let code = match open_repo() {
-            Ok(repo) => throwaway::main(&repo, throwaway::Args { rev, takes, keep, command }, cli.json, cli.color),
+            Ok(repo) => {
+                let code = throwaway::main(&repo, throwaway::Args { rev, takes, keep, command }, cli.json, cli.color);
+                if code == 0 {
+                    write_waiting();
+                }
+                code
+            }
             Err(e) => {
                 print::print_err(&e, cli.json, cli.color);
                 e.code()
@@ -1920,6 +1985,9 @@ fn main() {
     let lines = cli.json && matches!(&cli.cmd, Cmd::Mark { cmd: Some(MarkCmd::Follow { .. }) });
     let contents = prints_contents(&cli.cmd);
     let result = run(cli.cmd).map(|out| if contents { out } else { safe::shown_out(out) }).map_err(safe::shown_error);
+    if result.is_ok() {
+        write_waiting();
+    }
     // a stuck fsmonitor daemon spruce stopped on the way
     for w in spruce_vcs_core::fsmonitor::take_warnings() {
         safe::say(&format!("warning: {w}"));

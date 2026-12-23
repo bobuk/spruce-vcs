@@ -1,16 +1,19 @@
-//! Journal adapters for coding agents other than Claude Code (Codex CLI, Gemini CLI, Cursor).
+//! Journal adapters for coding agents other than Claude Code (Codex CLI, Antigravity, Pi, Cursor, Gemini CLI).
 //!
 //! Each adapter turns its agent's hook payload into a [`Hook`] with an agent-independent [`Step`]; the
-//! journal logic shared with Claude Code (`agent::handle_step`) records it. Installation merges spruce
-//! hooks into the agent's JSON config (backing it up) and puts the spruce skill into `.agents/skills/`,
-//! which all three agents read.
+//! journal logic shared with Claude Code (`agent::handle_step`) records it, completed from the agent's own session
+//! history where spruce can read that ([`history`]). Installation merges spruce hooks into the agent's JSON config
+//! (backing it up), or writes its extension, and puts the spruce skill where the agent reads it.
 
+pub mod antigravity;
 pub mod codex;
 pub mod cursor;
 pub mod gemini;
+pub mod history;
+pub mod pi;
 
 use crate::agent::{SKILL, load_settings, save_settings};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use spruce_vcs_core::error::{Error, Result, USAGE};
 use spruce_vcs_core::output::Out;
 use spruce_vcs_core::util::one_line;
@@ -73,14 +76,31 @@ pub struct Hook {
     pub cwd: Option<PathBuf>,
     /// Claude Code transcript to import prompts and replies from (Claude-format JSONL only).
     pub transcript: Option<PathBuf>,
-    /// The agent's transcript file to attach at the end of the session (any format).
+    /// The agent's transcript file to attach at the end of the session (any format), and to complete the journal from
+    /// ([`Adapter::history`]).
     pub transcript_file: Option<PathBuf>,
+    /// What the agent calls the turn the step belongs to.
+    pub turn: Option<String>,
+    /// What tells this step from every other one of the session, as the agent's history has it ([`history::Item::id`]).
+    pub source_id: Option<String>,
+    /// The model that wrote a reply.
+    pub model: Option<String>,
     pub step: Step,
 }
 
 impl Hook {
     pub fn new(event: &str, session: &str, step: Step) -> Hook {
-        Hook { event: event.into(), session: session.into(), cwd: None, transcript: None, transcript_file: None, step }
+        Hook {
+            event: event.into(),
+            session: session.into(),
+            cwd: None,
+            transcript: None,
+            transcript_file: None,
+            turn: None,
+            source_id: None,
+            model: None,
+            step,
+        }
     }
 }
 
@@ -92,6 +112,11 @@ pub enum Layout {
     Nested,
     /// `{"version": 1, "hooks": {event: [{"command": .., "timeout": ..}]}}` (Cursor).
     Flat,
+    /// `{<name>: {Event: [{"type": "command", "command": .., "timeout": ..}]}}`, tool events as in `Nested`
+    /// (Antigravity).
+    Named(&'static str),
+    /// No config: a module with this source, which calls the hook itself (Pi).
+    Extension(&'static str),
 }
 
 pub struct Adapter {
@@ -105,19 +130,30 @@ pub struct Adapter {
     pub layout: Layout,
     /// Extra fields for each hook definition (e.g. Gemini's `name`).
     pub extra: &'static [(&'static str, &'static str)],
-    /// The agent's config directory: project (`<repo>/.codex`) or user (`~/.codex`).
-    pub config_dir: fn(global: bool) -> Result<PathBuf>,
+    /// The agent's config directory: of the project with this root (`<repo>/.codex`), or the user's (`~/.codex`).
+    pub config_dir: fn(project: Option<&Path>) -> Result<PathBuf>,
     pub file: &'static str,
     pub parse: fn(&Value) -> Hook,
     /// What to print on stdout for an event (some agents expect JSON).
     pub response: fn(&str) -> Option<&'static str>,
+    /// Its hooks name turns and calls: a step delivered twice is recorded once, the same words said twice are two.
+    pub identities: bool,
+    /// The journal is completed from the agent's session history ([`history::Format`]).
+    pub history: bool,
+    /// How the hooks become active.
     pub note: &'static str,
 }
 
-pub const ADAPTERS: [&Adapter; 3] = [&codex::ADAPTER, &gemini::ADAPTER, &cursor::ADAPTER];
+pub const ADAPTERS: [&Adapter; 5] =
+    [&codex::ADAPTER, &antigravity::ADAPTER, &pi::ADAPTER, &cursor::ADAPTER, &gemini::ADAPTER];
 
 pub fn find(name: &str) -> Option<&'static Adapter> {
     ADAPTERS.iter().copied().find(|a| a.name == name)
+}
+
+/// The adapter whose journal events have this `agent`.
+pub fn of_journal(agent: &str) -> Option<&'static Adapter> {
+    ADAPTERS.iter().copied().find(|a| a.agent == agent)
 }
 
 pub fn supported() -> String {
@@ -132,37 +168,90 @@ pub fn home() -> Result<PathBuf> {
 }
 
 /// `<repo>/<dir>` or `~/<dir>`.
-pub fn dot_dir(global: bool, dir: &str) -> Result<PathBuf> {
-    Ok(if global { home()?.join(dir) } else { crate::open_repo()?.root.join(dir) })
+pub fn dot_dir(project: Option<&Path>, dir: &str) -> Result<PathBuf> {
+    Ok(match project {
+        Some(root) => root.join(dir),
+        None => home()?.join(dir),
+    })
+}
+
+/// The root of the project here, for a setup that is not `global`.
+fn project_of(global: bool) -> Result<Option<PathBuf>> {
+    Ok(if global { None } else { Some(crate::open_repo()?.root) })
+}
+
+/// A hook of spruce's in an agent's config, as it is there.
+pub struct Own {
+    pub event: String,
+    pub matcher: Option<String>,
+    pub command: String,
+    pub timeout: Option<u64>,
 }
 
 impl Adapter {
     pub fn config_path(&self, global: bool) -> Result<PathBuf> {
-        Ok((self.config_dir)(global)?.join(self.file))
+        self.config_path_in(project_of(global)?.as_deref())
     }
 
-    fn needle(&self) -> String {
-        format!("agent hook {}", self.name)
+    /// The file with the hooks: of the project with this root, or the user's.
+    pub fn config_path_in(&self, project: Option<&Path>) -> Result<PathBuf> {
+        Ok((self.config_dir)(project)?.join(self.file))
+    }
+
+    /// Spruce's hooks for this agent in `settings`, in the order of the file.
+    pub fn own_hooks(&self, settings: &Value) -> Vec<Own> {
+        let mut found = vec![];
+        for (event, entries) in self.tables(settings).into_iter().flatten() {
+            for e in entries.as_array().into_iter().flatten().filter(|e| self.is_ours(e)) {
+                let hooks = e["hooks"].as_array().map_or_else(|| vec![e], |hs| hs.iter().collect());
+                for h in hooks.into_iter().filter(|h| self.is_ours(h)) {
+                    found.push(Own {
+                        event: event.clone(),
+                        matcher: e["matcher"].as_str().map(String::from),
+                        command: h["command"].as_str().unwrap_or_default().to_string(),
+                        timeout: h["timeout"].as_u64(),
+                    });
+                }
+            }
+        }
+        found
     }
 
     fn is_ours(&self, entry: &Value) -> bool {
-        let needle = self.needle();
+        let needle = format!("agent hook {}", self.name);
         let ours = |h: &Value| h["command"].as_str().is_some_and(|c| c.contains(&needle));
+        ours(entry) || entry["hooks"].as_array().is_some_and(|hs| hs.iter().any(ours))
+    }
+
+    /// The tables `{event: [entry, …]}` of a config.
+    fn tables<'a>(&self, settings: &'a Value) -> Vec<&'a Map<String, Value>> {
         match self.layout {
-            Layout::Flat => ours(entry),
-            Layout::Nested => entry["hooks"].as_array().is_some_and(|hs| hs.iter().any(ours)),
+            Layout::Named(_) => settings.as_object().into_iter().flatten().filter_map(|(_, v)| v.as_object()).collect(),
+            _ => settings["hooks"].as_object().into_iter().collect(),
         }
     }
 
+    fn has_hook(&self, settings: &Value, event: &str) -> bool {
+        let entries = |t: &&Map<String, Value>| t.get(event).and_then(Value::as_array).cloned().unwrap_or_default();
+        self.tables(settings).iter().flat_map(entries).any(|e| self.is_ours(&e))
+    }
+
     pub fn has_our_hooks(&self, settings: &Value) -> bool {
-        settings["hooks"]
-            .as_object()
-            .is_some_and(|h| h.values().filter_map(Value::as_array).flatten().any(|e| self.is_ours(e)))
+        self.tables(settings)
+            .iter()
+            .flat_map(|t| t.values())
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(|e| self.is_ours(e))
     }
 
     /// Whether spruce hooks for this agent are installed at the given level.
     pub fn installed(&self, global: bool) -> bool {
-        self.config_path(global).ok().and_then(|p| load_settings(&p).ok()).is_some_and(|v| self.has_our_hooks(&v))
+        let Ok(path) = self.config_path(global) else { return false };
+        match self.layout {
+            Layout::Extension(_) => std::fs::read_to_string(path).is_ok_and(|t| t.starts_with(pi::MARK)),
+            _ => load_settings(&path).is_ok_and(|v| self.has_our_hooks(&v)),
+        }
     }
 
     fn entry(&self, cmd: &str, matcher: Option<&str>, timeout: u64) -> Value {
@@ -171,53 +260,181 @@ impl Adapter {
             h[*k] = json!(v);
         }
         let mut e = match self.layout {
-            Layout::Flat => h,
             Layout::Nested => json!({ "hooks": [h] }),
+            Layout::Named(_) if matcher.is_some() => json!({ "hooks": [h] }),
+            _ => h,
         };
         if let Some(m) = matcher {
             e["matcher"] = json!(m);
         }
         e
     }
+
+    fn skill_dir(&self, global: bool) -> Result<PathBuf> {
+        self.skill_dir_in(project_of(global)?.as_deref())
+    }
+
+    /// Where the agent reads skills: `.agents/skills` in the project; `~/.agents/skills`, but Antigravity
+    /// `~/.gemini/config/skills`; Claude Code next to its settings.
+    pub fn skill_dir_in(&self, project: Option<&Path>) -> Result<PathBuf> {
+        let base = match self.layout {
+            Layout::Named(_) if project.is_none() => (self.config_dir)(None)?,
+            _ if self.name == crate::agent::CLAUDE.name => (self.config_dir)(project)?,
+            _ => dot_dir(project, ".agents")?,
+        };
+        Ok(base.join("skills/spruce"))
+    }
+
+    /// Add what is missing of the hooks to `settings`; the events they were added for.
+    pub fn add_hooks(&self, settings: &mut Value, cmd: &str) -> Result<Vec<&'static str>> {
+        let missing: Vec<_> = self.events.iter().filter(|(ev, ..)| !self.has_hook(settings, ev)).collect();
+        let obj = settings.as_object_mut().expect("object");
+        if self.layout == Layout::Flat && !obj.contains_key("version") {
+            obj.insert("version".into(), json!(1));
+        }
+        if missing.is_empty() {
+            return Ok(vec![]);
+        }
+        let key = match self.layout {
+            Layout::Named(name) => name,
+            _ => "hooks",
+        };
+        let table = obj.entry(key).or_insert_with(|| json!({}));
+        let table = table
+            .as_object_mut()
+            .ok_or_else(|| Error::new(USAGE, "bad_settings", format!("\"{key}\" is not an object")))?;
+        let mut added = vec![];
+        for (ev, matcher, timeout) in missing {
+            if let Some(arr) = table.entry(*ev).or_insert_with(|| json!([])).as_array_mut() {
+                arr.push(self.entry(cmd, *matcher, *timeout));
+                added.push(*ev);
+            }
+        }
+        Ok(added)
+    }
+
+    /// Take spruce's hooks out of `settings`, and what is empty without them; how many there were.
+    fn remove_hooks(&self, settings: &mut Value) -> usize {
+        let mut removed = 0;
+        let mut clean = |table: &mut Map<String, Value>| {
+            let before = removed;
+            for arr in table.values_mut().filter_map(Value::as_array_mut) {
+                arr.retain_mut(|e| {
+                    if !self.is_ours(e) {
+                        return true;
+                    }
+                    let Some(hs) = e.get_mut("hooks").and_then(Value::as_array_mut) else {
+                        removed += 1;
+                        return false;
+                    };
+                    let n = hs.len();
+                    hs.retain(|h| !self.is_ours(h));
+                    removed += n - hs.len();
+                    !hs.is_empty()
+                });
+            }
+            if removed > before {
+                table.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
+            }
+            removed > before && table.is_empty()
+        };
+        let Some(obj) = settings.as_object_mut() else { return 0 };
+        match self.layout {
+            Layout::Named(_) => obj.retain(|_, v| !v.as_object_mut().is_some_and(&mut clean)),
+            _ => {
+                if obj.get_mut("hooks").and_then(Value::as_object_mut).is_some_and(&mut clean) {
+                    obj.remove("hooks");
+                }
+            }
+        }
+        removed
+    }
 }
 
-/// `.agents/skills/spruce` at the project or user level (read by Codex, Gemini CLI and Cursor).
-fn skill_dir(global: bool) -> Result<PathBuf> {
-    Ok(dot_dir(global, ".agents")?.join("skills/spruce"))
+/// `<name>.spruce-backup-<time>` next to a file that is about to change.
+pub fn back_up(path: &Path) -> Result<PathBuf> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S");
+    let named = |n: u32| match n {
+        0 => format!("{name}.spruce-backup-{stamp}"),
+        n => format!("{name}.spruce-backup-{stamp}-{n}"),
+    };
+    // a backup of the same second is not written over
+    let free = (0..1000).map(|n| path.with_file_name(named(n))).find(|b| std::fs::symlink_metadata(b).is_err());
+    let b = free.ok_or_else(|| Error::new(USAGE, "backup", format!("too many backups of {}", path.display())))?;
+    std::fs::copy(path, &b)?;
+    Ok(b)
+}
+
+/// Replace a file whole or not at all; one that was there keeps its permissions.
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.spruce-tmp-{}", std::process::id()));
+    let done = (|| {
+        std::fs::write(&tmp, bytes)?;
+        if let Ok(m) = std::fs::metadata(path) {
+            std::fs::set_permissions(&tmp, m.permissions())?;
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(done?)
+}
+
+/// The extension's file: the text there is, if it is one of spruce's.
+fn own_extension(path: &Path) -> Result<Option<String>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path)?;
+    if !text.starts_with(pi::MARK) {
+        let why = format!("{} was not written by spruce: move it away first", path.display());
+        return Err(Error::new(USAGE, "not_ours", why));
+    }
+    Ok(Some(text))
+}
+
+/// Write the extension unless it is there as it should be: whether it was written, and the backup of the one before.
+fn write_extension(path: &Path, source: &str, program: &str) -> Result<(bool, Option<PathBuf>)> {
+    // (a JSON string is a TypeScript one)
+    let text = source.replace("\"__SPRUCE__\"", &serde_json::to_string(program)?);
+    let before = own_extension(path)?;
+    if before.as_deref() == Some(&text) {
+        return Ok((false, None));
+    }
+    let backup = before.map(|_| back_up(path)).transpose()?;
+    std::fs::create_dir_all(path.parent().expect("parent"))?;
+    // whole or not at all: Pi may be starting
+    spruce_vcs_core::journal::write_atomic(path, text.as_bytes())?;
+    Ok((true, backup))
 }
 
 pub fn install(a: &Adapter, global: bool, absolute: bool) -> Result<Out> {
     let path = a.config_path(global)?;
-    let cmd = if absolute || global {
-        format!("'{}' agent hook {}", std::env::current_exe()?.display(), a.name)
+    let exe = (absolute || global).then(std::env::current_exe).transpose()?;
+    let (added, backup) = if let Layout::Extension(source) = a.layout {
+        let program = exe.map_or("spruce".into(), |e| e.display().to_string());
+        let (written, backup) = write_extension(&path, source, &program)?;
+        (if written { a.events.iter().map(|(ev, ..)| *ev).collect() } else { vec![] }, backup)
     } else {
-        format!("spruce agent hook {}", a.name)
+        let cmd = match exe {
+            Some(e) => format!("'{}' agent hook {}", e.display(), a.name),
+            None => format!("spruce agent hook {}", a.name),
+        };
+        let mut settings = load_settings(&path)?;
+        let added = a.add_hooks(&mut settings, &cmd)?;
+        let backup = if added.is_empty() { None } else { save_settings(&path, &settings)? };
+        (added, backup)
     };
-    let mut settings = load_settings(&path)?;
-    let obj = settings.as_object_mut().expect("object");
-    if a.layout == Layout::Flat && !obj.contains_key("version") {
-        obj.insert("version".into(), json!(1));
-    }
-    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
-    let hooks = hooks.as_object_mut().ok_or_else(|| Error::new(USAGE, "bad_settings", "\"hooks\" is not an object"))?;
-    let mut added = vec![];
-    for (ev, matcher, timeout) in a.events {
-        let arr = hooks.entry(*ev).or_insert_with(|| json!([]));
-        let Some(arr) = arr.as_array_mut() else { continue };
-        if arr.iter().any(|e| a.is_ours(e)) {
-            continue;
-        }
-        arr.push(a.entry(&cmd, *matcher, *timeout));
-        added.push(*ev);
-    }
-    let backup = if added.is_empty() { None } else { save_settings(&path, &settings)? };
-    let skill = skill_dir(global)?.join("SKILL.md");
+    let skill = a.skill_dir(global)?.join("SKILL.md");
     let skill_written = std::fs::read_to_string(&skill).ok().as_deref() != Some(SKILL);
     if skill_written {
         std::fs::create_dir_all(skill.parent().expect("parent"))?;
         std::fs::write(&skill, SKILL)?;
     }
-    // Hooks at both levels would record every step twice.
+    // Hooks at both levels run twice for every step.
     let duplicate = a.config_path(!global).ok().filter(|p| *p != path && a.installed(!global));
     let mut human = format!("{} hooks: {} ({} added)", a.title, path.display(), added.len());
     if let Some(b) = &backup {
@@ -234,51 +451,45 @@ pub fn install(a: &Adapter, global: bool, absolute: bool) -> Result<Out> {
         human.push_str("\nhooks act only in repositories set up with spruce");
     }
     if let Some(d) = &duplicate {
-        human.push_str(&format!("\nwarning: spruce hooks are also in {}; steps will be recorded twice", d.display()));
+        let twice = if a.identities {
+            "every hook runs twice (steps are still recorded once)"
+        } else {
+            "steps will be recorded twice"
+        };
+        human.push_str(&format!("\nwarning: spruce hooks are also in {}; {twice}", d.display()));
     }
     let out = Out::new(
         human,
         json!({ "agent": a.name, "settings": path, "added": added, "backup": backup, "skill": skill,
-                "skill_written": skill_written, "duplicate": duplicate }),
+                "skill_written": skill_written, "duplicate": duplicate, "activation": a.note }),
     );
     Ok(if global { out } else { out.next("spruce commit") })
 }
 
 pub fn uninstall(a: &Adapter, global: bool) -> Result<Out> {
     let path = a.config_path(global)?;
-    let mut settings = load_settings(&path)?;
-    let mut removed = 0;
-    if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
-        let needle = a.needle();
-        let ours = |h: &Value| h["command"].as_str().is_some_and(|c| c.contains(&needle));
-        for arr in hooks.values_mut().filter_map(Value::as_array_mut) {
-            match a.layout {
-                Layout::Flat => {
-                    let before = arr.len();
-                    arr.retain(|e| !ours(e));
-                    removed += before - arr.len();
-                }
-                Layout::Nested => {
-                    for e in arr.iter_mut() {
-                        if let Some(hs) = e.get_mut("hooks").and_then(Value::as_array_mut) {
-                            let before = hs.len();
-                            hs.retain(|h| !ours(h));
-                            removed += before - hs.len();
-                        }
-                    }
-                    arr.retain(|e| e["hooks"].as_array().is_none_or(|hs| !hs.is_empty()));
-                }
+    let (removed, backup) = if let Layout::Extension(source) = a.layout {
+        match own_extension(&path) {
+            Ok(Some(text)) => {
+                // everything but the line with the program is as spruce wrote it: nothing of the user's is lost
+                let rest = |t: &str| -> Vec<String> {
+                    t.lines().filter(|l| !l.starts_with("const SPRUCE = ")).map(String::from).collect()
+                };
+                let backup = if rest(&text) == rest(source) { None } else { Some(back_up(&path)?) };
+                std::fs::remove_file(&path)?;
+                (a.events.len(), backup)
             }
+            _ => (0, None),
         }
-        hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
-    }
-    if settings["hooks"].as_object().is_some_and(|h| h.is_empty()) {
-        settings.as_object_mut().expect("object").remove("hooks");
-    }
-    let backup = if removed > 0 { save_settings(&path, &settings)? } else { None };
-    // the skill is shared by all adapters at this level: keep it while another one is installed
-    let shared = ADAPTERS.iter().any(|o| o.name != a.name && o.installed(global));
-    let dir = skill_dir(global)?;
+    } else {
+        let mut settings = load_settings(&path)?;
+        let removed = a.remove_hooks(&mut settings);
+        (removed, if removed > 0 { save_settings(&path, &settings)? } else { None })
+    };
+    // the skill is shared by the adapters that read it there: keep it while another one is installed
+    let dir = a.skill_dir(global)?;
+    let shares = |o: &&&Adapter| o.name != a.name && o.skill_dir(global).is_ok_and(|d| d == dir);
+    let shared = ADAPTERS.iter().filter(shares).any(|o| o.installed(global));
     let skill_removed = !shared
         && std::fs::read_to_string(dir.join("SKILL.md")).is_ok_and(|s| s.starts_with("---\nname: spruce\n"))
         && std::fs::remove_dir_all(&dir).is_ok();
@@ -303,6 +514,11 @@ pub fn opt_path(v: &Value, k: &str) -> Option<PathBuf> {
     v[k].as_str().filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 
+/// A text that names something; an empty one does not.
+pub fn opt_id(v: &Value, k: &str) -> Option<String> {
+    v[k].as_str().filter(|p| !p.is_empty()).map(String::from)
+}
+
 /// `<tool> <its most telling argument>`.
 pub fn tool_summary(tool: &str, input: &Value) -> String {
     let arg = [
@@ -317,6 +533,10 @@ pub fn tool_summary(tool: &str, input: &Value) -> String {
         "absolute_path",
         "dir_path",
         "target_file",
+        // Antigravity
+        "CommandLine",
+        "Path",
+        "Query",
     ]
     .iter()
     .find_map(|k| match &input[*k] {

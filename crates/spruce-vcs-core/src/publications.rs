@@ -1,24 +1,25 @@
-//! `spruce doctor`: what the project's remote really has of journals and records, who can read it there, and how to take
-//! away what says too much (SPEC.md section 6). Only looks: refs are listed on the server itself, not in the
-//! remote-tracking refs, and what has to be read to tell a safe copy from an old one is fetched into a folder that goes
-//! away. Nothing is deleted, here or there, with `--fix` neither. Its answer has names of refs and counts, never what is in
-//! them.
+//! What the project's remote really has of journals and records, who can read it there, and how to take away what says too
+//! much (SPEC.md section 6): the facts of `spruce doctor`. Only looks: refs are listed on the server itself, not in the
+//! remote-tracking refs. What tells a safe copy from an old one is read here when this clone has it, else fetched into a
+//! folder that goes away. Nothing is deleted, here or there. Names of refs and counts come out, never what is in them.
+//!
+//! All of it ends at the time the caller gives. A git or a `gh` that has not answered by then is stopped; what those
+//! started in turn (an ssh) stays in the caller's process group, and is the caller's to stop.
 
 use crate::anonymous::{Kind, is_id};
-use crate::error::Result;
+use crate::error::{Error, GENERAL, Result};
 use crate::git::Git;
-use crate::journal_dest::scrub;
-use crate::ops::throwaway::quote;
-use crate::output::Out;
 use crate::records::{BRANCHES, LOCKS, MARKS, TARGETS};
 use crate::repo::Repo;
-use crate::visibility::{self, Visibility};
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use crate::util::sh_quote;
+use crate::visibility;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::time::Instant;
 
 /// What a ref on the remote is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Class {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
     JournalFull,
     JournalLegacy,
     JournalPublic,
@@ -32,11 +33,12 @@ enum Class {
 
 use Class::*;
 
-const CLASSES: [Class; 9] =
-    [JournalFull, JournalLegacy, JournalPublic, TaskFull, TaskPublic, MarkFull, MarkPublic, Locks, Other];
-
 impl Class {
-    fn key(self) -> &'static str {
+    pub const ALL: [Class; 9] =
+        [JournalFull, JournalLegacy, JournalPublic, TaskFull, TaskPublic, MarkFull, MarkPublic, Locks, Other];
+
+    /// Its name in JSON.
+    pub fn key(self) -> &'static str {
         match self {
             JournalFull => "journals_full",
             JournalLegacy => "journals_legacy_metadata",
@@ -50,7 +52,8 @@ impl Class {
         }
     }
 
-    fn says(self) -> &'static str {
+    /// For a person, after how many there are.
+    pub fn says(self) -> &'static str {
         match self {
             JournalFull => "full journal(s): prompts, output, files, names",
             JournalLegacy => "old metadata journal(s): may hold prompts, commands and names",
@@ -65,7 +68,7 @@ impl Class {
     }
 
     /// It may tell more than a public copy does.
-    fn is_unsafe(self) -> bool {
+    pub fn is_unsafe(self) -> bool {
         matches!(self, JournalFull | JournalLegacy | TaskFull | MarkFull)
     }
 
@@ -103,244 +106,204 @@ impl Class {
     }
 }
 
-struct Found {
-    name: String,
-    class: Class,
-    /// Its content could not be looked at: taken for the worse.
-    unread: bool,
+/// A ref of spruce on a server.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub name: String,
+    pub class: Class,
+    /// Its content could not be looked at: `class` is the worse of what it may be.
+    pub unread: bool,
+}
+
+/// What a server has.
+#[derive(Clone, Debug)]
+pub struct There {
+    /// No ref at all, of code neither.
+    pub empty: bool,
+    pub refs: Vec<Found>,
 }
 
 /// One push URL of the remote.
-struct Server {
-    /// Without a password.
-    url: String,
-    state: Result<(bool, Vec<Found>)>,
+pub struct Server {
+    /// As git resolves it: it may hold a password.
+    pub url: String,
+    /// `None`: no answer in time.
+    pub found: Result<Option<There>>,
 }
 
-/// Every commit of `tip` is one of a public copy, and has nothing but its one file.
-fn all_public(git: &Git, r: &str, tip: &str) -> Result<bool> {
-    let journal = r.starts_with(crate::journal_sync::META_PREFIX);
-    let file = match () {
-        _ if journal => "event.json",
-        _ if r.starts_with(MARKS) => "mark.toml",
-        _ => "branch.toml",
-    };
-    let look = |commits: &[&str]| -> Result<bool> {
-        let specs = commits.iter().flat_map(|c| [c.to_string(), format!("{c}^{{tree}}"), format!("{c}:{file}")]);
-        let objects = git.read_many(&specs.collect::<Vec<_>>())?;
-        Ok(objects.chunks(3).all(|o| {
-            let [Some(commit), Some(tree), Some(text)] = o else { return false };
-            let (Ok(commit), Ok(text)) = (std::str::from_utf8(commit), std::str::from_utf8(text)) else { return false };
-            // one entry: its mode, its name, a NUL and an object id
-            let alone =
-                tree.strip_prefix(format!("100644 {file}\0").as_bytes()).is_some_and(|id| id.len() == tip.len() / 2);
-            alone
-                && match journal {
-                    true => crate::journal_sync::is_public(commit, text),
-                    false => crate::record_public::is_public(r, commit, text),
-                }
-        }))
-    };
-    // (the last one tells most of the time)
-    if !look(&[tip])? {
-        return Ok(false);
+/// Where the project's pushes go, who can read it there and what they send.
+pub struct Destination {
+    /// The object `publication` of commands that publish.
+    pub json: Value,
+    /// The same in one line.
+    pub line: String,
+    /// There was no answer in time. A push asks again and waits longer, so it may send something else than this says.
+    pub late: bool,
+}
+
+/// Asked now; no push goes by this answer.
+pub fn destination(repo: &Repo, until: Instant) -> Destination {
+    let to = visibility::ask(repo, visibility::urls(repo), Some(until));
+    Destination { json: visibility::json(repo, &to), line: visibility::line(repo, &to), late: to.is_late() }
+}
+
+/// What the project's remote has: each push URL is asked now, all at once.
+pub fn servers(repo: &Repo, until: Instant) -> Vec<Server> {
+    let (git, urls) = (&repo.git, visibility::urls(repo));
+    let found: Vec<_> = std::thread::scope(|s| {
+        let asked: Vec<_> = urls.iter().map(|u| s.spawn(move || look(git, u, until))).collect();
+        asked.into_iter().map(|a| a.join().unwrap_or(Ok(None))).collect()
+    });
+    urls.into_iter().zip(found).map(|(url, found)| Server { url, found }).collect()
+}
+
+/// What git answers; `None`: it had not ended by `until`, and was stopped. The message of an error is what git said, and
+/// no more: the caller sorts it.
+fn within(git: &Git, args: &[&str], input: Option<&str>, until: Instant) -> Result<Option<String>> {
+    let args = [&["-c", "core.fsmonitor=false", "-c", "credential.interactive=never"], args].concat();
+    let left = until.saturating_duration_since(Instant::now());
+    let Some(out) = git.spawn_wait(&args, input.map(str::as_bytes), Some(left), &|| true)? else { return Ok(None) };
+    match out.status.success() {
+        true => Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned())),
+        false => Err(Error::new(GENERAL, "git", String::from_utf8_lossy(&out.stderr))),
     }
-    let all = git.run(&["rev-list", tip])?;
-    let all: Vec<&str> = all.lines().collect();
-    for some in all.chunks(200) {
-        if !look(some)? {
-            return Ok(false);
+}
+
+fn look(git: &Git, url: &str, until: Instant) -> Result<Option<There>> {
+    // all of its refs: a server that has none is another thing than one without refs of spruce
+    let Some(text) = within(git, &["ls-remote", "--quiet", "--", url], None, until)? else { return Ok(None) };
+    let all = crate::records::parse(&text, '\t');
+    let (mut refs, mut doubtful) = (vec![], vec![]);
+    // (git makes no ref with a control character; a server may say anything, and names are shown and put into commands)
+    for (name, id) in all.iter().filter(|(name, _)| !name.contains(char::is_control)) {
+        if let Some((class, look)) = Class::of(name) {
+            if look {
+                doubtful.push((refs.len(), id.clone()));
+            }
+            refs.push(Found { name: name.clone(), class, unread: look });
         }
     }
-    Ok(true)
+    // most of them are here already: this clone's own, and those a fetch brought
+    let doubtful = settle(git, &mut refs, doubtful, until);
+    if !doubtful.is_empty() {
+        let _ = bring(git, url, &mut refs, doubtful, until);
+    }
+    Ok(Some(There { empty: all.is_empty(), refs }))
 }
 
-/// Tell the safe ones among `refs` (indexes into `found`, with their ids) from those that only have such a name.
-fn read(repo: &Repo, url: &str, found: &mut [Found], refs: &[(usize, String)]) -> Result<()> {
-    let place = crate::safe::quarantine::Quarantine::to_look(&repo.git)?;
-    let git = place.git();
-    for some in refs.chunks(400) {
+/// Read `doubtful` (indexes into `refs`, with their commits) from the server and settle them.
+fn bring(git: &Git, url: &str, refs: &mut [Found], doubtful: Vec<(usize, String)>, until: Instant) -> Result<()> {
+    let place = crate::safe::quarantine::Quarantine::outside(git)?;
+    for some in doubtful.chunks(400) {
         let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"];
-        args.extend(["--no-auto-maintenance", "--refmap=", url]);
-        args.extend(some.iter().map(|(i, _)| found[*i].name.as_str()));
-        git.run(&args)?;
-    }
-    for (i, id) in refs {
-        let f = &mut found[*i];
-        match all_public(git, &f.name, id) {
-            Ok(true) => f.class = f.class.when_safe(),
-            Ok(false) => {}
-            Err(_) => f.unread = true,
+        args.extend(["--no-auto-maintenance", "--refmap=", "--", url]);
+        args.extend(some.iter().map(|(i, _)| refs[*i].name.as_str()));
+        if within(place.git(), &args, None, until)?.is_none() {
+            break;
         }
     }
+    settle(place.git(), refs, doubtful, until);
     Ok(())
 }
 
-fn look(repo: &Repo, url: &str) -> Server {
-    let listed = || -> Result<(bool, Vec<Found>)> {
-        // all of them: a server that has none is another thing than one without refs of spruce
-        let text = repo.git.run(&["ls-remote", "--quiet", url])?;
-        let all = crate::records::parse(&text, '\t');
-        let (mut found, mut doubtful) = (vec![], vec![]);
-        for (name, id) in &all {
-            if let Some((class, look)) = Class::of(name) {
-                if look {
-                    doubtful.push((found.len(), id.clone()));
-                }
-                found.push(Found { name: name.clone(), class, unread: false });
+/// Tell the safe ones among `doubtful` from those that only have such a name. Returns those `git` has not all of.
+fn settle(git: &Git, refs: &mut [Found], doubtful: Vec<(usize, String)>, until: Instant) -> Vec<(usize, String)> {
+    let named: Vec<(&str, &str)> = doubtful.iter().map(|(i, id)| (refs[*i].name.as_str(), id.as_str())).collect();
+    // what is here, and as the server has it
+    let git = git.with_env("GIT_NO_LAZY_FETCH", "1").with_env("GIT_NO_REPLACE_OBJECTS", "1");
+    let answers = all_public(&git, &named, until);
+    let mut left = vec![];
+    for ((i, id), answer) in doubtful.into_iter().zip(answers) {
+        let f = &mut refs[i];
+        match answer {
+            Some(safe) => (f.unread, f.class) = (false, if safe { f.class.when_safe() } else { f.class }),
+            None => left.push((i, id)),
+        }
+    }
+    left
+}
+
+/// The one file of a record or a step.
+fn file_of(r: &str) -> &'static str {
+    match () {
+        _ if r.starts_with(crate::journal_sync::META_PREFIX) => "event.json",
+        _ if r.starts_with(MARKS) => "mark.toml",
+        _ => "branch.toml",
+    }
+}
+
+/// Of each of `refs` (name, commit): whether every commit of its history is one of a public copy, with nothing but its
+/// file. `None`: not all of that is in the store of `git`, or the time was over.
+fn all_public(git: &Git, refs: &[(&str, &str)], until: Instant) -> Vec<Option<bool>> {
+    let mut answers = vec![None; refs.len()];
+    for file in ["event.json", "branch.toml", "mark.toml"] {
+        let these: Vec<usize> = (0..refs.len()).filter(|i| file_of(refs[*i].0) == file).collect();
+        let Some(one) = these.first().map(|i| refs[*i].0) else { continue };
+        let tips: String = these.iter().map(|i| format!("{}\n", refs[*i].1)).collect();
+        // (a last commit that is not here is left out; what is missing below one that is here makes git fail)
+        let listed = within(git, &["rev-list", "--ignore-missing", "--stdin"], Some(&tips), until);
+        let Ok(Some(listed)) = listed else { continue };
+        let commits: Vec<&str> = listed.lines().collect();
+        let mut read: HashMap<&str, (Option<bool>, Option<String>)> = HashMap::new();
+        for some in commits.chunks(200) {
+            if Instant::now() >= until {
+                break;
             }
+            let specs = some.iter().flat_map(|c| [c.to_string(), format!("{c}^{{tree}}"), format!("{c}:{file}")]);
+            let Ok(objects) = git.read_many(&specs.collect::<Vec<_>>()) else { break };
+            read.extend(some.iter().zip(objects.chunks(3)).map(|(c, o)| (*c, one_public(one, file, c.len() / 2, o))));
         }
-        if !doubtful.is_empty() && read(repo, url, &mut found, &doubtful).is_err() {
-            doubtful.iter().for_each(|(i, _)| found[*i].unread = true);
+        for i in these {
+            let mut at = refs[i].1;
+            answers[i] = loop {
+                match read.get(at) {
+                    Some((Some(true), Some(parent))) => at = parent,
+                    Some((answer, _)) => break *answer,
+                    None => break None,
+                }
+            };
         }
-        Ok((all.is_empty(), found))
+    }
+    answers
+}
+
+/// Whether a commit, its tree and its `file` are those of a public copy, and its parent. `None`: one of them is not here.
+/// `r`: a ref of that kind. `id`: the length of an object id in a tree.
+fn one_public(r: &str, file: &str, id: usize, objects: &[Option<Vec<u8>>]) -> (Option<bool>, Option<String>) {
+    let [Some(commit), Some(tree), text] = objects else { return (None, None) };
+    // one entry: its mode, its name, a NUL and an object id
+    if tree.strip_prefix(format!("100644 {file}\0").as_bytes()).is_none_or(|rest| rest.len() != id) {
+        return (Some(false), None);
+    }
+    let Some(text) = text else { return (None, None) };
+    let (Ok(commit), Ok(text)) = (std::str::from_utf8(commit), std::str::from_utf8(text)) else {
+        return (Some(false), None);
     };
-    Server { url: scrub(url), state: listed().map_err(crate::journal_dest::scrub_error) }
+    let public = match r.starts_with(crate::journal_sync::META_PREFIX) {
+        true => crate::journal_sync::is_public(commit, text),
+        false => crate::record_public::is_public(r, commit, text),
+    };
+    let head = commit.lines().take_while(|l| !l.is_empty());
+    let parent = head.filter_map(|l| l.strip_prefix("parent ")).next().map(String::from);
+    (Some(public), parent)
 }
 
 /// Refs in one command.
 const AT_ONCE: usize = 50;
 
-/// The commands that delete `refs` on the server.
-fn removal(to: &str, refs: &[&str]) -> Vec<String> {
+/// The commands that delete `refs` at `to` (the name of a remote, or an address).
+pub fn removal(to: &str, refs: &[&str]) -> Vec<String> {
     let command = |some: &[&str]| {
-        let names: Vec<String> = some.iter().map(|r| quote(r)).collect();
-        format!("git push {} --delete {}", quote(to), names.join(" "))
+        let names: Vec<String> = some.iter().map(|r| sh_quote(r)).collect();
+        format!("git push {} --delete {}", sh_quote(to), names.join(" "))
     };
     refs.chunks(AT_ONCE).map(command).collect()
 }
 
-const LIMITS: &str = "Deleting a ref does not guarantee that its data is gone: the server may keep the objects and serve \
-                      them by id, and clones, forks, caches and backups made before have them. Ask the host to purge \
-                      them, and revoke every credential that was published.";
-
-/// Refs of one class that are written out for a person; `--json` has all.
-const SHOWN: usize = 20;
-
-impl Server {
-    fn state(&self) -> &'static str {
-        match &self.state {
-            Err(_) => "unreachable",
-            Ok((true, _)) => "empty",
-            Ok((_, found)) if found.is_empty() => "no_publications",
-            Ok(_) => "published",
-        }
-    }
-
-    fn found(&self) -> &[Found] {
-        self.state.as_ref().map(|(_, f)| f.as_slice()).unwrap_or_default()
-    }
-
-    fn cleanup(&self, to: &str) -> Vec<String> {
-        let refs: Vec<&str> = self.found().iter().filter(|f| f.class.is_unsafe()).map(|f| f.name.as_str()).collect();
-        removal(to, &refs)
-    }
-
-    fn json(&self, to: &str) -> Value {
-        // unknown is not zero
-        let mut counts = Value::Null;
-        if self.state.is_ok() {
-            let count = |c: &Class| self.found().iter().filter(|f| f.class == *c).count();
-            counts = CLASSES
-                .iter()
-                .map(|c| (c.key().to_string(), json!(count(c))))
-                .collect::<BTreeMap<_, _>>()
-                .into_iter()
-                .collect();
-        }
-        let refs = self.found().iter().map(|f| json!({ "ref": f.name, "kind": f.class.key(), "checked": !f.unread }));
-        json!({ "url": self.url, "state": self.state(), "error": self.state.as_ref().err().map(|e| e.message.trim()),
-                "counts": counts, "refs": refs.collect::<Vec<_>>(), "cleanup": self.cleanup(to) })
-    }
-
-    fn lines(&self, to: &str, private: bool) -> Vec<String> {
-        let mut lines = vec![match (self.state(), &self.state) {
-            (_, Err(e)) => format!(
-                "{}: cannot be reached, so what is published there is not known: {}",
-                self.url,
-                crate::util::first_line(e.message.trim())
-            ),
-            ("empty", _) => format!("{}: empty, nothing is published there", self.url),
-            ("no_publications", _) => format!("{}: no journals or records of spruce there", self.url),
-            _ => format!("{}:", self.url),
-        }];
-        for c in CLASSES {
-            let of: Vec<&Found> = self.found().iter().filter(|f| f.class == c).collect();
-            if of.is_empty() {
-                continue;
-            }
-            let unread = of.iter().filter(|f| f.unread).count();
-            let more =
-                if unread > 0 { format!(" ({unread} could not be read: taken for the worse)") } else { String::new() };
-            lines.push(format!("  {} {}{more}", of.len(), c.says()));
-            lines.extend(of.iter().take(SHOWN).map(|f| format!("    {}", f.name)));
-            if of.len() > SHOWN {
-                lines.push(format!("    and {} more (--json has all)", of.len() - SHOWN));
-            }
-        }
-        let cleanup = self.cleanup(to);
-        if !cleanup.is_empty() {
-            lines.push(match private {
-                true => "  before this repository is made public, take away what says too much:".into(),
-                false => "  others may read these. To take them away (the full ones stay in this clone):".into(),
-            });
-            lines.extend(cleanup.iter().take(5).map(|c| format!("    {c}")));
-            if cleanup.len() > 5 {
-                lines.push(format!("    and {} more commands (--json has all)", cleanup.len() - 5));
-            }
-        }
-        lines
-    }
-}
-
-/// `spruce doctor`'s part about what is published. A server that is away is told in the answer.
-pub fn doctor(repo: &Repo, out: &mut Out) {
-    let Value::Object(data) = &mut out.data else { return };
-    if !repo.is_spruce() {
-        return;
-    }
-    if !repo.has_remote() {
-        data.insert("publications".into(), json!({ "destination": null, "servers": [], "warning": null }));
-        out.human.push_str("\npublications: no remote, everything stays in this clone");
-        return;
-    }
-    let to = repo.publishing(|| repo.destination());
-    let servers: Vec<Server> = to.urls.iter().map(|u| look(repo, u)).collect();
-    // (with several push URLs `git push <remote>` would ask each of them for refs only one has)
-    let address = |s: &Server| if servers.len() == 1 { repo.remote.clone() } else { s.url.clone() };
-    let policy = visibility::policy(repo, &to);
-    let about = match (&to.repository, &to.reason) {
-        (Some(r), Some(why)) => format!(" (github.com/{r}: {why})"),
-        (Some(r), None) => format!(" (github.com/{r})"),
-        (None, why) => format!(" ({})", why.as_deref().unwrap_or("no answer")),
-    };
-    let mut text = vec![format!("publications: {} is {}{about}", repo.remote, to.visibility.as_str())];
-    let records = match () {
-        _ if repo.local_records() => "tasks and marks: local",
-        _ if to.is_private() => "tasks and marks: as they are",
-        _ => "tasks and marks: anonymous copies",
-    };
-    let journals = match crate::journal_store::in_project(repo) {
-        true => format!("journals: {} ({})", policy.push, visibility::source_text(&policy)),
-        false => "journals: none go there (journal.mode)".into(),
-    };
-    text.push(format!("  policy: {journals}; {records}"));
-    if policy.template {
-        text.push(format!("  {}", visibility::template_text()));
-    }
-    text.extend(servers.iter().flat_map(|s| s.lines(&address(s), to.visibility == Visibility::Private)));
-    let dirty = servers.iter().any(|s| s.found().iter().any(|f| f.class.is_unsafe()));
-    if dirty {
-        text.push(LIMITS.into());
-    }
-    out.human.push_str(&format!("\n{}", text.join("\n")));
-    let list: Vec<Value> = servers.iter().map(|s| s.json(&address(s))).collect();
-    let all = json!({ "destination": visibility::json(repo, &to), "servers": list,
-                      "warning": dirty.then_some(LIMITS) });
-    data.insert("publications".into(), all);
-    // (said above)
-    repo.take_publication_notices();
-}
+/// What deleting them does not do.
+pub const LIMITS: &str = "Deleting a ref does not guarantee that its data is gone: the server may keep the objects and \
+                          serve them by id, and clones, forks, caches and backups made before have them. Ask the host to \
+                          purge them, and revoke every credential that was published.";
 
 #[cfg(test)]
 mod tests {

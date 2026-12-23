@@ -1,9 +1,11 @@
-//! The `--json` output of `status`, `branch list`, `journal`, `log` and `why` is an interface: fields are only ever
+//! The `--json` output of `status`, `branch list`, `journal`, `log`, `why` and `doctor` is an interface: fields are only ever
 //! added. This test records the shape of each (keys and value types, arrays collapsed to their element) in
 //! `tests/snapshots/json-shapes.json` and checks that `docs/json.md` names every field.
 //! After adding a field on purpose: `SPRUCE_UPDATE_SNAPSHOTS=1 cargo test --test json_shapes`, then document it.
 
 mod common;
+#[path = "doctor/world.rs"]
+mod world;
 use common::*;
 use std::collections::BTreeMap;
 
@@ -85,6 +87,33 @@ fn keys(prefix: &str, s: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// `doctor` on a machine made up for it: healthy, with a journal on a remote others may read, and with a repair, a
+/// tracked secret, a lost step, and a remote and a merge driver that do not work.
+fn doctor() -> Value {
+    let mut w = world::World::new().with_agents();
+    let healthy = shape(&w.doctor().json);
+    w.git(&w.app, &["push", "-q", "origin", "HEAD:refs/spruce/journal/s1"]);
+    let healthy = merge(healthy, shape(&w.doctor().json));
+    w.ok(&w.app, &["agent", "install", "claude", "--global"]);
+    std::fs::write(w.home.join(".claude/skills/spruce/SKILL.md"), world::OLD).unwrap();
+    std::fs::write(w.app.join(".env"), "A=1\n").unwrap();
+    w.git(&w.app, &["add", "-f", ".env"]);
+    w.git(&w.app, &["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+    w.git(&w.app, &["config", "merge.spruce-lock.driver", "mine %A"]);
+    w.git(&w.app, &["config", "merge.spruce-code.driver", "'/no/spruce' merge-driver code %O %A %B %P"]);
+    let git = w.bin.join("git").canonicalize().unwrap();
+    let offline = "echo 'Could not resolve host: github.com' >&2; exit 128";
+    let real = format!("exec '{}' \"$@\"", git.display());
+    w.fake("git", &format!("case \" $* \" in *' ls-remote '*) {offline};; esac\n{real}"));
+    w.fake("gh", "echo '{\"visibility\": \"public\", \"private\": false}'");
+    w.set("SPRUCE_TEST_JOURNAL", "queue=enospc;publish=enospc");
+    w.spruce(&w.app, &["journal", "record", "--session", "s1", "--type", "note", "--no-snapshot"]);
+    w.env.clear();
+    let r = w.fix();
+    assert_eq!(r.code, 1, "{:#}", r.json);
+    merge(healthy, shape(&r.json))
+}
+
 #[test]
 fn json_shapes_are_stable_and_documented() {
     let env = Env::new();
@@ -113,6 +142,15 @@ fn json_shapes_are_stable_and_documented() {
         got.insert(name.into(), shape(&env.ok(&dir, args)));
     };
     take("status", &["status"]);
+    // a step that is lost, one that waits, and one that is recorded (the one that waits goes first)
+    let mut steps = vec![];
+    for faults in ["queue=enospc;publish=enospc", "publish=enospc", ""] {
+        let args = ["--json", "journal", "record", "--session", "s1", "--type", "note", "--no-snapshot"];
+        let mut c = env.cmd(env!("CARGO_BIN_EXE_spruce"), &dir, &args);
+        let o = c.env("SPRUCE_TEST_JOURNAL", faults).output().unwrap();
+        steps.push(shape(&serde_json::from_slice(&o.stdout).unwrap()));
+    }
+    take("journal sources", &["journal", "sources"]);
     take("journal list", &["journal", "list", "--session", "s1"]);
     take("journal sessions", &["journal", "sessions"]);
     take("journal show", &["journal", "show", "--session", "s1", "3"]);
@@ -135,6 +173,25 @@ fn json_shapes_are_stable_and_documented() {
     take("mark show", &["mark", "show", "prod"]);
     take("verify", &["verify"]);
     take("op log", &["op", "log"]);
+    // tokens with and without all their counters and a price, and a session that has none
+    let reply = |id: &str, model: &str, usage: Value| {
+        json!({ "type": "assistant", "timestamp": "2026-12-20T10:00:00Z",
+                "message": { "id": id, "model": model, "content": [], "usage": usage } })
+        .to_string()
+            + "\n"
+    };
+    let whole = json!({ "input_tokens": 1000, "output_tokens": 100, "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 0 });
+    let text = reply("m1", "claude-opus-5-5", whole) + &reply("m2", "some-model", json!({ "input_tokens": 1000 }));
+    std::fs::write(&transcript, text).unwrap();
+    env.hook(&dir, json!({ "session_id": "s2", "cwd": dir, "hook_event_name": "UserPromptSubmit", "prompt": "Hm" }));
+    env.hook(
+        &dir,
+        json!({ "session_id": "s2", "cwd": dir, "hook_event_name": "Stop", "last_assistant_message": "Hm" }),
+    );
+    take("journal resync", &["journal", "resync", "--session", "s1"]);
+    take("journal resync all", &["journal", "resync", "--all"]);
+    take("usage", &["usage"]);
     // a check that finds a file and a message in the history and a file in a journal elsewhere, and misses another there
     let secret = format!("gh{}_{}", 'p', "Zt8Qw2".repeat(6));
     std::fs::write(dir.join("bad.txt"), &secret).unwrap();
@@ -148,18 +205,12 @@ fn json_shapes_are_stable_and_documented() {
     let (code, v) = env.spruce(&dir, &["safe", "check", "--history"]);
     assert_eq!(code, 8, "{v:#}");
     got.insert("safe check".into(), shape(&v));
-    // who can read what is published, and what is there: a repository nobody knows, then one that is away
+    // who can read what is published: a repository nobody knows
     let (code, v) = env.spruce(&env.root, &["setup", "other", "--create-remote", "unknown.git"]);
     assert_eq!(code, 0, "{v:#}");
     got.insert("publication".into(), shape(&v["publication"]));
-    let other = env.root.join("other");
-    env.ok(&other, &["start", "--name", "t1", "T1"]);
-    let doctor = || env.ok(&other, &["doctor"])["publications"].clone();
-    let there = shape(&doctor());
-    env.git(&other, &["push", "-q", "origin", "HEAD:refs/spruce/journal/s1"]);
-    let unsafe_there = shape(&doctor());
-    std::fs::remove_dir_all(env.root.join("unknown.git")).unwrap();
-    got.insert("doctor publications".into(), merge(merge(there, unsafe_there), shape(&doctor())));
+    got.insert("doctor".into(), doctor());
+    got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
     for (k, v) in got {

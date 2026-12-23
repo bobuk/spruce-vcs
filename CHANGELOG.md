@@ -16,14 +16,16 @@
     `refs/spruce/marks/mark-<id>`, `refs/marks/mark-<id>`: statuses, commit ids, times. `push = "all"` does not change
     that. This clone keeps the full ones under their names; other clones see the copies.
   - One line on stderr (hooks: `hook.log`) says who can read the remote and what goes there; JSON has it as `publication`.
-  - **`spruce doctor`** lists what the remote has (full journals, old and new metadata, records, marks), with the
-    commands that remove it, and deletes nothing. JSON: `publications`.
+  - **`spruce doctor`** has a check `publications`: what the remote has (full journals, old and new metadata, records,
+    marks), with the commands that remove it. Full ones others may read are a warning. It deletes nothing, and never
+    recommends such a command as the next one to run. JSON: `publications`. Its checks of the journal go by the policy in
+    force: metadata in a public place is `ok`.
   - `spruce setup` is another name of `spruce init`.
 
   **What CM changes.**
   - Nothing to build: `Options`, `Identity`, `Adopt` and the other public structs are as they were, nothing was renamed or
     removed. New on `Repo`: `journal_policy`, `last_publication`, `take_publication_notices`; new modules `visibility` and
-    `publications`. `journal_sync::strip` has the same signature and returns the new, smaller step.
+    `publications` (what `spruce doctor` asks). `journal_sync::strip` has the same signature and returns the new, smaller step.
   - **Machines need `gh`, logged in, in the `PATH` of the process (or in `Options::git_env`)** for a project whose remote is a
     private repository on github.com. Without it records go out anonymous, and another Machine or the host sees
     `task-<id>` instead of the Ticket's branch, with no description and no `external_id`. Projects on another host, or with
@@ -33,6 +35,98 @@
     new there: use this library in the clone that writes them.
   - Each publication starts one `gh` (with a network request, at most 5 seconds). Calls with nothing of journals or
     records to send start none.
+
+- **`spruce doctor` checks everything the work depends on**, in and outside a repository: git's version; the spruce
+  programs `PATH`, hooks and merge drivers lead to; hooks and instructions of Claude Code, Codex, Gemini CLI and Cursor in
+  every place they can be; room and access; the attributes in effect and the merge drivers; whether the remotes can be
+  read and who sees them; the signing key; where the journal goes, and the steps that wait, are missing or were not sent.
+  Each check has a stable `id`, a severity, a reason and the command to run next. Exit 0 with nothing worse than
+  warnings, 6 when only the network or a login is in the way, else 1, always with the whole report. JSON: `checks`, `totals`,
+  `journal` and `repairs` are new, nothing else changed (docs/json.md).
+  - **`--fix` puts back what spruce installs**: instructions of an older spruce nobody changed, missing hooks and missing
+    merge drivers. Each file is copied first and comes with the command that restores it; what git tracks, what was changed
+    by hand and what cannot be read is left and listed.
+  - **`--fix` no longer stops fsmonitor daemons.** Each leaked one comes with the command that stops it.
+  - A repository that is broken is said to be, instead of being passed over. A remote that cannot be reached, a merge driver
+    or hook whose program is gone and the like make it exit 1 or 6, where it always gave 0.
+  - It only looks: steps that wait in the journal's queue are not written by it, as other successful commands do.
+  - Ordinary commands say on stderr, at most once a day for each installation, that the instructions of an agent are from an
+    older spruce. Not with `--json`, in hooks, merge drivers, `journal record`, `import`, `export` and `have`.
+
+  **What CM changes.** Nothing to build. Library: `fsmonitor::doctor_cmd` stops no process any more, also with `fix`; new are
+  `fsmonitor::doctor_out`, `Daemon::stop_command`, `lockmerge::{DriverConfig, DRIVERS, configure_driver}`,
+  `journal_sync::unsent`, `journal_store::{Active, active_place}` and `util::sh_quote`. `Options`, `Identity` and `Adopt` are
+  as they were, and nothing was renamed or removed. A program that runs `spruce doctor --json` has to take exit codes 1 and
+  6 as a report, not as a failure to run.
+
+- **The viewer asks the network to log in.** Whoever reached `spruce serve --bind 0.0.0.0` could read everything, merge and
+  close. Now only a direct connection from the same machine, under a local `Host`, needs no login; everybody else sees
+  nothing until they log in, or reads only, when the viewer runs with `--public-read`.
+  - **`--public-url https://host[:port]`** names the HTTPS reverse proxy on the same machine, the only way to log in. The
+    start prints a one-time code to stderr (10 minutes, one login); the login lasts 8 hours and ends with the process.
+    README, "The viewer from the network", has the proxy configuration and what `--public-read` gives away.
+  - `Host` is checked on every request, GET too, against the address and port the connection really has. A POST needs an
+    `Origin`, or without one a `Referer`, of exactly this server: scripts that sent neither get a 403.
+  - A request with forwarding headers under a local `Host` is refused: a proxy in front of a viewer without
+    `--public-url` used to make its visitors local.
+  - The printed address of an IPv6 `--bind` is one that opens (`http://[::1]:7420/`), and that of a host name is its
+    address.
+
+  **What CM changes.** `spruce_vcs_web::ServeOpts` has the new fields `public_read: bool` and
+  `public_url: Option<String>`: a literal needs them (`false`, `None`). The JSON of `serve` is as it was. Who reads the
+  viewer over a socket sends its address as `Host`. `spruce-vcs-core` did not change.
+
+- **Journals of Codex, Antigravity, Pi and Cursor on a level with Claude Code.** New agents: `spruce agent install
+  antigravity` and `spruce agent install pi` (an extension), in a project or with `--global`. The README has a table of
+  what is recorded of each agent, with the versions it was tested with.
+  - **Codex, Antigravity and Pi journals are completed from the agent's own history**: replies between tool calls,
+    thinking, steps whose hook did not run, and tokens per model, branch and session. A step that both a hook and the
+    history tell counts once, by the agent's ids and then by order; the same words said twice stay two steps.
+  - **`spruce journal resync` reads those three as well.** It recognizes the format, and explains a history that is gone,
+    of another session or not readable (`no_transcript`, `wrong_transcript`, `unsupported_transcript`, exit 2) without
+    touching the journal. With `--all` each skipped session has its `reason`.
+  - **`spruce usage` tells unknown from zero.** `?` is unknown and `+` is "at least"; in JSON `tokens_status`,
+    `cost_status`, `missing_counters` and `unmeasured_sessions` are new, and a counter no request reports is `null`, not 0.
+  - Built-in prices of OpenAI's and Google's models. The fast tier of a model whose fast price is not listed has no
+    price now, instead of the normal one; `[pricing]` still overrides.
+  - `redact` masks the values of an `.env` file that an agent writes through the tools of these agents too.
+  - Cursor: its hooks are as before, with the turn and model kept. It was not tested with the client, and has no tokens and
+    no resync: its hooks carry no counters and its transcript format is not documented.
+
+  **What CM changes.** Only to build, and only where it uses `spruce_vcs_core::usage`: a literal of `usage::Row` needs
+  the new field `missing: Vec<String>` (empty), one of `usage::ModelPrice` the new field `fast_long: Option<Price>`
+  (`None`); `usage::Group` has private fields now, build it with `Default`. `usage::report` and `usage::entries` stay;
+  `usage::counted` with `usage::report_of` also know the sessions without tokens. `Options`, `Identity` and `Adopt` are as
+  they were, and nothing was renamed or removed. A reader of `spruce usage --json` must accept `null` in the counters.
+- **A journal step that cannot be written is kept and written later.** A full disk, a journal somebody else holds locked
+  or a process stopped half-way left a hole in the history of the agent and in `spruce why`. Now a step is first accepted
+  into a private queue of its journal source, then published; what stays in the queue is written by the next successful
+  `spruce` command, whatever it is, in its order and as it was: its time, attachments and snapshot, once, whatever was
+  stopped in between. Nothing is sent by it.
+  - A step that not even the queue takes is **skipped**, and noted without its contents in a file whose room was taken in
+    advance. A hook, `spruce journal record` and `spruce agent flush` go on, with a warning.
+  - `spruce journal`, `spruce journal sources` and `spruce doctor` count the pending and the skipped steps of each source;
+    `spruce journal` lists the losses. JSON: `unrecorded`, `sources[].pending_steps` and `skipped_steps`; `journal record`
+    has `outcome`, `id`, `reason`, `noted`, and `event` is null when the step is not in the journal (yet); `event.id`.
+  - Masks, limits and safe mode hold before the first byte is written and again when a step is written later, by the rules
+    of that moment. What they refuse never waits. `spruce safe check --history` looks into the queue.
+  - `spruce journal prune` takes the waiting steps of a session with it (`pruned[].pending`).
+
+  **What CM changes.**
+  - To build: `journal::Event` has the new field `id: Option<String>`, `journal_store::Source` the new fields
+    `pending_steps` and `skipped_steps`: a literal needs them. `Options`, `Identity`, `Adopt` and `Step` are as they were,
+    nothing was renamed or removed, and `Repo::journal_record(Step) -> Result<Event>` returns only events that are in the
+    journal. It has two new errors, `journal_queued` (do **not** record the step again: it is safe) and `journal_skipped`.
+  - To lose no step: give each step an id of its own and save it with the step **before** the first call, then call the new
+    `Repo::journal_accept(&id, step) -> Result<StepOutcome>`. `Recorded` and `Queued`: spruce has it, forget it. `Skipped`,
+    or no answer because the daemon stopped: call again with the same id, the session gets the step once. An `Err` is about
+    the step, the configuration or safe mode: report it, do not repeat it. Set `Step.time`, so that a repeated call has the
+    time of the step.
+  - Call `Repo::journal_replay()` when the daemon opens a repository, and now and then while its `pending` is not 0: a
+    daemon that uses the library runs no `spruce` command that would do it. `Repo::journal_unrecorded()` has the counts;
+    `Repo::take_journal_warnings()` has the warnings, which are safe to log.
+  - Install the same version on the Machines. An older `spruce` reads the new events, but neither writes nor prunes what
+    waits.
 
 - **One merge policy for every landing: ready, no open change request, enough approvals.** `spruce merge`, `--stack`,
   `--dry-run`, the viewer's button, `Repo::branch_merge` and Python's `merge()` now ask the same of exactly the commit

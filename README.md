@@ -235,11 +235,46 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce merge-driver install [--no-attributes]` | Set up the lock-file and structural merge drivers in this repository: git config, and `.gitattributes` lines for every known lock file and source file type (commit them; or, with `--no-attributes`, put the lines in `<git dir>/info/attributes`: see [No spruce files in the tree](#no-spruce-files-in-the-tree)). In a bare repository only the git config (see [Merging through `git merge-tree`](#merging-through-git-merge-tree-programs-such-as-the-cm-train)). |
 | `spruce merge-driver code O A B PATH` | The structural merge driver, run by git (`%O %A %B %P`) for source files: a line merge first, and where that conflicts a merge by declarations (see "Code merges by declarations"); exit 1 on a conflict. |
 | `spruce merge-driver lock O A B PATH` | The driver itself, run by git (`%O %A %B %P`): regenerates lock file PATH from the merged manifest; exit 1 on a conflict. |
-| `spruce agent install <claude\|codex\|gemini\|cursor> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex: `.codex/` or `$CODEX_HOME` / `~/.codex`; Gemini CLI: `.gemini/` or `~/.gemini`; Cursor: `.cursor/hooks.json` or `~/.cursor`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. `--absolute` makes hooks call this binary by absolute path. |
-| `spruce agent uninstall <claude\|codex\|gemini\|cursor> [--global \| --local]` | Remove spruce hooks and the skill. |
+| `spruce agent install <claude\|codex\|antigravity\|pi\|cursor\|gemini> [--global \| --local] [--absolute]` | Install journal hooks and the spruce skill for an agent. Claude Code: `.claude/settings.json` (default), `.claude/settings.local.json` (`--local`) or `$CLAUDE_CONFIG_DIR` / `~/.claude` (`--global`). Codex, Antigravity, Pi and Cursor: see [What is recorded of each agent](#what-is-recorded-of-each-agent); Gemini CLI: `.gemini/` or `~/.gemini`. Global hooks act only in spruce repositories. Existing config is merged and backed up; installing twice changes nothing. The output says what is left to do before the agent runs the hooks (`activation`). `--absolute` makes hooks call this binary by absolute path. |
+| `spruce agent uninstall <claude\|codex\|antigravity\|pi\|cursor\|gemini> [--global \| --local]` | Remove spruce hooks and the skill. |
 | `spruce completions <bash\|zsh\|fish\|elvish\|powershell>` | Print a shell completion script. |
 | `spruce safe check [--history]` | Look for secrets, unknown binary files and oversized files in what a commit would take now, or in everything the refs reach and the journals hold. See [Safe mode](#safe-mode). |
-| `spruce doctor [--fix]` | git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). In a repository also its tracked secrets: tracked paths whose [path class](#path-classes) is `local`; and what the remote really has of journals, records and marks, who can read it, the policy in force and the commands that take away what says too much ([Public repositories](#public-repositories)): it never deletes any of that itself. JSON: `publications` ([docs/json.md](docs/json.md)), `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`, `tracked_secrets` (`path`, `rule`). |
+| `spruce doctor [--fix]` | Check everything the work depends on: git, the spruce programs, the agents with their hooks and instructions, room and access, merge drivers, remotes, the signing key, the journal, tracked secrets. Changes and sends nothing; `--fix` puts back what spruce installs. See [Checking everything: `spruce doctor`](#checking-everything-spruce-doctor). |
+
+### Checking everything: `spruce doctor`
+
+`spruce doctor` looks at what the work with spruce depends on and says of each thing whether it is `ok`, a `warning` or a
+`blocker`, why, and which command to run next. It works outside a repository too (the machine and your own agent setup).
+`-` marks what does not apply here, and *incomplete* what could not be found out: that is a warning, never "ok".
+
+| Checks | What is looked at |
+|---|---|
+| `git.version`, `spruce.binary`, `spruce.path` | git 2.38 or newer; whether `PATH`, hooks and merge drivers lead to the spruce that is running |
+| `agent.<name>`, `.hooks`, `.command`, `.instructions`, `.duplicate` | Claude Code, Codex, Gemini CLI and Cursor, if they are here: hooks and the spruce instructions for you (`global`), for the project and in Claude Code's `local` settings. One healthy place is enough. Instructions as an older spruce installed them (`old`) are told from those somebody changed (`changed`) |
+| `repository`, `attributes`, `driver.lock`, `driver.code` | A repository that is broken, not just absent; the `.gitattributes` rules in effect and the merge drivers they name |
+| `disk.*`, `access.*` | Room (a warning below 1 GiB, a blocker at none) and the right to read and write, for the worktree, git, spruce, journal and temporary folders |
+| `remote.project`, `remote.journal` | Whether the remotes can be read: `offline`, `timeout`, `not_authorized`, `missing`, or `missing_or_denied` when the host does not say which |
+| `visibility.*`, `journal.delivery`, `journal.content` | Where the journal goes, whether everybody may read it there (asked with `gh`), and how much of it is sent by the policy in force; full content in a public place is pointed out by itself |
+| `publications` | What the project's remote has of journals, records and marks already. Full ones that others may read are a warning, with the commands that take them away ([Public repositories](#public-repositories)) |
+| `journal.mode`, `.queue`, `.transcripts`, `.unsent` | The settings in effect; steps that wait to be written, finished steps the journal lacks (`spruce journal resync --all` adds them), and sessions not sent yet: three separate counts |
+| `signing` | Whether the key git signs with is ready, locked or missing. Nothing is signed |
+| `fsmonitor`, `paths.secrets`, `repository.metadata` | git's fsmonitor daemons whose repository is gone (macOS); tracked files whose [path class](#path-classes) is `local`; records not on the remote |
+
+It reads only. No agent is started, no ref changes, no step is imported or sent, and nobody is asked for a password. Slow
+questions run at the same time, 3 seconds each and 10 in all; what does not answer by then is stopped and reported.
+Contents of files, keys, logins and what tools print are never shown.
+
+`spruce doctor --fix` repairs three things: instructions an older spruce installed and nobody changed, hooks missing
+beside other hooks of spruce's, and merge drivers the attributes ask for that git's config lacks. Each file is copied
+first, and the report has the command that puts the copy back. What git tracks, links, files changed by hand and files
+that cannot be read stay as they are and are listed with the reason. **It stops no process**: a leaked fsmonitor daemon
+comes with the command that stops that one.
+
+Exit codes: 0 with nothing worse than warnings, 6 when everything in the way is the network or a login, 1 otherwise. The
+report is complete in each case. For `--json` see [docs/json.md](docs/json.md#spruce-doctor).
+
+Other commands remind you, at most once a day for each installation, when the instructions of an agent are from an older
+spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
 
 ### Working on a task
 
@@ -292,7 +327,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce branch trailers NAME [--by "Name <email>"]` | Print the trailers a landing commit made by another program should end with: `Spruce-Branch`, `Spruce-Head`, `Spruce-Author`, `Spruce-Merged-By`. Library: `spruce_vcs_core::trailers(&BranchMeta)`. |
 | `spruce branch merged NAME --commit SHA [--by "Name <email>"]` | Record that another program landed the branch on main as `SHA`: status `merged`, `merged_as`, `merged_by` (default: you). The commit must be on main. |
 | `spruce revert TARGET [--name NAME]` | Undo a merged task (branch name) or a commit on `main` through a new branch that a human merges. |
-| `spruce serve [--port 7420] [--bind 127.0.0.1] [--open] [--fetch-interval 30] [--read-only]` | Start the web viewer for this repository (one per repository; prints the URL if it already runs). `--port 0` takes any free port; with `--json` the URL, port and pid are printed as one JSON line as soon as it listens. `--read-only` serves pages only: no review, merge or close actions, no background fetch. The theme follows the system; the button at the top right switches auto → light → dark and is remembered in a cookie. |
+| `spruce serve [--port 7420] [--bind 127.0.0.1] [--open] [--fetch-interval 30] [--read-only] [--public-read] [--public-url URL]` | Start the web viewer for this repository (one per repository; prints the URL if it already runs). `--port 0` takes any free port; with `--json` the URL, port and pid are printed as one JSON line as soon as it listens. `--read-only` serves pages only: no review, merge or close actions, no background fetch. `--public-url https://host[:port]` (default: none) names the HTTPS reverse proxy through which one can log in from the network, `--public-read` (default: off) lets the network read without a login ([the viewer from the network](#the-viewer-from-the-network)). The theme follows the system; the button at the top right switches auto → light → dark and is remembered in a cookie. |
 | `spruce serve status` | Whether a viewer is running for this repository. |
 | `spruce serve stop` | Stop it. |
 
@@ -375,16 +410,53 @@ with its files. The cache can be deleted at any time.
 | `spruce journal sources` | The places journals are kept (`journal.mode`): which one takes new sessions, what is not sent yet and why. A session of one of them is `--session <source>:<id>`, or `--session <id> --journal-source <source>`, in every command that takes a session. |
 | `spruce journal show N [--session ID]` | One step in full. |
 | `spruce journal diff N [--session ID] [--stat]` | What step N changed in the working tree. |
-| `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Re-import prompts and replies the journal lacks from the agent transcript and recount token usage. |
+| `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Add the steps the journal lacks from the agent's own history and recount token usage: Claude Code, Codex, Antigravity and Pi. The format is recognized by the file's content. `--transcript` names the file when the journal does not know it or it was moved. A history that is gone, of another session or in a format spruce does not read is explained (with `--all` for each session it skips) and changes nothing. Restored steps have no snapshot. |
 | `spruce journal prune [--older-than 30d] [--dry-run] [--remote] [--journal-source ID]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. When a file of a pruned journal cannot be deleted (`local`, `remote`), it fails with `prune_incomplete` and names what is left; the next prune finishes the work. |
 | `spruce journal export --session ID... \| --prefix TEXT [--have FILE\|-] [--journal-source ID]` | Write sessions as one stream to stdout, whatever source they are in; `--have`: only what the receiver lacks. See [Bringing journals to another computer](#bringing-journals-to-another-computer). |
 | `spruce journal have --session ID... \| --prefix TEXT [--journal-source ID]` | Write what this clone has, for `export --have` in the other one: the last step of each of these sessions, and the ids of the contents of the whole store. |
 | `spruce journal import [--journal-source ID]` | Store the sessions of a stream from stdin. |
 | `spruce journal stats` | Number of sessions and events, and the size of journal objects. |
 | `spruce search WORDS... ["a phrase"] [--type prompt\|message\|tool\|pr\|all] [--branch B] [--session ID] [-n N] [--deep]` | Full-text search of the journal and of PR discussions kept by `spruce pr sync` (case-insensitive, any language), newest first; `--deep` searches tool outputs too. |
-| `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. |
+| `spruce usage [--branch B] [--session ID] [--since 7d]` | Tokens and estimated cost of agent work by model, branch and session. `?` is unknown: the agent does not report it. A cost without a price is `unpriced`. `+` after a number: at least that much, a part is unknown. `0` was measured. |
 | `spruce journal record --type T [--session ID] [--agent NAME] [--summary S] [--data JSON\|-] [--no-snapshot] [--keep]` | Record an event — for agents without built-in hooks. `--keep` marks the session kept: `journal prune` never deletes it, and every later step carries the mark (for programs whose journal is their history, not a trace of finished work). |
 | `spruce journal record [--session ID] STEP\|-` | Record one step given as JSON (a file, or `-` for stdin): `{"session", "kind", "summary", "agent", "data": {…}, "worktree", "exclude": [...], "tree", "branch", "time", "keep"}`. `tree` or `worktree`, not both: `worktree` (relative to the current directory) is snapshotted without the `exclude` paths; `tree` (a tree, a commit or a ref such as `refs/cm/history/t/3`) is the snapshot itself, the worktree is not read, the branch is only `branch` (else none), and a commit's first parent is the snapshot's parent; an unknown tree is `unknown_tree` (exit 2). Without either no snapshot is taken. Several writers may record into one session at once. |
+
+### What is recorded of each agent
+
+Claude Code is the reference: prompts, every reply, tool calls with their results and edits, subagents, tokens and
+cost, from its hooks and its transcript together. The other agents, as of 2026-12-23:
+
+| | Codex CLI | Antigravity CLI | Pi | Cursor |
+|---|---|---|---|---|
+| Tested version | 0.171.0 | 1.6.2 | 1.5.0, also 0.87.1 and 0.79.3 | none, documentation only |
+| Project | `.codex/hooks.json` | `.agents/hooks.json` | `.pi/extensions/spruce.ts` | `.cursor/hooks.json` |
+| `--global` | `$CODEX_HOME/hooks.json` (`~/.codex`) | `~/.gemini/config/hooks.json` | `~/.pi/agent/extensions/spruce.ts` (`$PI_CODING_AGENT_DIR`) | `~/.cursor/hooks.json` |
+| Activation | trust the project, then approve the hooks once in `/hooks` | a new session; `/hooks` lists them | `/reload` or a new session; a project's extension also needs the project trusted (`--approve` without a terminal) | nothing to do: Cursor reloads the file by itself |
+| Prompts | yes | yes | yes | unverified |
+| Intermediate replies | yes, from the history | yes, from the history | yes | unverified |
+| Final replies | yes | yes | yes | unverified |
+| Tools and edits | yes; an edit through a shell `apply_patch` comes from the history, without a snapshot of its own | yes | yes | unverified |
+| End of turn | yes | yes | yes | unverified |
+| Subagents | unverified | unverified: written to the journal of the conversation that started them | unsupported: Pi has none of its own | unverified |
+| Native history | yes: `sessions/**/rollout-*.jsonl` | yes: `transcript.jsonl`, `transcript_full.jsonl` | yes: the session file, not with `--no-session` | unsupported: its format is not documented |
+| Resync | yes | yes | yes | unsupported |
+| Tokens | yes | yes | yes, when the provider reports them | unsupported: its hooks carry none |
+| Cache write tokens | yes | unsupported: not reported, shown as unknown | yes | unsupported |
+| Cost | yes | yes | yes, for the models in the price table | unsupported |
+
+- **yes**: done by the tested version against a local mock of its model's API, and repeated by the test
+  `agent_parity` from recorded hooks and histories. No live model was asked.
+- **unverified**: written from the agent's documentation and tested only with made-up payloads; nobody has seen the
+  agent itself do it.
+- **unsupported**: the agent does not offer it, or not in a documented form. spruce says so and guesses nothing.
+
+A step that both a hook and the history tell is recorded once, by the agent's own ids and, where it has none, by the
+order of equal steps; the same words said twice stay two steps. A step whose hook did not run is added at the next one,
+at its place in the conversation, without a snapshot. An agent's history format can change with any release: a line
+spruce does not know is left out. Prices: [OpenAI](https://developers.openai.com/api/docs/pricing) and
+[Google](https://ai.google.dev/gemini-api/docs/pricing), read on 2026-12-23; `[pricing."<model>"]` in the
+configuration overrides them and adds others. Gemini CLI's hooks are recorded as before, with the last reply of each
+turn and without tokens.
 
 ### Marks (deploy pointers)
 
@@ -438,7 +510,7 @@ tries again (pauses from 25 ms up to 1 s) for up to 30 s; a mark that keeps chan
 | `spruce worktree prune [--dry-run]` | Remove now the worktrees spruce made for merged or closed tasks, by the rules of `worktree.prune_after` but without the age; `--dry-run` lists what would go (and when it would go by itself) and why each other worktree stays (`kept[].kind`: `not_spruce`, `current`, `locked`, `open`, `no_task`, `fresh`, `dirty`, `unsaved`, `touched`, `missing`, `running`). A `spruce run` worktree is kept while its `spruce run` lives (`running`) and removed, at any age and by `--auto` too, once that process is gone. |
 | `spruce run [--rev REV] [--take REV:PATH]... [--keep] -- CMD [ARGS...]` | Run CMD in a throwaway worktree detached at REV (default `HEAD`: committed work only, the dirty tree is not there), next to the others with a `run-` name. Each `--take` checks PATH (a file or a folder, from the root) out from another REV (a commit, a task, `main`); what REV lacks under PATH is removed. The worktree is prepared like a new task worktree (build caches cloned, language rules), CMD runs in the directory that matches the current one with the terminal passed through, and the worktree is removed when CMD ends, also on Ctrl-C or SIGTERM (spruce sends the signal on to CMD and waits for it). The exit code is CMD's (128 + N when signal N ended it, 127 when it cannot start). `--keep` leaves the worktree and prints its path. `--json` prints one line after CMD's output: `rev` (the commit), `rev_name`, `takes`, `dir`, `exit`, `seconds`, `kept`, `command`. The journal gets one `run` event (session `SPRUCE_SESSION`, else the current task's, else `spruce-run`). Example: `spruce run --rev main --take HEAD:tests/regress_test.rs -- cargo test regress`. |
 | `spruce worktree prepare [PATH] [--rule R]...` | Make a worktree ready to build and test again by its language's rule (see below); `--rule` (uv, pip, node, bundler, go, cargo) replaces the configured or detected ones. Never fails: each step reports what it did. |
-| `spruce agent hook <claude\|codex\|gemini\|cursor>` | Hook entry point (reads the agent's hook JSON on stdin); installed by `spruce agent install`. |
+| `spruce agent hook <claude\|codex\|antigravity\|pi\|cursor\|gemini>` | Hook entry point (reads the agent's hook JSON on stdin); installed by `spruce agent install`. |
 
 ## Configuration
 
@@ -630,6 +702,13 @@ spruce push                 # sends them once the journal repository answers
 
 Journals are only ever fast-forwarded: when two clones added different steps to one session, the second push is
 refused, not forced, and both keep what they have.
+
+**When the disk is full.** An agent goes on when its step cannot be written. The step waits in a private queue next to the
+journals of its source (`.git/spruce/journal-spool/`, or `spool/` inside the folder of a `local` or `remote` source), and
+the next successful spruce command (any but `spruce doctor`, which only looks) writes it as it was: its time, its
+contents, its snapshot. The queue is checked and masked like the journal itself, never sent, and pruned with its session. A step that not even the queue
+takes is lost, and says so: `spruce journal` and `spruce doctor` count the pending and the skipped steps of each source,
+and `spruce journal` lists when, in which session, what kind and why, never what was in it.
 
 **Changing the mode.** New sessions go to the new place. Old ones stay where they are, readable and restorable; nothing
 is moved, copied or sent again, and only the active source is exchanged. A session that began in another source is not
@@ -970,10 +1049,12 @@ push = "all"                # or "metadata", or "none"
 - `journal.mode = "local"` and `"remote"` work as before: nothing is sent, or everything goes to the journal repository
   you named (`push` defaults to `all` there; with `metadata` it gets the same copies).
 
-**What is there already.** `spruce doctor` lists the refs on the server itself and tells apart full journals, old metadata
-(up to 0.9.2 it held prompts and tool input), metadata as it is now, full and anonymous records, marks and the lock table:
-how many, which refs, and the command that takes the unsafe ones away. It tells an empty remote from one it cannot reach.
-It never deletes anything there, with `--fix` neither: run the command yourself, for example
+**What is there already.** `spruce doctor` (its check `publications`) lists the refs on the server itself and tells apart full
+journals, old metadata (up to 0.9.2 it held prompts and tool input), metadata as it is now, full and anonymous records,
+marks and the lock table: how many, which refs, and the command that takes the unsafe ones away. It tells an empty remote
+from one it cannot reach. A copy counts as safe once all of its history was looked at; what could not be read in time is
+counted as the worse kind, and no command names it. It never deletes anything there, with `--fix` neither, and does not put
+such a command among the ones it recommends to run next: run it yourself, for example
 
 ```sh
 git push origin --delete refs/spruce/journal/<session> refs/spruce/branches/<branch>
@@ -1177,8 +1258,9 @@ Links that stay valid, for tools to point at: `/branch/<name>`, `/journal/<sessi
   agent currently working in each.
 - **Branches** (`/branches`, `/branch/<name>`) — the review page of a task: status, description, the prompts behind it,
   the agent's steps, overlaps with other branches, review comments and the diff against `main`, with buttons to
-  merge, comment, request changes, close and reopen. Forms are protected by a per-server token and an Origin check;
-  the server listens on 127.0.0.1 by default.
+  merge, comment, request changes, close and reopen. Forms are protected by a per-server token and a check that the
+  request comes from a page of this very server (`Origin`, or `Referer` when there is none); the server listens on
+  127.0.0.1 by default.
 - **History** (`/history`, `/commit/<sha>`) — `main` as a list of tasks, with links from trailers to the branch and
   the journal.
 - **Marks** (`/marks`, `/mark/<name>`, linked from History) — every mark with its target, how far behind `main` it
@@ -1190,7 +1272,63 @@ Links that stay valid, for tools to point at: `/branch/<name>`, `/journal/<sessi
 - **Files** (`/tree/<rev>/<path>`) — browse any revision or snapshot; click a line number to see where the line came
   from (`/why`).
 - **Search** (`/search?q=`, the box in the top bar) — prompts, replies and tool calls across all sessions.
-- **Usage** (`/usage`) — tokens and estimated cost by model, branch and session.
+- **Usage** (`/usage`) — tokens and estimated cost by model, branch and session, with the same `?` and `+` as
+  `spruce usage`.
+
+### The viewer from the network
+
+On the machine it runs on, at `http://127.0.0.1:7420/` or `http://localhost:7420/`, the viewer needs no login. Everybody
+else is the network, and by default the network sees nothing: spruce cannot know whether a repository is meant to be
+public. To read and act from elsewhere you log in, through an HTTPS reverse proxy on the same machine:
+
+```sh
+spruce serve --public-url https://spruce.example.com
+```
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name spruce.example.com;
+    ssl_certificate     /etc/ssl/spruce.example.com/fullchain.pem;
+    ssl_certificate_key /etc/ssl/spruce.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:7420;
+        proxy_set_header Host spruce.example.com;
+        proxy_set_header Origin $http_origin;
+    }
+}
+```
+
+- **The port of the viewer stays closed to the network.** Without `--bind` it listens on 127.0.0.1 only, and only the
+  proxy reaches it. When 7420 is taken the viewer takes the next free port: the first line it prints says which.
+- **`Host` is fixed** to the host of `--public-url` (with its port, unless that is 443). It is what tells the visitors of
+  the proxy from you: nginx by itself sends the address of `proxy_pass`, and with that **every visitor would count as
+  local and need no login**. After setting it up, open the public address in a private window: it must ask for a code.
+- **`Origin` arrives as the browser sent it.** Without it, or a `Referer` in its place, no form is accepted.
+
+**Logging in.** At its start the viewer prints a one-time code to stderr, once. Type it at the public address. It works
+for **10 minutes and for one login**; the login lasts **8 hours**, however much it is used. Both live in the memory of
+the process: **a restart ends the login and prints a new code** (`spruce serve stop`, then start it again), while
+`spruce serve` next to a running viewer changes nothing about it and prints no code. After 5 failed logins from one
+address, or 30 from all, within a minute the next ones get a 429 until the minute is over. The address is that of the
+connection, so all visitors of the proxy share one.
+
+**Plain HTTP from the network never logs in.** With `--bind 0.0.0.0` or a network address the port answers there too, but
+it neither asks for a code nor takes one, or a session: it shows how to set up the proxy. The proxy has to run on the same
+machine and connect over loopback, for the same reason.
+
+**Keep the code and the login to yourself.** The code is on the terminal, or wherever you send stderr: a service manager
+keeps it in its log. Do not start the viewer from an agent's session, because the output of its commands goes into the
+journal. The login is the cookie `__Host-spruce-session`; both travel in headers and form bodies, never in a URL, so the
+usual access log of a proxy has neither. Do not add `$http_cookie`, `$sent_http_set_cookie` or `$request_body` to it.
+
+**`--public-read`** lets everybody who reaches the viewer read without a login; actions still need one. Think before you
+turn it on: the pages hold more than the code. **The journal has every prompt as it was typed, the agents' replies, and
+the output of the commands they ran**, with whatever these contain: names of customers, addresses of internal machines,
+tokens a command printed. This holds for unfinished branches and sessions kept only on this computer too.
+
+`--read-only` holds for everybody: who is logged in reads, nobody acts, and nothing is fetched.
 
 ## Worktrees and parallel agents
 

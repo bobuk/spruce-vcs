@@ -28,52 +28,148 @@
     "online": "bool",
     "recommended_next_commands": []
   },
-  "doctor publications": {
-    "destination": {
-      "journal": {
-        "generated_setting": "bool",
-        "push": "string",
-        "source": "string"
-      },
-      "notice": "string",
-      "push_urls": [
-        "string"
-      ],
-      "reason": "string",
-      "records": "string",
-      "remote": "string",
-      "repository": "null",
-      "visibility": "string"
-    },
-    "servers": [
+  "doctor": {
+    "checks": [
       {
-        "cleanup": [
+        "agent": "null|string",
+        "cause": "null|string",
+        "commands": [
           "string"
         ],
-        "counts": {
-          "journals_full": "number",
-          "journals_legacy_metadata": "number",
-          "journals_metadata": "number",
-          "locks": "number",
-          "marks_anonymous": "number",
-          "marks_full": "number",
-          "other": "number",
-          "tasks_anonymous": "number",
-          "tasks_full": "number"
-        },
-        "error": "null|string",
-        "refs": [
-          {
-            "checked": "bool",
-            "kind": "string",
-            "ref": "string"
-          }
-        ],
-        "state": "string",
-        "url": "string"
+        "id": "string",
+        "outcome": "string",
+        "path": "null|string",
+        "reason": "string",
+        "scope": "string",
+        "severity": "null|string",
+        "status": "string"
       }
     ],
-    "warning": "null|string"
+    "error": {
+      "code": "number",
+      "kind": "string",
+      "message": "string"
+    },
+    "fixed": "bool",
+    "fsmonitor_daemons": [],
+    "journal": {
+      "affected_sessions": "number",
+      "affected_subagents": "number",
+      "destination": "string",
+      "enabled": "bool",
+      "mode": "string",
+      "push": "string",
+      "sent": "bool",
+      "storage": "string",
+      "unchecked_sessions": "number",
+      "unrecorded_steps": "number",
+      "unsent_sessions": "number",
+      "visibility": "string"
+    },
+    "leaked": "number",
+    "ok": "bool",
+    "publications": {
+      "destination": {
+        "journal": {
+          "generated_setting": "bool",
+          "push": "string",
+          "source": "string"
+        },
+        "notice": "string",
+        "push_urls": [
+          "string"
+        ],
+        "reason": "string",
+        "records": "string",
+        "remote": "string",
+        "repository": "null|string",
+        "visibility": "string"
+      },
+      "servers": [
+        {
+          "cleanup": [
+            "string"
+          ],
+          "counts": {
+            "journals_full": "number",
+            "journals_legacy_metadata": "number",
+            "journals_metadata": "number",
+            "locks": "number",
+            "marks_anonymous": "number",
+            "marks_full": "number",
+            "other": "number",
+            "tasks_anonymous": "number",
+            "tasks_full": "number"
+          },
+          "error": "null|string",
+          "refs": [
+            {
+              "checked": "bool",
+              "kind": "string",
+              "ref": "string"
+            }
+          ],
+          "state": "string",
+          "url": "string"
+        }
+      ],
+      "warning": "null|string"
+    },
+    "recommended_next_commands": [
+      "string"
+    ],
+    "records": {
+      "conflicted": [],
+      "conflicts": "number",
+      "held": "number",
+      "mode": "string",
+      "pending": "number",
+      "reason": "null"
+    },
+    "repairs": [
+      {
+        "agent": "null|string",
+        "backup": "null|string",
+        "check": "string",
+        "outcome": "string",
+        "path": "null|string",
+        "reason": "string",
+        "restore": "null|string",
+        "scope": "string"
+      }
+    ],
+    "totals": {
+      "blocker": "number",
+      "incomplete": "number",
+      "not_applicable": "number",
+      "ok": "number",
+      "warning": "number"
+    },
+    "tracked_secrets": [
+      {
+        "path": "string",
+        "rule": "string"
+      }
+    ],
+    "unrecorded": [
+      {
+        "losses": [
+          {
+            "id": "string",
+            "reason": "string",
+            "recovered": "bool",
+            "session": "string",
+            "time": "string",
+            "type": "string"
+          }
+        ],
+        "pending": "number",
+        "skipped": "number",
+        "skipped_from": "null|string",
+        "skipped_to": "null|string",
+        "source": "string"
+      }
+    ]
   },
   "journal list": {
     "events": [
@@ -82,7 +178,7 @@
         "changed": "bool",
         "keep": "bool",
         "seq": "number",
-        "snapshot": "string",
+        "snapshot": "null|string",
         "summary": "string",
         "time": "string",
         "type": "string"
@@ -94,7 +190,86 @@
       "string"
     ],
     "session": "string",
+    "source": "string",
+    "unrecorded": [
+      {
+        "losses": [
+          {
+            "id": "string",
+            "reason": "string",
+            "recovered": "bool",
+            "session": "string",
+            "time": "string",
+            "type": "string"
+          }
+        ],
+        "pending": "number",
+        "skipped": "number",
+        "skipped_from": "string",
+        "skipped_to": "string",
+        "source": "string"
+      }
+    ]
+  },
+  "journal record": {
+    "event": {
+      "branch": "string",
+      "changed": "bool",
+      "keep": "bool",
+      "seq": "number",
+      "snapshot": "null",
+      "summary": "string",
+      "time": "string",
+      "type": "string"
+    },
+    "id": "string",
+    "noted": "bool",
+    "ok": "bool",
+    "outcome": "string",
+    "reason": "string",
+    "recommended_next_commands": [
+      "string"
+    ],
     "source": "string"
+  },
+  "journal resync": {
+    "added": "number",
+    "agent": "string",
+    "journal": {
+      "mode": "string",
+      "pushed": "bool",
+      "source": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "session": "string",
+    "source": "string",
+    "transcript": "string"
+  },
+  "journal resync all": {
+    "added": "number",
+    "journal": {
+      "mode": "string",
+      "pushed": "bool",
+      "source": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "sessions": [
+      {
+        "added": "number",
+        "agent": "string",
+        "message": "string",
+        "reason": "string",
+        "session": "string",
+        "skipped": "bool",
+        "source": "string"
+      }
+    ]
   },
   "journal sessions": {
     "ok": "bool",
@@ -119,6 +294,7 @@
       "changed": "bool",
       "data": "object",
       "format": "number",
+      "id": "string",
       "seq": "number",
       "session": "string",
       "snapshot": "string",
@@ -132,6 +308,27 @@
       "string"
     ],
     "source": "string"
+  },
+  "journal sources": {
+    "error": "null",
+    "mode": "string",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "sources": [
+      {
+        "active": "bool",
+        "destination": "null",
+        "id": "string",
+        "mode": "string",
+        "pending": "null",
+        "pending_steps": "number",
+        "sessions": "number",
+        "skipped_steps": "number",
+        "sync_error": "null"
+      }
+    ]
   },
   "log": {
     "commits": [
@@ -327,6 +524,99 @@
     "sparse": "null",
     "status": "string",
     "unresolved_conflicts": []
+  },
+  "usage": {
+    "by_branch": [
+      {
+        "branch": "string",
+        "cache_read": "null|number",
+        "cache_write": "null|number",
+        "cache_write_1h": "null|number",
+        "cost_status": "string",
+        "cost_usd": "number",
+        "input": "null|number",
+        "missing_counters": [
+          "string"
+        ],
+        "output": "null|number",
+        "requests": "number",
+        "tokens_status": "string",
+        "total_tokens": "number",
+        "unmeasured_sessions": "number",
+        "unpriced_tokens": "number"
+      }
+    ],
+    "by_model": [
+      {
+        "cache_read": "number",
+        "cache_write": "number",
+        "cache_write_1h": "number",
+        "cost_status": "string",
+        "cost_usd": "number",
+        "input": "number",
+        "missing_counters": [
+          "string"
+        ],
+        "model": "string",
+        "output": "null|number",
+        "requests": "number",
+        "tokens_status": "string",
+        "total_tokens": "number",
+        "unpriced_tokens": "number"
+      }
+    ],
+    "by_session": [
+      {
+        "cache_read": "null|number",
+        "cache_write": "null|number",
+        "cache_write_1h": "null|number",
+        "cost_status": "string",
+        "cost_usd": "number",
+        "input": "null|number",
+        "missing_counters": [
+          "string"
+        ],
+        "output": "null|number",
+        "requests": "number",
+        "session": "string",
+        "tokens_status": "string",
+        "total_tokens": "number",
+        "unmeasured_sessions": "number",
+        "unpriced_tokens": "number"
+      }
+    ],
+    "cost_is_estimate": "bool",
+    "filter": {
+      "branch": "null",
+      "session": "null",
+      "since": "null"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [],
+    "total": {
+      "cache_read": "number",
+      "cache_write": "number",
+      "cache_write_1h": "number",
+      "cost_status": "string",
+      "cost_usd": "number",
+      "input": "number",
+      "missing_counters": [
+        "string"
+      ],
+      "output": "number",
+      "requests": "number",
+      "scope": "string",
+      "tokens_status": "string",
+      "total_tokens": "number",
+      "unmeasured_sessions": "number",
+      "unpriced_tokens": "number"
+    },
+    "unmeasured_sessions": [
+      "string"
+    ],
+    "unpriced_models": [
+      "string"
+    ]
   },
   "verify": {
     "accepted": "number",

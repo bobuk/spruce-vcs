@@ -37,19 +37,29 @@ pub(crate) enum Target {
 
 /// The kernel's lock on an open file, without waiting: held until the file is closed, so until the process ends in
 /// whatever way. (`File::try_lock` is newer than the Rust this is built with.)
-#[cfg(unix)]
 pub(crate) fn try_lock(f: &File) -> bool {
+    lock_now(f).unwrap_or(false)
+}
+
+/// [`try_lock`]: `Ok(false)` when another has it, an error where files cannot be locked.
+#[cfg(unix)]
+pub(crate) fn lock_now(f: &File) -> std::io::Result<bool> {
     unsafe extern "C" {
         fn flock(fd: i32, operation: i32) -> i32;
     }
     const EXCLUSIVE_NOW: i32 = 2 | 4;
     // SAFETY: the descriptor is open as long as `f` is borrowed
-    unsafe { flock(std::os::fd::AsRawFd::as_raw_fd(f), EXCLUSIVE_NOW) == 0 }
+    if unsafe { flock(std::os::fd::AsRawFd::as_raw_fd(f), EXCLUSIVE_NOW) } == 0 {
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    let other = matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted);
+    if other { Ok(false) } else { Err(e) }
 }
 
 #[cfg(not(unix))]
-pub(crate) fn try_lock(_: &File) -> bool {
-    false
+pub(crate) fn lock_now(_: &File) -> std::io::Result<bool> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// The file in a scratch folder that its owner has locked as long as it lives.
@@ -130,24 +140,35 @@ impl Drop for Place {
 impl Place {
     /// `base`: a scratch folder outside the object store.
     pub(super) fn new(base: &Path, objects: PathBuf) -> Result<Place> {
-        let at = objects.to_string_lossy().into_owned();
-        if at.contains('\n') || at.starts_with('#') || at.starts_with('"') {
-            let why = "the path of the object store cannot be named in an alternates file";
-            return Err(super::cannot("write", "objects", why));
-        }
+        let at = Place::alternate(&objects)?;
         Place::named(base, QUARANTINE, objects)?.with_alternate(&at)
     }
 
     /// [`Place::new`], in the temporary folder of the system when `base` cannot be written: a check that only reads
     /// must work then too.
     pub(super) fn anywhere(base: &Path, objects: PathBuf) -> Result<Place> {
-        let at = objects.to_string_lossy().into_owned();
         Place::new(base, objects.clone()).or_else(|e| {
             if e.slug != "io" {
                 return Err(e);
             }
-            Place::named(&std::env::temp_dir(), "spruce-quarantine", objects).map_err(|_| e)?.with_alternate(&at)
+            Place::outside(objects).map_err(|_| e)
         })
+    }
+
+    /// [`Place::new`] in the temporary folder of the system: nothing in the repository changes, not even for a moment.
+    pub(super) fn outside(objects: PathBuf) -> Result<Place> {
+        let at = Place::alternate(&objects)?;
+        Place::named(&std::env::temp_dir(), "spruce-quarantine", objects)?.with_alternate(&at)
+    }
+
+    /// `objects` as a line of an alternates file.
+    fn alternate(objects: &Path) -> Result<String> {
+        let at = objects.to_string_lossy().into_owned();
+        if at.contains('\n') || at.starts_with('#') || at.starts_with('"') {
+            let why = "the path of the object store cannot be named in an alternates file";
+            return Err(super::cannot("write", "objects", why));
+        }
+        Ok(at)
     }
 
     fn with_alternate(self, at: &str) -> Result<Place> {

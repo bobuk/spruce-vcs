@@ -18,6 +18,7 @@ use crate::error::{Error, GENERAL, INTEGRITY, LOCKED, Result, USAGE};
 use crate::git::{Files, Git, Odb};
 use crate::journal::{self, Event, Events, PREFIX};
 use crate::journal_dest::{self as dest, Dest};
+use crate::journal_spool::{SPOOL, Spool};
 use crate::journal_sync::META_PREFIX;
 use crate::repo::Repo;
 use crate::safe::hold::Target;
@@ -86,6 +87,10 @@ pub struct Source {
     pub pending: Option<usize>,
     /// Why the last exchange with the journal repository failed (`None`: it did not).
     pub sync_error: Option<String>,
+    /// Steps accepted for this source that are not in its journals yet (see [`crate::journal_spool`]).
+    pub pending_steps: usize,
+    /// Steps that could not be kept.
+    pub skipped_steps: u64,
 }
 
 /// One store of journals.
@@ -141,7 +146,7 @@ pub fn short_id(id: &str) -> &str {
     id.get(..from + 8).unwrap_or(id)
 }
 
-fn source_id(key: &str) -> String {
+pub(crate) fn source_id(key: &str) -> String {
     use sha2::Digest;
     let h = sha2::Sha256::digest(key.as_bytes());
     format!("{REMOTE}{}", h.iter().take(6).map(|b| format!("{b:02x}")).collect::<String>())
@@ -167,6 +172,29 @@ pub fn active_id(repo: &Repo) -> Option<String> {
     active(repo).ok().map(|s| s.id().to_string())
 }
 
+/// Where new sessions go, for `spruce doctor`: nothing is made, sent or written.
+#[derive(Clone, Debug)]
+pub struct Active {
+    /// The id of the source.
+    pub id: String,
+    pub mode: Mode,
+    /// The folder on this machine that holds the steps; it may not be there yet.
+    pub dir: PathBuf,
+    /// The journal repository as git gets it (`journal.mode = "remote"`): checked, also behind ssh host aliases.
+    pub url: Option<String>,
+}
+
+/// The active source. An error says why nothing can be recorded or exchanged with this configuration.
+pub fn active_place(repo: &Repo) -> Result<Active> {
+    let store = active(repo)?;
+    let (dir, url) = match &store {
+        Store::Project => (repo.common_dir.join("objects"), None),
+        Store::Local(l) => (l.dir.clone(), None),
+        Store::Remote(r) => (r.dir.clone(), Some(crate::journal_sync::address(repo, r)?)),
+    };
+    Ok(Active { id: store.id().to_string(), mode: store.mode(), dir, url })
+}
+
 /// The git databases of journals under a common git directory: (folder, source id, destination).
 pub(crate) fn remote_dirs(common_dir: &Path) -> Vec<(PathBuf, String, String)> {
     let mut found = vec![];
@@ -184,6 +212,28 @@ pub(crate) fn remote_dirs(common_dir: &Path) -> Vec<(PathBuf, String, String)> {
     found
 }
 
+/// The sources of `journal.mode = "remote"` that have no git database yet, only steps that wait for one or a note on
+/// steps that were lost: (folder, source id, destination).
+pub(crate) fn queued_dirs(common_dir: &Path) -> Vec<(PathBuf, String, String)> {
+    let all = std::fs::read_dir(common_dir.join("spruce/journal-remotes")).into_iter().flatten().flatten();
+    let mut found: Vec<(PathBuf, String, String)> = all
+        .map(|e| e.path())
+        .filter(|p| !p.join("HEAD").is_file())
+        .filter_map(|dir| {
+            let id = dir.file_name()?.to_str()?.to_string();
+            let key = std::fs::read_to_string(dir.join(SPOOL).join("destination")).ok()?.trim_end().to_string();
+            (source_id(&key) == id).then_some((dir, id, key))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The session has steps in `store`, or some that wait to be written there.
+pub(crate) fn known(repo: &Repo, store: &Store, session: &str) -> bool {
+    store.has(repo, session) || Spool::of(repo, store).has(session)
+}
+
 /// The stores beside the project's that exist on disk.
 fn others(repo: &Repo) -> Vec<Store> {
     let mut found = vec![];
@@ -191,7 +241,7 @@ fn others(repo: &Repo) -> Vec<Store> {
     if local.dir.is_dir() {
         found.push(Store::Local(local));
     }
-    let remotes = remote_dirs(&repo.common_dir).into_iter();
+    let remotes = remote_dirs(&repo.common_dir).into_iter().chain(queued_dirs(&repo.common_dir));
     found.extend(remotes.map(|(dir, id, key)| Store::Remote(Arc::new(RemoteStore::new(repo, id, dir, key, None)))));
     found
 }
@@ -352,8 +402,8 @@ pub(crate) fn for_append(repo: &Repo, session: &str) -> Result<(Store, String)> 
     }
     let elsewhere: Vec<Store> = all(repo).into_iter().filter(|s| s.id() != store.id()).collect();
     if !elsewhere.is_empty()
-        && !store.has(repo, bare)
-        && let Some(other) = elsewhere.iter().find(|s| s.has(repo, bare))
+        && !known(repo, &store, bare)
+        && let Some(other) = elsewhere.iter().find(|s| known(repo, s, bare))
     {
         return Err(not_continued(bare, other.id(), store.id()));
     }
@@ -380,7 +430,7 @@ pub enum Presence {
 /// [`Presence::Recorded`] one a prune may be next: see [`Repo::completing`].
 pub fn presence(repo: &Repo, session: &str) -> Result<Presence> {
     let (store, bare) = for_append(repo, session)?;
-    if store.has(repo, &bare) {
+    if known(repo, &store, &bare) {
         return Ok(Presence::Recorded);
     }
     // a prune makes its note first, then deletes the steps, the state file and the note: looked at in this order,
@@ -410,9 +460,13 @@ pub fn sources(repo: &Repo) -> Vec<Source> {
     {
         stores.push(a.clone());
     }
+    let counts = crate::journal_spool::counts(repo);
+    let of = |id: &str| counts.iter().find(|c| c.source == id);
     stores
         .iter()
         .map(|s| Source {
+            pending_steps: of(s.id()).map_or(0, |c| c.pending),
+            skipped_steps: of(s.id()).map_or(0, |c| c.skipped),
             id: s.id().to_string(),
             mode: s.mode().as_str().to_string(),
             active: active.as_ref().is_some_and(|a| a.id() == s.id()),
@@ -451,6 +505,9 @@ pub fn sources_cmd(repo: &Repo) -> Result<crate::output::Out> {
         ));
         if let Some(n) = s.pending.filter(|n| *n > 0) {
             human.push_str(&format!("    {n} session(s) with steps not sent yet\n"));
+        }
+        if s.pending_steps > 0 || s.skipped_steps > 0 {
+            human.push_str(&format!("    {} step(s) pending, {} skipped\n", s.pending_steps, s.skipped_steps));
         }
         if let Some(e) = &s.sync_error {
             human.push_str(&format!("    last exchange failed: {e}\n"));
@@ -687,6 +744,27 @@ impl Store {
         let mut writing = Writing::begin(dir)?;
         writing.held = repo.is_safe().then(|| odb.clone());
         Ok(Some(writing))
+    }
+
+    /// The configuration allows the store to be written to. (Asked before anything of a step is kept.)
+    pub fn check_config(&self, repo: &Repo) -> Result<()> {
+        match self {
+            Store::Remote(r) => r.check(repo).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Write the commit of a snapshot taken on the project commit `base`.
+    pub fn write_snapshot(&self, repo: &Repo, tree: &str, base: Option<&str>) -> Result<String> {
+        const MSG: &str = "spruce snapshot";
+        match self.odb() {
+            None => repo.write_commit(tree, &base.map(String::from).into_iter().collect::<Vec<_>>(), MSG),
+            // no parent: the project's history is not part of a journal kept elsewhere
+            Some(odb) => {
+                let base = base.map(|b| format!("\n\n{BASE}{b}")).unwrap_or_default();
+                odb.commit(tree, &[], &repo.identity_string(), &format!("{MSG}{base}"))
+            }
+        }
     }
 
     /// Which store this is for what is held back (see `safe::hold`).
@@ -928,6 +1006,7 @@ impl LocalStore {
         }
         // the step names them
         self.odb.release_held()?;
+        crate::journal_spool::fault("ref")?;
         match std::fs::rename(&tmp.0, self.step_dir(&ev.session, ev.seq)) {
             Ok(()) => Ok(true),
             Err(_) if self.last(&ev.session) != Some(ev.seq - 1) => Ok(false),
@@ -1104,7 +1183,7 @@ impl LocalStore {
             out.left.push(Left::new(&self.dir, "contents not looked through while a snapshot index names them"));
             return Ok(out);
         }
-        match self.sweep() {
+        match self.sweep(Spool::of(repo, &Store::Local(self.clone())).snapshots()) {
             Ok(left) => out.left.extend(left),
             Err(e) if out.left.is_empty() => return Err(e),
             Err(e) => out.left.push(Left::new(&self.dir, e)),
@@ -1113,12 +1192,14 @@ impl LocalStore {
     }
 
     /// Delete the contents no session needs; returns what could not be deleted.
-    fn sweep(&self) -> Result<Vec<Left>> {
+    fn sweep(&self, waiting: Vec<String>) -> Result<Vec<Left>> {
         let mut used: HashSet<String> = HashSet::new();
         let mut todo: Vec<String> = vec![];
         for (s, _) in self.sessions()? {
             todo.extend(self.events(&s)?.iter().filter_map(|(_, e)| e.snapshot.clone()));
         }
+        // steps that wait need theirs too
+        todo.extend(waiting);
         while let Some(c) = todo.pop() {
             if used.insert(c.clone())
                 && let Some((tree, parents)) = self.snapshot(&c)
@@ -1164,6 +1245,8 @@ impl LocalStore {
                 .flatten()
                 .flatten()
                 .map(|e| match e.metadata() {
+                    // (what waits is not in the journal)
+                    Ok(_) if e.file_name() == SPOOL => 0,
                     Ok(m) if m.is_dir() => of(&e.path()),
                     Ok(m) => m.len(),
                     Err(_) => 0,
@@ -1242,6 +1325,7 @@ impl RemoteStore {
         let parents: Vec<String> = tip.map(String::from).into_iter().chain(ev.snapshot.clone()).collect();
         let msg = format!("{}: {}", ev.kind, ev.summary);
         let c = self.odb.commit(&tree, &parents, &repo.identity_string(), &msg)?;
+        crate::journal_spool::fault("ref")?;
         let files = Files::new(&self.dir, &self.dir, self.repo.git.envs()).filter(|_| !self.repo.sha256);
         match journal::update_ref(&self.repo, files.as_ref(), &journal::jref(&ev.session), &c, tip) {
             Ok(()) => Ok(true),
@@ -1271,8 +1355,8 @@ impl RemoteStore {
         self.dir.join("HEAD").is_file()
     }
 
-    /// Make the store when it is not there yet: whole or not at all.
-    pub fn create(&self, repo: &Repo) -> Result<()> {
+    /// The configured destination may be written to; `true`: the store is there already.
+    fn check(&self, repo: &Repo) -> Result<bool> {
         if self.exists() {
             let of = std::fs::read_to_string(self.dir.join("destination")).unwrap_or_default();
             if of.trim_end() != self.key {
@@ -1282,10 +1366,18 @@ impl RemoteStore {
                     format!("the journal store {} belongs to another destination", self.dir.display()),
                 ));
             }
-            return Ok(());
+            return Ok(true);
         }
         if let Some(d) = &self.dest {
             dest::check_aliases(repo, d)?;
+        }
+        Ok(false)
+    }
+
+    /// Make the store when it is not there yet: whole or not at all.
+    pub fn create(&self, repo: &Repo) -> Result<()> {
+        if self.check(repo)? {
+            return Ok(());
         }
         let parent = base(repo).join("journal-remotes");
         private_dir(&parent)?;
@@ -1301,11 +1393,42 @@ impl RemoteStore {
         g.run(&["config", "gc.pruneExpire", "never"])?;
         std::fs::write(tmp.0.join("destination"), format!("{}\n", self.key))?;
         Made::write(&tmp.0, repo.sha256)?;
-        match std::fs::rename(&tmp.0, &self.dir) {
+        // steps may wait there already, with the notes on lost ones: the store takes them in
+        match std::fs::rename(&tmp.0, &self.dir).or_else(|e| match self.dir.join(SPOOL).is_dir() {
+            true => self.fill(&tmp.0),
+            false => Err(e),
+        }) {
             Ok(()) => private_dir(&self.dir),
             Err(_) if self.exists() => self.create(repo), // another process made it
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Move a new store into its folder, which has the queue already: `HEAD` last, with it the store is there.
+    fn fill(&self, made: &Path) -> std::io::Result<()> {
+        let turn = std::fs::File::create(self.dir.join(SPOOL).join("create.lock"))?;
+        let start = Instant::now();
+        while let Ok(false) = crate::safe::hold::lock_now(&turn) {
+            if start.elapsed() > PATIENCE {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if self.exists() {
+            return Ok(()); // another process made it
+        }
+        let parts = std::fs::read_dir(made)?.map(|e| e.map(|e| e.file_name()));
+        let mut parts = parts.collect::<std::io::Result<Vec<_>>>()?;
+        parts.sort_by_key(|n| n == "HEAD");
+        for name in parts {
+            let to = self.dir.join(&name);
+            // left by one that was stopped half way
+            if to.is_dir() {
+                std::fs::remove_dir_all(&to)?;
+            }
+            std::fs::rename(made.join(&name), &to)?;
+        }
+        Ok(())
     }
 
     /// Drop the objects no journal needs any more, after a prune; returns what could not be deleted.
@@ -1318,6 +1441,10 @@ impl RemoteStore {
             left.push(Left::new(&self.dir, "contents not looked through while a snapshot index names them"));
             return Ok(left);
         }
+        // the snapshots of steps that wait get a ref: git deletes what has none
+        let me =
+            Store::Remote(Arc::new(RemoteStore::new(repo, self.id.clone(), self.dir.clone(), self.key.clone(), None)));
+        Spool::of(repo, &me).pin_all(&self.repo)?;
         let start = Instant::now();
         loop {
             // (it only drops objects); a pack the user's configuration would keep whole may hold a pruned journal
@@ -1486,6 +1613,16 @@ impl Store {
         let start = format!("{PRUNED}-");
         let mut tmp = std::fs::read_dir(l.dir.join("tmp")).into_iter().flatten().flatten();
         tmp.any(|e| e.file_name().to_string_lossy().starts_with(&start)).then(Vec::new)
+    }
+
+    /// The step stored in `path` is of a session a prune took, and that prune did not get to it: it was stored before
+    /// the prune began.
+    pub fn pruned_after(&self, repo: &Repo, session: &str, path: &Path) -> bool {
+        let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let Some(began) = time(&unfinished_file(repo, self.id())) else { return false };
+        time(path).is_some_and(|t| t <= began)
+            && self.unfinished(repo).is_some_and(|all| all.iter().any(|s| s == session))
+            && !self.has(repo, session)
     }
 
     /// Before the first deletion of a prune: what a next one has to finish if this one does not.

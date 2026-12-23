@@ -9,6 +9,7 @@ use crate::error::{Error, GENERAL, LOCKED, Result, USAGE};
 use crate::journal::{self, PREFIX};
 use crate::journal_cache::{self as cache, Want};
 use crate::journal_dest as dest;
+use crate::journal_spool::Spool;
 use crate::journal_store::{self as store, Left, LocalStore, Removed, Store};
 use crate::journal_sync::{self as sync, BOTH, META_PREFIX, Ns};
 use crate::meta::{self, Status};
@@ -20,6 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub const DEFAULT_AGE: &str = "30d";
+
+/// How long a prune waits for those who publish steps.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// "30d", "12h", "2w", "90m", "45s"; a bare number is days. Milliseconds.
 pub fn parse_age(s: &str) -> Result<i64> {
@@ -50,6 +54,8 @@ struct Verdict {
     branches: Vec<String>,
     last: String,
     events: usize,
+    /// The steps that wait to be published (their names in the queue).
+    waiting: Vec<String>,
     /// Why the session stays; `None` = prunable.
     keep: Option<String>,
 }
@@ -57,23 +63,28 @@ struct Verdict {
 impl Verdict {
     fn json(&self) -> Value {
         json!({ "session": self.session, "branches": self.branches, "last": self.last, "events": self.events,
-                "on_remote": !self.tracking.is_empty(), "reason": self.keep })
+                "pending": self.waiting.len(), "on_remote": !self.tracking.is_empty(), "reason": self.keep })
     }
 }
 
 /// Look at every session of `from` that has a local journal (and, with `remote`, every session the remote has).
 /// A session is prunable when each task branch it worked on is merged or closed and nothing happened in it
 /// for `limit_ms`. Events on main or outside a branch don't hold a session back; an unknown branch does.
+/// Steps that wait to be published count as the session's own.
 fn evaluate(repo: &Repo, from: &Store, remote: bool, limit_ms: i64) -> Vec<Verdict> {
+    let mut waiting: BTreeMap<String, Vec<(String, journal::Event)>> = BTreeMap::new();
+    for (entry, step) in Spool::of(repo, from).steps(None) {
+        waiting.entry(step.session.clone()).or_default().push((entry.name, step.event(None, None, false)));
+    }
     if let Store::Local(l) = from {
         let all = l.sessions().unwrap_or_default();
         let found = all.into_iter().map(|(s, _)| {
             let evs = l.events(&s).unwrap_or_default();
             (s, vec![], vec![], vec![evs])
         });
-        return judge(repo, found, limit_ms);
+        return judge(repo, found, waiting, limit_ms);
     }
-    let Some(j) = from.refs_repo(repo) else { return vec![] };
+    let Some(j) = from.refs_repo(repo) else { return judge(repo, std::iter::empty(), waiting, limit_ms) };
     let mut refs: BTreeMap<String, (Refs, Refs)> = BTreeMap::new();
     let mut lists = sync::list_all(j, &BOTH.map(|ns| ns.local().to_string()));
     lists.extend(sync::list_all(j, &BOTH.map(|ns| ns.tracking(j))));
@@ -116,7 +127,7 @@ fn evaluate(repo: &Repo, from: &Store, remote: bool, limit_ms: i64) -> Vec<Verdi
         let evs = events.by_ref().take(local.len() + tracking.len()).map(|e| e.unwrap_or_default()).collect();
         (s, local, tracking, evs)
     });
-    let mut all = judge(repo, found, limit_ms);
+    let mut all = judge(repo, found, waiting, limit_ms);
     for v in &mut all {
         if let Some((local, tracking)) = copies.remove(&v.session) {
             v.local.extend(local);
@@ -126,10 +137,12 @@ fn evaluate(repo: &Repo, from: &Store, remote: bool, limit_ms: i64) -> Vec<Verdi
     all
 }
 
-/// The verdicts on sessions: (session, local refs, tracking refs, the events of each of its journals).
+/// The verdicts on sessions: (session, local refs, tracking refs, the events of each of its journals), and the steps
+/// that wait, of these and of others.
 fn judge(
     repo: &Repo,
     found: impl Iterator<Item = (String, Refs, Refs, Vec<journal::Events>)>,
+    mut waiting: BTreeMap<String, Vec<(String, journal::Event)>>,
     limit_ms: i64,
 ) -> Vec<Verdict> {
     let now = chrono::Utc::now().timestamp_millis();
@@ -149,11 +162,22 @@ fn judge(
         all.get_or_init(list).as_ref()
     };
     let mut status: BTreeMap<String, Option<Status>> = BTreeMap::new();
+    let found: Vec<_> = found.collect();
+    let mut queued: Vec<String> = waiting.keys().cloned().collect();
+    queued.retain(|s| !found.iter().any(|(f, ..)| f == s));
+    let found = found.into_iter().chain(queued.into_iter().map(|s| (s, vec![], vec![], vec![])));
     found
-        .map(|(session, local, tracking, journals)| {
+        .map(|(session, local, tracking, mut journals)| {
+            let queued = waiting.remove(&session).unwrap_or_default();
+            let (waiting, queued): (Vec<String>, Vec<(String, journal::Event)>) =
+                queued.into_iter().map(|(n, e)| (n.clone(), (n, e))).unzip();
+
             let (mut branches, mut last, mut events, mut kept) = (BTreeSet::new(), (i64::MIN, String::new()), 0, false);
-            for evs in journals {
+            for evs in &journals {
                 events = events.max(evs.len());
+            }
+            journals.push(std::sync::Arc::new(queued));
+            for evs in journals {
                 for (_, e) in evs.iter() {
                     kept |= e.keep;
                     if let Some(b) = e.branch.as_ref().filter(|b| **b != repo.main) {
@@ -178,13 +202,14 @@ fn judge(
                 };
                 break;
             }
-            if keep.is_none() && events == 0 {
+            if keep.is_none() && events == 0 && waiting.is_empty() {
                 keep = Some("no readable events".into());
             }
             if keep.is_none() && now - last.0 < limit_ms {
                 keep = Some(format!("active since {}", last.1));
             }
-            Verdict { session, local, tracking, branches: branches.into_iter().collect(), last: last.1, events, keep }
+            let branches = branches.into_iter().collect();
+            Verdict { session, local, tracking, branches, last: last.1, events, waiting, keep }
         })
         .collect()
 }
@@ -304,13 +329,54 @@ pub fn prune_source_cmd(
     let mut taken: BTreeSet<String> = unfinished.into_iter().flatten().collect();
     taken.extend(prune.iter().map(|v| v.session.clone()));
     let begin = || from.prune_begins(repo, &prune.iter().map(|v| v.session.as_str()).collect::<Vec<_>>());
+    let spool = Spool::of(repo, &from);
+    // from here to the end nobody publishes a step that waits: one that was read before would bring its session back
+    let turn = || -> Result<Option<std::fs::File>> {
+        let changed = || {
+            Error::new(LOCKED, "locked", "some journals changed while pruning")
+                .next(format!("spruce journal prune{name}"))
+        };
+        if spool.entries(None)?.is_empty() && !spool.pending().is_dir() {
+            return Ok(None);
+        }
+        let turn = spool.publishing(PATIENCE)?.ok_or_else(changed)?;
+        for v in &prune {
+            let now: Vec<String> = spool.entries(Some(&v.session))?.into_iter().map(|e| e.name).collect();
+            if now != v.waiting {
+                return Err(changed());
+            }
+        }
+        Ok(Some(turn))
+    };
+    // the steps of the pruned sessions that wait, and those an earlier prune did not get to
+    let drop_waiting = |taken: &BTreeSet<String>| -> Vec<Left> {
+        let mut names: Vec<String> = prune.iter().flat_map(|v| v.waiting.clone()).collect();
+        for s in taken {
+            let all = spool.entries(Some(s)).unwrap_or_default().into_iter().map(|e| e.name);
+            names.extend(all.filter(|n| from.pruned_after(repo, s, &spool.pending().join(n))));
+        }
+        spool.forget(repo, &from, &names)
+    };
     // what is left is told after everything else was tried
     let mut cleared = Ok(Removed::default());
     if let Store::Local(l) = &from
         && work
     {
+        let _alone = turn()?;
         begin()?;
-        cleared = l.remove(repo, &prune.iter().map(|v| (v.session.clone(), v.events as u64)).collect::<Vec<_>>());
+        let left = drop_waiting(&taken);
+        let gone: Vec<(String, u64)> =
+            prune.iter().filter(|v| v.events > 0).map(|v| (v.session.clone(), v.events as u64)).collect();
+        cleared = l.remove(repo, &gone).map(|mut r| {
+            r.left.extend(left);
+            r
+        });
+    }
+    if from.refs_repo(repo).is_none() && matches!(from, Store::Remote(_)) && work {
+        // nothing but steps that wait
+        let _alone = turn()?;
+        begin()?;
+        cleared = Ok(Removed { moved: false, left: drop_waiting(&taken) });
     }
     if let Some(j) = from.refs_repo(repo).filter(|_| work) {
         if remote {
@@ -344,6 +410,7 @@ pub fn prune_source_cmd(
                 })?;
             }
         }
+        let alone = turn()?;
         begin()?;
         // local journals only if nobody wrote to them meanwhile; tracking refs are mirrors (the push may have
         // dropped them already)
@@ -356,12 +423,15 @@ pub fn prune_source_cmd(
             return Err(Error::new(LOCKED, "locked", "some journal refs changed while pruning")
                 .next(format!("spruce journal prune{name}")));
         }
+        let mut left = drop_waiting(&taken);
+        drop(alone);
         if let Store::Remote(r) = &from {
-            cleared = r.sweep(repo).map(|left| Removed { moved: false, left });
+            left.extend(r.sweep(repo)?);
         }
+        cleared = Ok(Removed { moved: false, left });
     }
     if work {
-        taken.retain(|s| !from.has(repo, s));
+        taken.retain(|s| !store::known(repo, &from, s));
         let dirs = git_dirs(repo);
         let mut files: Vec<PathBuf> = taken.iter().flat_map(|s| state_files(&dirs, from.id(), s)).collect();
         state_removed = files.len();

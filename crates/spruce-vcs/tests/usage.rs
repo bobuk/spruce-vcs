@@ -221,7 +221,7 @@ fn usage_totals_dedupe_branches_cost_and_resync() {
     let addr = first.split("http://").nth(1).unwrap().split('/').next().unwrap().to_string();
     let get = |path: &str| -> String {
         let mut s = std::net::TcpStream::connect(&addr).unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
         let mut resp = String::new();
         std::io::Read::read_to_string(&mut s, &mut resp).unwrap();
         resp
@@ -275,4 +275,39 @@ fn turns_without_a_branch_in_the_transcript_take_the_journals_branch() {
     let v = env.ok(&a, &["usage", "--session", "s9"]);
     assert_eq!(group(&v, "by_branch", "branch", "wt-task")["input"], 1_000, "{v:#}");
     assert_eq!(group(&v, "by_branch", "branch", "(no branch)")["input"], 2_000, "{v:#}");
+}
+
+#[test]
+fn a_counter_that_is_not_reported_is_unknown_and_a_zero_is_a_zero() {
+    let env = Env::new();
+    let a = env.root.join("app");
+    env.ok(&env.root, &["init", "app", "--local-main"]);
+    let t = "2026-12-20T10:00:00Z";
+    let whole = json!({ "input_tokens": 1_000_000, "output_tokens": 0, "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 0 });
+    let count = |session: &str, lines: String| {
+        let tr = env.root.join(format!("{session}.jsonl"));
+        std::fs::write(&tr, prompt(t, "HEAD", "Go") + &lines).unwrap();
+        env.ok(&a, &["journal", "record", "--session", session, "--type", "note", "--no-snapshot"]);
+        env.ok(&a, &["journal", "resync", "--session", session, "--transcript", tr.to_str().unwrap()]);
+    };
+    count("zero", assistant(t, "HEAD", "m1", "claude-opus-5-5", whole.clone()));
+    count("part", assistant(t, "HEAD", "m2", "claude-opus-5-5", json!({ "input_tokens": 1_000_000 })));
+    count("price", assistant(t, "HEAD", "m3", "nobody-knows", whole));
+    let v = env.ok(&a, &["usage"]);
+    let of = |name: &str| {
+        let g = group(&v, "by_session", "session", name);
+        json!([g["output"], g["tokens_status"], g["cost_usd"], g["cost_status"], g["missing_counters"]])
+    };
+    assert_eq!(of("zero"), json!([0, "complete", 4.0, "complete", null]), "{v:#}");
+    assert_eq!(of("part"), json!([null, "partial", 4.0, "partial", ["output"]]), "{v:#}");
+    assert_eq!(of("price"), json!([0, "complete", 0.0, "unknown", null]), "{v:#}");
+    let total = &v["total"];
+    assert_eq!(
+        (&total["output"], &total["tokens_status"], &total["cost_status"]),
+        (&json!(0), &json!("partial"), &json!("partial"))
+    );
+    let out = env.cmd(env!("CARGO_BIN_EXE_spruce"), &a, &["usage", "--session", "price"]).output().unwrap();
+    let human = String::from_utf8_lossy(&out.stdout);
+    assert!(human.contains("unpriced") && !human.contains("$0.00"), "{human}");
 }

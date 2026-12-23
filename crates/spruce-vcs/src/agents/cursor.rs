@@ -1,12 +1,13 @@
 //! Cursor agent hooks: `.cursor/hooks.json` or `~/.cursor/hooks.json` (`"version": 1`, flat hook
 //! definitions, camelCase events, timeouts in seconds). The session is the `conversation_id`; the
 //! project comes from `workspace_roots` (user hooks run in `~/.cursor`). Replies arrive through
-//! `afterAgentResponse`; `stop` carries only the status.
+//! `afterAgentResponse`; `stop` carries only the status. Every payload names the turn (`generation_id`), none has
+//! token counts, and the format of the file at `transcript_path` is not documented: usage stays unknown.
 //!
 //! Cursor also runs Claude Code's hooks from `.claude/settings*.json` with these payloads, so
 //! `spruce agent hook claude` hands them here (and ignores them when Cursor's own hooks are installed).
 
-use super::{Adapter, Hook, Layout, Step, dot_dir, opt_path, s, tool_summary};
+use super::{Adapter, Hook, Layout, Step, dot_dir, opt_id, opt_path, s, tool_summary};
 use serde_json::{Value, json};
 use spruce_vcs_core::journal::sanitize_session;
 use spruce_vcs_core::repo::Repo;
@@ -32,10 +33,13 @@ pub const ADAPTER: Adapter = Adapter {
     ],
     layout: Layout::Flat,
     extra: &[],
-    config_dir: |global| dot_dir(global, ".cursor"),
+    config_dir: |project| dot_dir(project, ".cursor"),
     file: "hooks.json",
     parse,
     response,
+    identities: true,
+    // `transcript_path` has a format Cursor does not describe
+    history: false,
     note: "Cursor reloads hooks.json by itself",
 };
 
@@ -100,5 +104,7 @@ fn parse(v: &Value) -> Hook {
         .or_else(|| v["workspace_roots"][0].as_str().map(PathBuf::from))
         .or_else(|| std::env::var_os("CURSOR_PROJECT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from));
     h.transcript_file = opt_path(v, "transcript_path");
+    h.turn = opt_id(v, "generation_id");
+    h.model = opt_id(v, "model");
     h
 }

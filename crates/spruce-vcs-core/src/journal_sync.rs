@@ -266,18 +266,38 @@ pub(crate) fn fetch_active(repo: &Repo) {
 /// Sessions of the store with steps its repository does not have, by the push policy.
 pub(crate) fn pending(repo: &Repo, r: &RemoteStore) -> usize {
     let push = mode(repo);
-    if push == "none" || !r.exists() {
-        return 0;
-    }
-    let tracked = list_all(&r.repo, &BOTH.map(|ns| ns.tracking(&r.repo)));
-    let made = if push == "metadata" { Made::read(&r.repo) } else { Made::default() };
-    let ids = Ids::existing(&r.repo);
-    let sent = |s: &str| {
+    if push == "none" || !r.exists() { 0 } else { not_there(&r.repo, push == "all") }
+}
+
+/// Sessions with recorded steps the place journals go to does not have, as this clone knows it (nothing is asked, sent
+/// or written): of the project's remote with `journal.mode = "normal"`, of the journal repository with `remote`.
+/// `None`: by the configuration none are sent.
+pub fn unsent(repo: &Repo) -> Result<Option<usize>> {
+    let full = match crate::visibility::chosen(repo).as_ref().map(|p| p.push.as_str()) {
+        Some("all") => true,
+        // (`None`: who can read the remote decides, and nobody is asked here)
+        Some("metadata") | None => false,
+        Some(_) => return Ok(None),
+    };
+    Ok(match store::active(repo)? {
+        Store::Project if repo.has_remote() && !repo.local_records() => Some(not_there(repo, full)),
+        Store::Remote(r) if !repo.opts.local_records => Some(pending(repo, &r)),
+        _ => None,
+    })
+}
+
+/// Sessions in the refs of `repo` that its remote does not have as they are nor, unless they have to go in `full`, as a
+/// public copy of all their steps.
+fn not_there(repo: &Repo, full: bool) -> usize {
+    let tracked = list_all(repo, &BOTH.map(|ns| ns.tracking(repo)));
+    let made = if full { Made::default() } else { Made::read(repo) };
+    let ids = Ids::existing(repo);
+    let copied = |s: &str| {
         let m = made.0.get(s)?;
         (tracked[1].get(&ids.as_ref()?.id(Kind::Session, s)) == Some(&m.copy)).then_some(&m.source)
     };
-    let all = list(&r.repo, PREFIX);
-    all.iter().filter(|(s, c)| tracked[0].get(*s) != Some(*c) && sent(s) != Some(*c)).count()
+    let all = list(repo, PREFIX);
+    all.iter().filter(|(s, c)| tracked[0].get(*s) != Some(*c) && copied(s) != Some(*c)).count()
 }
 
 // ---- push ----
@@ -655,6 +675,8 @@ fn publish(e: &Event, ids: &Ids, main: &str) -> Option<Event> {
         tree: None,
         changed: e.changed,
         keep: e.keep,
+        // (whoever records a step gives it any text it likes)
+        id: None,
     })
 }
 

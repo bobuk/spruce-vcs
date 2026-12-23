@@ -17,6 +17,12 @@ use std::time::{Duration, Instant};
 
 const EARLY: &str = "The early prompt";
 const REPLY: &str = "The reply";
+/// A session of Codex, whose own history is read as a whole every time: 12 steps and 6 requests.
+const ROLLOUT: &str = include_str!("fixtures/agent_parity/codex/history.jsonl");
+
+fn rollout() -> String {
+    ROLLOUT.replace("00000001-0000-4000-8000-000000000000", "s1")
+}
 
 struct World {
     env: Env,
@@ -63,6 +69,10 @@ impl World {
     }
 
     fn with(mode: &str) -> World {
+        World::of(mode, "claude-code")
+    }
+
+    fn of(mode: &str, agent: &str) -> World {
         let env = Env::new();
         let app = env.root.join("app");
         std::fs::create_dir_all(&app).unwrap();
@@ -76,7 +86,7 @@ impl World {
         env.git(&env.root, &["init", "-q", "--bare", "journal.git"]);
         std::fs::write(app.join(".git/spruce/config.toml"), format!("[journal]\nmode = \"{mode}\"\n{remote}")).unwrap();
         let w = World { env, app };
-        w.ok(&["journal", "record", "--type", "note", "--session", "s1", "--summary", "begin"]);
+        w.ok(&["journal", "record", "--type", "note", "--session", "s1", "--agent", agent, "--summary", "begin"]);
         w
     }
 
@@ -252,9 +262,36 @@ fn a_prompt_is_not_lost_when_its_hook_is_killed() {
     assert_eq!((w.count(EARLY), w.count("The next prompt")), (1, 1));
 }
 
+#[test]
+fn a_flush_of_another_agents_history_killed_anywhere_loses_and_doubles_nothing() {
+    let w = World::of("local", "codex");
+    let t = w.file("t.jsonl", &rollout());
+    let steps = || w.ok(&["journal", "list", "--session", "s1"])["events"].as_array().unwrap().len();
+    // before it has read anything
+    let (mut flush, _pipe) = w.reading_flush();
+    flush.kill().unwrap();
+    flush.wait().unwrap();
+    assert_eq!(steps(), 1);
+    // after each of its first events
+    for n in 2..6 {
+        let mut flush = w.flush(&t).spawn().unwrap();
+        until("a step is written", || (steps() >= n).then_some(()));
+        let _ = flush.kill();
+        flush.wait().unwrap();
+    }
+    assert!(w.flush(&t).status().unwrap().success());
+    assert_eq!((steps(), w.requests()), (14, json!(6)), "the note, 12 steps and the tokens");
+    assert_eq!(w.ok(&["journal", "resync", "--session", "s1"])["added"], 0);
+}
+
 fn pruned_meanwhile(mode: &str) {
-    let w = World::with(mode);
-    let t = w.file("t.jsonl", &(user(EARLY) + &reply(REPLY)));
+    pruned_meanwhile_of(mode, "claude-code", user(EARLY) + &reply(REPLY));
+    pruned_meanwhile_of(mode, "codex", rollout());
+}
+
+fn pruned_meanwhile_of(mode: &str, agent: &str, transcript: String) {
+    let w = World::of(mode, agent);
+    let t = w.file("t.jsonl", &transcript);
     // two turns have ended, so two flushes are on their way; the first finds nothing to add
     let (mut first, pipe) = w.reading_flush();
     let v = w.ok(&["journal", "prune", "--older-than", "0s"]);

@@ -1,12 +1,15 @@
 use crate::agents::{self, Hook, Step};
+use crate::native::{self, Live, Placed};
 use serde_json::{Value, json};
 use spruce_vcs_core::error::{Error, Result, USAGE};
 use spruce_vcs_core::journal::is_system_text;
-use spruce_vcs_core::journal::{self, Rec, record, sanitize_session};
+use spruce_vcs_core::journal::{self, Rec, record_step, sanitize_session};
+use spruce_vcs_core::journal_spool::{self, StepId, StepOutcome};
 use spruce_vcs_core::journal_store::{self, Presence};
 use spruce_vcs_core::ops::autopull::{Pulled, publish_turn};
 use spruce_vcs_core::ops::{branch, work};
 use spruce_vcs_core::output::Out;
+use spruce_vcs_core::redact::Redactor;
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::util::{now, one_line};
 use std::collections::HashSet;
@@ -38,15 +41,34 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "EnterPlanMode",
 ];
 
-const HOOK_EVENTS: [(&str, Option<&str>, u64); 7] = [
-    ("SessionStart", None, 30),
-    ("UserPromptSubmit", None, 60),
-    ("PostToolUse", Some("*"), 30),
-    ("SubagentStop", None, 30),
-    ("PreCompact", None, 30),
-    ("Stop", None, 120),
-    ("SessionEnd", None, 120),
-];
+/// Claude Code, described as the other agents are. It is not one of [`agents::ADAPTERS`]: its steps are recorded and its
+/// transcript is read by this module.
+pub(crate) const CLAUDE: agents::Adapter = agents::Adapter {
+    name: "claude",
+    agent: AGENT,
+    title: "Claude Code",
+    events: &[
+        ("SessionStart", None, 30),
+        ("UserPromptSubmit", None, 60),
+        ("PostToolUse", Some("*"), 30),
+        ("SubagentStop", None, 30),
+        ("PreCompact", None, 30),
+        ("Stop", None, 120),
+        ("SessionEnd", None, 120),
+    ],
+    layout: agents::Layout::Nested,
+    extra: &[],
+    config_dir: claude_config_dir,
+    file: "settings.json",
+    parse: claude_hook,
+    response: |_| None,
+    identities: false,
+    history: false,
+    note: "",
+};
+
+/// The settings of a project only its user has (`--local`).
+pub(crate) const CLAUDE_LOCAL: &str = "settings.local.json";
 
 pub(crate) const SKILL: &str = r#"---
 name: spruce
@@ -126,42 +148,42 @@ automatically into the git journal by hooks — you do not need to do anything f
   `spruce op undo [N]` puts them back (a mistaken `close`, `commit` or `push`). Undoing a merge is for humans.
 - `spruce log` lists what landed on main (task, who landed it); `spruce verify` checks main against
   `.spruce/people.toml` (agents never land). `docs/json.md` documents the `--json` fields.
-- Journal hooks exist for Claude Code, Codex, Gemini CLI and Cursor: `spruce agent install <claude|codex|gemini|cursor>`
-  (`--global` for the user config). If your steps are missing from `spruce journal`, suggest it to the user.
+- Journal hooks exist for Claude Code, Codex, Antigravity, Pi, Cursor and Gemini CLI:
+  `spruce agent install <claude|codex|antigravity|pi|cursor|gemini>` (`--global` for the user config). If your steps are missing from `spruce journal`, suggest it to the user.
 - Do not use `git commit`, `git checkout main`, `git rebase` or `git push` directly.
 "#;
 
-/// `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
-fn claude_config_dir() -> Result<PathBuf> {
-    if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+/// The instructions earlier versions of spruce installed, by the SHA-1 of their text, oldest first. When [`SKILL`]
+/// changes, the hash it had is added here: `spruce doctor` and the reminder tell a copy nobody touched by it from one that
+/// was changed by hand.
+pub(crate) const OLD_SKILLS: &[&str] = &[
+    "f761fc289bd2f733975e5a5a5422ca61f76c9da9", // 0.1.0
+    "a26f73d5a6ec68802eb9629ab7241408db419e26",
+    "0c214f2fb8ba218a14c0ff346fe4300f744b51f7",
+    "37dc20dd6645990d17bffc67b0ecade6b8ada091", // 0.7.0
+    "5b06cbae9384cd4b0ec54a62317c2b4d947795ac",
+    "cd889447cd13794e03cf91b077ceb3a8fb1806e3",
+];
+
+/// `<repo>/.claude`; without a project `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
+fn claude_config_dir(project: Option<&Path>) -> Result<PathBuf> {
+    if project.is_none()
+        && let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty())
+    {
         return Ok(PathBuf::from(d));
     }
-    let home = std::env::var_os("HOME").ok_or_else(|| Error::new(USAGE, "no_home", "HOME is not set"))?;
-    Ok(PathBuf::from(home).join(".claude"))
+    agents::dot_dir(project, ".claude")
 }
 
 /// (settings file, directory that holds skills/)
 fn target(global: bool, local: bool) -> Result<(PathBuf, PathBuf)> {
-    if global {
-        let d = claude_config_dir()?;
-        return Ok((d.join("settings.json"), d));
-    }
-    let d = crate::open_repo()?.root.join(".claude");
-    Ok((d.join(if local { "settings.local.json" } else { "settings.json" }), d))
+    let root = if global { None } else { Some(crate::open_repo()?.root) };
+    let d = claude_config_dir(root.as_deref())?;
+    Ok((d.join(if local && !global { CLAUDE_LOCAL } else { CLAUDE.file }), d))
 }
 
 fn is_ours(h: &Value) -> bool {
     h["command"].as_str().is_some_and(|c| c.contains("agent hook claude"))
-}
-
-fn has_our_hooks(settings: &Value) -> bool {
-    settings["hooks"].as_object().is_some_and(|hooks| {
-        hooks
-            .values()
-            .filter_map(Value::as_array)
-            .flatten()
-            .any(|e| e["hooks"].as_array().is_some_and(|hs| hs.iter().any(is_ours)))
-    })
 }
 
 pub(crate) fn load_settings(path: &Path) -> Result<Value> {
@@ -178,18 +200,8 @@ pub(crate) fn load_settings(path: &Path) -> Result<Value> {
 /// Back up the old file next to it, then replace it atomically. Returns the backup path.
 pub(crate) fn save_settings(path: &Path, v: &Value) -> Result<Option<PathBuf>> {
     std::fs::create_dir_all(path.parent().expect("parent"))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let backup = if path.exists() {
-        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S");
-        let b = path.with_file_name(format!("{name}.spruce-backup-{stamp}"));
-        std::fs::copy(path, &b)?;
-        Some(b)
-    } else {
-        None
-    };
-    let tmp = path.with_file_name(format!(".{name}.spruce-tmp"));
-    std::fs::write(&tmp, serde_json::to_string_pretty(v)? + "\n")?;
-    std::fs::rename(&tmp, path)?;
+    let backup = if path.exists() { Some(agents::back_up(path)?) } else { None };
+    agents::replace(path, (serde_json::to_string_pretty(v)? + "\n").as_bytes())?;
     Ok(backup)
 }
 
@@ -226,23 +238,7 @@ pub fn install(agent: String, local: bool, global: bool, absolute: bool) -> Resu
         "spruce agent hook claude".to_string()
     };
     let mut settings = load_settings(&path)?;
-    let obj = settings.as_object_mut().expect("object");
-    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
-    let hooks = hooks.as_object_mut().ok_or_else(|| Error::new(USAGE, "bad_settings", "\"hooks\" is not an object"))?;
-    let mut added = vec![];
-    for (ev, matcher, timeout) in HOOK_EVENTS {
-        let arr = hooks.entry(ev).or_insert_with(|| json!([]));
-        let Some(arr) = arr.as_array_mut() else { continue };
-        if arr.iter().any(|e| e["hooks"].as_array().is_some_and(|hs| hs.iter().any(is_ours))) {
-            continue;
-        }
-        let mut entry = json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": timeout }] });
-        if let Some(m) = matcher {
-            entry["matcher"] = json!(m);
-        }
-        arr.push(entry);
-        added.push(ev);
-    }
+    let added = CLAUDE.add_hooks(&mut settings, &cmd)?;
     let backup = if added.is_empty() { None } else { save_settings(&path, &settings)? };
     let skill = dir.join("skills/spruce/SKILL.md");
     let skill_written = std::fs::read_to_string(&skill).ok().as_deref() != Some(SKILL);
@@ -254,9 +250,9 @@ pub fn install(agent: String, local: bool, global: bool, absolute: bool) -> Resu
     let other = if global {
         crate::open_repo().ok().map(|r| r.root.join(".claude/settings.json"))
     } else {
-        claude_config_dir().ok().map(|d| d.join("settings.json"))
+        CLAUDE.config_path_in(None).ok()
     };
-    let duplicate = other.filter(|p| *p != path && load_settings(p).is_ok_and(|v| has_our_hooks(&v)));
+    let duplicate = other.filter(|p| *p != path && load_settings(p).is_ok_and(|v| CLAUDE.has_our_hooks(&v)));
     let mut human = format!("Claude Code hooks: {} ({} added)", path.display(), added.len());
     if let Some(b) = &backup {
         human.push_str(&format!("\nbackup: {}", b.display()));
@@ -370,9 +366,10 @@ fn record_hook(agent: &str, h: &Hook, from_cursor: bool) -> Result<Option<String
     for line in repo.take_publication_notices() {
         log(&repo, &line);
     }
-    for w in repo.take_journal_warnings() {
-        log(&repo, &w);
+    if done.is_ok() && journal_spool::anything_waits(&repo.root) {
+        repo.journal_replay();
     }
+    tell_warnings(&repo);
     if repo.is_safe() {
         done?;
     }
@@ -383,6 +380,42 @@ fn record_hook(agent: &str, h: &Hook, from_cursor: bool) -> Result<Option<String
         Step::Prompt(p) if !is_system_text(p) => take_note(&repo, &h.session),
         _ => None,
     })
+}
+
+/// What the journal could not do: to the hook log and to whoever sees what the hook says. The agent goes on.
+fn tell_warnings(repo: &Repo) {
+    for w in repo.take_journal_warnings() {
+        log(repo, &w);
+        crate::safe::say(&format!("warning: {w}"));
+    }
+}
+
+/// `r`, but a full disk or a lock does not end the step of the agent: what was not done of the journal goes to the log
+/// (a lost step was noted where `spruce journal` finds it).
+fn go_on<T: Default>(repo: &Repo, r: Result<T>) -> Result<T> {
+    match r {
+        Err(e) if passing(&e) => {
+            log_journal(repo, &e);
+            Ok(T::default())
+        }
+        r => r,
+    }
+}
+
+/// An error of the moment, not of the step.
+pub(crate) fn passing(e: &Error) -> bool {
+    matches!(e.slug.as_str(), journal_spool::SKIPPED | "io" | "git" | "locked" | "busy")
+}
+
+fn log_journal(repo: &Repo, e: &Error) {
+    log(repo, &format!("journal: {} ({})", e.message, e.slug));
+}
+
+/// What the journal has of a session, and what waits to be written there.
+pub(crate) fn so_far(repo: &Repo, session: &str) -> Result<Vec<(String, journal::Event)>> {
+    let mut evs = journal::read_events(repo, session)?;
+    evs.extend(journal_spool::waiting(repo, session).into_iter().map(|e| (String::new(), e)));
+    Ok(evs)
 }
 
 fn log(repo: &Repo, msg: &str) {
@@ -429,13 +462,18 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
         }
     };
     let session = session.as_str();
+    if let Some(a) = agents::of_journal(agent).filter(|a| a.identities) {
+        return handle_named_step(repo, session, a, h);
+    }
     let transcript = h.transcript.as_deref();
     let cfg = repo.config.journal.clone();
-    let rec = |r: Rec| record(repo, session, agent, r).map(|_| ());
+    // whether the step is kept
+    let put = |r: Rec| go_on(repo, record_step(repo, StepId::New, session, agent, r)?.kept().map(|()| true));
+    let rec = |r: Rec| put(r).map(|_| ());
     // what safe mode refuses of the talk so far is told when the step is done: the prompt, the branch and the checkpoint
     // do not wait for it
     let mut refused = None;
-    let mut flush = || put_off(flush_transcript(repo, session, transcript), &mut refused);
+    let mut flush = || go_on(repo, put_off(flush_transcript(repo, session, transcript), &mut refused));
     match &h.step {
         Step::SessionStart { source, model } => {
             let src = source.as_str().unwrap_or("");
@@ -448,12 +486,15 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
             } else {
                 // the transcript may have this prompt already. Its line is passed over here, so it counts as read only
                 // when the prompt is recorded, and until then nobody else reads it
-                let mut read = read_transcript(repo, session, transcript, Reading::Before(prompt))?;
-                put_off(read.refused.take().map_or(Ok(()), Err), &mut refused)?;
-                plan_start(repo, session, prompt)?;
-                let done = rec(Rec::new("prompt", prompt, json!({ "prompt": prompt })).snap());
-                if done.as_ref().map_or_else(spruce_vcs_core::safe::is_refusal, |()| true) {
-                    read.settle(repo, session)?;
+                let read = read_transcript(repo, session, transcript, Reading::Before(prompt)).map(Some);
+                let mut read = go_on(repo, read)?;
+                put_off(read.as_mut().and_then(|r| r.refused.take()).map_or(Ok(()), Err), &mut refused)?;
+                go_on(repo, plan_start(repo, session, prompt))?;
+                let done = put(Rec::new("prompt", prompt, json!({ "prompt": prompt })).snap());
+                if let Some(read) = read
+                    && done.as_ref().map_or_else(spruce_vcs_core::safe::is_refusal, |kept| *kept)
+                {
+                    go_on(repo, read.settle(repo, session))?;
                 }
                 done?;
             }
@@ -463,7 +504,7 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
         }
         Step::Tool { tool, input, output, id, summary, writes } => {
             if *writes {
-                start_if_changed(repo, session, false)?;
+                go_on(repo, start_if_changed(repo, session, false))?;
             }
             let mut data = json!({ "tool": tool, "input": input, "id": id });
             if cfg.record_tool_output {
@@ -473,7 +514,7 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
             r.snapshot = *writes;
             rec(r)?;
         }
-        Step::Message(text) => record_reply_once(repo, session, agent, text)?,
+        Step::Message(text) => go_on(repo, record_reply_once(repo, session, agent, text))?,
         Step::Thinking(text) => {
             if cfg.record_thinking && !text.trim().is_empty() {
                 rec(Rec::new("thinking", text, json!({ "text": text })))?;
@@ -482,7 +523,7 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
         Step::SubagentStop { transcript } => {
             rec(Rec::new("subagent.stop", "", json!({ "transcript": transcript })).snap())?;
             if let Some(t) = transcript.as_str() {
-                crate::transcripts::import_subagent(repo, session, Path::new(t), true)?;
+                go_on(repo, crate::transcripts::import_subagent(repo, session, Path::new(t), true))?;
             }
         }
         Step::Compact { trigger } => {
@@ -495,10 +536,10 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
         Step::Stop { reply, data } => {
             flush()?;
             if let Some(last) = reply {
-                put_off(record_reply_once(repo, session, agent, last), &mut refused)?;
+                go_on(repo, put_off(record_reply_once(repo, session, agent, last), &mut refused))?;
             }
             let turn = || {
-                start_if_changed(repo, session, true)?;
+                go_on(repo, start_if_changed(repo, session, true))?;
                 rec(Rec::new("stop", "", data.clone()).snap())?;
                 if cfg.checkpoint_on_stop {
                     end_turn(repo, session)?;
@@ -532,8 +573,171 @@ pub(crate) fn handle_step(repo: &Repo, agent: &str, h: &Hook) -> Result<()> {
     refused.map_or(Ok(()), Err)
 }
 
+/// [`handle_step`] for an agent whose hooks say which step they are of ([`agents::Adapter::identities`]): a step goes
+/// where the agent's history has it, completed by what no hook told, and one that comes again is not recorded again.
+fn handle_named_step(repo: &Repo, session: &str, a: &agents::Adapter, h: &Hook) -> Result<()> {
+    let agent = a.agent;
+    let cfg = repo.config.journal.clone();
+    let history = h.transcript_file.as_deref().filter(|_| a.history);
+    let mut refused = None;
+    let live = |kind: &'static str, text: &str| Live {
+        kind,
+        source_id: h.source_id.clone(),
+        call: None,
+        turn: h.turn.clone(),
+        text: text.into(),
+    };
+    let place = |live: Live, refused: &mut Option<Error>| -> Result<Placed> {
+        let mut placed = native::place(repo, session, history, live, |e| log_journal(repo, e))?;
+        put_off(placed.refused.take().map_or(Ok(()), Err), refused)?;
+        Ok(placed)
+    };
+    // whether the step is kept
+    let keep = |r: Rec| go_on(repo, record_step(repo, StepId::New, session, agent, r)?.kept().map(|()| true));
+    let rec = |r: Rec| keep(r).map(|_| ());
+    // what safe mode refuses is not tried again: it counts as read
+    let put = |placed: &Placed, r: Rec| -> Result<()> {
+        let done = keep(r);
+        if done.as_ref().map_or_else(spruce_vcs_core::safe::is_refusal, |kept| *kept) {
+            go_on(repo, placed.settle(repo))?;
+        }
+        done.map(|_| ())
+    };
+    match &h.step {
+        Step::SessionStart { source, model } => {
+            let src = source.as_str().unwrap_or("");
+            let at = place(live("session.start", src), &mut refused)?;
+            if !at.known {
+                put(&at, Rec::new("session.start", src, json!({ "source": source, "model": model })).snap())?;
+            }
+        }
+        Step::Prompt(prompt) if is_system_text(prompt) => {
+            let at = place(live("system", prompt), &mut refused)?;
+            if !at.known {
+                put(&at, Rec::new("system", prompt, at.tag(json!({ "text": prompt }))))?;
+            }
+        }
+        Step::Prompt(prompt) => {
+            let at = place(live("prompt", prompt), &mut refused)?;
+            if !at.known {
+                go_on(repo, plan_start(repo, session, prompt))?;
+                put(&at, Rec::new("prompt", prompt, at.tag(json!({ "prompt": prompt }))).snap())?;
+            }
+        }
+        Step::ToolCall { tool, input, id, summary } => {
+            let data = json!({ "tool": tool, "input": input, "id": id });
+            rec(Rec::new("tool.call", summary, data))?;
+        }
+        Step::Tool { tool, input, output, id, summary, writes } => {
+            let call = id.as_str().filter(|i| !i.is_empty()).map(String::from);
+            let at = place(Live { call, ..live("tool", "") }, &mut refused)?;
+            if *writes {
+                go_on(repo, start_if_changed(repo, session, false))?;
+            }
+            if !at.known {
+                let mut data = json!({ "tool": tool, "input": input, "id": id });
+                if cfg.record_tool_output {
+                    data["output"] = output.clone();
+                }
+                let mut r = Rec::new("tool", summary, at.tag(data));
+                r.snapshot = *writes;
+                put(&at, r)?;
+            }
+        }
+        Step::Message(text) | Step::Thinking(text) => {
+            let (kind, on) = match &h.step {
+                Step::Message(_) => ("message", cfg.record_messages),
+                _ => ("thinking", cfg.record_thinking),
+            };
+            if on && !text.trim().is_empty() {
+                let at = place(live(kind, text), &mut refused)?;
+                if !at.known {
+                    put(&at, Rec::new(kind, text, at.tag(json!({ "text": text, "model": h.model }))))?;
+                }
+            }
+        }
+        Step::SubagentStop { transcript } => {
+            let path = transcript.as_str();
+            let at = place(Live { source_id: None, ..live("subagent.stop", path.unwrap_or("")) }, &mut refused)?;
+            if !at.known {
+                put(&at, Rec::new("subagent.stop", "", at.tag(json!({ "transcript": transcript }))).snap())?;
+            }
+            if let Some(t) = path.filter(|_| a.history) {
+                go_on(repo, native::count_subagent(repo, session, Path::new(t), true))?;
+            }
+        }
+        Step::Compact { trigger } => {
+            let reason = trigger.as_str().unwrap_or("");
+            let at = place(live("compact", reason), &mut refused)?;
+            go_on(repo, at.count(repo))?;
+            if !at.known {
+                put(&at, Rec::new("compact", reason, at.tag(json!({ "trigger": trigger }))))?;
+            }
+        }
+        Step::Notification(m) => {
+            rec(Rec::new("notification", m, json!({ "message": m })))?;
+        }
+        Step::Stop { reply, data } => {
+            let at = place(live("stop", ""), &mut refused)?;
+            let turn = || {
+                if let Some(text) = reply.as_deref().filter(|t| cfg.record_messages && !t.trim().is_empty())
+                    && !go_on(repo, at.has_reply(repo, session, text))?
+                {
+                    let mut data = json!({ "text": text });
+                    if let Some(t) = &at.turn {
+                        data["turn"] = json!(t);
+                    }
+                    rec(Rec::new("message", text, data))?;
+                }
+                Ok(())
+            };
+            put_off(turn(), &mut refused)?;
+            let ended = || {
+                go_on(repo, start_if_changed(repo, session, true))?;
+                go_on(repo, at.count(repo))?;
+                if at.known {
+                    go_on(repo, at.settle(repo))
+                } else {
+                    put(&at, Rec::new("stop", "", at.tag(data.clone())).snap())
+                }
+            };
+            let done = put_off(ended(), &mut refused);
+            // others may go on while the turn is published
+            drop(at);
+            done?;
+            if cfg.checkpoint_on_stop {
+                put_off(end_turn(repo, session), &mut refused)?;
+            }
+            if history.is_some() {
+                spawn_late_flush(repo, session, history);
+            }
+        }
+        Step::SessionEnd { reason } => {
+            let at = place(live("session.end", reason), &mut refused)?;
+            go_on(repo, put_off(at.count(repo), &mut refused))?;
+            if !at.known {
+                let mut r = Rec::new("session.end", reason, json!({ "reason": reason })).snap();
+                if cfg.attach_transcript
+                    && let Some(path) = h.transcript_file.as_deref()
+                    && let Ok(text) = std::fs::read_to_string(path)
+                {
+                    r.attach.push((agents::transcript_name(path), text.into_bytes()));
+                }
+                put(&at, r)?;
+            }
+            drop(at);
+            push_journals(repo)?;
+        }
+        Step::Other { kind, data } => {
+            rec(Rec::new(kind, "", data.clone()))?;
+        }
+        Step::Ignore => {}
+    }
+    refused.map_or(Ok(()), Err)
+}
+
 /// `r`, but what safe mode refused is kept in `refused` (the first of it), to be returned when the rest is done.
-fn put_off<T: Default>(r: Result<T>, refused: &mut Option<Error>) -> Result<T> {
+pub(crate) fn put_off<T: Default>(r: Result<T>, refused: &mut Option<Error>) -> Result<T> {
     match r {
         Err(e) if spruce_vcs_core::safe::is_refusal(&e) => {
             refused.get_or_insert(e);
@@ -558,6 +762,7 @@ fn not_recorded(repo: &Repo, session: &str, e: &Error) {
 /// Push the journals as configured; a failure goes to the hook log, and the next push tries again. An error: safe mode
 /// refused what would have been sent.
 fn push_journals(repo: &Repo) -> Result<()> {
+    tell_warnings(repo);
     let res = journal::try_push_journals(repo)?;
     let _ = repo.take_journal_warnings(); // the same error
     if let Some(e) = res["error"].as_str() {
@@ -658,11 +863,11 @@ fn record_reply_once(repo: &Repo, session: &str, agent: &str, text: &str) -> Res
     if !repo.config.journal.record_messages || text.trim().is_empty() {
         return Ok(());
     }
-    let known = journal::read_events(repo, session)?
-        .iter()
-        .any(|(_, e)| e.data["text"].as_str().is_some_and(|t| t.trim() == text.trim()));
+    let known =
+        so_far(repo, session)?.iter().any(|(_, e)| e.data["text"].as_str().is_some_and(|t| t.trim() == text.trim()));
     if !known {
-        record(repo, session, agent, Rec::new("message", text, json!({ "text": text })))?;
+        let r = Rec::new("message", text, json!({ "text": text }));
+        record_step(repo, StepId::New, session, agent, r)?.kept()?;
     }
     Ok(())
 }
@@ -686,6 +891,18 @@ fn spawn_late_flush(repo: &Repo, session: &str, transcript: Option<&Path>) {
     }
 }
 
+/// The agent of a session, as its steps say (`None`: no agent spruce has hooks for).
+pub(crate) fn agent_of(repo: &Repo, session: &str) -> Result<Option<String>> {
+    let evs = journal::events(repo, session)?;
+    let hooked = |a: &&str| *a == AGENT || agents::of_journal(a).is_some();
+    Ok(evs.iter().map(|(_, e)| e.agent.as_str()).find(hooked).map(String::from))
+}
+
+/// The session's agent keeps a history that is read by [`native`].
+fn keeps_history(repo: &Repo, session: &str) -> Result<bool> {
+    Ok(agent_of(repo, session)?.and_then(|a| agents::of_journal(&a)).is_some_and(|a| a.history))
+}
+
 /// `spruce agent flush`: import what the transcript has that the journal lacks, then push the journal. It runs after
 /// the hook that started it has returned: what safe mode refuses here is told to the agent with its next prompt.
 pub fn flush_cmd(session: String, transcript: Option<PathBuf>, delay: u64) -> Result<()> {
@@ -703,7 +920,13 @@ pub fn flush_cmd(session: String, transcript: Option<PathBuf>, delay: u64) -> Re
         Ok(Presence::Expected) | Err(_) => {}
     }
     let done = (|| {
-        if flush_transcript(&repo, &session, transcript.as_deref())? > 0 {
+        let path = transcript.as_deref();
+        let added = if keeps_history(&repo, &session)? {
+            native::import(&repo, &session, path, native::Part::Ended)?
+        } else {
+            flush_transcript(&repo, &session, path)?
+        };
+        if added > 0 {
             push_journals(&repo)?;
         }
         Ok(())
@@ -822,6 +1045,83 @@ fn import_all(repo: &Repo, session: &str, path: Option<&Path>, what: Reading) ->
     read.refused.map_or(Ok(read.added), Err)
 }
 
+/// The id of the step a line of a transcript becomes.
+fn line_id(line: &str) -> String {
+    format!("transcript-{}", journal_spool::digest(line.as_bytes()))
+}
+
+/// The steps in one line of a transcript whose texts are not `known` yet, each with its id; they are known then.
+fn line_steps(cfg: &spruce_vcs_core::config::Journal, line: &str, known: &mut HashSet<String>) -> Vec<(String, Rec)> {
+    let Ok(j) = serde_json::from_str::<Value>(line) else { return vec![] };
+    // a line that is not kept is read again later: it is the same step then
+    let id = line_id(line);
+    let time = j["timestamp"].as_str().map(String::from);
+    let sidechain = j["isSidechain"].as_bool().unwrap_or(false);
+    let branch = j["gitBranch"].as_str().filter(|b| !b.is_empty() && *b != "HEAD").map(String::from);
+    let mut found = vec![];
+    let mut add = |id: String, mut r: Rec| {
+        (r.time, r.branch) = (time.clone(), branch.clone());
+        found.push((id, r));
+    };
+    match j["type"].as_str() {
+        Some("user") if !sidechain => {
+            if let Some(t) = user_text(&j).filter(|t| !t.trim().is_empty() && !is_system_text(t))
+                && known.insert(t.trim().to_string())
+            {
+                add(id, Rec::new("prompt", &t, json!({ "prompt": t, "source": "transcript" })));
+            }
+        }
+        Some("assistant") => {
+            for (n, item) in j["message"]["content"].as_array().into_iter().flatten().enumerate() {
+                let (kind, body) = match item["type"].as_str() {
+                    Some("text") if cfg.record_messages => ("message", item["text"].as_str().unwrap_or("")),
+                    Some("thinking") if cfg.record_thinking => ("thinking", item["thinking"].as_str().unwrap_or("")),
+                    _ => continue,
+                };
+                if body.trim().is_empty() || !known.insert(body.trim().to_string()) {
+                    continue;
+                }
+                let data = json!({ "text": body, "model": j["message"]["model"], "sidechain": sidechain });
+                add(format!("{id}.{n}"), Rec::new(kind, body, data));
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+/// The texts of a session's steps, by which a line of its transcript is known.
+fn texts_of(evs: &[(String, journal::Event)]) -> HashSet<String> {
+    let text = |e: &journal::Event| e.data["prompt"].as_str().or(e.data["text"].as_str()).map(|t| t.trim().to_string());
+    evs.iter().filter_map(|(_, e)| text(e)).collect()
+}
+
+/// How many steps of turns that ended a Claude Code transcript has and the journal (`evs`) lacks: those
+/// `spruce journal resync` would add from line `start` on. Nothing is recorded, and nothing is noted as read.
+pub(crate) fn missing_steps(repo: &Repo, evs: &[(String, journal::Event)], text: &str, start: usize) -> Result<usize> {
+    let cfg = &repo.config.journal;
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    lines.pop(); // the last piece is either empty or a line still being written
+    // a turn that is going on is completed by its own hooks
+    let going_on =
+        evs.iter().rev().map(|(_, e)| e.kind.as_str()).find(|k| matches!(*k, "prompt" | "stop" | "session.end"));
+    if going_on == Some("prompt") {
+        let asks = |l: &&str| serde_json::from_str(l).is_ok_and(|j| crate::transcripts::is_prompt_line(&j));
+        lines.truncate(lines.iter().rposition(asks).unwrap_or(0));
+    }
+    let ids: HashSet<&str> = evs.iter().filter_map(|(_, e)| e.id.as_deref()).collect();
+    let journaled = texts_of(evs);
+    // the journal has texts as they are after masking
+    let red = if cfg.redact { Some(Redactor::new(&cfg.redact_patterns)?) } else { None };
+    let mut known = journaled.clone();
+    let steps = lines.iter().skip(start).flat_map(|l| line_steps(cfg, l, &mut known)).collect::<Vec<_>>();
+    let there = |id: &str, r: &Rec| {
+        let t = r.data["prompt"].as_str().or(r.data["text"].as_str()).unwrap_or_default();
+        ids.contains(id) || red.as_ref().is_some_and(|red| journaled.contains(red.redact(t).trim()))
+    };
+    Ok(steps.iter().filter(|(id, r)| !there(id, r)).count())
+}
+
 /// Every line is recorded before anything says that it was read: a process killed in between leaves it to the next one,
 /// which finds by the contents what the journal has already.
 fn read_transcript(repo: &Repo, session: &str, path: Option<&Path>, what: Reading) -> Result<Imported> {
@@ -847,54 +1147,17 @@ fn read_transcript(repo: &Repo, session: &str, path: Option<&Path>, what: Readin
         Reading::New | Reading::Before(_) if st.transcript_lines <= lines.len() => st.transcript_lines,
         _ => 0,
     };
-    let mut known: HashSet<String> = journal::read_events(repo, session)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|(_, e)| e.data["prompt"].as_str().or(e.data["text"].as_str()).map(|t| t.trim().to_string()))
-        .collect();
+    let mut known = texts_of(&so_far(repo, session).unwrap_or_default());
     if let Reading::Before(s) = what {
         known.insert(s.trim().to_string());
     }
-    let mut add = |r: Rec| put_off(record(repo, session, AGENT, r).map(|_| 1), &mut read.refused);
+    let mut add = |id: &str, r: Rec| {
+        let done = record_step(repo, StepId::Unseen(id), session, AGENT, r).and_then(StepOutcome::kept);
+        put_off(done.map(|()| 1), &mut read.refused)
+    };
     for line in &lines[start..] {
-        let Ok(j) = serde_json::from_str::<Value>(line) else { continue };
-        let time = j["timestamp"].as_str().map(String::from);
-        let sidechain = j["isSidechain"].as_bool().unwrap_or(false);
-        let branch = j["gitBranch"].as_str().filter(|b| !b.is_empty() && *b != "HEAD").map(String::from);
-        match j["type"].as_str() {
-            Some("user") if !sidechain => {
-                let Some(t) = user_text(&j) else { continue };
-                if t.trim().is_empty() || is_system_text(&t) || !known.insert(t.trim().to_string()) {
-                    continue;
-                }
-                let mut r = Rec::new("prompt", &t, json!({ "prompt": t, "source": "transcript" }));
-                r.time = time.clone();
-                r.branch = branch.clone();
-                read.added += add(r)?;
-            }
-            Some("assistant") => {
-                for item in j["message"]["content"].as_array().into_iter().flatten() {
-                    let (kind, body) = match item["type"].as_str() {
-                        Some("text") if cfg.record_messages => ("message", item["text"].as_str().unwrap_or("")),
-                        Some("thinking") if cfg.record_thinking => {
-                            ("thinking", item["thinking"].as_str().unwrap_or(""))
-                        }
-                        _ => continue,
-                    };
-                    if body.trim().is_empty() || !known.insert(body.trim().to_string()) {
-                        continue;
-                    }
-                    let mut r = Rec::new(
-                        kind,
-                        body,
-                        json!({ "text": body, "model": j["message"]["model"], "sidechain": sidechain }),
-                    );
-                    r.time = time.clone();
-                    r.branch = branch.clone();
-                    read.added += add(r)?;
-                }
-            }
-            _ => {}
+        for (id, r) in line_steps(&cfg, line, &mut known) {
+            read.added += add(&id, r)?;
         }
     }
     read.added += crate::transcripts::import_transcript(repo, session, &lines, start)?;
@@ -904,14 +1167,14 @@ fn read_transcript(repo: &Repo, session: &str, path: Option<&Path>, what: Readin
 
 /// One import of a session's transcript at a time (hooks, the late flush and `journal resync` can overlap). The lock is
 /// the kernel's, on a file: it ends with the process, in whatever way that ends.
-struct Lock {
+pub(crate) struct Lock {
     path: PathBuf,
     _file: File,
 }
 
 impl Lock {
     /// Waits for ten seconds at most; `waiting` is called when there is something to wait for.
-    fn acquire(path: PathBuf, waiting: impl FnOnce()) -> Result<Lock> {
+    pub(crate) fn acquire(path: PathBuf, waiting: impl FnOnce()) -> Result<Lock> {
         let mut waiting = Some(waiting);
         for _ in 0..500 {
             let file = OpenOptions::new().write(true).create(true).truncate(false).open(&path)?;

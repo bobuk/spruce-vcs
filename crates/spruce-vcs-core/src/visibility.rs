@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 /// How long `gh` may take to answer.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// Why the visibility is unknown when it took longer.
+const LATE: &str = "gh did not answer in time";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
@@ -53,6 +55,11 @@ impl Destination {
         self.visibility == Visibility::Private
     }
 
+    /// Nobody answered in time: asked again, or for longer, it may be known.
+    pub(crate) fn is_late(&self) -> bool {
+        self.reason.as_deref() == Some(LATE)
+    }
+
     pub fn json(&self) -> Value {
         let urls: Vec<String> = self.urls.iter().map(|u| crate::journal_dest::scrub(u)).collect();
         json!({ "visibility": self.visibility.as_str(), "repository": self.repository, "reason": self.reason,
@@ -76,12 +83,20 @@ pub struct Policy {
     pub template: bool,
 }
 
-fn ask(repo: &Repo, urls: Vec<String>) -> Destination {
+impl Policy {
+    /// `push`, when it is a value there is. Another one sends nothing, and is not repeated: it is whatever somebody wrote.
+    fn known(&self) -> Option<&str> {
+        Some(self.push.as_str()).filter(|p| ["all", "metadata", "none"].contains(p))
+    }
+}
+
+/// Ask `gh` about each of `urls`. By `until`, when that is given: then the caller also stops what `gh` may leave behind.
+pub(crate) fn ask(repo: &Repo, urls: Vec<String>, until: Option<Instant>) -> Destination {
     let mut found: Option<Destination> = None;
     for url in &urls {
         let one = match github(url) {
             None => Destination::unknown(vec![], None, "not a github.com repository"),
-            Some(name) => match gh(repo, &name) {
+            Some(name) => match gh(repo, &name, until) {
                 Ok(visibility) => Destination { urls: vec![], repository: Some(name), visibility, reason: None },
                 Err(why) => Destination::unknown(vec![], Some(name), why),
             },
@@ -178,14 +193,15 @@ fn github(url: &str) -> Option<String> {
 }
 
 /// Ask `gh` whether a repository on github.com is private. An error says why that is not known.
-fn gh(repo: &Repo, name: &str) -> Result<Visibility, String> {
+fn gh(repo: &Repo, name: &str, until: Option<Instant>) -> Result<Visibility, String> {
     let mut c = std::process::Command::new("gh");
     // the host too: `GH_HOST` must not send the question elsewhere
     c.args(["repo", "view", &format!("github.com/{name}"), "--json", "nameWithOwner,visibility"]);
     c.current_dir(&repo.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     c.envs(repo.opts.git_env.iter().map(|(k, v)| (k, v)));
     c.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env("NO_COLOR", "1").env_remove("GH_FORCE_TTY");
-    let out = run(c, PATIENCE)?;
+    let patience = until.map_or(PATIENCE, |t| t.saturating_duration_since(Instant::now()).min(PATIENCE));
+    let out = run(c, patience, until.is_none())?;
     let answer: Value = serde_json::from_slice(&out).map_err(|_| "gh gave an answer that is not understood")?;
     let (Some(found), Some(visibility)) = (answer["nameWithOwner"].as_str(), answer["visibility"].as_str()) else {
         return Err("gh gave an answer that is not understood".into());
@@ -202,11 +218,14 @@ fn gh(repo: &Repo, name: &str) -> Result<Visibility, String> {
     }
 }
 
-/// The output of a program that ends well within `patience`; it and what it started are stopped after that.
-fn run(mut c: std::process::Command, patience: Duration) -> Result<Vec<u8>, String> {
+/// The output of a program that ends well within `patience`; it is stopped after that. With `apart` it has a process group
+/// of its own, and what it started is stopped too.
+fn run(mut c: std::process::Command, patience: Duration, apart: bool) -> Result<Vec<u8>, String> {
     use std::io::Read;
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    if apart {
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    }
     let start = Instant::now();
     let mut child = crate::git::spawn(&mut c).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "gh is not installed",
@@ -232,12 +251,14 @@ fn run(mut c: std::process::Command, patience: Duration) -> Result<Vec<u8>, Stri
     let left = patience.saturating_sub(start.elapsed()).max(Duration::from_millis(50));
     let text = status.and_then(|_| rx.recv_timeout(left).ok());
     if text.is_none() {
-        stop(child.id());
+        if apart {
+            stop(child.id());
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
     match (status, text.flatten()) {
-        (None, _) | (_, None) => Err(format!("gh did not answer in {} s", patience.as_secs())),
+        (None, _) | (_, None) => Err(LATE.into()),
         (Some(s), _) if !s.success() => Err("gh could not say (is it logged in?)".into()),
         (_, Some(text)) => Ok(text),
     }
@@ -257,8 +278,8 @@ fn stop(pid: u32) {
 // ---- the policy ----
 
 /// The policy when nothing has to be known of the destination: someone chose it, or journals do not go to the project's
-/// remote (`journal.mode`), where `all` is what they always were.
-pub(crate) fn chosen(repo: &Repo) -> Option<Policy> {
+/// remote (`journal.mode`), where `all` is what they always were. `None`: [`Repo::journal_policy`] has to ask.
+pub fn chosen(repo: &Repo) -> Option<Policy> {
     let push = repo.config.journal.push.clone();
     let explicit = |source| Some(Policy { push: push.clone(), source, template: false });
     if repo.opts.journal_push.is_some() || push != repo.push_choice.loaded {
@@ -285,7 +306,7 @@ pub(crate) fn policy(repo: &Repo, to: &Destination) -> Policy {
 const FULL: &str = "to send full journals there, set push = \"all\" under [journal] in .git/spruce/config.toml";
 
 /// Who decided it, for a person.
-pub(crate) fn source_text(p: &Policy) -> String {
+pub fn source_text(p: &Policy) -> String {
     match p.source {
         "default" => "by default".to_string(),
         "options" => "set by the program".into(),
@@ -293,16 +314,11 @@ pub(crate) fn source_text(p: &Policy) -> String {
     }
 }
 
-/// About [`Policy::template`].
-pub(crate) fn template_text() -> String {
-    format!("The push = \"all\" that spruce init wrote into .spruce/config.toml is no choice: {FULL}")
-}
-
-/// One line about a destination that is public or unknown; `None` for a private one.
-pub(crate) fn notice(repo: &Repo, to: &Destination) -> Option<String> {
+/// One line about a destination: who can read it, and what goes there.
+pub(crate) fn line(repo: &Repo, to: &Destination) -> String {
     let name = to.repository.as_ref().map(|r| format!("github.com/{r}"));
     let what = match (to.visibility, name, &to.reason) {
-        (Visibility::Private, ..) => return None,
+        (Visibility::Private, name, _) => format!("is private ({})", name.unwrap_or_default()),
         (Visibility::Public, name, _) => format!("is public ({})", name.unwrap_or_default()),
         (_, Some(name), why) => {
             format!("is taken for public: visibility unknown ({name}: {})", why.as_deref().unwrap_or("no answer"))
@@ -314,19 +330,27 @@ pub(crate) fn notice(repo: &Repo, to: &Destination) -> Option<String> {
     let mut said = format!("{} {what}; ", repo.remote);
     if repo.local_records() {
         said.push_str("journals, tasks and marks stay in this clone");
-        return Some(said);
+        return said;
     }
+    let records = if to.is_private() { "tasks and marks: as they are" } else { "tasks and marks: anonymous copies" };
     if crate::journal_store::in_project(repo) {
         let p = policy(repo, to);
-        said.push_str(&format!("journals: {} ({}); ", p.push, source_text(&p)));
-        said.push_str("tasks and marks: anonymous copies");
-        if p.template {
-            said.push_str(&format!(". {}", template_text()));
+        let push = p.known().unwrap_or("none, for journal.push has a value there is not");
+        said.push_str(&format!("journals: {push} ({}); {records}", source_text(&p)));
+        if p.template && !to.is_private() {
+            said.push_str(&format!(
+                ". The push = \"all\" that spruce init wrote into .spruce/config.toml is no choice: {FULL}"
+            ));
         }
     } else {
-        said.push_str("tasks and marks: anonymous copies; no journals go there");
+        said.push_str(&format!("{records}; no journals go there"));
     }
-    Some(said)
+    said
+}
+
+/// [`line`] for whoever sends something there; `None` for a private one.
+pub(crate) fn notice(repo: &Repo, to: &Destination) -> Option<String> {
+    (!to.is_private()).then(|| line(repo, to))
 }
 
 /// What a command's JSON says of a publication.
@@ -334,7 +358,7 @@ pub(crate) fn json(repo: &Repo, to: &Destination) -> Value {
     let p = policy(repo, to);
     let mut v = to.json();
     v["remote"] = json!(repo.remote);
-    v["journal"] = json!({ "push": p.push, "source": p.source, "generated_setting": p.template });
+    v["journal"] = json!({ "push": p.known(), "source": p.source, "generated_setting": p.template });
     v["records"] = json!(if repo.local_records() {
         "local"
     } else if to.is_private() {
@@ -368,7 +392,7 @@ impl Repo {
         if let Some(d) = kept.filter(|d| d.urls == urls) {
             return d;
         }
-        let d = ask(self, urls);
+        let d = ask(self, urls, None);
         if let Ok(mut p) = self.publications.lock()
             && let Some((_, kept)) = p.get_mut(&me)
         {
@@ -527,7 +551,7 @@ mod tests {
         let sh = |script: &str| {
             let mut c = std::process::Command::new("sh");
             c.args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-            run(c, Duration::from_millis(400))
+            run(c, Duration::from_millis(400), true)
         };
         assert_eq!(sh("echo yes"), Ok(b"yes\n".to_vec()));
         assert!(sh("exit 3").unwrap_err().contains("could not say"));
@@ -542,7 +566,8 @@ mod tests {
                     none.stdout(Stdio::piped());
                     none
                 },
-                PATIENCE
+                PATIENCE,
+                true
             )
             .unwrap_err()
             .contains("not installed")

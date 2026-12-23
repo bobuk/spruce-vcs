@@ -37,6 +37,46 @@ pub fn route(repo: &Repo, segs: &[String], query: &str) -> Page {
     }
 }
 
+/// The form for the one-time code; `next` is where the visitor was going, a path of this server.
+pub fn login(next: &str, error: Option<&str>) -> String {
+    let error = error.map(|e| format!("<div class=\"hint warn\" role=\"alert\"><span>{}</span></div>", esc(e)));
+    super::html::bare_page(
+        "Log in",
+        &format!(
+            "{}<section class=\"card\"><h2>One-time code</h2><div class=\"note\">The terminal where \
+             <code>spruce serve</code> was started shows it. It works once, for 10 minutes.</div>\
+             <form class=\"act\" method=\"post\" action=\"/login\"><input type=\"hidden\" name=\"next\" value=\"{1}\">\
+             <input type=\"password\" name=\"code\" autocomplete=\"one-time-code\" aria-label=\"One-time code\" \
+             required autofocus><button class=\"primary\">Log in</button></form>\
+             <div class=\"note\">Logged in already, and came here from another site? <a href=\"{1}\" style=\"text-decoration:underline\">Go on</a></div></section>",
+            error.unwrap_or_default(),
+            esc(next)
+        ),
+    )
+}
+
+/// For who came over plain HTTP from the network: no form, a code must not travel this way.
+pub fn network_setup(public_url: Option<&str>) -> String {
+    let how = match public_url {
+        Some(u) => format!("<p>Log in at <a href=\"{0}/login\">{0}</a>.</p>", esc(u)),
+        None => {
+            "<p>To log in from the network, put an HTTPS reverse proxy in front of the viewer, on the same machine, \
+                 and start it with</p><pre class=\"block\">spruce serve --public-url https://host[:port]</pre>\
+                 <p>The README of spruce has a proxy configuration that works, under \u{201c}The viewer from the \
+                 network\u{201d}.</p>"
+                .to_string()
+        }
+    };
+    super::html::bare_page(
+        "No login here",
+        &format!(
+            "<section class=\"card\"><h2>Plain HTTP</h2><div class=\"body\"><p>This address is not encrypted, so the \
+             viewer takes no login code on it.</p>{how}<p>On the machine it runs on, the viewer needs no login: open it \
+             at its local address.</p></div></section>"
+        ),
+    )
+}
+
 fn repo_name(repo: &Repo) -> String {
     repo.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into())
 }
