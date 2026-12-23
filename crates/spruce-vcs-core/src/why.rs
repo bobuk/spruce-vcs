@@ -7,6 +7,7 @@
 use crate::error::{Error, Result, USAGE};
 use crate::journal::{self, Event};
 use crate::journal_store as store;
+use crate::journal_summary::{self as summary, Pruned, windows};
 use crate::meta::BranchMeta;
 use crate::output::Out;
 use crate::repo::Repo;
@@ -377,11 +378,48 @@ fn prompt_before(repo: &Repo, session: &str, e: &Event) -> Option<Event> {
         .max_by_key(|p| (ts_ms(&p.time), p.seq))
 }
 
-/// Lines `[n-k, n+k]` of `text` (1-based `n`), trimmed: short lines like `}` need context to be found.
-fn window(lines: &[&str], n: usize, k: usize) -> Vec<String> {
-    let lo = n.saturating_sub(1 + k);
-    let hi = (n + k).min(lines.len());
-    lines[lo..hi].iter().map(|l| l.trim().to_string()).collect()
+/// The steps of pruned sessions on `branch` (None: outside any task) that wrote lines of `path`, as far as is known.
+fn pruned_steps(repo: &Repo, branch: Option<&str>, path: &str) -> Vec<(Pruned, summary::Step)> {
+    let mut found = vec![];
+    for p in summary::all(repo).into_iter().filter(|p| branch.is_none_or(|b| p.on(b))) {
+        for s in p.lines(repo).into_iter().flat_map(|l| l.steps) {
+            if s.branch.as_deref() == branch && s.files.contains_key(path) {
+                found.push((p.clone(), s));
+            }
+        }
+    }
+    found.sort_by_key(|(_, s)| (ts_ms(&s.time), s.seq));
+    found
+}
+
+/// A step of a pruned session, with what is known of it. Its [`details_removed`].
+fn removed(repo: &Repo, p: &Pruned, s: &summary::Step) -> Step {
+    let session = p.name(repo);
+    let event = Event {
+        format: journal::FORMAT,
+        seq: s.seq,
+        time: s.time.clone(),
+        session: session.clone(),
+        agent: s.agent.clone(),
+        branch: s.branch.clone(),
+        kind: s.kind.clone(),
+        summary: format!("{} (details removed by journal prune)", s.tool.as_deref().unwrap_or(&s.kind)),
+        data: json!({ "tool": s.tool, "source": p.source, REMOVED: true }),
+        snapshot: None,
+        tree: None,
+        changed: true,
+        keep: false,
+        id: None,
+    };
+    Step { session, event, prompt: None }
+}
+
+const REMOVED: &str = "details_removed";
+
+/// The journal of this step was pruned: which step it was is known, and not what it did or what prompt was behind it.
+/// There is nothing to show under its number.
+pub fn details_removed(e: &Event) -> bool {
+    e.data[REMOVED] == true
 }
 
 fn contains_window(file: &str, w: &[String]) -> bool {
@@ -438,22 +476,25 @@ pub fn line(repo: &Repo, rev: Option<&str>, path: &str, line: usize) -> Result<L
     };
     {
         let files = files_of(repo, &steps, &orig_path);
-        // the narrowest context that still identifies the line
-        let short_line = text.trim().chars().filter(|c| c.is_alphanumeric()).count() < 6;
-        let tries: Vec<Vec<String>> = if short_line {
-            vec![window(&lines, line, 2), window(&lines, line, 1)]
-        } else {
-            vec![window(&lines, line, 0)]
+        let pruned = match branch.is_some() || uncommitted {
+            true => pruned_steps(repo, branch.as_deref(), &orig_path),
+            false => vec![],
         };
-        'found: for w in tries {
-            for (i, f) in files.iter().enumerate() {
-                if contains_window(f, &w) {
-                    let (s, e) = steps[i].clone();
-                    let prompt = prompt_before(repo, &s, &e);
-                    step = Some(Step { session: s, event: e, prompt });
-                    break 'found;
+        for w in windows(&lines, &text, line) {
+            let live = files.iter().position(|f| contains_window(f, &w)).map(|i| &steps[i]);
+            let key = summary::key(&w);
+            let gone = pruned.iter().find(|(_, s)| s.has(&orig_path, &key));
+            // whichever was first; of a journal that is here again, the journal
+            let before =
+                |s: &summary::Step| live.is_none_or(|(_, e)| (ts_ms(&s.time), s.seq) < (ts_ms(&e.time), e.seq));
+            step = match (gone.filter(|(_, s)| before(s)), live) {
+                (Some((p, s)), _) => Some(removed(repo, p, s)),
+                (None, Some((s, e))) => {
+                    Some(Step { session: s.clone(), event: e.clone(), prompt: prompt_before(repo, s, e) })
                 }
-            }
+                (None, None) => continue,
+            };
+            break;
         }
     }
     Ok(LineOrigin {
@@ -541,9 +582,11 @@ pub fn via(branch_from: &Option<String>, merge_commit: &Option<String>) -> Strin
 }
 
 fn step_json(repo: &Repo, s: &Step) -> Value {
+    let source = s.event.data["source"].as_str().filter(|_| details_removed(&s.event)).map(String::from);
     json!({
-        "session": s.session, "source": store::source_of(repo, &s.session), "seq": s.event.seq, "time": s.event.time, "type": s.event.kind,
-        "summary": s.event.summary,
+        "session": s.session, "source": source.unwrap_or_else(|| store::source_of(repo, &s.session)),
+        "seq": s.event.seq, "time": s.event.time, "type": s.event.kind,
+        "summary": s.event.summary, "details_removed": details_removed(&s.event),
         "prompt": s.prompt.as_ref().map(|p| json!({ "seq": p.seq, "time": p.time, "text": prompt_text(p) })),
     })
 }
@@ -591,13 +634,26 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
                     if let Some(p) = &s.prompt {
                         h.push(format!("  prompt  #{} {}", p.seq, one_line(&prompt_text(p), 100)));
                     }
-                    out_next.push(format!("spruce journal show {} --session {}", s.event.seq, s.session));
-                    out_next.push(format!("spruce journal diff {} --session {}", s.event.seq, s.session));
+                    if details_removed(&s.event) {
+                        h.push(
+                            "          the journal of this session was pruned: its prompts and steps are gone".into(),
+                        );
+                    } else {
+                        out_next.push(format!("spruce journal show {} --session {}", s.event.seq, s.session));
+                        out_next.push(format!("spruce journal diff {} --session {}", s.event.seq, s.session));
+                    }
                 }
                 None if o.branch.is_some() || o.commit.is_none() => {
                     h.push("  step    not found in the journal (written by hand?)".into())
                 }
                 None => h.push("  step    no agent journal for this commit".into()),
+            }
+            let pruned = o.branch.as_deref().map(|b| summary::gone(repo, Some(b))).unwrap_or_default();
+            if o.step.is_none() && !pruned.is_empty() {
+                h.push(format!(
+                    "          {} session(s) of this task were pruned: the step may be in one",
+                    pruned.len()
+                ));
             }
             // the task's PR and what reviewers said on this line
             let pr = o.branch.as_deref().and_then(|b| crate::pr::of_task(repo, b));
@@ -615,6 +671,7 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
                 "path": o.path, "line": o.line, "text": o.text, "commit": o.commit, "title": o.title,
                 "branch": o.branch, "branch_from": o.branch_from, "merge_commit": o.merge_commit, "step": o.step.as_ref().map(|s| step_json(repo, s)),
                 "pr": pr.as_ref().map(|(p, _)| p), "pr_comments": pr_comments,
+                "pruned_sessions": pruned.iter().map(|p| p.json(repo)).collect::<Vec<_>>(),
             });
             let mut out = Out::new(h.join("\n"), data);
             for n in out_next {
@@ -626,6 +683,10 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
             let (tasks, finder) = tasks_of_file(repo, rev.as_deref(), &rel, 30)?;
             let prs = crate::pr::by_task_in(finder.records().iter());
             let pr_of = |t: &Task| t.branch.as_ref().and_then(|b| prs.get(b));
+            let pruned = summary::gone(repo, None);
+            let pruned_of = |t: &Task| -> Vec<&Pruned> {
+                t.branch.as_deref().map_or(vec![], |b| pruned.iter().filter(|p| p.on(b)).collect())
+            };
             let mut h = vec![];
             for t in &tasks {
                 h.push(format!(
@@ -639,6 +700,9 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
                 for (_, p) in &t.prompts {
                     h.push(format!("    › {}", one_line(&prompt_text(p), 100)));
                 }
+                if !pruned_of(t).is_empty() {
+                    h.push(format!("    ({} session(s) pruned: their prompts are gone)", pruned_of(t).len()));
+                }
             }
             if h.is_empty() {
                 h.push(format!("no history for {rel}"));
@@ -648,6 +712,7 @@ pub fn cmd(repo: &Repo, target: String, line_no: Option<usize>, rev: Option<Stri
                 .map(|t| {
                     json!({ "commit": t.commit, "title": t.title, "branch": t.branch, "branch_from": t.branch_from,
                             "merge_commit": t.merge_commit, "time": t.time, "pr": pr_of(t),
+                            "pruned_sessions": pruned_of(t).iter().map(|p| p.json(repo)).collect::<Vec<_>>(),
                             "prompts": t.prompts.iter().map(|(s, p)| json!({ "session": s, "source": store::source_of(repo, s), "seq": p.seq, "time": p.time, "text": prompt_text(p) })).collect::<Vec<_>>() })
                 })
                 .collect();

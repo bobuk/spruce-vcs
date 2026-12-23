@@ -350,20 +350,24 @@ fn a_command_that_is_killed_leaves_the_step_to_the_next() {
 }
 
 #[test]
-fn prune_takes_what_waits() {
+fn a_prune_leaves_what_waits() {
     for mode in ["normal", "local", "ja"] {
         let app = App::new(mode);
         app.record("", "S", "one");
         app.record("publish=enospc", "S", "two");
         app.record("publish=enospc", "T", "only waits");
+        // (a command that succeeds publishes what waits: this one looks first)
         let r = app.run("", &["--json", "journal", "prune", "--older-than", "0s"], "");
-        assert_eq!(r.code, 0, "{mode}: {}", r.out);
-        let of = |s: &str| r.json["pruned"].as_array().unwrap().iter().find(|v| v["session"] == s).unwrap().clone();
+        assert_eq!((r.code, &r.json["pruned"]), (0, &json!([])), "{mode}: {}", r.out);
+        let of = |s: &str| r.json["kept"].as_array().unwrap().iter().find(|v| v["session"] == s).unwrap().clone();
         assert_eq!((&of("S")["events"], &of("S")["pending"]), (&json!(1), &json!(1)), "{mode}");
         assert_eq!((&of("T")["events"], &of("T")["pending"]), (&json!(0), &json!(1)), "{mode}");
+        assert_eq!((&of("S")["kind"], &of("T")["kind"]), (&json!("pending"), &json!("pending")), "{mode}");
         app.env.ok(&app.dir, &["status"]);
-        let v = app.env.ok(&app.dir, &["journal", "sessions"]);
-        assert_eq!(v["sessions"], json!([]), "{mode}");
+        assert_eq!(
+            (app.summaries("S"), app.summaries("T")),
+            (vec!["one".into(), "two".into()], vec!["only waits".into()])
+        );
         assert_eq!(app.counts(&app.active()), (0, 0), "{mode}");
     }
 }

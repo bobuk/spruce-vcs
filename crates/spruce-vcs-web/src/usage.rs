@@ -113,7 +113,7 @@ pub fn session_card(session: &str, evs: &[(String, Event)]) -> String {
 
 /// Branch page: what the agents spent on this task, by model.
 pub fn branch_card(repo: &Repo, branch: &str, sessions: &[String]) -> String {
-    let all = usage::counted(repo, Some(sessions), None).unwrap_or_default().on_branch(branch);
+    let all = usage::counted_on(repo, sessions, branch).unwrap_or_default();
     if all.is_empty() {
         return String::new();
     }

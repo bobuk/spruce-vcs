@@ -2095,6 +2095,11 @@ fn journals_are_published_whole_or_not_at_all() {
     }
 }
 
+/// Epoch ms.
+fn in_days(n: i64) -> i64 {
+    chrono::Utc::now().timestamp_millis() + n * 86_400_000
+}
+
 #[test]
 fn pruning_deletes_and_publishes_nothing() {
     let w = World::new();
@@ -2106,11 +2111,19 @@ fn pruning_deletes_and_publishes_nothing() {
     branch::close(&off, vec!["t1".into()], None).unwrap();
     let r = w.with_journal(JournalPush::All);
     let (before, remote) = (objects(&w.dir), objects(&w.remote));
-    let out = spruce_vcs_core::journal_prune::prune_cmd(&r, Some("30d".into()), false, true).unwrap();
+    // (the age counts from the end of its task)
+    let out = spruce_vcs_core::journal_prune::prune_source_at(&r, None, Some("30d".into()), false, true, in_days(31));
+    let out = out.unwrap();
     assert_eq!(out.data["pruned"].as_array().unwrap().len(), 1, "{}", out.data);
     assert!(!git(&w.remote, &["for-each-ref"]).contains("refs/spruce/journal/"));
     assert!(!w.git(&["for-each-ref"]).contains("refs/spruce/journal/"));
-    assert_eq!((objects(&w.dir), objects(&w.remote)), (before, remote), "nothing written");
+    // all that is written is what stays of it: two files, their folder and the commit
+    let new = |now: BTreeSet<String>, before: &BTreeSet<String>| now.difference(before).count();
+    assert_eq!((new(objects(&w.dir), &before), new(objects(&w.remote), &remote)), (4, 4));
+    let summaries = git(&w.remote, &["for-each-ref", "--format=%(refname)", "refs/spruce/summaries"]);
+    assert_eq!(summaries.trim(), "refs/spruce/summaries/journal");
+    let said = git(&w.remote, &["grep", "-a", "-h", "", "refs/spruce/summaries/journal"]);
+    assert!(said.contains("t1") && !said.contains(&token()), "{said}");
 }
 
 // ---- a slot of CM ------------------------------------------------------------------------------------------------
@@ -2459,18 +2472,23 @@ fn a_prune_beside_the_project_deletes_and_publishes_nothing() {
         assert_eq!(off.journal_push()["pushed"], mode == "remote");
         std::fs::remove_file(w.dir.join("c.txt")).unwrap();
         w.write("fine.txt", "fine\n");
-        off.journal_record(Step { session: "s2".into(), ..snapshot(&w) }).unwrap();
+        let later = chrono::DateTime::from_timestamp_millis(in_days(10)).map(|t| t.to_rfc3339());
+        off.journal_record(Step { session: "s2".into(), time: later, ..snapshot(&w) }).unwrap();
         branch::close(&off, vec!["t1".into()], None).unwrap();
         let r = w.with_journal(JournalPush::All);
         let before = w.state();
-        let prune = |remote| spruce_vcs_core::journal_prune::prune_cmd(&r, Some("30d".into()), false, remote).unwrap();
+        let prune = |remote| {
+            let age = Some("30d".into());
+            spruce_vcs_core::journal_prune::prune_source_at(&r, None, age, false, remote, in_days(31)).unwrap()
+        };
         assert_eq!(prune(mode == "remote").data["pruned"].as_array().unwrap().len(), 1);
         assert_eq!(w.state(), before);
         // the old one is gone with its contents, the new one is whole
         w.nowhere(&token());
         if mode == "remote" {
             assert!(!objects(&w.journal_store()).iter().any(|o| o.starts_with(&id)));
-            assert_eq!(git(&w.journal_repository(), &["for-each-ref"]), "");
+            let left = git(&w.journal_repository(), &["for-each-ref", "--format=%(refname)"]);
+            assert_eq!(left.trim(), "refs/spruce/summaries/journal");
         }
         assert!(r.journal_diff("s2", 1).unwrap().diff.contains("+fine"));
     }

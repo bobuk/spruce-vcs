@@ -236,7 +236,7 @@ Every command accepts `--json`. `spruce <command> --help` shows all options.
 | `spruce agent uninstall <claude\|codex\|antigravity\|pi\|cursor\|gemini> [--global \| --local]` | Remove spruce hooks and the skill. |
 | `spruce completions <bash\|zsh\|fish\|elvish\|powershell>` | Print a shell completion script. |
 | `spruce safe check [--history]` | Look for secrets, unknown binary files and oversized files in what a commit would take now, or in everything the refs reach and the journals hold. See [Safe mode](#safe-mode). |
-| `spruce doctor [--fix]` | git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). In a repository also its tracked secrets: tracked paths whose [path class](#path-classes) is `local`. JSON: `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`, `tracked_secrets` (`path`, `rule`). |
+| `spruce doctor [--fix]` | What the journals take and what the last prune did; git fsmonitor daemons of this user (macOS) and the leaked ones, whose repository is gone; `--fix` stops those (SIGTERM). In a repository also its tracked secrets: tracked paths whose [path class](#path-classes) is `local`. JSON: `fsmonitor_daemons` (`pid`, `ipc`, `cwd`, `leaked`), `leaked`, `fixed`, `tracked_secrets` (`path`, `rule`). |
 
 ### Working on a task
 
@@ -373,7 +373,8 @@ with its files. The cache can be deleted at any time.
 | `spruce journal show N [--session ID]` | One step in full. |
 | `spruce journal diff N [--session ID] [--stat]` | What step N changed in the working tree. |
 | `spruce journal resync [--session ID \| --all] [--transcript FILE]` | Add the steps the journal lacks from the agent's own history and recount token usage: Claude Code, Codex, Antigravity and Pi. The format is recognized by the file's content. `--transcript` names the file when the journal does not know it or it was moved. A history that is gone, of another session or in a format spruce does not read is explained (with `--all` for each session it skips) and changes nothing. Restored steps have no snapshot. |
-| `spruce journal prune [--older-than 30d] [--dry-run] [--remote] [--journal-source ID]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. When a file of a pruned journal cannot be deleted (`local`, `remote`), it fails with `prune_incomplete` and names what is left; the next prune finishes the work. |
+| `spruce journal prune [--older-than 30d] [--dry-run] [--remote] [--journal-source ID]` | Remove journals of finished work (every branch merged or closed, idle longer than the limit); `--remote` also deletes them on the remote. Sessions marked kept (`journal record --keep`) are never removed. When a file of a pruned journal cannot be deleted (`local`, `remote`), it fails with `prune_incomplete` and names what is left; the next prune finishes the work. What `usage`, `why` and `log` need stays ([Journals go away by themselves](#journals-go-away-by-themselves)). A session with a step that still waits in the queue stays, and so does one whose copy on the server lacks steps this clone has. |
+| `spruce journal prune --auto [--dry-run]` | What the background does, now: by the `journal.prune_*` settings, for the active source. `--dry-run` shows each session with the decision and its reason, the bytes, and what stays over the limit; it deletes nothing and does not move the schedule. |
 | `spruce journal export --session ID... \| --prefix TEXT [--have FILE\|-] [--journal-source ID]` | Write sessions as one stream to stdout, whatever source they are in; `--have`: only what the receiver lacks. See [Bringing journals to another computer](#bringing-journals-to-another-computer). |
 | `spruce journal have --session ID... \| --prefix TEXT [--journal-source ID]` | Write what this clone has, for `export --have` in the other one: the last step of each of these sessions, and the ids of the contents of the whole store. |
 | `spruce journal import [--journal-source ID]` | Store the sessions of a stream from stdin. |
@@ -561,6 +562,11 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `journal.redact` | `true` | Mask tokens, keys, private key blocks, JWTs and password assignments in events and transcripts. |
 | `journal.redact_patterns` | `[]` | Extra regexes to mask; a `(?P<secret>...)` group masks only that part. |
 | `journal.attach_transcript` | `true` | Attach the full transcript when the session ends. |
+| `journal.prune_after` | `"30d"` | A journal of finished tasks goes this long after its last event or the end of its last task, whichever is later (a duration: `12h`, `30d`, `2w`). See [Journals go away by themselves](#journals-go-away-by-themselves). `0`: no such limit. |
+| `journal.prune_max_bytes` | `0` | Soft limit in bytes for the journals of the active source in this clone, counted as `spruce journal stats` does: over it, those idle for longest go first. `0`: no limit. |
+| `journal.prune_local` | `false` | Let the two limits delete in `mode = "local"` too, where the journal has no other copy. |
+| `journal.prune_remote_after` | `0` | As `prune_after`, for the journals on the server of the active source, for everyone who uses it. `0`: never. |
+| `journal.prune_remote_max_bytes` | `0` | As `prune_max_bytes`, for the server. `0`: no limit. |
 | `journal.auto_start` | `true` | Start a task branch when an agent changes files outside of one. |
 | `journal.checkpoint_on_stop` | `true` | Checkpoint and push at the end of every agent turn. |
 | `journal.warn_conflicts` | `true` | Right after an agent edits a file, tell it when another open task's version of that file would conflict with its own. |
@@ -667,7 +673,7 @@ refused, not forced, and both keep what they have.
 **When the disk is full.** An agent goes on when its step cannot be written. The step waits in a private queue next to the
 journals of its source (`.git/spruce/journal-spool/`, or `spool/` inside the folder of a `local` or `remote` source), and
 the next successful spruce command, whatever it is, writes it as it was: its time, its contents, its snapshot. The queue
-is checked and masked like the journal itself, never sent, and pruned with its session. A step that not even the queue
+is checked and masked like the journal itself, never sent and never pruned: a session with a waiting step stays. A step that not even the queue
 takes is lost, and says so: `spruce journal` and `spruce doctor` count the pending and the skipped steps of each source,
 and `spruce journal` lists when, in which session, what kind and why, never what was in it.
 
@@ -687,6 +693,49 @@ spruce journal prune --journal-source local              # another source than t
 The source has to be named only when several have a session of that id (`spruce-run`, the session of `spruce run`
 outside a task, is in each). A restore from another source records the tree as it was in a new session of the active
 one; the output says which. `spruce journal prune --remote` deletes in the active source's repository only.
+
+#### Journals go away by themselves
+
+`spruce status`, `start`, `commit` and `spruce serve` look at most once an hour per clone (all its worktrees together)
+whether it is time, and leave the work to a background `spruce journal prune --auto`: never slower, never failing. A
+session goes only when all of this holds:
+
+- it has at least one task, and all of them are merged or closed. An open, unknown or missing task keeps all of it, and so
+  do `--keep`, a step that waits in the queue, and anything that cannot be read;
+- it has been idle for `journal.prune_after`, or the journals take more than `journal.prune_max_bytes`. The age is
+  applied first, then the sessions idle for longest go until the rest fits. The limit is **soft**: what must stay stays,
+  also when it is over the limit;
+- **a complete copy is on the server**, in `normal` and `remote` mode: the server is asked at that moment, and has exactly
+  the last step this clone has. A copy that was only seen there once, or the stripped copy of `push = "metadata"`, is not
+  enough; when the server does not answer, nothing goes. So with `push = "none"` or `"metadata"` nothing goes by itself.
+  In `local` mode there is no other copy: only `journal.prune_local = true` lets the background delete.
+
+The server's journals are left alone unless `journal.prune_remote_after` or `journal.prune_remote_max_bytes` is set. Then
+those go which are exactly as they were judged; when anybody added a step meanwhile, the whole deletion is refused. A
+server must have a summary before it loses the journal: both are one atomic push. Other sources than the active one are
+never touched.
+
+**What stays.** Before a journal goes, a small summary is written, and if that fails the journal stays. It has the
+session's tasks, its tokens by model, task and time, and which step wrote which line (as hashes): no prompts, replies,
+commands, file contents or snapshots. It is in `.git/spruce/journal-summaries/`, and for what was deleted on a server in
+its ref `refs/spruce/summaries/journal`, which every clone gets. So `spruce usage`, `log` and `branch list --all` say
+what they said before, and `spruce why FILE:LINE` still names the task and the step, with a note that the details were
+removed. `spruce restore --step` and `journal show` of such a session are gone for good, unless a full copy is fetched
+again; nothing counts twice then.
+
+```sh
+spruce journal prune --auto --dry-run     # what would go now, what stays and why, and the bytes
+spruce doctor                             # what the journals take, and the last prune
+cat .git/spruce/journal-prune.log         # every prune, one JSON line: date, source, sessions, reasons, bytes, outcome
+```
+
+In `normal` and `remote` mode journals are git objects. What a prune frees is an estimate: git gives the room back when it
+collects garbage (`git gc`, by default two weeks later), and not while something else refers to the objects, as the
+clone's memory of the server's copy (`refs/spruce/remotes/...`) does as long as the server has it.
+
+By hand, `spruce journal prune --older-than 30d` needs neither a copy on the server nor `prune_local`, and also takes
+sessions without a task: naming it is the permission. `--remote` deletes on the server, `--journal-source` in another
+source. The rest of the protection is the same.
 
 **What the modes do and do not promise.**
 
@@ -1073,6 +1122,7 @@ A check finds; it does not delete objects, rewrite history or revoke credentials
 2. Rewrite the history that holds it (`git filter-repo`), push that, and have the others clone again; ask the host to
    drop what it keeps (pull requests, forks, caches). Journals keep it too: `spruce journal prune` deletes sessions
    (`--remote`: where they were pushed as well; `--journal-source ID`: in another source, `source` of the finding).
+   The summary a prune leaves has names of tasks and files, tokens and hashes, no contents.
 3. Remove what is left here: `git reflog expire --expire=now --all && git gc --prune=now`.
 4. `spruce safe check --history` again.
 
@@ -1179,7 +1229,7 @@ A worktree spruce made goes away by itself `worktree.prune_after` (24h) after it
 the paths of class `cache` or `hidden` changed after the task ended. `spruce status`, `start`, `commit` and
 `spruce serve` look at most once an hour and leave the removal to a background `spruce worktree prune --auto`
 (never slower, never failing); each removal is a line in `.git/spruce/worktree-prune.log`. The task's record and
-journal stay. Worktrees another program made (CM's, say) and the main worktree are never touched.
+journal stay (the journal has [a rule of its own](#journals-go-away-by-themselves)). Worktrees another program made (CM's, say) and the main worktree are never touched.
 
 New worktrees come ready to build and test. The rule is `worktree.rules` from the config, else detected from the
 files (also `Repo::prepare_worktree(path, rules)` in the library, and `spruce worktree prepare` by hand):

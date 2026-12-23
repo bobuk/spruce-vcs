@@ -17,8 +17,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree, worktree_gc};
 use spruce_vcs_core::{
-    Options, Out, Repo, journal, journal_prune, journal_store, journal_stream, lockmerge, mark_follow, marks, records,
-    remote_read, search, sparse, usage, why,
+    Options, Out, Repo, journal, journal_gc, journal_prune, journal_store, journal_stream, lockmerge, mark_follow,
+    marks, records, remote_read, search, sparse, usage, why,
 };
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -822,13 +822,19 @@ enum JournalCmd {
         #[arg(long)]
         transcript: Option<PathBuf>,
     },
-    /// Remove journals of finished work: every branch merged or closed, idle longer than --older-than
+    /// Remove journals of finished work: every branch merged or closed, idle longer than --older-than. What `usage` and
+    /// `why` need of them stays
     Prune {
-        /// Age of the last event, e.g. 30d, 12h, 2w (default 30d)
+        /// Since the last event, or the end of the last task when that was later: 30d, 12h, 2w (default 30d)
         #[arg(long)]
         older_than: Option<String>,
+        /// Only say what would go and why
         #[arg(long)]
         dry_run: bool,
+        /// By the limits in the configuration (journal.prune_after and the ones after it), as spruce does in the
+        /// background at most once an hour
+        #[arg(long, conflicts_with_all = ["older_than", "remote", "journal_source"])]
+        auto: bool,
         /// Also delete them on the remote (one atomic push): the project's, or with journal.mode = "remote" the
         /// journal repository
         #[arg(long)]
@@ -836,6 +842,9 @@ enum JournalCmd {
         /// The journal source to prune (default: the active one; `spruce journal sources`)
         #[arg(long, value_name = "ID")]
         journal_source: Option<String>,
+        /// Take this for the present time: RFC 3339 or unix seconds
+        #[arg(long, hide = true, value_name = "TIME")]
+        now: Option<String>,
     },
     /// Write sessions as one stream to stdout, for `spruce journal import` in another clone. What was sent goes to
     /// stderr (as JSON with --json)
@@ -1133,6 +1142,7 @@ fn run(cmd: Cmd) -> Result<Out> {
                 spruce_vcs_core::ops::paths::doctor(&repo, &mut out)?;
                 records::doctor(&repo, &mut out);
                 spruce_vcs_core::journal_spool::doctor(&repo, &mut out);
+                journal_gc::doctor(&repo, &mut out);
             }
             Ok(out)
         }
@@ -1292,7 +1302,7 @@ fn prints_contents(cmd: &Cmd) -> bool {
 }
 
 fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
-    // these look for finished worktrees to remove, in the background (d-0017)
+    // these look for finished worktrees and journals to remove, in the background (d-0017)
     let prune = matches!(cmd, Cmd::Status | Cmd::Start { .. } | Cmd::Commit { .. });
     let out = match op_name(&cmd) {
         Some(name) => {
@@ -1562,8 +1572,13 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                 JournalCmd::Resync { session, journal_source, transcript, all } => {
                     transcripts::resync_cmd(repo, of_source(journal_source, session), abs(transcript), all)
                 }
-                JournalCmd::Prune { older_than, dry_run, remote, journal_source } => {
-                    journal_prune::prune_source_cmd(repo, journal_source.as_deref(), older_than, dry_run, remote)
+                JournalCmd::Prune { older_than, dry_run, auto, remote, journal_source, now } => {
+                    let now = now.map(|t| worktree_gc::parse_time(&t)).transpose()?.map(|ns| (ns / 1_000_000) as i64);
+                    if auto {
+                        return journal_gc::auto_cmd(repo, journal_gc::AutoOpts { dry_run, now });
+                    }
+                    let now = now.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                    journal_prune::prune_source_at(repo, journal_source.as_deref(), older_than, dry_run, remote, now)
                 }
                 JournalCmd::Export { .. } | JournalCmd::Have { .. } => {
                     unreachable!("handled in main")
@@ -1835,6 +1850,7 @@ static COLOR: std::sync::OnceLock<color::When> = std::sync::OnceLock::new();
 
 fn main() {
     safe::from_env();
+    autoprune::at_start();
     // git runs the merge drivers once per file: their plain shape skips parsing the whole command line
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if let [_, cmd, kind, files @ ..] = &args[..]

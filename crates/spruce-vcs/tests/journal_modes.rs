@@ -590,7 +590,8 @@ fn another_clone_reads_and_restores_without_the_first() {
     assert!(!journal.is_empty() && !project.is_empty(), "{calls:?}");
     for c in &journal {
         let refs: Vec<&String> = c.iter().filter(|a| a.contains("refs/")).collect();
-        assert!(!refs.is_empty() && refs.iter().all(|a| a.contains("refs/spruce/journal")), "{c:?}");
+        let ours = |a: &str| a.contains("refs/spruce/journal") || a.contains("refs/spruce/summaries/");
+        assert!(!refs.is_empty() && refs.iter().all(|a| ours(a)), "{c:?}");
     }
     assert!(project.iter().all(|c| !c.iter().any(|a| a.contains("journal"))), "{project:?}");
     assert_eq!(w.refs(&w.ja), ["refs/spruce/journal/s1"]);
@@ -1145,7 +1146,8 @@ fn a_prune_touches_the_chosen_source_only() {
     let v = w.ok(app, &["journal", "prune", "--older-than", "0s", "--remote"]);
     assert_eq!((&v["source"], &v["pruned"][0]["session"]), (&json!(ids[3]), &json!("s3")), "{v:#}");
     assert_eq!(left(app), ["s0", "s1", "s2"]);
-    assert_eq!((w.refs(&w.ja).len(), w.refs(&w.jb).len()), (1, 0));
+    // (what stays of it is there)
+    assert_eq!((w.refs(&w.ja).len(), w.refs(&w.jb)), (1, vec!["refs/spruce/summaries/journal".to_string()]));
     // another source, here only
     w.ok(app, &["journal", "prune", "--older-than", "0s", "--journal-source", &ids[2]]);
     assert_eq!((left(app), w.refs(&w.ja).len()), (vec!["s0".to_string(), "s1".into()], 1));

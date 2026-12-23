@@ -41,6 +41,12 @@ attach_transcript = true    # store the full session transcript at session end
 auto_start = true           # start a branch when an agent gets a prompt outside of a branch
 checkpoint_on_stop = true   # checkpoint and push at the end of every agent turn
 warn_conflicts = true       # tell an agent right after an edit that would conflict with another open task
+# journals of finished tasks go away in the background (what `usage` and `why` need of them stays); 0 = no such limit
+prune_after = "30d"         # idle for this long: since the last event, or since the last of its tasks ended
+prune_max_bytes = 0         # soft limit: then the ones idle for longest, until all take no more (`spruce journal stats`)
+prune_local = false         # mode = "local" has no other copy: delete there too
+prune_remote_after = 0      # the same two limits for the journals on the server
+prune_remote_max_bytes = 0
 
 [worktree]
 dir = "../{repo}-{branch}"   # where `spruce start --worktree` / `spruce agent run` put worktrees (relative to the main one)

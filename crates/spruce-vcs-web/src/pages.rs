@@ -1180,6 +1180,15 @@ fn why(repo: &Repo, path: Option<String>, query: &str) -> Page {
             }
         }
         match &o.step {
+            // (nothing is left under the number of a pruned step)
+            Some(s) if spruce_vcs_core::why::details_removed(&s.event) => inner.push_str(&format!(
+                "<div class=\"row\"><div class=\"title\">step #{} · {}</div>\
+                 <div class=\"sub\"><code>{}</code><span>{}</span></div></div></div>",
+                s.event.seq,
+                esc(&s.event.summary),
+                esc(short_id(&s.session)),
+                ago(&s.event.time)
+            )),
             Some(s) => {
                 inner.push_str(&format!(
                     "<a class=\"row\" href=\"/journal/{}/{}\"><div class=\"title\">step #{} · {}</div>\

@@ -32,11 +32,12 @@
 
 use crate::error::{Error, GENERAL, INTEGRITY, Result, USAGE};
 use crate::journal::{self, Event, Rec, SnapshotSource};
-use crate::journal_store::{self as store, Left, Store, private_dir};
+use crate::journal_store::{self as store, Store, private_dir};
 use crate::repo::Repo;
 use crate::util::{now, ts_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read as _, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -174,7 +175,8 @@ pub struct Replay {
 // ---- failures ----
 
 /// Make the points of this module fail in this thread, for tests: `<point>=<what>;...`. The points are `snapshot`,
-/// `queue`, `stored`, `accepted`, `sync`, `publish`, `ref`, `published`, `reserve`, `reserve-create`; what: `enospc`
+/// `queue`, `stored`, `accepted`, `sync`, `publish`, `ref`, `published`, `reserve`, `reserve-create`, and of a prune
+/// `summary`, `server-summary`, `server-push`, `prune-begin`, `prune-refs`, `prune-files`, `gc`; what: `enospc`
 /// (the error of a full disk), `exit` (the process ends there), `wait:<file>` (`<file>.at` is made, and it goes on when
 /// `<file>` is there). Another process takes them from `SPRUCE_TEST_JOURNAL`. Does nothing in a release build.
 #[doc(hidden)]
@@ -307,7 +309,7 @@ pub fn digest(bytes: &[u8]) -> String {
     sha(bytes)[..32].to_string()
 }
 
-fn hash16(s: &str) -> String {
+pub(crate) fn hash16(s: &str) -> String {
     sha(s.as_bytes())[..16].to_string()
 }
 
@@ -1019,6 +1021,15 @@ impl Spool {
         Spool { dir, key: store.key().map(String::from) }
     }
 
+    /// The queue beside the refs of `j` (the project, or the git database of a journal store).
+    pub fn beside_refs(j: &Repo) -> Spool {
+        let dir = match j.git.target() {
+            crate::safe::hold::Target::Journal { .. } => j.common_dir.join(SPOOL),
+            _ => j.common_dir.join("spruce").join(PROJECT_SPOOL),
+        };
+        Spool { dir, key: None }
+    }
+
     pub fn pending(&self) -> PathBuf {
         self.dir.join("pending")
     }
@@ -1111,6 +1122,16 @@ impl Spool {
         })
     }
 
+    /// How many steps wait, by the hash of their session ([`hash16`]): also those that cannot be read. An error: what
+    /// waits cannot be told.
+    pub fn waiting(&self) -> Result<HashMap<String, usize>> {
+        let mut all = HashMap::new();
+        for e in self.entries(None)? {
+            *all.entry(e.session).or_default() += 1;
+        }
+        Ok(all)
+    }
+
     /// The stored steps that can be read, for a prune and a check.
     pub fn steps(&self, session: Option<&str>) -> Vec<(Entry, Stored)> {
         let all = self.entries(session).unwrap_or_default().into_iter();
@@ -1174,7 +1195,24 @@ impl Spool {
 
     /// [`Spool::pin`] for all that waits, before everything no ref names is deleted.
     pub fn pin_all(&self, j: &Repo) -> Result<()> {
-        self.steps(None).iter().try_for_each(|(e, s)| pin(j, e, s))
+        self.every_step()?.iter().try_for_each(|(e, s)| pin(j, e, s))
+    }
+
+    /// All that waits. An error when a step cannot be read: what it needs is not known then, and has to stay. (A
+    /// damaged one needs nothing: it is never published.)
+    fn every_step(&self) -> Result<Vec<(Entry, Stored)>> {
+        let mut all = vec![];
+        for e in self.entries(None)? {
+            match self.read(&self.pending().join(&e.name))? {
+                Read::Step(s) => all.push((e, *s)),
+                Read::Gone | Read::Damaged => {}
+                Read::Newer => {
+                    let why = "a journal step was stored by a newer spruce: upgrade spruce";
+                    return Err(Error::new(INTEGRITY, "newer_format", why));
+                }
+            }
+        }
+        Ok(all)
     }
 
     fn unpin(&self, repo: &Repo, store: &Store, name: &str) {
@@ -1183,22 +1221,27 @@ impl Spool {
     }
 
     /// The snapshot commits of what waits. (A step without one of its own has that of the step before.)
-    pub fn snapshots(&self) -> Vec<String> {
-        self.steps(None).into_iter().filter_map(|(_, s)| s.shot?.commit).collect()
+    pub fn snapshots(&self) -> Result<Vec<String>> {
+        Ok(self.every_step()?.into_iter().filter_map(|(_, s)| s.shot?.commit).collect())
     }
 
-    /// Take away these stored steps for good; returns what could not be deleted. The caller has [`Spool::publishing`].
-    pub fn forget(&self, repo: &Repo, store: &Store, names: &[String]) -> Vec<Left> {
-        let mut all: Vec<PathBuf> = names.iter().map(|n| self.pending().join(n)).collect();
-        // and steps whose process was stopped while it wrote them: with this lock nobody writes one
-        let turn = lock(&self.dir.join("accept.lock"), PATIENCE).ok().flatten();
+    /// For a prune: nobody publishes a step of this source while the value lives. `None`: others took too long. It also
+    /// clears away what a process that was stopped while it stored a step left (never a stored step).
+    pub fn quiet(&self, patience: Duration) -> Result<Option<File>> {
+        private_dir(&self.dir)?;
+        self.publishing(patience)
+    }
+
+    /// For a prune, after [`Spool::quiet`]: nobody accepts a step either. To be held for a moment only: whoever has a
+    /// step waits for it.
+    pub fn closed(&self, patience: Duration) -> Result<Option<File>> {
+        let turn = lock(&self.dir.join("accept.lock"), patience)?;
         if turn.is_some() {
             let tmp = std::fs::read_dir(self.dir.join("tmp")).into_iter().flatten().flatten();
-            all.extend(tmp.filter(|e| e.file_name().to_string_lossy().starts_with("step-")).map(|e| e.path()));
+            let left = tmp.filter(|e| e.file_name().to_string_lossy().starts_with("step-")).map(|e| e.path());
+            store::erase(left.collect());
         }
-        let left = store::erase(all);
-        names.iter().for_each(|n| self.unpin(repo, store, n));
-        left
+        Ok(turn)
     }
 
     fn recovered(&self, id: &str) {
@@ -1253,7 +1296,7 @@ fn pin(j: &Repo, e: &Entry, s: &Stored) -> Result<()> {
 
 /// The kernel's lock on the file `path`, given back when it is closed, so also when the process is killed. `None`: it
 /// was not to be had in time. Where files cannot be locked at all it is as if it was had: writing compares.
-fn lock(path: &Path, patience: Duration) -> Result<Option<File>> {
+pub(crate) fn lock(path: &Path, patience: Duration) -> Result<Option<File>> {
     let mut o = File::options();
     o.create(true).truncate(false).write(true);
     #[cfg(unix)]

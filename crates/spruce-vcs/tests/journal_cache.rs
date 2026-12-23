@@ -182,7 +182,8 @@ fn a_rewritten_cut_or_diverged_journal_gives_no_old_events() {
     let prune = ["--json", "journal", "prune", "--dry-run", "--older-than", "0s"];
     let warm = w.text(&prune);
     let v: Value = serde_json::from_str(&warm).unwrap();
-    assert_eq!(v["pruned"][0]["events"], 5, "{v:#}");
+    // (what only this clone has of it was not sent: it stays)
+    assert_eq!((&v["kept"][0]["events"], &v["kept"][0]["kind"]), (&json!(5), &json!("unsent")), "{v:#}");
     w.forget();
     assert_eq!(w.text(&prune), warm);
     assert_eq!(w.summaries("s1").len(), 3);

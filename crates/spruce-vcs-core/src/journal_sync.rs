@@ -18,13 +18,15 @@
 use crate::error::{Error, Result};
 use crate::journal::{self, Event, PREFIX};
 use crate::journal_dest as dest;
+use crate::journal_spool::{Spool, hash16};
 use crate::journal_store::{self as store, Mode, RemoteStore, Store};
+use crate::journal_summary as summary;
 use crate::redact::{Redactor, walk_strings};
 use crate::repo::{RefUpdate, Repo};
 use crate::safe::hold::Target;
 use crate::util::{truncate, ts_ms};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const META_PREFIX: &str = "refs/spruce/journal-meta/";
 const SOURCE: &str = "Spruce-Journal-Source: ";
@@ -110,7 +112,9 @@ pub fn apply_ref_cmds(repo: &Repo, cmds: &[String]) -> bool {
 // ---- fetch ----
 
 pub(crate) fn tracking_refspecs(repo: &Repo) -> Vec<String> {
-    BOTH.iter().map(|ns| format!("+{}*:{}*", ns.local(), ns.tracking(repo))).collect()
+    let journals = BOTH.iter().map(|ns| format!("+{}*:{}*", ns.local(), ns.tracking(repo)));
+    // and what is left of those that were pruned there
+    journals.chain([summary::refspec(repo)]).collect()
 }
 
 /// Journals come with every fetch of `repo` (a project whose journals are its own, or a journal store).
@@ -162,17 +166,24 @@ pub fn before_fetch(repo: &Repo) -> Tracked {
 
 /// Bring local journals up to date with the remote-tracking refs that this fetch changed: create new sessions,
 /// fast-forward ones the remote moved, drop pure copies of sessions the remote no longer has. Sessions whose
-/// tracking ref did not change are left alone, so a journal pruned locally stays pruned until it moves again.
+/// tracking ref did not change are left alone, so a journal pruned locally stays pruned until it moves again. A
+/// session with steps that wait to be published stays: they go on where it ends.
 pub fn after_fetch(repo: &Repo, before: Tracked) {
     let Some(before) = before.0 else { return };
     let prefixes: Vec<String> =
         BOTH.iter().map(|ns| ns.tracking(repo)).chain(BOTH.iter().map(|ns| ns.local().to_string())).collect();
     let now = list_all(repo, &prefixes);
+    // (asked when something would go; when it cannot be told, nothing goes)
+    let waiting = std::cell::OnceCell::new();
+    let waits = |s: &str| match waiting.get_or_init(|| Spool::beside_refs(repo).waiting().ok()) {
+        Some(all) => all.contains_key(&hash16(s)),
+        None => true,
+    };
     for (i, (ns, before)) in BOTH.iter().zip(before).enumerate() {
         let (after, local) = (&now[i], &now[i + BOTH.len()]);
         let mut cmds = vec![];
         for (s, old) in &before {
-            if !after.contains_key(s) && local.get(s) == Some(old) {
+            if !after.contains_key(s) && local.get(s) == Some(old) && !waits(s) {
                 cmds.push(format!("delete {}{s} {old}", ns.local()));
             }
         }
@@ -252,15 +263,33 @@ pub(crate) fn pending(repo: &Repo, r: &RemoteStore) -> usize {
     if repo.config.journal.push == "none" || !r.exists() {
         return 0;
     }
-    let tracked = list_all(&r.repo, &BOTH.map(|ns| ns.tracking(&r.repo)));
-    let sources = if repo.config.journal.push == "metadata" { meta_sources(&r.repo) } else { BTreeMap::new() };
-    list(&r.repo, PREFIX)
-        .iter()
-        .filter(|(s, c)| {
-            let sent = sources.get(*s).filter(|(m, _)| tracked[1].get(*s) == Some(m)).and_then(|(_, src)| src.as_ref());
-            tracked[0].get(*s) != Some(*c) && sent != Some(*c)
-        })
-        .count()
+    let mut lists = list_all(&r.repo, &[PREFIX.to_string(), Ns::Full.tracking(&r.repo), Ns::Meta.tracking(&r.repo)]);
+    let (meta, full) = (lists.pop().unwrap_or_default(), lists.pop().unwrap_or_default());
+    unsent(&r.repo, &repo.config.journal.push, &lists.pop().unwrap_or_default(), &full, &meta).len()
+}
+
+/// The sessions (of the full journals `local`) that a push by the policy `push` would send: the remote had `full` and
+/// `meta` when it was last asked.
+pub(crate) fn unsent(
+    j: &Repo,
+    push: &str,
+    local: &BTreeMap<String, String>,
+    full: &BTreeMap<String, String>,
+    meta: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    let mut left: BTreeMap<&String, &String> = local.iter().filter(|(s, c)| full.get(*s) != Some(*c)).collect();
+    if left.is_empty() || !matches!(push, "all" | "metadata") {
+        return BTreeSet::new();
+    }
+    if push == "metadata" {
+        let sources = meta_sources(j);
+        left.retain(|s, c| {
+            let sent = sources.get(*s).filter(|(m, _)| meta.get(*s) == Some(m)).and_then(|(_, src)| src.as_ref());
+            sent != Some(*c)
+        });
+    }
+    let gone = summary::pruned_there(j);
+    left.into_iter().filter(|(_, c)| !gone.contains(*c)).map(|(s, _)| s.clone()).collect()
 }
 
 // ---- push ----
@@ -313,14 +342,18 @@ fn check_from(repo: &Repo, address: &str) -> Result<()> {
     })
 }
 
-/// (ref, commit) of the journals the remote does not have as they are here, or will be once `moved` is done.
+/// (ref, commit) of the journals the remote does not have as they are here, or will be once `moved` is done. Those that
+/// were pruned there and did not change since are not sent again.
 fn outgoing(repo: &Repo, ns: Ns, moved: &[RefUpdate]) -> Vec<(String, String)> {
     let (mut local, tracked) = (list(repo, ns.local()), list(repo, &ns.tracking(repo)));
     let new = moved.iter().filter_map(|u| Some((u.dst.strip_prefix(ns.local())?.to_string(), u.src.clone()?)));
     local.extend(new);
+    let gone = summary::pruned_there(repo);
+    let full = if gone.is_empty() || ns == Ns::Full { BTreeMap::new() } else { list(repo, PREFIX) };
+    let pruned = |s: &str, c: &str| gone.contains(c) || full.get(s).is_some_and(|f| gone.contains(f));
     local
         .into_iter()
-        .filter(|(s, c)| tracked.get(s) != Some(c))
+        .filter(|(s, c)| tracked.get(s) != Some(c) && !pruned(s, c))
         .map(|(s, c)| (format!("{}{s}", ns.local()), c))
         .collect()
 }

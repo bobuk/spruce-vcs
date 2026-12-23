@@ -23,7 +23,7 @@ use crate::journal_sync::META_PREFIX;
 use crate::repo::Repo;
 use crate::safe::hold::Target;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1129,74 +1129,104 @@ impl LocalStore {
         Ok(whole)
     }
 
-    /// Remove sessions whose last step is still the one judged, and what an earlier prune left; then every file no
-    /// session left needs.
-    pub fn remove(&self, repo: &Repo, sessions: &[(String, u64)]) -> Result<Removed> {
-        let _alone = Pruning::begin(&self.dir)?;
-        let mut out = Removed::default();
+    /// Alone in the store: nobody writes to it while the value lives.
+    pub fn alone(&self) -> Result<Pruning> {
+        Pruning::begin(&self.dir)
+    }
+
+    /// Take the sessions whose last step is still the one judged out of sight, at once and each as a whole. Their files
+    /// go with [`LocalStore::clear`].
+    pub fn take(&self, _alone: &Pruning, sessions: &[(String, u64)]) -> Result<Taken> {
+        let mut out = Taken { gone: vec![false; sessions.len()], left: vec![] };
         let mut go = vec![];
-        for (s, seq) in sessions {
-            match self.session_dir(s).filter(|_| self.last(s) == Some(*seq)) {
-                Some(d) => go.push(d),
-                None => out.moved = true,
+        for (i, (s, seq)) in sessions.iter().enumerate() {
+            if let Some(d) = self.session_dir(s).filter(|_| self.last(s) == Some(*seq)) {
+                go.push((i, d));
             }
         }
         if !go.is_empty() {
-            // out of sight at once, each as a whole; the files go after that
             let trash = new_tmp(&self.dir.join("tmp"), PRUNED)?;
-            out.left.extend(patiently(go.into_iter().enumerate().collect(), |(i, d), left| {
-                match std::fs::rename(d, trash.join(i.to_string())) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => left.push(Left::new(d, e)),
-                    _ => {}
-                }
-            }));
-        }
-        out.left.extend(erase(abandoned(&self.dir.join("tmp"), true)));
-        out.left.extend(erase(abandoned(&base(repo).join("tmp"), false)));
-        let indexes = forget_indexes(repo, LOCAL);
-        if !indexes.is_empty() {
-            // the next snapshot trusts an index that stays: what it names has to stay too
-            out.left.extend(indexes);
-            out.left.push(Left::new(&self.dir, "contents not looked through while a snapshot index names them"));
-            return Ok(out);
-        }
-        match self.sweep(Spool::of(repo, &Store::Local(self.clone())).snapshots()) {
-            Ok(left) => out.left.extend(left),
-            Err(e) if out.left.is_empty() => return Err(e),
-            Err(e) => out.left.push(Left::new(&self.dir, e)),
+            out.left = patiently(go.clone(), |(i, d), left| match std::fs::rename(d, trash.join(i.to_string())) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => left.push(Left::new(d, e)),
+                _ => {}
+            });
+            for (i, d) in go {
+                out.gone[i] = !out.left.iter().any(|l| l.path == d);
+            }
         }
         Ok(out)
     }
 
-    /// Delete the contents no session needs; returns what could not be deleted.
-    fn sweep(&self, waiting: Vec<String>) -> Result<Vec<Left>> {
-        let mut used: HashSet<String> = HashSet::new();
-        let mut todo: Vec<String> = vec![];
-        for (s, _) in self.sessions()? {
-            todo.extend(self.events(&s)?.iter().filter_map(|(_, e)| e.snapshot.clone()));
+    /// Delete what [`LocalStore::take`] took, what an earlier prune left, and every file no session left needs; returns
+    /// what could not be deleted.
+    pub fn clear(&self, repo: &Repo, _alone: &Pruning) -> Vec<Left> {
+        let mut left = erase(abandoned(&self.dir.join("tmp"), true));
+        left.extend(erase(abandoned(&base(repo).join("tmp"), false)));
+        let indexes = forget_indexes(repo, LOCAL);
+        if !indexes.is_empty() {
+            // the next snapshot trusts an index that stays: what it names has to stay too
+            left.extend(indexes);
+            left.push(Left::new(&self.dir, "contents not looked through while a snapshot index names them"));
+            return left;
         }
-        // steps that wait need theirs too
-        todo.extend(waiting);
+        let waiting = Spool::of(repo, &Store::Local(self.clone())).snapshots();
+        match waiting.and_then(|w| self.sweep(w)) {
+            Ok(more) => left.extend(more),
+            Err(e) => left.push(Left::new(&self.dir, e)),
+        }
+        left
+    }
+
+    /// The contents these snapshots need, by id, with their kind.
+    pub fn reached(&self, mut todo: Vec<String>) -> HashMap<String, &'static str> {
+        let mut used: HashMap<String, &'static str> = HashMap::new();
         while let Some(c) = todo.pop() {
-            if used.insert(c.clone())
+            if used.insert(c.clone(), "commit").is_none()
                 && let Some((tree, parents)) = self.snapshot(&c)
             {
                 todo.extend(parents);
                 let mut trees = vec![tree];
                 while let Some(t) = trees.pop() {
-                    if !used.insert(t.clone()) {
+                    if used.insert(t.clone(), "tree").is_some() {
                         continue;
                     }
                     for e in self.entries(&t).unwrap_or_default() {
                         if e.mode == "40000" {
                             trees.push(e.id);
                         } else {
-                            used.insert(e.id);
+                            used.insert(e.id, "blob");
                         }
                     }
                 }
             }
         }
+        used
+    }
+
+    /// Bytes on disk of one of the contents.
+    pub fn content_bytes(&self, kind: &str, id: &str) -> u64 {
+        std::fs::metadata(self.odb.plain_path(kind, id)).map_or(0, |m| m.len())
+    }
+
+    /// Bytes on disk of a session's steps, without the contents of its snapshots.
+    pub fn steps_bytes(&self, session: &str) -> u64 {
+        self.session_dir(session).map_or(0, |d| bytes_under(&d))
+    }
+
+    /// Delete the contents no session needs; returns what could not be deleted. An error: what is needed cannot be
+    /// told, and everything stays.
+    fn sweep(&self, waiting: Vec<String>) -> Result<Vec<Left>> {
+        // (steps that wait need theirs too)
+        let mut todo = waiting;
+        for s in self.names() {
+            let evs = self.events(&s)?;
+            if evs.len() != self.steps(&s).len() {
+                let why = format!("contents not looked through: session {s} has steps that cannot be read");
+                return Err(Error::new(INTEGRITY, "unreadable_steps", why));
+            }
+            todo.extend(evs.iter().filter_map(|(_, e)| e.snapshot.clone()));
+        }
+        let used = self.reached(todo);
         let (mut left, mut subs, mut unused) = (vec![], vec![], vec![]);
         for kind in ["files", "trees", "snapshots"] {
             subs.extend(entries_of(&self.dir.join(kind), &mut left).into_iter().filter(|p| p.is_dir()));
@@ -1205,7 +1235,7 @@ impl LocalStore {
         for sub in &subs {
             let head = name(sub);
             let files = entries_of(sub, &mut left).into_iter();
-            unused.extend(files.filter(|f| !used.contains(&format!("{head}{}", name(f)))));
+            unused.extend(files.filter(|f| !used.contains_key(&format!("{head}{}", name(f)))));
         }
         left.extend(erase(unused));
         for sub in subs {
@@ -1216,22 +1246,20 @@ impl LocalStore {
 
     /// Bytes on disk.
     pub fn size(&self) -> u64 {
-        fn of(p: &Path) -> u64 {
-            std::fs::read_dir(p)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| match e.metadata() {
-                    // (what waits is not in the journal)
-                    Ok(_) if e.file_name() == SPOOL => 0,
-                    Ok(m) if m.is_dir() => of(&e.path()),
-                    Ok(m) => m.len(),
-                    Err(_) => 0,
-                })
-                .sum()
-        }
-        of(&self.dir)
+        bytes_under(&self.dir)
     }
+}
+
+/// Bytes of the files in a folder, without a queue in it: what waits is not in the journal.
+fn bytes_under(p: &Path) -> u64 {
+    let all = std::fs::read_dir(p).into_iter().flatten().flatten();
+    all.map(|e| match e.metadata() {
+        Ok(_) if e.file_name() == SPOOL => 0,
+        Ok(m) if m.is_dir() => bytes_under(&e.path()),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    })
+    .sum()
 }
 
 pub(crate) const GITLINK: &str = "160000";
@@ -1421,7 +1449,10 @@ impl RemoteStore {
         // the snapshots of steps that wait get a ref: git deletes what has none
         let me =
             Store::Remote(Arc::new(RemoteStore::new(repo, self.id.clone(), self.dir.clone(), self.key.clone(), None)));
-        Spool::of(repo, &me).pin_all(&self.repo)?;
+        if let Err(e) = Spool::of(repo, &me).pin_all(&self.repo) {
+            left.push(Left::new(&self.dir, format!("contents not looked through: {}", e.message)));
+            return Ok(left);
+        }
         let start = Instant::now();
         loop {
             // (it only drops objects); a pack the user's configuration would keep whole may hold a pruned journal
@@ -1479,16 +1510,15 @@ pub(crate) struct Left {
 }
 
 impl Left {
-    fn new(path: &Path, why: impl ToString) -> Left {
+    pub fn new(path: &Path, why: impl ToString) -> Left {
         Left { path: path.to_path_buf(), why: why.to_string() }
     }
 }
 
-/// What [`LocalStore::remove`] did not do.
-#[derive(Default)]
-pub(crate) struct Removed {
-    /// Some sessions were not as judged any more: they stay.
-    pub moved: bool,
+/// What became of the sessions of [`LocalStore::take`].
+pub(crate) struct Taken {
+    /// Which of them are gone; the others were not as judged any more, or are among `left`.
+    pub gone: Vec<bool>,
     pub left: Vec<Left>,
 }
 
@@ -1602,13 +1632,29 @@ impl Store {
             && !self.has(repo, session)
     }
 
-    /// Before the first deletion of a prune: what a next one has to finish if this one does not.
+    /// Before the first deletion of a prune: what a next one has to finish if this one does not. The caller lets nobody
+    /// accept or publish a step meanwhile, and none of `sessions` has one that waits.
+    ///
+    /// A step that waits is dropped when it is older than the note ([`Store::pruned_after`]). So a session an earlier
+    /// prune took is not written down again when it has newer steps: they are a session of their own.
     pub fn prune_begins(&self, repo: &Repo, sessions: &[&str]) -> Result<()> {
-        use std::io::Write;
         let file = unfinished_file(repo, self.id());
+        let mut lines: Vec<String> = vec![];
+        if let Some(old) = self.unfinished(repo) {
+            let spool = Spool::of(repo, self);
+            for s in old.into_iter().filter(|s| !sessions.contains(&s.as_str()) && !self.has(repo, s)) {
+                let waiting = spool.entries(Some(&s))?;
+                if waiting.iter().all(|e| self.pruned_after(repo, &s, &spool.pending().join(&e.name))) {
+                    lines.push(s);
+                }
+            }
+        }
+        lines.extend(sessions.iter().map(|s| s.to_string()));
         std::fs::create_dir_all(base(repo))?;
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
-        Ok(f.write_all(sessions.iter().map(|s| format!("{s}\n")).collect::<String>().as_bytes())?)
+        journal::write_atomic(&file, lines.iter().map(|s| format!("{s}\n")).collect::<String>().as_bytes())?;
+        // the clock of a file system goes in steps: what is stored a moment from now is not as old as this
+        let began = std::time::SystemTime::now() - Duration::from_millis(20);
+        Ok(std::fs::File::options().write(true).open(&file)?.set_modified(began)?)
     }
 
     /// Everything is deleted.
@@ -1749,6 +1795,40 @@ fn left_behind(path: &Path) -> bool {
             .is_none_or(|pid| !crate::ops::throwaway::alive(pid))
 }
 
+/// What the lock of a prune ends with when the kernel holds it as well: it lets go when the process is gone.
+const HELD: &str = " held";
+
+/// Remove the lock of a prune that is gone. `false`: it may still run.
+///
+/// Whoever removes it has the kernel's lock on that very file, so nobody removes the lock of the prune that came next.
+fn remove_left_lock(lock: &Path) -> bool {
+    let known = || -> Option<bool> {
+        let mut f = std::fs::File::options().read(true).write(true).open(lock).ok()?;
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut f, &mut text).ok()?;
+        if !text.ends_with(HELD) || !cfg!(unix) {
+            return None;
+        }
+        if !crate::safe::hold::lock_now(&f).ok()? {
+            return Some(false);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (mine, there) = (f.metadata().ok()?, std::fs::metadata(lock).ok()?);
+            if (mine.dev(), mine.ino()) == (there.dev(), there.ino()) {
+                let _ = std::fs::remove_file(lock);
+            }
+        }
+        Some(true)
+    };
+    match known() {
+        Some(gone) => gone,
+        // of another version, or of a file system without locks: by its age and its pid
+        None => left_behind(lock) && std::fs::remove_file(lock).is_ok(),
+    }
+}
+
 /// Someone is writing to a store: any number of them at once, but not during a prune, which deletes the contents no
 /// session names (a writer's own are not named yet).
 pub(crate) struct Writing {
@@ -1773,11 +1853,9 @@ impl Writing {
                 return Ok(w);
             }
             drop(w);
-            if left_behind(&lock) {
-                let _ = std::fs::remove_file(&lock);
-            } else if start.elapsed() > PATIENCE {
+            if start.elapsed() > PATIENCE {
                 return Err(Error::new(LOCKED, "locked", "the journal is being pruned; try again"));
-            } else {
+            } else if !remove_left_lock(&lock) {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
@@ -1794,29 +1872,32 @@ impl Drop for Writing {
 }
 
 /// Alone in a store.
-struct Pruning(PathBuf);
+pub(crate) struct Pruning {
+    lock: PathBuf,
+    /// Open for as long as this lives: the kernel's lock.
+    _file: std::fs::File,
+}
 
 impl Pruning {
     fn begin(dir: &Path) -> Result<Pruning> {
         let lock = dir.join("prune.lock");
         let busy = || Error::new(LOCKED, "locked", "the journal is in use; try again").next("spruce journal prune");
         let start = Instant::now();
-        loop {
+        let file = loop {
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
                 Ok(mut f) => {
-                    use std::io::Write;
-                    let _ = f.write_all(std::process::id().to_string().as_bytes());
-                    break;
+                    let held = matches!(crate::safe::hold::lock_now(&f), Ok(true));
+                    let text = format!("{}{}", std::process::id(), if held { HELD } else { "" });
+                    let _ = std::io::Write::write_all(&mut f, text.as_bytes());
+                    break f;
                 }
                 Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
-                Err(_) if left_behind(&lock) => {
-                    let _ = std::fs::remove_file(&lock);
-                }
+                Err(_) if remove_left_lock(&lock) => {}
                 Err(_) if start.elapsed() > PATIENCE => return Err(busy()),
                 Err(_) => std::thread::sleep(Duration::from_millis(10)),
             }
-        }
-        let mine = Pruning(lock);
+        };
+        let mine = Pruning { lock, _file: file };
         loop {
             let marks: Vec<PathBuf> =
                 std::fs::read_dir(dir.join("writers")).into_iter().flatten().flatten().map(|e| e.path()).collect();
@@ -1840,7 +1921,7 @@ impl Pruning {
 
 impl Drop for Pruning {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.lock);
     }
 }
 

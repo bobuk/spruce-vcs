@@ -520,6 +520,7 @@
             "time": "string"
           }
         ],
+        "pruned_sessions": [],
         "time": "string",
         "title": "string"
       }
@@ -535,10 +536,12 @@
     "path": "string",
     "pr": "null",
     "pr_comments": [],
+    "pruned_sessions": [],
     "recommended_next_commands": [
       "string"
     ],
     "step": {
+      "details_removed": "bool",
       "prompt": {
         "seq": "number",
         "text": "string",
