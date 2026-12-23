@@ -39,7 +39,7 @@ impl Quarantine {
     }
 
     /// One for work that only reads: nothing of the repository is changed, and it need not be writable.
-    pub(super) fn to_look(git: &Git) -> Result<Quarantine> {
+    pub(crate) fn to_look(git: &Git) -> Result<Quarantine> {
         Quarantine::made(git, |dir, objects| Place::anywhere(&dir.join("spruce"), objects))
     }
 

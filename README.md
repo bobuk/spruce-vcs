@@ -341,17 +341,81 @@ spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
   a request; a later approval does, and so does a push, after which the branch needs `spruce ready` again;
 - `merge.required_approvals` different reviewers approve it (`missing_approvals`; default 0). The last verdict of each
   counts, reviews synced from the task's PR too. The number is the highest of the project's config in the work tree,
-  the one on `main`, and the personal one: neither a personal config nor the branch itself can lower it.
+  the one on `main`, and the personal one: neither a personal config nor the branch itself can lower it;
+- the owners of the protected files it changes on `main` approve these changes (`missing_owner_approvals`), when main has
+  [`.spruce/owners`](#path-owners-spruceowners), and the rules there can be used (`invalid_owner_rules`).
 
 What is not met is one error, `merge_policy` with exit code 9, that names every blocker of every branch and how to
 remove it; nothing has moved. A stack is checked whole before its first branch lands, and each branch again as it
 lands. A PR task (`spruce pr adopt`) needs `spruce ready` too.
 
-`--override "<why>"` lands anyway. It lets past these three conditions and nothing else (not a conflict, a lock, or what
-safe mode refuses); the reason and the bypassed conditions stay in the task's record, also after the branch is gone:
+`--override "<why>"` lands anyway. It lets past the first three conditions and nothing else (not path owners, a conflict, a
+lock, or what safe mode refuses); the reason and the bypassed conditions stay in the task's record, also after the branch is gone:
 `spruce branch show <task>`. Reviewers are the names people have in git, not verified accounts: this keeps a team from
 landing something by mistake, it is no access control. A program that moves `main` itself asks `Repo::merge_blockers`
 before it does; `spruce branch merged` and `Repo::branch_merged` only record what has landed.
+
+### Path owners: `.spruce/owners`
+
+The file names who must approve changes of which files, whoever else approves the branch:
+
+```text
+# .spruce/owners: the last matching line wins
+*                   @lead
+include .github/CODEOWNERS
+/payments/          Ann Smith <ann@example.com> bob@example.com @cid approvals=2
+/payments/docs/
+*.sql               bob@example.com   # in any folder
+```
+
+Here a change of `payments/api.rs` needs two of Ann, Bob and @cid, one of `payments/docs/intro.md` nobody in particular
+(a line without owners takes files out), one of `payments/new.sql` Bob. The names are examples: spruce knows no special
+folder.
+
+- **Patterns** are those of CODEOWNERS, from the root of the repository. `*` and `?` stay within one folder, `**` spans
+  any number. `/docs/` is all there is in that folder, `docs/*` only the files directly in it, `/docs` a file or a folder
+  of that name. A pattern with no slash but at its end (`*.sql`, `build/`) holds in every folder. `\ ` is a space in a
+  name, `#` before a word starts a comment. Case matters.
+- **Owners**: `@login` is the author of a review synced from GitHub (`github:@login`, any case); `ann@example.com` whoever
+  has exactly this address in git; `Ann Smith <ann@example.com>` both the name and the address.
+- **`approvals=N`** is how many different owners must approve, 1 without it. 0, or more than the line has different
+  owners, is an error.
+- **`include .github/CODEOWNERS`** puts the lines of that file, as the same commit of `main` has it, in this place; its
+  lines can also be copied here as they are. CODEOWNERS alone does nothing in spruce. A team (`@org/team`) is an error,
+  because spruce does not ask GitHub who is in it: name its members. `!`, `[ ]` and GitLab's sections are errors too, as
+  they are on GitHub; `approvals=` and `Name <email>` are only for `.spruce/owners`.
+
+**Whose rules, which changes.** The rules are those of the commit of `main` right before the landing: a branch that
+changes them lands by the old ones. What counts is what the landing changes on `main`, computed by the merge itself:
+files that come, go, or change in content, mode or type; a renamed file is one that goes and one that comes, each with
+its own owners. All of it is asked again when `main` moves.
+
+**Which approvals.** The last verdict of an owner (comments aside) counts for a file when the commit they reviewed made
+the very change that lands: the same content and mode, or the file's removal. So an approval stays good while other files of
+the branch change, and has to be given again when this file does, or when merging gives a content the owner has not seen.
+An approval that cannot be checked, for example of a commit that is not in this clone, does not count. One person counts
+once for a file, and one approval serves both the owners and `merge.required_approvals`, which goes on counting only
+approvals of the very commit that lands. An owner may approve their own work, as in the rest of the policy. Someone who
+reviews both with git and on GitHub counts as two when a rule names both their address and their login: name one.
+
+**What it says.** `spruce status` (before `spruce ready` too), the branch's page and the refusal name every protected
+file, its owners, the approvals that count and those that do not count any more, how many are missing, who may give them,
+and `spruce review <task> --approve`. In `--json` that is `path_owners` ([docs/json.md](docs/json.md#path-owners)). A stack
+is checked whole, each branch on `main` as the ones below it will leave it, before the first one lands.
+
+**When the rules are wrong** (an unknown word, a team, a missing include) nothing can land: the error names the file and
+the line. A branch that would bring such rules to `main` does not land either. If they got there with plain git, someone
+who may push `main` fixes them there, and `spruce verify` has the landings of that time (`owner_rules_invalid`) until
+[`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) accepts them.
+
+**What it does not do.** The client enforces this; whoever may push `main` can go round it, and names and addresses in git
+are not verified accounts ([Protecting main](#protecting-main)). `--override` does not let path owners past: they
+approve, or someone with write access to `main` pushes there. Afterwards `spruce verify` tells: a landing of protected
+files names the reviews it went by (the trailer `Spruce-Review`, a commit of the branch's metadata, which stays when the
+branch is gone), and verify asks these reviews again, by the rules of that time. It reports the commit and the files
+when approvals are missing (`owner_approvals_missing`), when there is no such record (`owner_evidence_missing`: a push
+with plain git, or a program that did not ask), and never by what is approved later. Landings from before the file are
+fine.
 
 ### GitHub pull requests
 
@@ -398,9 +462,9 @@ with its files. The cache can be deleted at any time.
 | Command | What it does |
 |---|---|
 | `spruce op log [-n N]` / `spruce op show N` | The operation log of this clone: every spruce operation that moved refs (start, commit, push, pull, finish, merge, close, reopen, review, adopt, …), with each ref's commit before and after. Kept in `refs/spruce/oplog`, never pushed. The viewer shows it at `/ops`. |
-| `spruce op undo [N] [--force]` | Put back every ref operation N moved (default: the newest one not undone yet). A landing on the remote's main is refused (exit 9) when `merge.required_approvals` is above 0: `spruce revert` it. Refused (exit 5) when one of them moved since; `--force` puts local refs back anyway. A branch checked out in a worktree moves with it (`git reset --keep`; the worktree must be clean). Main on the remote is never rewound: undoing a merge lands a revert as its own task (`undo-op-N`) and reopens the branch, so `spruce verify` stays clean; with a local main, main is simply moved back. An undo is an operation too: undo it to redo. |
+| `spruce op undo [N] [--force]` | Put back every ref operation N moved (default: the newest one not undone yet). A landing on the remote's main is refused (exit 9) when `merge.required_approvals` is above 0 or it changed files with [owners](#path-owners-spruceowners): `spruce revert` it. Refused (exit 5) when one of them moved since; `--force` puts local refs back anyway. A branch checked out in a worktree moves with it (`git reset --keep`; the worktree must be clean). Main on the remote is never rewound: undoing a merge lands a revert as its own task (`undo-op-N`) and reopens the branch, so `spruce verify` stays clean; with a local main, main is simply moved back. An undo is an operation too: undo it to redo. |
 | `spruce log [-n N]` | Commits on main, newest first (default 20): the task branch each lands, and who landed it (`Spruce-Merged-By`, else the committer). |
-| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main (else `<git dir>/spruce/people.toml`); landings by agents, by unknown identities and by external agents that act for no listed person are violations. Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Violations of landings accepted in [`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) on main are reported (`ok~`) but not counted. Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
+| `spruce verify` | Check main since the first spruce landing: every commit is a spruce landing (trailers) whose branch metadata says merged as that commit, landed by a person or an external agent from `.spruce/people.toml` on main (else `<git dir>/spruce/people.toml`); landings by agents, by unknown identities and by external agents that act for no listed person are violations, and so are changes of protected files without their [owners](#path-owners-spruceowners). Also checks every mark: a `move` to a commit that does not descend from the previous target (`move_not_forward`), a `rollback` that does not go back (`rollback_not_back`), another event that changed the target (`silent_move`), `refs/marks/<m>` not equal to the target in `mark.toml` (`ref_mismatch`, `ref_missing`: moved with plain git), a target not on main (`target_off_main`), and `refs/marks/<m>` without metadata (`no_meta`). Violations of landings accepted in [`.spruce/verify.toml`](#accepted-exceptions-spruceverifytoml) on main are reported (`ok~`) but not counted. Exit 1 on violations (the JSON lists every landing with its lander's role, and every mark). Run it in CI: [docs/ci.md](docs/ci.md). |
 | `spruce why PATH:LINE [--rev REV]` | Which task, agent step and prompt produced a line (also `spruce why PATH --line N`). |
 | `spruce why PATH [--rev REV]` | Every task (and its prompts) behind a file. |
 | `spruce explain PATH` | The [path class](#path-classes) of PATH (relative to the current directory; a trailing `/` names a folder that is not there): `cache`, `local`, `hidden` or `source`, the rule that decided it (on PATH or on one of its folders) and where the rule comes from (`.spruce/config.toml` and its line, the personal config, an old key, built-in); whether git tracks or ignores it, whether a new worktree gets it and whether snapshots keep it. A rule that does not parse is an error (`bad_path_rule`). |
@@ -851,7 +915,9 @@ files out of its tree has its policy there. Main's file always wins when it is t
 
 A program that lands a branch itself ends its commit message with `spruce branch trailers NAME --by "<identity>"`
 and then runs `spruce branch merged NAME --commit SHA --by "<identity>"` (or calls `trailers()` and
-`Repo::branch_merged` in the library).
+`Repo::branch_merged` in the library). When main has [`.spruce/owners`](#path-owners-spruceowners), it asks
+`Repo::merge_blockers` first and adds the trailer `Spruce-Review: <commit of refs/spruce/branches/NAME it asked about>`:
+without it verify reports the protected files of the landing.
 
 ### Accepted exceptions: `.spruce/verify.toml`
 
@@ -1274,7 +1340,8 @@ spruce enforces its rules in the client. GitHub or GitLab do not know them: whoe
 
 1. **Only people can update `main`.** Agents get credentials that push branches and `refs/spruce/*`, but not `main`.
 2. **`spruce verify` in CI** checks the rest: every commit on `main` is a landing with matching metadata, landed by a
-   person from `.spruce/people.toml`, and marks moved only forward. A GitHub Action and a GitLab CI job:
+   person from `.spruce/people.toml`, protected files approved by their
+   [owners](#path-owners-spruceowners), and marks moved only forward. A GitHub Action and a GitLab CI job:
    [docs/ci.md](docs/ci.md).
 3. **[`.spruce/people.toml`](#who-may-land-sprucepeopletoml) on `main`**: without it verify does not check who
    landed. It takes the lander from the `Spruce-Merged-By` trailer (else the committer), text anyone who pushes
@@ -1282,8 +1349,8 @@ spruce enforces its rules in the client. GitHub or GitLab do not know them: whoe
 
 **GitHub.** Settings → Rules → Rulesets → New branch ruleset for the default branch: *Restrict updates*, *Restrict
 deletions*, *Block force pushes*, with the people who land on the bypass list (the *Repository admin* role in a personal
-repository; a team or role in an organization). Do not require pull requests: `spruce merge` pushes the squash commit
-itself. Agents push with a deploy key that has write access (Settings → Deploy keys), or as a machine account or
+repository; a team or role in an organization). Do not require pull requests, or a review from code owners: `spruce
+merge` pushes the squash commit itself. Agents push with a deploy key that has write access (Settings → Deploy keys), or as a machine account or
 GitHub App with write access that is not on the bypass list. Never with a token of someone who is: a fine-grained
 token of the owner bypasses the ruleset like the owner. (Classic branch protection's "Restrict who can push" does the
 same, in organization repositories only.)
@@ -1298,7 +1365,8 @@ nor GitLab can protect `refs/spruce/*` or `refs/marks/*`. Any credential that ca
 rewrite or delete branch metadata, locks and marks. It cannot put a commit on `main`, and verify reports what such a
 change breaks: a landing whose metadata is gone or changed (`no_meta`, `meta_not_merged`, `meta_other_commit`), a mark
 moved with plain git, backwards or off `main`. A forged mark event that moves a mark forward along `main` looks like a
-real `move`: a mark that drives deploys is only as safe as the least trusted credential that can push. Every clone
+real `move`: a mark that drives deploys is only as safe as the least trusted credential that can push. The same goes for
+reviews: a credential that can push metadata can write an approval in an owner's name. Every clone
 holds a copy of these refs, so deleted metadata can be pushed back from one.
 
 ## The viewer
@@ -1561,7 +1629,7 @@ The typed methods on `Repo` are the API for programs:
 
 | Area | Methods |
 |---|---|
-| Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`, `override_reason`; typed `Merged` / `MergeError`), `merge_blockers(name, head)` (what the [merge policy](#merge-policy) has against landing it: ask before moving main yourself), `branch_merged(name, merged_as, merged_by)` |
+| Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`, `override_reason`; typed `Merged` / `MergeError`), `merge_blockers(name, head)` (what the [merge policy](#merge-policy), path owners included, has against landing it: ask before moving main yourself), `branch_merged(name, merged_as, merged_by)` |
 | Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push`, `journal_policy` (what a push would send now, and who decided), `last_publication` and `take_publication_notices` (who can read what was sent), `journal_sources`, `journal_source(session)`, `journal_sessions_in(source)`, `take_journal_warnings`, `journal_export(&Select, have, &mut writer)`, `journal_import(&mut reader, &ImportOpts)`, `journal_have(&Select, into, &mut writer)` (`spruce_vcs_core::journal_stream`: one content at a time in memory) |
 | History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
 | Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |

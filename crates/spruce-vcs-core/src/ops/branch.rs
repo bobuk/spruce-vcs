@@ -562,6 +562,7 @@ pub fn meta_json(repo: &Repo, m: &BranchMeta) -> Value {
         "split_from": m.split_from,
         "structural": m.structural,
         "policy_override": m.policy_override,
+        "landed_review": m.landed_review,
     })
 }
 

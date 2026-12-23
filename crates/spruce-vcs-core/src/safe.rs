@@ -141,6 +141,9 @@ pub fn scrub_error(mut e: Error) -> Error {
         for b in blockers {
             b.message = scrub(&b.message);
             b.next = b.next.iter().map(|n| scrub(n)).collect();
+            if let Some(o) = &mut b.path_owners {
+                o.scrub();
+            }
         }
     }
     e

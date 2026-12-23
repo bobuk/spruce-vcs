@@ -99,6 +99,8 @@ fn public_task(m: &BranchMeta, ids: &Ids) -> BranchMeta {
         reverted: m.reverted.iter().map(reverted).collect(),
         pr: None,
         policy_override: None,
+        // (the commit with the reviews stays here: nobody could look it up)
+        landed_review: None,
         description: String::new(),
     }
 }

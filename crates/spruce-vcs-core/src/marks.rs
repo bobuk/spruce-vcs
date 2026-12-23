@@ -497,7 +497,7 @@ pub struct Checked {
 }
 
 fn violation(kind: &str, message: String) -> Violation {
-    Violation { kind: kind.into(), message, accepted: false }
+    Violation { kind: kind.into(), message, paths: vec![], accepted: false }
 }
 
 /// Check every mark: each move went forward and each rollback back, nothing else moved it, `refs/marks/<name>`
