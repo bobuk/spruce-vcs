@@ -1,7 +1,7 @@
 # spruce `--json` output
 
 `spruce --json <command>` prints one JSON object on stdout. This page documents the output of the commands that
-programs build on: `status`, `branch list`, `push --dry-run`, `journal`, `log`, `verify`, `mark`, `why`, `pr`, `ls`, `cat`, `safe check`, `doctor`, and `serve`. Their fields are an interface: new
+programs build on: `status`, `branch list`, `push --dry-run`, `review`, `journal`, `log`, `verify`, `mark`, `why`, `pr`, `ls`, `cat`, `safe check`, `doctor`, and `serve`. Their fields are an interface: new
 fields may be added, existing ones are not renamed, removed or given another type. Read fields by name and ignore
 those you do not know. `crates/spruce-vcs/tests/json_shapes.rs` checks the shapes against
 `crates/spruce-vcs/tests/snapshots/json-shapes.json` and checks that this page names every field.
@@ -75,7 +75,8 @@ On a task branch:
 | `parent` | object or null | Stacked branches: the parent's `name` and `status` (`open`: follows it; otherwise `spruce pull` restacks onto main). |
 | `unresolved_conflicts` | array of object | Files a pull left conflicted (committed with markers), as recorded in the branch metadata: `path`, `base`, `ours`, `theirs` (blob ids, empty when that side has no file), `markers` (bool: the file has conflict markers; otherwise resolve it by name), `with` (what was merged in). |
 | `changes` | array of string | Uncommitted paths. |
-| `changes_requested` | array of object | The change request open at the published head (an approval or a push ends it; `spruce ready` and comments do not) and what was said after it: `time`, `author`, `verdict`, `head`, `text`. |
+| `changes_requested` | array of object | The change request open at the published head (an approval or a push ends it; `spruce ready` and comments do not) and what was said after it: `time`, `author`, `verdict`, `head`, `text`. Then the [threads](#a-thread) that wait for a requested fix, the same with `thread` (string: the id; `head` is the commit reviewed): these end only when they are resolved. |
+| `review_threads` | array of object | The [threads on lines](#a-thread) nobody resolved, blocking or not. |
 | `path_owners` | object or null | What the owners of the protected files have to say to landing the branch now, also before it is ready: see [path owners](#path-owners). `null`: main has no `.spruce/owners`. |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
 | `sparse` | object or null | The worktree's sparse checkout: `cone` (bool: directories; `false`: hand-written patterns) and `paths`; `null` when it has every file. |
@@ -107,6 +108,46 @@ On a task branch:
 | `branches[].split_from` | string or null | The task it was split off (`spruce split`). |
 | `branches[].parent` | string or null | The branch it is stacked on (`spruce start --on`), until restacked onto main. |
 | `online` | bool | Whether the remote was reachable, now or within `git.fetch_fresh_secs` (otherwise the list is from the last fetch). |
+
+## `spruce review [BRANCH]`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `branch` | string | The branch. |
+| `status` | string | `open`, `merged` or `closed`. |
+| `changes_requested` | bool | Something is requested and not done: the same answer as in `status`, `pr list` and the merge policy. |
+| `open` | array of object | What is requested, as `changes_requested` of `spruce status`. |
+| `comments` | array of object | The general review, oldest first: `time`, `author`, `verdict` (`comment`, `request_changes`, `approve`), `head` (the commit reviewed), `text`. |
+| `threads` | array of object | The [threads on lines](#a-thread), resolved ones too. |
+
+A verdict or a general comment (`--comment`, `--request-changes`, `--approve`) answers with `branch`, `status`, `verdict`,
+`changes_requested`, and `comments` (number). `--at`, `--reply`, `--resolve`, `--reopen` and `--thread` answer with `branch`,
+`status`, `changes_requested`, and `thread` (object): the thread as it is now. For example:
+
+```sh
+spruce --json review --reply <id> --comment "Done in parse()"
+spruce --json review --resolve <id>
+```
+
+Errors (exit 2): `cross_file_range`, `cross_side_range`, `invalid_range` (no such lines), `unknown_path` (that side does not
+have the file), `binary_file`, `no_diff`, `empty_comment`, `unknown_thread`, `not_open` (a fix requested of a branch that is merged
+or closed).
+
+### A thread
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Stable, the same in every clone: `t-…`, or `gh-<comment id>` for one that came from GitHub. |
+| `state` | string | `open` or `resolved`. |
+| `request_fix` | bool | It requests a fix. |
+| `blocking` | bool | It keeps the branch from landing: it requests a fix, nobody resolved it, and the branch is open. |
+| `outdated` | bool | Its lines are gone, changed, or could be in more than one place. |
+| `author`, `time`, `text` | string | The first message. |
+| `original` | object | What it was made on, for good: `commit` (the commit reviewed), `base` (what its diff was against; empty when this clone does not know), `path`, `side` (`new`, or `old`: as it was before the branch), `start_line`, `end_line` (inclusive, from 1), `snippet` (these lines), `before` and `after` (array of string: up to three lines around them). |
+| `current` | object or null | Where the lines are now: `commit`, `path`, `side`, `start_line`, `end_line`. `null` when `outdated`. |
+| `replies` | array of object | `id`, `author`, `time`, `text`, and `github` (object or null): `comment_id`, `url`, `unsent`, as below. |
+| `resolved` | object or null | Who resolved it and when: `author`, `time`. |
+| `github` | object or null | The thread on the task's pull request, as of the last sync: `thread_id` (GraphQL) and `comment_id` (of its first message), `url`, `resolved` (bool), each `null` when not known; `unsent` (string or null: why it is not there) and `resolution_unsent` (string or null: why its resolution there is another one). `null`: the task has no pull request. |
 
 ## `spruce journal`
 
@@ -576,7 +617,7 @@ when the branch lacks something at exactly the commit that would land. Nothing i
 | Field | Type | Meaning |
 |---|---|---|
 | `blockers` | array of object | Every condition that is not met; with `--stack`, those of every branch of the stack. |
-| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request), `missing_approvals` (fewer than `merge.required_approvals` authors approve it), `missing_owner_approvals` (owners of protected files have not approved what lands) or `invalid_owner_rules` (`.spruce/owners` on main, or the one the branch brings, cannot be used). `--override` lets the first three past, never the last two. |
+| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request, or a thread waits for a requested fix), `missing_approvals` (fewer than `merge.required_approvals` authors approve it), `missing_owner_approvals` (owners of protected files have not approved what lands) or `invalid_owner_rules` (`.spruce/owners` on main, or the one the branch brings, cannot be used). `--override` lets the first three past, never the last two. |
 | `blockers[].branch` | string | The branch. |
 | `blockers[].head` | string | The commit that would land. |
 | `blockers[].ready_head` | string or null | The commit it was marked ready at. |
@@ -584,6 +625,7 @@ when the branch lacks something at exactly the commit that would land. Nothing i
 | `blockers[].required_approvals` | number | How many it takes. |
 | `blockers[].message` | string | For people. |
 | `blockers[].next` | array of string | What removes this blocker; `recommended_next_commands` has those of all. |
+| `blockers[].threads` | array of string | Only in `changes_requested`, when there are any: the ids of the threads whose requested fix is not resolved. |
 | `blockers[].path_owners` | object | Only in the two kinds about path owners: see below. |
 
 A reason of `--override` that is empty or has several lines is `bad_override` (exit 2). A `merge.required_approvals` that
@@ -629,6 +671,7 @@ is no whole number, or below 0, is `bad_merge_policy` (exit 2), from every comma
 | `event` | string | The first of `events`. |
 | `events` | array of string | What happened, in this order: `merged`, `closed`, `review`, `ready`, `pushed`, `main` (only those waited for). |
 | `comments` | array of object | `review`: the new review comments (`time`, `author`, `verdict`, `head`, `text`, as in `spruce review`); otherwise empty. |
+| `threads` | array of object | `review`: the [threads on lines](#a-thread) that are new or were answered, resolved or reopened, as they are now; otherwise empty. |
 | `state` | string | The state now (`META.HEAD.MAIN`, full commit ids, `-` for a missing one): pass it as `--from` to the next wait. |
 | `before` | string | The state it was compared with. |
 | `branch` | object | The branch now, as in `spruce branch list` (`status`, `ready`, `head`, `merged_as`, `closed_reason`, …). |
@@ -745,21 +788,22 @@ URL after `pr open` to a fork).
 |---|---|
 | `pr adopt N` | `branch`, `head`, `pr`. |
 | `pr open [TASK]` | `branch`, `pr`. |
-| `pr sync [TASK]` | `branch`, `synced`: `branch`, `pr`, `state` (`open`, `draft`, `merged`, `closed`), and counts of what was new: `comments`, `reviews`, `line_comments`, `events`, `checks`, `commits`, `files` (attachments downloaded), `files_skipped` (kept as links only), `verdicts` (reviews turned into spruce review comments), `review_decision` (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or null), `head` (the PR's head commit). |
+| `pr sync [TASK]` | `branch`, `synced`: `branch`, `pr`, `state` (`open`, `draft`, `merged`, `closed`), and counts of what was new: `comments`, `reviews`, `line_comments`, `events`, `checks`, `commits`, `files` (attachments downloaded), `files_skipped` (kept as links only), `verdicts` (reviews turned into spruce review comments), `review_decision` (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED` or null), `head` (the PR's head commit); `threads` (number: threads on lines that came from the PR), `sent` (number: messages and resolutions sent to it), `unsent` (array of object: what the PR does not have: `thread`, `message` (the id of the message, or `resolution`), `reason`), and `changes_requested` (bool: as in `spruce review`). |
 | `pr reply [TASK]` | `branch`, `url` (the new comment), `to` (number or null). |
 | `pr attach COMMIT N` | `branch`, `commit`, `pr`. |
 | `pr list` | `tasks`: `branch`, `pr`, `state` (or `not synced`), `changes_requested` (bool), `comments` (number), `synced` (time or null). |
-| `pr show [TASK\|COMMIT]` | `branch`, `pr`, `state`, `title`, `timeline`, `discussion`, `extracted`. |
+| `pr show [TASK\|COMMIT]` | `branch`, `pr`, `state`, `title`, `timeline`, `discussion`, `extracted`, `changes_requested` (bool), `threads` (as in [`spruce review`](#a-thread)). |
 
 `timeline` is every item in time order, each with `type`: `body`, `comment`, `review` (`state`: `approved`,
-`changes_requested`, `commented`, `dismissed`), `line_comment` (`path`, `line`, `side`, `commit`, `reply_to`),
+`changes_requested`, `commented`, `dismissed`), `line_comment` (`path`, `line`, `start_line` (number or null: of a range), `side`, `commit`, `reply_to`),
 `event` (`event`: `labeled`, `assigned`, `review_requested`, `closed`, `merged`, ...; `detail`) or `check` (`name`,
 `status`, `conclusion`, `commit`); and `id`, `time`, `author`, `text`, `url` where they apply (comments, reviews
 and line comments in `discussion` also have `author_type`: GitHub's `User`, `Bot`, ...). `discussion` is
 `pr.toml` as it is: `title`, `state`, `base`, `head_branch`, `head_sha`, `head_repo`, `review_decision`, `created`, `synced`, `body`
 and the lists `comment`, `review`, `line_comment`, `event`, `check`, `commit` (`sha`, `name`, `email`, `login`,
 `user_id`, `title`), `file` (`url` without its query, `from`, `fetched`, `path` of the blob in the meta commit,
-`sha256`, `size`, `reason` when not fetched: `too_big`, `over_task_cap`, or what the download said). `extracted`
+`sha256`, `size`, `reason` when not fetched: `too_big`, `over_task_cap`, or what the download said), `thread` (which thread of
+the review is which there: `id`, `comment`, `node`, `resolved`, `unsent`, `resolution_unsent`, and `message` with the replies). `extracted`
 (with `--files DIR`, else null): `url`, `file` of each attachment written.
 
 `spruce search` hits in PR discussions have `type` `pr`, an empty `session`, `step` = the GitHub id (0 for the PR's
@@ -887,6 +931,7 @@ Stable links into the viewer:
 | Link | Shows |
 |---|---|
 | `/branch/<name>` | A task branch: description, review, checkpoints, journal. |
+| `/branch/<name>?thread=<id>` | The same, with the part of the diff a thread on lines is in. |
 | `/journal/<session>` | A journal session. |
 | `/journal/<session>/<n>` | Step `n` of a session. |
 | `/why/<path>?line=<n>` | Where a file (or one of its lines) came from. |

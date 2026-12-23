@@ -46,6 +46,9 @@ pub struct Discussion {
     pub reviews: Vec<PrReview>,
     #[serde(default, rename = "line_comment", skip_serializing_if = "Vec::is_empty")]
     pub line_comments: Vec<LineComment>,
+    /// Which thread of `review.toml` is which on GitHub.
+    #[serde(default, rename = "thread", skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<PrThread>,
     #[serde(default, rename = "event", skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<PrEvent>,
     #[serde(default, rename = "check", skip_serializing_if = "Vec::is_empty")]
@@ -112,9 +115,17 @@ pub struct LineComment {
     /// The line where it was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_line: Option<u64>,
+    /// The first line of a range, in the current diff and where it was made (`None`: one line).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_start_line: Option<u64>,
     /// `RIGHT` (the new file) or `LEFT` (the old one).
     #[serde(default)]
     pub side: String,
+    /// The side of the first line of a range.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_side: String,
     #[serde(default)]
     pub commit: String,
     #[serde(default)]
@@ -139,6 +150,46 @@ impl LineComment {
         }
         id
     }
+}
+
+/// A thread of `review.toml` on GitHub.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct PrThread {
+    /// Its id in `review.toml`.
+    pub id: String,
+    /// GitHub's id of its first comment; `None`: it is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<u64>,
+    /// GitHub's id of the thread (GraphQL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// Resolved on GitHub, as of the last sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<bool>,
+    /// Why it is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<String>,
+    /// GitHub refused it for this head of the PR: it is not asked again before the head changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent_head: Option<String>,
+    /// Why GitHub does not have its resolution as it is in `review.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_unsent: Option<String>,
+    /// Its replies.
+    #[serde(default, rename = "message", skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<PrMessage>,
+}
+
+/// A reply of a [`PrThread`]; the fields as there.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct PrMessage {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent_head: Option<String>,
 }
 
 /// Something that happened to the PR: `kind` is GitHub's event (`labeled`, `assigned`, `review_requested`,
@@ -268,7 +319,10 @@ pub(crate) fn line_comment_of(v: &Value) -> Option<LineComment> {
         path: s(v, "path"),
         line: v["line"].as_u64(),
         original_line: v["original_line"].as_u64(),
+        start_line: v["start_line"].as_u64(),
+        original_start_line: v["original_start_line"].as_u64(),
         side: s(v, "side"),
+        start_side: s(v, "start_side"),
         commit: s(v, "commit_id"),
         original_commit: s(v, "original_commit_id"),
         reply_to: v["in_reply_to_id"].as_u64(),

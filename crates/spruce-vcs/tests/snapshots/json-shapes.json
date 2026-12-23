@@ -29,6 +29,77 @@
     "online": "bool",
     "recommended_next_commands": []
   },
+  "branch wait with threads": {
+    "before": "string",
+    "branch": {
+      "author": "string",
+      "closed_reason": "null",
+      "conflicts": [],
+      "created": "string",
+      "description": "string",
+      "external_id": "null",
+      "forked_from": "null",
+      "head": "string",
+      "landed_review": "null",
+      "merged_as": "null",
+      "merged_by": "null",
+      "name": "string",
+      "parent": "null",
+      "policy_override": "null",
+      "ready": "bool",
+      "revisions": "number",
+      "split_from": "null",
+      "status": "string",
+      "structural": []
+    },
+    "comments": [],
+    "event": "string",
+    "events": [
+      "string"
+    ],
+    "main": "string",
+    "name": "string",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "state": "string",
+    "threads": [
+      {
+        "author": "string",
+        "blocking": "bool",
+        "current": {
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "start_line": "number"
+        },
+        "github": "null",
+        "id": "string",
+        "original": {
+          "after": [],
+          "base": "string",
+          "before": [
+            "string"
+          ],
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "snippet": "string",
+          "start_line": "number"
+        },
+        "outdated": "bool",
+        "replies": [],
+        "request_fix": "bool",
+        "resolved": "null",
+        "state": "string",
+        "text": "string",
+        "time": "string"
+      }
+    ]
+  },
   "doctor": {
     "checks": [
       {
@@ -681,6 +752,34 @@
       "string"
     ]
   },
+  "merge refused by a thread": {
+    "blockers": [
+      {
+        "approvals": "number",
+        "branch": "string",
+        "head": "string",
+        "kind": "string",
+        "message": "string",
+        "next": [
+          "string"
+        ],
+        "ready_head": "string",
+        "required_approvals": "number",
+        "threads": [
+          "string"
+        ]
+      }
+    ],
+    "error": {
+      "code": "number",
+      "kind": "string",
+      "message": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ]
+  },
   "op log": {
     "ok": "bool",
     "ops": [
@@ -819,6 +918,119 @@
       ]
     }
   },
+  "review": {
+    "branch": "string",
+    "changes_requested": "bool",
+    "comments": [],
+    "fetched_secs_ago": "null",
+    "ok": "bool",
+    "open": [
+      {
+        "author": "string",
+        "head": "string",
+        "text": "string",
+        "thread": "string",
+        "time": "string",
+        "verdict": "string"
+      }
+    ],
+    "recommended_next_commands": [
+      "string"
+    ],
+    "status": "string",
+    "threads": [
+      {
+        "author": "string",
+        "blocking": "bool",
+        "current": {
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "start_line": "number"
+        },
+        "github": "null",
+        "id": "string",
+        "original": {
+          "after": [
+            "string"
+          ],
+          "base": "string",
+          "before": [
+            "string"
+          ],
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "snippet": "string",
+          "start_line": "number"
+        },
+        "outdated": "bool",
+        "replies": [
+          {
+            "author": "string",
+            "github": "null",
+            "id": "string",
+            "text": "string",
+            "time": "string"
+          }
+        ],
+        "request_fix": "bool",
+        "resolved": {
+          "author": "string",
+          "time": "string"
+        },
+        "state": "string",
+        "text": "string",
+        "time": "string"
+      }
+    ]
+  },
+  "review of lines": {
+    "branch": "string",
+    "changes_requested": "bool",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "status": "string",
+    "thread": {
+      "author": "string",
+      "blocking": "bool",
+      "current": {
+        "commit": "string",
+        "end_line": "number",
+        "path": "string",
+        "side": "string",
+        "start_line": "number"
+      },
+      "github": "null",
+      "id": "string",
+      "original": {
+        "after": [
+          "string"
+        ],
+        "base": "string",
+        "before": [
+          "string"
+        ],
+        "commit": "string",
+        "end_line": "number",
+        "path": "string",
+        "side": "string",
+        "snippet": "string",
+        "start_line": "number"
+      },
+      "outdated": "bool",
+      "replies": [],
+      "request_fix": "bool",
+      "resolved": "null",
+      "state": "string",
+      "text": "string",
+      "time": "string"
+    }
+  },
   "safe check": {
     "error": {
       "code": "number",
@@ -890,6 +1102,7 @@
       "pending": "number",
       "reason": "null"
     },
+    "review_threads": [],
     "sparse": "null",
     "status": "string",
     "unresolved_conflicts": []
@@ -958,6 +1171,90 @@
       "pending": "number",
       "reason": "null"
     },
+    "review_threads": [],
+    "sparse": "null",
+    "status": "string",
+    "unresolved_conflicts": []
+  },
+  "status with threads": {
+    "ahead": "number",
+    "behind_main": "number",
+    "behind_remote": "number",
+    "branch": "string",
+    "changes": [],
+    "changes_requested": [
+      {
+        "author": "string",
+        "head": "string",
+        "text": "string",
+        "thread": "string",
+        "time": "string",
+        "verdict": "string"
+      }
+    ],
+    "conflicts": [],
+    "description": "string",
+    "fetched_secs_ago": "null",
+    "head": "string",
+    "locks": {
+      "blocking": [],
+      "held": []
+    },
+    "merge_in_progress": "bool",
+    "ok": "bool",
+    "overlaps": [],
+    "parent": "null",
+    "path_owners": "null",
+    "published": "bool",
+    "ready": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "records": {
+      "conflicted": [],
+      "conflicts": "number",
+      "held": "number",
+      "mode": "string",
+      "pending": "number",
+      "reason": "null"
+    },
+    "review_threads": [
+      {
+        "author": "string",
+        "blocking": "bool",
+        "current": {
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "start_line": "number"
+        },
+        "github": "null",
+        "id": "string",
+        "original": {
+          "after": [
+            "string"
+          ],
+          "base": "string",
+          "before": [
+            "string"
+          ],
+          "commit": "string",
+          "end_line": "number",
+          "path": "string",
+          "side": "string",
+          "snippet": "string",
+          "start_line": "number"
+        },
+        "outdated": "bool",
+        "replies": [],
+        "request_fix": "bool",
+        "resolved": "null",
+        "state": "string",
+        "text": "string",
+        "time": "string"
+      }
+    ],
     "sparse": "null",
     "status": "string",
     "unresolved_conflicts": []

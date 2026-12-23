@@ -3,13 +3,16 @@
 
 mod auth;
 mod control;
+mod diff;
 mod graph;
+mod highlight;
 mod html;
 mod marks;
 mod overlap;
 mod pages;
 mod review;
 mod search;
+mod threads;
 mod usage;
 
 use spruce_vcs_core::error::{Error, GENERAL, Result};
