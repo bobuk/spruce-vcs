@@ -286,6 +286,80 @@ fn a_stack_moves_nothing_until_its_top_is_approved() {
     }
 }
 
+/// A project with a remote, whose main has `pay/a.txt` and no rules; on it `p`, and on `p` the ready task `c`, which
+/// changes that file.
+fn stack_without_rules() -> (Env, PathBuf) {
+    let env = Env::new();
+    env.ok(&env.root, &["init", "app", "--create-remote", "remote.git"]);
+    let dir = env.root.join("app");
+    task(&env, &dir, "first", None, "pay/a.txt");
+    env.ok(&dir, &["merge", "first"]);
+    env.ok(&dir, &["switch", "--detach"]);
+    env.always_fetch(&dir);
+    task(&env, &dir, "p", None, "free.txt");
+    task(&env, &dir, "c", Some("p"), "pay/a.txt");
+    (env, dir)
+}
+
+/// What `Repo::merge_blockers` has against `name`.
+fn blockers(env: &Env, dir: &Path, name: &str) -> Vec<Value> {
+    let opts = spruce_vcs_core::Options { git_env: env.git_env(), ..Default::default() };
+    let repo = spruce_vcs_core::Repo::open(dir, opts).unwrap();
+    let found = repo.merge_blockers(name, None).unwrap();
+    found.iter().map(|b| serde_json::to_value(b).unwrap()).collect()
+}
+
+#[test]
+fn a_stack_sees_the_rules_its_parent_adds() {
+    let (env, dir) = stack_without_rules();
+    env.ok(&dir, &["switch", "p"]);
+    write(&dir, ".spruce/owners", RULES);
+    env.ok(&dir, &["finish"]);
+    env.ok(&dir, &["switch", "c"]);
+    assert!(!dir.join(".spruce/owners").exists(), "c has not pulled");
+
+    let owned = env.ok(&dir, &["status"])["path_owners"].clone();
+    let path = &owned["paths"][0];
+    assert_eq!((&owned["satisfied"], &path["path"]), (&json!(false), &json!("pay/a.txt")), "{owned:#}");
+    assert_eq!((&path["owners"], &path["remaining"]), (&json!(["ann@example.com"]), &json!(1)), "{owned:#}");
+    let found = blockers(&env, &dir, "c");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!((&found[0]["kind"], &found[0]["path_owners"]), (&json!(MISSING[0]), &owned));
+    let v = refused(&env, &dir, &["merge", "--stack", "c"], MISSING);
+    assert_eq!((&v["blockers"][0]["branch"], &v["blockers"][0]["path_owners"]), (&json!("c"), &owned), "{v:#}");
+    let (_, page) = env.viewer(&dir, false).get("/branch/c");
+    assert!(page.contains("data-owned=\"pay/a.txt\" data-satisfied=\"false\""), "{page}");
+    // the parent changes nothing its own rules protect
+    env.ok(&dir, &["switch", "p"]);
+    assert!(env.ok(&dir, &["status"])["path_owners"].is_null());
+    env.ok(&dir, &["switch", "c"]);
+
+    ann(&env, &dir, &["review", "c", "--approve"]);
+    let owned = env.ok(&dir, &["status"])["path_owners"].clone();
+    let approved = (&owned["satisfied"], &owned["paths"][0]["approved_by"]);
+    assert_eq!(approved, (&json!(true), &json!(["Ann <ann@example.com>"])), "{owned:#}");
+    assert_eq!(blockers(&env, &dir, "c"), Vec::<Value>::new());
+    let v = env.ok(&dir, &["merge", "--stack", "c"]);
+    assert_eq!((&v["merged"], &v["landings"][1]["path_owners"]), (&json!(["p", "c"]), &owned), "{v:#}");
+    assert_eq!(env.ok(&dir, &["verify"])["violations"], 0);
+}
+
+#[test]
+fn a_stack_without_rules_asks_nobody_also_when_its_parent_conflicts() {
+    let (env, dir) = stack_without_rules();
+    let nobody = || {
+        assert!(env.ok(&dir, &["status"])["path_owners"].is_null());
+        assert_eq!(blockers(&env, &dir, "c"), Vec::<Value>::new());
+    };
+    nobody();
+    env.ok(&dir, &["switch", "--detach"]);
+    task(&env, &dir, "other", None, "free.txt");
+    env.ok(&dir, &["merge", "other"]);
+    env.ok(&dir, &["switch", "c"]);
+    assert_eq!(env.spruce(&dir, &["merge", "p", "--dry-run"]).1["error"]["kind"], "conflict");
+    nobody();
+}
+
 #[test]
 fn a_local_main_asks_too() {
     let env = Env::new();

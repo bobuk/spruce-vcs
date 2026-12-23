@@ -77,7 +77,7 @@ On a task branch:
 | `changes` | array of string | Uncommitted paths. |
 | `changes_requested` | array of object | The change request open at the published head (an approval or a push ends it; `spruce ready` and comments do not) and what was said after it: `time`, `author`, `verdict`, `head`, `text`. Then the [threads](#a-thread) that wait for a requested fix, the same with `thread` (string: the id; `head` is the commit reviewed): these end only when they are resolved. |
 | `review_threads` | array of object | The [threads on lines](#a-thread) nobody resolved, blocking or not. |
-| `path_owners` | object or null | What the owners of the protected files have to say to landing the branch now, also before it is ready: see [path owners](#path-owners). `null`: main has no `.spruce/owners`. |
+| `path_owners` | object or null | What the owners of the protected files have to say to landing the branch now, also before it is ready; for a stacked branch, after the open ones below it: see [path owners](#path-owners). `null`: main has no `.spruce/owners`, and no open branch below brings it. |
 | `checks` | object | The [results of checks](#results-of-checks) at the commit you are on, what is missing, and the history. |
 | `landing` | object | Who lands in this project, and what is in an agent's way: see [who lands](#who-lands). |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
@@ -718,7 +718,8 @@ is no whole number, or below 0, a `merge.required_checks` that is no list of nam
 
 ### Path owners
 
-`path_owners` of `status`, of a landing and its `--dry-run`, and of the blockers, when main has `.spruce/owners`:
+`path_owners` of `status`, of a landing and its `--dry-run`, and of the blockers, when main has `.spruce/owners` (for a
+stacked branch: main as the open ones below will leave it):
 
 | Field | Type | Meaning |
 |---|---|---|

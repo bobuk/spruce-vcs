@@ -618,8 +618,8 @@ impl Ahead {
 }
 
 /// What path owners say to landing `head` of the task `m`, whose record is the commit `record`, on main as it is here,
-/// after the open branches it is stacked on. `None`: there are no rules, neither on main nor in the branch.
-/// The approvals of `own` do not count.
+/// after the open branches it is stacked on. `None`: there are no rules, neither on main nor in the branch or
+/// one of those. The approvals of `own` do not count.
 pub(crate) fn owners_ahead(
     repo: &Repo,
     m: &BranchMeta,
@@ -629,9 +629,18 @@ pub(crate) fn owners_ahead(
 ) -> Result<Option<PathOwners>> {
     let Some(main) = repo.main_head() else { return Ok(None) };
     let rules = |c: &str| Ok::<_, Error>(owners::Source::of(&repo.git, c)?.protects());
-    if !rules(&main)? && !rules(head).unwrap_or(false) {
+    let chain = crate::stack::chain(repo, &m.name);
+    // the open branches below it, as they are now: one may have got rules this one has not pulled yet
+    let below_have_rules = || {
+        let below = chain.iter().flat_map(|c| &c[..c.len() - 1]);
+        below
+            .filter_map(|b| meta::read(&repo.git, b).ok().flatten())
+            .any(|(p, _)| rules(&crate::stack::head_of(repo, &p)).unwrap_or(false))
+    };
+    if !rules(&main)? && !rules(head).unwrap_or(false) && !below_have_rules() {
         return Ok(None);
     }
+    let chain = chain?;
     let mut ahead = Ahead::new(repo, &main)?;
     // a conflict: what would land is not known before it is resolved
     let tree = |ahead: &Ahead, m: &BranchMeta, head: &str| match ahead.tree(repo, m, head) {
@@ -644,7 +653,6 @@ pub(crate) fn owners_ahead(
         }
         t => t.map(Ok),
     };
-    let chain = crate::stack::chain(repo, &m.name)?;
     for below in &chain[..chain.len() - 1] {
         let (p, _) = meta::read(&repo.git, below)?.ok_or_else(|| meta::not_found(below))?;
         match tree(&ahead, &p, &crate::stack::head_of(repo, &p))? {

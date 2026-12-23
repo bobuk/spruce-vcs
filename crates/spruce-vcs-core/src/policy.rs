@@ -380,7 +380,8 @@ pub(crate) fn required_checks(repo: &Repo, main: Option<&str>) -> Vec<String> {
 pub struct Standing {
     /// What keeps its published head from landing.
     pub blockers: Vec<Blocker>,
-    /// What path owners say to it, also when nothing is missing; `None`: main has no `.spruce/owners`.
+    /// What path owners say to it, also when nothing is missing; `None`: main has no `.spruce/owners`,
+    /// and no open branch it is stacked on brings it.
     pub path_owners: Option<PathOwners>,
 }
 

@@ -208,7 +208,8 @@
     the rules of main right before it and about what the merge really changes there. An approval holds while the file is
     as it was reviewed, whatever else the branch changes; another version of it, or another result of the merge, needs
     a new one.
-  - A stack is computed whole before its first branch lands: a missing approval at its top moves nothing.
+  - A stack is computed whole before its first branch lands: a missing approval at its top moves nothing. `status`, the
+    branch's page and `Repo::merge_blockers` also go by rules that only an open parent brings, pulled or not.
   - What is missing is a blocker of `merge_policy` (exit 9): `missing_owner_approvals`, or `invalid_owner_rules` with the
     file and line when the rules cannot be used, and then nothing lands. **`--override` does not let these two past.** A
     branch that would bring unusable rules to main is refused as well.
