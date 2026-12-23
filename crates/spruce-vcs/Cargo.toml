@@ -17,7 +17,10 @@ path = "src/main.rs"
 
 [features]
 # grammars of the structural merge driver (`spruce merge-driver code`); each can be left out
-default = ["javascript", "typescript", "python", "rust", "go", "lua", "ruby", "json", "toml"]
+default = [
+    "javascript", "typescript", "python", "rust", "go", "lua", "ruby", "json", "toml",
+    "java", "kotlin", "swift", "c", "cpp", "csharp", "php",
+]
 javascript = ["spruce-vcs-merge/javascript"]
 typescript = ["spruce-vcs-merge/typescript"]
 python = ["spruce-vcs-merge/python"]
@@ -27,6 +30,13 @@ lua = ["spruce-vcs-merge/lua"]
 ruby = ["spruce-vcs-merge/ruby"]
 json = ["spruce-vcs-merge/json"]
 toml = ["spruce-vcs-merge/toml"]
+java = ["spruce-vcs-merge/java"]
+kotlin = ["spruce-vcs-merge/kotlin"]
+swift = ["spruce-vcs-merge/swift"]
+c = ["spruce-vcs-merge/c"]
+cpp = ["spruce-vcs-merge/cpp"]
+csharp = ["spruce-vcs-merge/csharp"]
+php = ["spruce-vcs-merge/php"]
 
 [dependencies]
 spruce-vcs-core.workspace = true
