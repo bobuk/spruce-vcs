@@ -1,0 +1,8 @@
+format = 1
+name = "cm/autoland-01"
+author = "CM"
+created = "2026-12-23T10:36:54Z"
+base = "c0d101458ebc5ac42a2a4c58139120413236a6ab"
+status = "open"
+head = "1bc0a399169dd47bbe43fb8da034eb88db643345"
+external_id = "autoland#01"
