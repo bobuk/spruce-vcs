@@ -1,5 +1,5 @@
 //! Scoring recorded merges with both algorithms (the line merge and the merge by declarations), on the same cases:
-//! used by `examples/replay.rs` and by the offline test `langs1_replay.rs`.
+//! used by `examples/replay.rs` and by the offline tests `langs1_replay.rs` and `langs2_replay.rs`.
 
 use spruce_vcs_merge::{How, Lang, Mode, hunks, line_merge, merge};
 use std::collections::BTreeMap;
@@ -49,8 +49,13 @@ fn unparsed(path: &str, versions: [&[u8]; 3]) -> bool {
     let reads = |lang: Lang| {
         let mut p = tree_sitter::Parser::new();
         let Some(g) = lang.grammar() else { return false };
+        // the grammar of Markdown takes a last line without its line end for an error; the merge does not
+        let text = |v: &[u8]| match lang {
+            Lang::Markdown if !v.ends_with(b"\n") => [v, b"\n"].concat(),
+            _ => v.to_vec(),
+        };
         p.set_language(&g).is_ok()
-            && versions.iter().all(|v| p.parse(v, None).is_some_and(|t| !t.root_node().has_error()))
+            && versions.iter().all(|v| p.parse(text(v), None).is_some_and(|t| !t.root_node().has_error()))
     };
     !Lang::candidates(path).into_iter().any(reads)
 }

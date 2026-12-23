@@ -1324,6 +1324,10 @@ fn merge_list(b: &[Chunk], o: &[Chunk], t: &[Chunk], cx: &mut Merging) -> Result
             continue;
         }
         let d = match (cb, co, ct) {
+            // (the blank lines in front of it as the side that changed them has them)
+            (Some(z), Some(x), Some(y)) if strict && same(x, y) && x.text() == z.text() => {
+                Some(Chunk { first: x.first || y.first, ..y.clone() })
+            }
             (_, Some(x), Some(y)) if same(x, y) => Some(x.clone()),
             (Some(z), Some(x), Some(y)) if same(z, x) => {
                 Some(Chunk { first: x.first || (strict && y.first), ..y.clone() })

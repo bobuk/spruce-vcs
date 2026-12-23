@@ -1,0 +1,957 @@
+{
+  "about": "Real merges whose file conflicts in git's line merge. base, ours, theirs and committed are the files of the named revisions; expected is the reviewed result where it is not the committed file. A verdict is what a reader of the clean result found, comparing it with both sides and the commit.",
+  "cases": [
+    {
+      "dir": "scala/cats-flat-map",
+      "language": "scala",
+      "repository": "https://github.com/typelevel/cats",
+      "license": "MIT",
+      "license_file": "licenses/typelevel-cats.txt",
+      "base": "591bfa08fa60b2031179fe06d704e0282bb04cdc",
+      "ours": "8939a26ba5944472182716f9c9935971a4bb7ede",
+      "theirs": "a9f29aa69ba7a50ad9581a33aa1d61a0ace552e0",
+      "merge": "d0e0fcf3abba992f8a38b840acb507cfa97a762b",
+      "path": "core/src/main/scala/cats/FlatMap.scala",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours drops the @typeclass annotation from the trait and adds a companion object at the end, theirs writes a comment right above that annotation. The comment stands on the trait without the annotation, and the object is there."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/typelevel/cats repo.git",
+        "git -C repo.git show 591bfa08fa60b2031179fe06d704e0282bb04cdc:core/src/main/scala/cats/FlatMap.scala > base.scala",
+        "git -C repo.git show 8939a26ba5944472182716f9c9935971a4bb7ede:core/src/main/scala/cats/FlatMap.scala > ours.scala",
+        "git -C repo.git show a9f29aa69ba7a50ad9581a33aa1d61a0ace552e0:core/src/main/scala/cats/FlatMap.scala > theirs.scala",
+        "git -C repo.git show d0e0fcf3abba992f8a38b840acb507cfa97a762b:core/src/main/scala/cats/FlatMap.scala > committed.scala",
+        "git merge-file -p --diff3 ours.scala base.scala theirs.scala"
+      ]
+    },
+    {
+      "dir": "scala/cats-std-tests",
+      "language": "scala",
+      "repository": "https://github.com/typelevel/cats",
+      "license": "MIT",
+      "license_file": "licenses/typelevel-cats.txt",
+      "base": "4ead039741a30ae50c10511dff156c40745fda94",
+      "ours": "0a3fb6151d1af905251901b8ae7b38752f5694e4",
+      "theirs": "1f156bd173e01a870bb7ee2943cdc0243b95dcd8",
+      "merge": "17eee1759be7dfd70da6a9d98f2bcca7ee3ad76b",
+      "path": "tests/src/test/scala/cats/tests/StdTests.scala",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours adds two imports, a name to the import of the laws and four tests, theirs removes most imports and changes the parent of the class. The result has all of it; the person who merged left out the two imports of ours, which the new parent makes unnecessary."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/typelevel/cats repo.git",
+        "git -C repo.git show 4ead039741a30ae50c10511dff156c40745fda94:tests/src/test/scala/cats/tests/StdTests.scala > base.scala",
+        "git -C repo.git show 0a3fb6151d1af905251901b8ae7b38752f5694e4:tests/src/test/scala/cats/tests/StdTests.scala > ours.scala",
+        "git -C repo.git show 1f156bd173e01a870bb7ee2943cdc0243b95dcd8:tests/src/test/scala/cats/tests/StdTests.scala > theirs.scala",
+        "git -C repo.git show 17eee1759be7dfd70da6a9d98f2bcca7ee3ad76b:tests/src/test/scala/cats/tests/StdTests.scala > committed.scala",
+        "git merge-file -p --diff3 ours.scala base.scala theirs.scala"
+      ]
+    },
+    {
+      "dir": "scala/sbt-unidoc-build",
+      "language": "scala",
+      "repository": "https://github.com/sbt/sbt",
+      "license": "Apache-2.0",
+      "license_file": "licenses/sbt-sbt.txt",
+      "base": "90a209edb5bffe8f88c59df80d432d33c9bd8d9e",
+      "ours": "457127a090f8b0a5ee14a1ee43c13f5bdc292bc3",
+      "theirs": "fcb4e0e43c62c6690d8c936cb4a62a2c09418681",
+      "merge": "e3f99d39cbade477ade254ba08cdb317df4f4eba",
+      "path": "sbt-app/src/sbt-test/plugins/unidoc/build.sbt",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "A build file: theirs changes the setting scalaVersion on the first line, ours the setting scalacOptions on the second. The result has both new values, each setting once and in its place."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/sbt/sbt repo.git",
+        "git -C repo.git show 90a209edb5bffe8f88c59df80d432d33c9bd8d9e:sbt-app/src/sbt-test/plugins/unidoc/build.sbt > base.sbt",
+        "git -C repo.git show 457127a090f8b0a5ee14a1ee43c13f5bdc292bc3:sbt-app/src/sbt-test/plugins/unidoc/build.sbt > ours.sbt",
+        "git -C repo.git show fcb4e0e43c62c6690d8c936cb4a62a2c09418681:sbt-app/src/sbt-test/plugins/unidoc/build.sbt > theirs.sbt",
+        "git -C repo.git show e3f99d39cbade477ade254ba08cdb317df4f4eba:sbt-app/src/sbt-test/plugins/unidoc/build.sbt > committed.sbt",
+        "git merge-file -p --diff3 ours.sbt base.sbt theirs.sbt"
+      ]
+    },
+    {
+      "dir": "scala/cats-bifunctor-syntax",
+      "language": "scala",
+      "repository": "https://github.com/typelevel/cats",
+      "license": "MIT",
+      "license_file": "licenses/typelevel-cats.txt",
+      "base": "c518d9977f5dd9c7780871c71ed32a3391d96254",
+      "ours": "b0cbe1b65c6682ec8806ece82a2d85a5c5c51c91",
+      "theirs": "c869d7bb1c8a7274b65ee101c0a2e6e0d59c8693",
+      "merge": "854ab9f0fdc26d833a79cd2c90a9fd6d5e766145",
+      "path": "core/src/main/scala/cats/syntax/bifunctor.scala",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/typelevel/cats repo.git",
+        "git -C repo.git show c518d9977f5dd9c7780871c71ed32a3391d96254:core/src/main/scala/cats/syntax/bifunctor.scala > base.scala",
+        "git -C repo.git show b0cbe1b65c6682ec8806ece82a2d85a5c5c51c91:core/src/main/scala/cats/syntax/bifunctor.scala > ours.scala",
+        "git -C repo.git show c869d7bb1c8a7274b65ee101c0a2e6e0d59c8693:core/src/main/scala/cats/syntax/bifunctor.scala > theirs.scala",
+        "git -C repo.git show 854ab9f0fdc26d833a79cd2c90a9fd6d5e766145:core/src/main/scala/cats/syntax/bifunctor.scala > committed.scala",
+        "git merge-file -p --diff3 ours.scala base.scala theirs.scala"
+      ]
+    },
+    {
+      "dir": "dart/drift-test-utils",
+      "language": "dart",
+      "repository": "https://github.com/simolus3/drift",
+      "license": "MIT",
+      "license_file": "licenses/simolus3-drift.txt",
+      "base": "7d940f8fd8eb7500fb6869a59c7d95fca67bbf57",
+      "ours": "626d99144ccd6e1eeb9f8934c89b6749a0d66240",
+      "theirs": "29eb0a2d796d2f745dcba1ddba1db7ee4aaa35a7",
+      "merge": "3744fa06011f00b1c563df7ee9e12385a857a7a5",
+      "path": "drift/test/test_utils/test_utils.dart",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Both sides add the import of drift, ours another one too, and each adds its own declarations at the end of the file: ours a function and two classes, theirs the class CustomTable. The shared import is there once, all declarations follow, ours first."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/simolus3/drift repo.git",
+        "git -C repo.git show 7d940f8fd8eb7500fb6869a59c7d95fca67bbf57:drift/test/test_utils/test_utils.dart > base.dart",
+        "git -C repo.git show 626d99144ccd6e1eeb9f8934c89b6749a0d66240:drift/test/test_utils/test_utils.dart > ours.dart",
+        "git -C repo.git show 29eb0a2d796d2f745dcba1ddba1db7ee4aaa35a7:drift/test/test_utils/test_utils.dart > theirs.dart",
+        "git -C repo.git show 3744fa06011f00b1c563df7ee9e12385a857a7a5:drift/test/test_utils/test_utils.dart > committed.dart",
+        "git merge-file -p --diff3 ours.dart base.dart theirs.dart"
+      ]
+    },
+    {
+      "dir": "dart/drift-dev-helper",
+      "language": "dart",
+      "repository": "https://github.com/simolus3/drift",
+      "license": "MIT",
+      "license_file": "licenses/simolus3-drift.txt",
+      "base": "3d969c787f90377bf2cbfe148626f92b8918792b",
+      "ours": "81ba7686c7c99c79bb9995d3b137f3741c089323",
+      "theirs": "eb840db4bec07769f2eb9ba736d3714c5c6f11a4",
+      "merge": "b16b5ad2c228ff706065c9bf0af0ea82d653d2d8",
+      "path": "drift/lib/src/drift_dev_helper.dart",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Theirs adds JsonTypeConverter2 to the names of the first export, ours adds two exports behind it. The result has the three exports with the three names; the commit in addition takes JsonTypeConverter out of the list, which neither side did."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/simolus3/drift repo.git",
+        "git -C repo.git show 3d969c787f90377bf2cbfe148626f92b8918792b:drift/lib/src/drift_dev_helper.dart > base.dart",
+        "git -C repo.git show 81ba7686c7c99c79bb9995d3b137f3741c089323:drift/lib/src/drift_dev_helper.dart > ours.dart",
+        "git -C repo.git show eb840db4bec07769f2eb9ba736d3714c5c6f11a4:drift/lib/src/drift_dev_helper.dart > theirs.dart",
+        "git -C repo.git show b16b5ad2c228ff706065c9bf0af0ea82d653d2d8:drift/lib/src/drift_dev_helper.dart > committed.dart",
+        "git merge-file -p --diff3 ours.dart base.dart theirs.dart"
+      ]
+    },
+    {
+      "dir": "dart/flame-render-flip",
+      "language": "dart",
+      "repository": "https://github.com/flame-engine/flame",
+      "license": "MIT",
+      "license_file": "licenses/flame-engine-flame.txt",
+      "base": "113e0db0748b397f3854e70ddc0776ee95b92cd3",
+      "ours": "ebf05e0ca374af67888ba076cbc103d7befdd841",
+      "theirs": "d70fee55c26d41e1d16ea13e54b61a965bcca2ce",
+      "merge": "8e9c16b61973057a728a184c59aee6814701e714",
+      "path": "doc/examples/render_flip/lib/main.dart",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours moves the method buildAnimation and the constructor below onLoad, theirs changes size.width to size.x in the one and the parameter type in the other. The changes went along to the new places; the commit has the old size.width again in the moved method, though size is a Vector2 there."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/flame-engine/flame repo.git",
+        "git -C repo.git show 113e0db0748b397f3854e70ddc0776ee95b92cd3:doc/examples/render_flip/lib/main.dart > base.dart",
+        "git -C repo.git show ebf05e0ca374af67888ba076cbc103d7befdd841:doc/examples/render_flip/lib/main.dart > ours.dart",
+        "git -C repo.git show d70fee55c26d41e1d16ea13e54b61a965bcca2ce:doc/examples/render_flip/lib/main.dart > theirs.dart",
+        "git -C repo.git show 8e9c16b61973057a728a184c59aee6814701e714:doc/examples/render_flip/lib/main.dart > committed.dart",
+        "git merge-file -p --diff3 ours.dart base.dart theirs.dart"
+      ]
+    },
+    {
+      "dir": "dart/flame-sprites-example",
+      "language": "dart",
+      "repository": "https://github.com/flame-engine/flame",
+      "license": "MIT",
+      "license_file": "licenses/flame-engine-flame.txt",
+      "base": "d70fee55c26d41e1d16ea13e54b61a965bcca2ce",
+      "ours": "8ff4a1ae9427f3c4a65d90daae73ea0d50535470",
+      "theirs": "832643abd92ae40e687646e121e0b97549822f8c",
+      "merge": "0851efa7dfc79caa2a2bfe55e99c793212f6d504",
+      "path": "doc/examples/sprites/lib/main.dart",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/flame-engine/flame repo.git",
+        "git -C repo.git show d70fee55c26d41e1d16ea13e54b61a965bcca2ce:doc/examples/sprites/lib/main.dart > base.dart",
+        "git -C repo.git show 8ff4a1ae9427f3c4a65d90daae73ea0d50535470:doc/examples/sprites/lib/main.dart > ours.dart",
+        "git -C repo.git show 832643abd92ae40e687646e121e0b97549822f8c:doc/examples/sprites/lib/main.dart > theirs.dart",
+        "git -C repo.git show 0851efa7dfc79caa2a2bfe55e99c793212f6d504:doc/examples/sprites/lib/main.dart > committed.dart",
+        "git merge-file -p --diff3 ours.dart base.dart theirs.dart"
+      ]
+    },
+    {
+      "dir": "elixir/credo-unused-path-operation",
+      "language": "elixir",
+      "repository": "https://github.com/rrrene/credo",
+      "license": "MIT",
+      "license_file": "licenses/rrrene-credo.txt",
+      "base": "bee8bb0f56438cd72153e47d46738fda5f296283",
+      "ours": "8abe46cf69a31f2fd52f1e8f89bedaea0bedcbd3",
+      "theirs": "1b920664bcc954bc8936a782d5bdb12c2c22524f",
+      "merge": "d241c965d10469e38121f23f320ab4c45aea4c45",
+      "path": "lib/credo/check/warning/unused_path_operation.ex",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Theirs replaces the module attributes on top by options of `use` and moves the alias up, ours takes the default of the second parameter out of run/2 right below them. The result has the new top and the new head of the function."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/rrrene/credo repo.git",
+        "git -C repo.git show bee8bb0f56438cd72153e47d46738fda5f296283:lib/credo/check/warning/unused_path_operation.ex > base.ex",
+        "git -C repo.git show 8abe46cf69a31f2fd52f1e8f89bedaea0bedcbd3:lib/credo/check/warning/unused_path_operation.ex > ours.ex",
+        "git -C repo.git show 1b920664bcc954bc8936a782d5bdb12c2c22524f:lib/credo/check/warning/unused_path_operation.ex > theirs.ex",
+        "git -C repo.git show d241c965d10469e38121f23f320ab4c45aea4c45:lib/credo/check/warning/unused_path_operation.ex > committed.ex",
+        "git merge-file -p --diff3 ours.ex base.ex theirs.ex"
+      ]
+    },
+    {
+      "dir": "elixir/credo-parentheses-collector",
+      "language": "elixir",
+      "repository": "https://github.com/rrrene/credo",
+      "license": "MIT",
+      "license_file": "licenses/rrrene-credo.txt",
+      "base": "8a8a9c6da354d96d2be8507db9e738147ae1ccb2",
+      "ours": "f769f464c293652dd0646ffb38a3b4a7253fb4d3",
+      "theirs": "902256cebe8dd2c341c4a255c29ff548624b9552",
+      "merge": "857ec33094b01789eb0ebcd5175d13c621ca9f22",
+      "path": "test/credo/check/consistency/space_in_parentheses/collector_test.exs",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours indents the samples in three module attributes, theirs adds a fourth attribute between them and extends two tests. The result has the indented samples, the new one as theirs wrote it, and the tests; the commit in addition renames the new attribute and indents its text."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/rrrene/credo repo.git",
+        "git -C repo.git show 8a8a9c6da354d96d2be8507db9e738147ae1ccb2:test/credo/check/consistency/space_in_parentheses/collector_test.exs > base.exs",
+        "git -C repo.git show f769f464c293652dd0646ffb38a3b4a7253fb4d3:test/credo/check/consistency/space_in_parentheses/collector_test.exs > ours.exs",
+        "git -C repo.git show 902256cebe8dd2c341c4a255c29ff548624b9552:test/credo/check/consistency/space_in_parentheses/collector_test.exs > theirs.exs",
+        "git -C repo.git show 857ec33094b01789eb0ebcd5175d13c621ca9f22:test/credo/check/consistency/space_in_parentheses/collector_test.exs > committed.exs",
+        "git merge-file -p --diff3 ours.exs base.exs theirs.exs"
+      ]
+    },
+    {
+      "dir": "elixir/absinthe-lexer-test",
+      "language": "elixir",
+      "repository": "https://github.com/absinthe-graphql/absinthe",
+      "license": "MIT",
+      "license_file": "licenses/absinthe-graphql-absinthe.txt",
+      "base": "16cbc8dcfd933ab180fc78e7025ebde26a800566",
+      "ours": "a7d6ba3ec509c4f8cc7112ee04fbe930f020a0ec",
+      "theirs": "c13309bed0b95206bce42e48a72d1e0a5015c2a1",
+      "merge": "2777667f990e90a8b5c2d29447f2013289523f1f",
+      "path": "test/absinthe/lexer_test.exs",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Each side adds a test at the end of the module, ours with two private functions, theirs with a @tag and a comment that belong to its test. All are kept, ours first; the commit has theirs first. Tests do not depend on their order."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/absinthe-graphql/absinthe repo.git",
+        "git -C repo.git show 16cbc8dcfd933ab180fc78e7025ebde26a800566:test/absinthe/lexer_test.exs > base.exs",
+        "git -C repo.git show a7d6ba3ec509c4f8cc7112ee04fbe930f020a0ec:test/absinthe/lexer_test.exs > ours.exs",
+        "git -C repo.git show c13309bed0b95206bce42e48a72d1e0a5015c2a1:test/absinthe/lexer_test.exs > theirs.exs",
+        "git -C repo.git show 2777667f990e90a8b5c2d29447f2013289523f1f:test/absinthe/lexer_test.exs > committed.exs",
+        "git merge-file -p --diff3 ours.exs base.exs theirs.exs"
+      ]
+    },
+    {
+      "dir": "elixir/phoenix-supervisor",
+      "language": "elixir",
+      "repository": "https://github.com/phoenixframework/phoenix",
+      "license": "MIT",
+      "license_file": "licenses/phoenixframework-phoenix.txt",
+      "base": "a803dd782c51f20b9cedfb3208bc18332a4e6f57",
+      "ours": "564ccd2038b751e232b85f387d330d9d7b74a04a",
+      "theirs": "22e96ceee47b6d8f24e9782339e54fa8c64ce077",
+      "merge": "dc6985a96139bcb36da410b4dc6fd01bb5bd25fa",
+      "path": "lib/phoenix/supervisor.ex",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/phoenixframework/phoenix repo.git",
+        "git -C repo.git show a803dd782c51f20b9cedfb3208bc18332a4e6f57:lib/phoenix/supervisor.ex > base.ex",
+        "git -C repo.git show 564ccd2038b751e232b85f387d330d9d7b74a04a:lib/phoenix/supervisor.ex > ours.ex",
+        "git -C repo.git show 22e96ceee47b6d8f24e9782339e54fa8c64ce077:lib/phoenix/supervisor.ex > theirs.ex",
+        "git -C repo.git show dc6985a96139bcb36da410b4dc6fd01bb5bd25fa:lib/phoenix/supervisor.ex > committed.ex",
+        "git merge-file -p --diff3 ours.ex base.ex theirs.ex"
+      ]
+    },
+    {
+      "dir": "zig/zls-root",
+      "language": "zig",
+      "repository": "https://github.com/zigtools/zls",
+      "license": "MIT",
+      "license_file": "licenses/zigtools-zls.txt",
+      "base": "ebbe455722c266de0f72735cd42704c8035989d1",
+      "ours": "99b5fd4f69531b8252ed6ece24f9f100fdd321b5",
+      "theirs": "2071db440d6ec3ec4e76e82473db23ea49449c73",
+      "merge": "2dffa9ef25c2cff53b7a7270014aef8e25cb71eb",
+      "path": "src/zls.zig",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Each side adds a public import at the end of the file, ours also a comptime block. All are kept, ours first; the commit has the import of theirs above. The order of declarations in a container means nothing in Zig."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/zigtools/zls repo.git",
+        "git -C repo.git show ebbe455722c266de0f72735cd42704c8035989d1:src/zls.zig > base.zig",
+        "git -C repo.git show 99b5fd4f69531b8252ed6ece24f9f100fdd321b5:src/zls.zig > ours.zig",
+        "git -C repo.git show 2071db440d6ec3ec4e76e82473db23ea49449c73:src/zls.zig > theirs.zig",
+        "git -C repo.git show 2dffa9ef25c2cff53b7a7270014aef8e25cb71eb:src/zls.zig > committed.zig",
+        "git merge-file -p --diff3 ours.zig base.zig theirs.zig"
+      ]
+    },
+    {
+      "dir": "zig/std-fs",
+      "language": "zig",
+      "repository": "https://github.com/ziglang/zig",
+      "license": "MIT",
+      "license_file": "licenses/ziglang-zig.txt",
+      "base": "938efe4aab09b5806cd3e9903619b95a5f122f36",
+      "ours": "cc38acfea30218ba8a1ad29d4787528ff3014e64",
+      "theirs": "ce890060350a848590a7371f11316c2040a89a2b",
+      "merge": "6f7968f1658ef92fb878f0284af7761aaaa3e71a",
+      "path": "lib/std/fs.zig",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Both sides remove the import of wasi, theirs also rewrites the three base64 constants right below it with new comments. The import is gone, the constants are those of theirs, and the blank lines too."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/ziglang/zig repo.git",
+        "git -C repo.git show 938efe4aab09b5806cd3e9903619b95a5f122f36:lib/std/fs.zig > base.zig",
+        "git -C repo.git show cc38acfea30218ba8a1ad29d4787528ff3014e64:lib/std/fs.zig > ours.zig",
+        "git -C repo.git show ce890060350a848590a7371f11316c2040a89a2b:lib/std/fs.zig > theirs.zig",
+        "git -C repo.git show 6f7968f1658ef92fb878f0284af7761aaaa3e71a:lib/std/fs.zig > committed.zig",
+        "git merge-file -p --diff3 ours.zig base.zig theirs.zig"
+      ]
+    },
+    {
+      "dir": "zig/tigerbeetle-ci",
+      "language": "zig",
+      "repository": "https://github.com/tigerbeetle/tigerbeetle",
+      "license": "Apache-2.0",
+      "license_file": "licenses/tigerbeetle-tigerbeetle.txt",
+      "base": "6b5a2e9016a02587e929699d84a0ab585b2b46c8",
+      "ours": "c16c51e66dfb1d227a21ae7605c3eca7bc84c823",
+      "theirs": "6cb048166162e1434a1d2df6ff6de0f6d97c91df",
+      "merge": "6dffee2290c09d14d80bd4a885ad76c01aa12d03",
+      "path": "src/scripts/ci.zig",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours moves two of the imports and adds a language with its conditions, theirs changes what the constant Shell, one of the two, is. The result has the new Shell at the place ours gave it; the commit differs only in where the import of builtin stands."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/tigerbeetle/tigerbeetle repo.git",
+        "git -C repo.git show 6b5a2e9016a02587e929699d84a0ab585b2b46c8:src/scripts/ci.zig > base.zig",
+        "git -C repo.git show c16c51e66dfb1d227a21ae7605c3eca7bc84c823:src/scripts/ci.zig > ours.zig",
+        "git -C repo.git show 6cb048166162e1434a1d2df6ff6de0f6d97c91df:src/scripts/ci.zig > theirs.zig",
+        "git -C repo.git show 6dffee2290c09d14d80bd4a885ad76c01aa12d03:src/scripts/ci.zig > committed.zig",
+        "git merge-file -p --diff3 ours.zig base.zig theirs.zig"
+      ]
+    },
+    {
+      "dir": "zig/tigerbeetle-bloom-filter",
+      "language": "zig",
+      "repository": "https://github.com/tigerbeetle/tigerbeetle",
+      "license": "Apache-2.0",
+      "license_file": "licenses/tigerbeetle-tigerbeetle.txt",
+      "base": "03bc008479505b72302aa64f5f2e72a3e1f5d16e",
+      "ours": "8cba78373ec6f8e406257831535d8a167b8ac58e",
+      "theirs": "ecb7bda1a478bf9d43d52dfae0ade2b07a7ba319",
+      "merge": "816eb759b2828e8217d34f5fc8301cc93d151808",
+      "path": "src/lsm/bloom_filter.zig",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/tigerbeetle/tigerbeetle repo.git",
+        "git -C repo.git show 03bc008479505b72302aa64f5f2e72a3e1f5d16e:src/lsm/bloom_filter.zig > base.zig",
+        "git -C repo.git show 8cba78373ec6f8e406257831535d8a167b8ac58e:src/lsm/bloom_filter.zig > ours.zig",
+        "git -C repo.git show ecb7bda1a478bf9d43d52dfae0ade2b07a7ba319:src/lsm/bloom_filter.zig > theirs.zig",
+        "git -C repo.git show 816eb759b2828e8217d34f5fc8301cc93d151808:src/lsm/bloom_filter.zig > committed.zig",
+        "git merge-file -p --diff3 ours.zig base.zig theirs.zig"
+      ]
+    },
+    {
+      "dir": "bash/asdf-test-helpers",
+      "language": "bash",
+      "repository": "https://github.com/asdf-vm/asdf",
+      "license": "MIT",
+      "license_file": "licenses/asdf-vm-asdf.txt",
+      "base": "4b2b71a070b99478aa7c358113472f734790933f",
+      "ours": "f28c518dc7b40e87da9a47778ddd78a298f5d872",
+      "theirs": "5003cbdc85f7959de4294262ffa2eb402bf57728",
+      "merge": "2a058af9eb784318e6bb43352e7d6147f22d361f",
+      "path": "test/test_helpers.bash",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours adds the function install_mock_legacy_plugin at the place where theirs adds install_mock_plugin_repo, and another one further down. All three are there whole, ours first; the commit differs in one more blank line."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/asdf-vm/asdf repo.git",
+        "git -C repo.git show 4b2b71a070b99478aa7c358113472f734790933f:test/test_helpers.bash > base.bash",
+        "git -C repo.git show f28c518dc7b40e87da9a47778ddd78a298f5d872:test/test_helpers.bash > ours.bash",
+        "git -C repo.git show 5003cbdc85f7959de4294262ffa2eb402bf57728:test/test_helpers.bash > theirs.bash",
+        "git -C repo.git show 2a058af9eb784318e6bb43352e7d6147f22d361f:test/test_helpers.bash > committed.bash",
+        "git merge-file -p --diff3 ours.bash base.bash theirs.bash"
+      ]
+    },
+    {
+      "dir": "bash/dune-update-lmdb",
+      "language": "bash",
+      "repository": "https://github.com/ocaml/dune",
+      "license": "MIT",
+      "license_file": "licenses/ocaml-dune.txt",
+      "base": "832d2384ce30cf98e32d797aecf81088d1bd354b",
+      "ours": "7a7d49206f20ffe0879a4d88de62c721221835cf",
+      "theirs": "0b5863d9be475453b3cc2bd321fde222af2544d4",
+      "merge": "ed7eebfb777015aab61b9a65c9226888c7ff61dd",
+      "path": "vendor/update-ocaml-lmdb.sh",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Two assignments on top of a script: both sides set the same new version, ours also changes lmdb_version on the next line. Only ours changed that run of commands beyond what both did, and the result is that run, in its order."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/ocaml/dune repo.git",
+        "git -C repo.git show 832d2384ce30cf98e32d797aecf81088d1bd354b:vendor/update-ocaml-lmdb.sh > base.sh",
+        "git -C repo.git show 7a7d49206f20ffe0879a4d88de62c721221835cf:vendor/update-ocaml-lmdb.sh > ours.sh",
+        "git -C repo.git show 0b5863d9be475453b3cc2bd321fde222af2544d4:vendor/update-ocaml-lmdb.sh > theirs.sh",
+        "git -C repo.git show ed7eebfb777015aab61b9a65c9226888c7ff61dd:vendor/update-ocaml-lmdb.sh > committed.sh",
+        "git merge-file -p --diff3 ours.sh base.sh theirs.sh"
+      ]
+    },
+    {
+      "dir": "bash/asdf-utils",
+      "language": "bash",
+      "repository": "https://github.com/asdf-vm/asdf",
+      "license": "MIT",
+      "license_file": "licenses/asdf-vm-asdf.txt",
+      "base": "ad0d365cf4cb840f3f8071d5c842b098ba19192c",
+      "ours": "dcfa52e2cae2abd606a646ddf748e6cd14c4b86d",
+      "theirs": "16369f770cfb7317f9f5848e67c7e21f9a3140d5",
+      "merge": "18ed5c106af64f22428d1947bf569ee88c2efe05",
+      "path": "lib/utils.sh",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Each side adds functions at the end of the file, theirs one more in the middle, and each changes another place inside existing functions. All functions are there once and whole, ours first; the commit differs in two doubled blank lines."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/asdf-vm/asdf repo.git",
+        "git -C repo.git show ad0d365cf4cb840f3f8071d5c842b098ba19192c:lib/utils.sh > base.sh",
+        "git -C repo.git show dcfa52e2cae2abd606a646ddf748e6cd14c4b86d:lib/utils.sh > ours.sh",
+        "git -C repo.git show 16369f770cfb7317f9f5848e67c7e21f9a3140d5:lib/utils.sh > theirs.sh",
+        "git -C repo.git show 18ed5c106af64f22428d1947bf569ee88c2efe05:lib/utils.sh > committed.sh",
+        "git merge-file -p --diff3 ours.sh base.sh theirs.sh"
+      ]
+    },
+    {
+      "dir": "bash/asdf-version-command",
+      "language": "bash",
+      "repository": "https://github.com/asdf-vm/asdf",
+      "license": "MIT",
+      "license_file": "licenses/asdf-vm-asdf.txt",
+      "base": "663ebb9a2fbd80bd9b3b044ee3cbc642b3b24bf4",
+      "ours": "15e59686c4d98c11013fc5d490be0423632fd890",
+      "theirs": "8abcceb8c025b5276358da6cf2c70bcdb678d555",
+      "merge": "ed3a029e867a4ec65f8a3234e216e430c37c647b",
+      "path": "lib/commands/version_commands.sh",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/asdf-vm/asdf repo.git",
+        "git -C repo.git show 663ebb9a2fbd80bd9b3b044ee3cbc642b3b24bf4:lib/commands/version_commands.sh > base.sh",
+        "git -C repo.git show 15e59686c4d98c11013fc5d490be0423632fd890:lib/commands/version_commands.sh > ours.sh",
+        "git -C repo.git show 8abcceb8c025b5276358da6cf2c70bcdb678d555:lib/commands/version_commands.sh > theirs.sh",
+        "git -C repo.git show ed3a029e867a4ec65f8a3234e216e430c37c647b:lib/commands/version_commands.sh > committed.sh",
+        "git merge-file -p --diff3 ours.sh base.sh theirs.sh"
+      ]
+    },
+    {
+      "dir": "markdown/dokku-clients",
+      "language": "markdown",
+      "repository": "https://github.com/dokku/dokku",
+      "license": "MIT",
+      "license_file": "licenses/dokku-dokku.txt",
+      "base": "0d6199d0cb33d59f6795847edfa717f391501571",
+      "ours": "ecf852567c2a0ead12caa11d21c6e7f0f48561ce",
+      "theirs": "29dc0b5980e53e8b7d9b9df39763bff3e1482120",
+      "merge": "5df1d77c041497a297fe10a5706472f2a547925f",
+      "path": "docs/community/clients.md",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours removes the section about Dokkufy, theirs the one about DokkuClient right above it. Both sections are gone whole, with their code blocks, and the sections around them are as they were."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/dokku/dokku repo.git",
+        "git -C repo.git show 0d6199d0cb33d59f6795847edfa717f391501571:docs/community/clients.md > base.md",
+        "git -C repo.git show ecf852567c2a0ead12caa11d21c6e7f0f48561ce:docs/community/clients.md > ours.md",
+        "git -C repo.git show 29dc0b5980e53e8b7d9b9df39763bff3e1482120:docs/community/clients.md > theirs.md",
+        "git -C repo.git show 5df1d77c041497a297fe10a5706472f2a547925f:docs/community/clients.md > committed.md",
+        "git merge-file -p --diff3 ours.md base.md theirs.md"
+      ]
+    },
+    {
+      "dir": "markdown/dio-changelog",
+      "language": "markdown",
+      "repository": "https://github.com/cfug/dio",
+      "license": "MIT",
+      "license_file": "licenses/cfug-dio.txt",
+      "base": "fdf38275092c1f55f123380e4bfb4415893edf71",
+      "ours": "f77d6db80bfdbd3a32877aedd2273e2116666340",
+      "theirs": "f9009c9c1eba3ac761fb9c4980b75b58aa89fd12",
+      "merge": "5e3eb797a4202b9aca0acc74d325c10523b79584",
+      "path": "dio/CHANGELOG.md",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "A changelog where both sides turn the first line, which was no heading for want of a blank, into the heading of 3.0.7, and ours puts the version 3.0.8 above it. The new version is on top, 3.0.7 is there once."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/cfug/dio repo.git",
+        "git -C repo.git show fdf38275092c1f55f123380e4bfb4415893edf71:dio/CHANGELOG.md > base.md",
+        "git -C repo.git show f77d6db80bfdbd3a32877aedd2273e2116666340:dio/CHANGELOG.md > ours.md",
+        "git -C repo.git show f9009c9c1eba3ac761fb9c4980b75b58aa89fd12:dio/CHANGELOG.md > theirs.md",
+        "git -C repo.git show 5e3eb797a4202b9aca0acc74d325c10523b79584:dio/CHANGELOG.md > committed.md",
+        "git merge-file -p --diff3 ours.md base.md theirs.md"
+      ]
+    },
+    {
+      "dir": "markdown/flame-changelog",
+      "language": "markdown",
+      "repository": "https://github.com/flame-engine/flame",
+      "license": "MIT",
+      "license_file": "licenses/flame-engine-flame.txt",
+      "base": "88ccb26e679d5e42279be79e3b5ed6d68fe693b5",
+      "ours": "0770b701a3a480b78ea142f73b540c5a9939197e",
+      "theirs": "fc633eca07accc11cdfa4f29e8e622b40823a411",
+      "merge": "82b06e01e82c0b4a8931f47bda089e9e1bde7841",
+      "path": "CHANGELOG.md",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Both sides release 0.11.2 with the same entries and shorten one entry of 0.11.1, ours has 0.12.0 on top of that. The versions stand in the order 0.12.0, 0.11.2, 0.11.1, each once with its own entries."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/flame-engine/flame repo.git",
+        "git -C repo.git show 88ccb26e679d5e42279be79e3b5ed6d68fe693b5:CHANGELOG.md > base.md",
+        "git -C repo.git show 0770b701a3a480b78ea142f73b540c5a9939197e:CHANGELOG.md > ours.md",
+        "git -C repo.git show fc633eca07accc11cdfa4f29e8e622b40823a411:CHANGELOG.md > theirs.md",
+        "git -C repo.git show 82b06e01e82c0b4a8931f47bda089e9e1bde7841:CHANGELOG.md > committed.md",
+        "git merge-file -p --diff3 ours.md base.md theirs.md"
+      ]
+    },
+    {
+      "dir": "markdown/dplyr-news",
+      "language": "markdown",
+      "repository": "https://github.com/tidyverse/dplyr",
+      "license": "MIT",
+      "license_file": "licenses/tidyverse-dplyr.txt",
+      "base": "0511d732cec6d7a14e5d5dbdc69b228e8220bd2d",
+      "ours": "c766c11502e050c1e0571109d3a6ab0988ee707d",
+      "theirs": "fb562627ffc8877361235d50ec4dfac15f936f76",
+      "merge": "5a4997b6f08b2f9dc2f48c26fc0e50e2feba7970",
+      "path": "NEWS.md",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Theirs writes an entry directly under the heading of the version, ours opens a section Bug fixes there. The entry stays where theirs has it, above the new section, in the same version; the person who merged moved it into that section and reworded the other one."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/tidyverse/dplyr repo.git",
+        "git -C repo.git show 0511d732cec6d7a14e5d5dbdc69b228e8220bd2d:NEWS.md > base.md",
+        "git -C repo.git show c766c11502e050c1e0571109d3a6ab0988ee707d:NEWS.md > ours.md",
+        "git -C repo.git show fb562627ffc8877361235d50ec4dfac15f936f76:NEWS.md > theirs.md",
+        "git -C repo.git show 5a4997b6f08b2f9dc2f48c26fc0e50e2feba7970:NEWS.md > committed.md",
+        "git merge-file -p --diff3 ours.md base.md theirs.md"
+      ]
+    },
+    {
+      "dir": "markdown/cats-effect-faq",
+      "language": "markdown",
+      "repository": "https://github.com/typelevel/cats-effect",
+      "license": "Apache-2.0",
+      "license_file": "licenses/typelevel-cats-effect.txt",
+      "base": "a8dbc2d3555db5f9335913dc1627e5475dcb26c0",
+      "ours": "fd994be72e4c82df8dfb6520eaa20eda83a3fd8a",
+      "theirs": "3645d81a877553730b674271c41e7446bf8a8685",
+      "merge": "c8fe101074448cecb6c853477e0528fda12f3ac6",
+      "path": "docs/faq.md",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Theirs changes a code block and adds a section of level three below it, ours a section of level two at the end of the file. Both are whole and the first one stays below its parent; in the commit the closing fence of its code block slipped behind the note that follows it."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/typelevel/cats-effect repo.git",
+        "git -C repo.git show a8dbc2d3555db5f9335913dc1627e5475dcb26c0:docs/faq.md > base.md",
+        "git -C repo.git show fd994be72e4c82df8dfb6520eaa20eda83a3fd8a:docs/faq.md > ours.md",
+        "git -C repo.git show 3645d81a877553730b674271c41e7446bf8a8685:docs/faq.md > theirs.md",
+        "git -C repo.git show c8fe101074448cecb6c853477e0528fda12f3ac6:docs/faq.md > committed.md",
+        "git merge-file -p --diff3 ours.md base.md theirs.md"
+      ]
+    },
+    {
+      "dir": "markdown/dataframes-main-types",
+      "language": "markdown",
+      "repository": "https://github.com/JuliaData/DataFrames.jl",
+      "license": "MIT",
+      "license_file": "licenses/JuliaData-DataFrames.jl.txt",
+      "base": "ef36bd3941d3183d615294f42515cbd0b7f0bc64",
+      "ours": "52775c885c54bea06250039c7be756c2dd7bf22c",
+      "theirs": "6035da820f604c7c450035a97f28cc36f18179f1",
+      "merge": "b293dd7268da844c0b0d61bb409937a3f6bd2b86",
+      "path": "docs/src/lib/maintypes.md",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/JuliaData/DataFrames.jl repo.git",
+        "git -C repo.git show ef36bd3941d3183d615294f42515cbd0b7f0bc64:docs/src/lib/maintypes.md > base.md",
+        "git -C repo.git show 52775c885c54bea06250039c7be756c2dd7bf22c:docs/src/lib/maintypes.md > ours.md",
+        "git -C repo.git show 6035da820f604c7c450035a97f28cc36f18179f1:docs/src/lib/maintypes.md > theirs.md",
+        "git -C repo.git show b293dd7268da844c0b0d61bb409937a3f6bd2b86:docs/src/lib/maintypes.md > committed.md",
+        "git merge-file -p --diff3 ours.md base.md theirs.md"
+      ]
+    },
+    {
+      "dir": "hcl/govuk-asset-master",
+      "language": "hcl",
+      "repository": "https://github.com/alphagov/govuk-aws",
+      "license": "MIT",
+      "license_file": "licenses/alphagov-govuk-aws.txt",
+      "base": "8115dbc9669b1bc6952336e43608ced58ec9a710",
+      "ours": "353269bbf9b8ff089456524c71966c29d708ceca",
+      "theirs": "b27f471b00020b6feac1a4e16fc07aea6baaeb43",
+      "merge": "e777f09e503ae951839d2f6f858dd731f6076669",
+      "path": "terraform/projects/app-asset-master/main.tf",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours adds two variables and a data source, theirs one variable at the same place, a new required_version and an instance type taken from that variable. All variables are there, ours first, and each resource has the change made to it."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/alphagov/govuk-aws repo.git",
+        "git -C repo.git show 8115dbc9669b1bc6952336e43608ced58ec9a710:terraform/projects/app-asset-master/main.tf > base.tf",
+        "git -C repo.git show 353269bbf9b8ff089456524c71966c29d708ceca:terraform/projects/app-asset-master/main.tf > ours.tf",
+        "git -C repo.git show b27f471b00020b6feac1a4e16fc07aea6baaeb43:terraform/projects/app-asset-master/main.tf > theirs.tf",
+        "git -C repo.git show e777f09e503ae951839d2f6f858dd731f6076669:terraform/projects/app-asset-master/main.tf > committed.tf",
+        "git merge-file -p --diff3 ours.tf base.tf theirs.tf"
+      ]
+    },
+    {
+      "dir": "hcl/govuk-docker-management",
+      "language": "hcl",
+      "repository": "https://github.com/alphagov/govuk-aws",
+      "license": "MIT",
+      "license_file": "licenses/alphagov-govuk-aws.txt",
+      "base": "f46b9f78700291524a1f6a1ba20f25adb588dc32",
+      "ours": "a5342d53d011b30a85374a41fb6bc97ceb65c71b",
+      "theirs": "ea8aeaec3c83d90ce58bc4308a89058154fb940f",
+      "merge": "6e3b5a56e1c324bfabdf0a029b3c9d35dc04b922",
+      "path": "terraform/projects/app-docker-management/main.tf",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours adds two variables and a data source and points one DNS record at them, theirs adds the variable instance_type and uses it in the module. The variables stand together, ours first; record and module have their new values."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/alphagov/govuk-aws repo.git",
+        "git -C repo.git show f46b9f78700291524a1f6a1ba20f25adb588dc32:terraform/projects/app-docker-management/main.tf > base.tf",
+        "git -C repo.git show a5342d53d011b30a85374a41fb6bc97ceb65c71b:terraform/projects/app-docker-management/main.tf > ours.tf",
+        "git -C repo.git show ea8aeaec3c83d90ce58bc4308a89058154fb940f:terraform/projects/app-docker-management/main.tf > theirs.tf",
+        "git -C repo.git show 6e3b5a56e1c324bfabdf0a029b3c9d35dc04b922:terraform/projects/app-docker-management/main.tf > committed.tf",
+        "git merge-file -p --diff3 ours.tf base.tf theirs.tf"
+      ]
+    },
+    {
+      "dir": "hcl/govuk-draft-frontend",
+      "language": "hcl",
+      "repository": "https://github.com/alphagov/govuk-aws",
+      "license": "MIT",
+      "license_file": "licenses/alphagov-govuk-aws.txt",
+      "base": "f46b9f78700291524a1f6a1ba20f25adb588dc32",
+      "ours": "eaaa8238574b562d9a5a5f745ba37647970630f8",
+      "theirs": "3b088b091428b97c144ebf7421fa9ff36900486d",
+      "merge": "a0bf378480f599f161e06f45831ae228f7c1c9af",
+      "path": "terraform/projects/app-draft-frontend/main.tf",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours adds two variables and a data source and changes three resources, theirs adds the variable of a volume size and an argument that uses it. All are there; the commit has the variable of theirs above those of ours. Terraform reads variables in any order."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/alphagov/govuk-aws repo.git",
+        "git -C repo.git show f46b9f78700291524a1f6a1ba20f25adb588dc32:terraform/projects/app-draft-frontend/main.tf > base.tf",
+        "git -C repo.git show eaaa8238574b562d9a5a5f745ba37647970630f8:terraform/projects/app-draft-frontend/main.tf > ours.tf",
+        "git -C repo.git show 3b088b091428b97c144ebf7421fa9ff36900486d:terraform/projects/app-draft-frontend/main.tf > theirs.tf",
+        "git -C repo.git show a0bf378480f599f161e06f45831ae228f7c1c9af:terraform/projects/app-draft-frontend/main.tf > committed.tf",
+        "git merge-file -p --diff3 ours.tf base.tf theirs.tf"
+      ]
+    },
+    {
+      "dir": "hcl/modernisation-platform-ram",
+      "language": "hcl",
+      "repository": "https://github.com/ministryofjustice/modernisation-platform",
+      "license": "MIT",
+      "license_file": "licenses/ministryofjustice-modernisation-platform.txt",
+      "base": "7dce408df6b7b5d1e94ee023e0eb70275e8c2411",
+      "ours": "f3091595146545392bc433917c371d2249fc0f96",
+      "theirs": "a2db27a022302a7d2c6873a43a3e3e46b7fa79dd",
+      "merge": "cbc38a4f7bffb783ea9f58d29745e710166cb5a2",
+      "path": "terraform/modules/ram-principal-association/main.tf",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/ministryofjustice/modernisation-platform repo.git",
+        "git -C repo.git show 7dce408df6b7b5d1e94ee023e0eb70275e8c2411:terraform/modules/ram-principal-association/main.tf > base.tf",
+        "git -C repo.git show f3091595146545392bc433917c371d2249fc0f96:terraform/modules/ram-principal-association/main.tf > ours.tf",
+        "git -C repo.git show a2db27a022302a7d2c6873a43a3e3e46b7fa79dd:terraform/modules/ram-principal-association/main.tf > theirs.tf",
+        "git -C repo.git show cbc38a4f7bffb783ea9f58d29745e710166cb5a2:terraform/modules/ram-principal-association/main.tf > committed.tf",
+        "git merge-file -p --diff3 ours.tf base.tf theirs.tf"
+      ]
+    },
+    {
+      "dir": "haskell/purescript-kinds",
+      "language": "haskell",
+      "repository": "https://github.com/purescript/purescript",
+      "license": "MIT",
+      "license_file": "licenses/purescript-purescript.txt",
+      "base": "de7b3dd39efa88298426a03d330d42ffecfb5c4a",
+      "ours": "103cbf8b34033d42c10399818662ba9d85dc437f",
+      "theirs": "09f4c2d7304ad145c55eccd8479244a5df3ceb95",
+      "merge": "3c1ed14cdffc8c6fff12da48c8cf460e158cf15b",
+      "path": "src/Language/PureScript/Kinds.hs",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Theirs drops the CPP pragma and an import under #if and adds the Prelude of compat, ours removes the import right behind that #if and changes a constructor. The result has neither of the two old imports and has the new constructor."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/purescript/purescript repo.git",
+        "git -C repo.git show de7b3dd39efa88298426a03d330d42ffecfb5c4a:src/Language/PureScript/Kinds.hs > base.hs",
+        "git -C repo.git show 103cbf8b34033d42c10399818662ba9d85dc437f:src/Language/PureScript/Kinds.hs > ours.hs",
+        "git -C repo.git show 09f4c2d7304ad145c55eccd8479244a5df3ceb95:src/Language/PureScript/Kinds.hs > theirs.hs",
+        "git -C repo.git show 3c1ed14cdffc8c6fff12da48c8cf460e158cf15b:src/Language/PureScript/Kinds.hs > committed.hs",
+        "git merge-file -p --diff3 ours.hs base.hs theirs.hs"
+      ]
+    },
+    {
+      "dir": "haskell/yesod-core-handler",
+      "language": "haskell",
+      "repository": "https://github.com/yesodweb/yesod",
+      "license": "MIT",
+      "license_file": "licenses/yesodweb-yesod.txt",
+      "base": "103c098cf84ac9a47f300c0ec5f1665c36f238a4",
+      "ours": "3e06942449cad0b52e218cb7e9f2c06b45b85e69",
+      "theirs": "2047efd00a93ac5eb583e30cd15ebd9ea1035f8f",
+      "merge": "6830a9840ccf3ad4a3f55e8c929024379acdf99c",
+      "path": "yesod-core/Yesod/Core/Class/Handler.hs",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours rewrites the class and its instances and adds the import of MonadLogger, theirs takes liftIO and MonadIO from another module on the next line. Both imports are there; the person who merged removed the one of theirs, which the new code no longer uses."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/yesodweb/yesod repo.git",
+        "git -C repo.git show 103c098cf84ac9a47f300c0ec5f1665c36f238a4:yesod-core/Yesod/Core/Class/Handler.hs > base.hs",
+        "git -C repo.git show 3e06942449cad0b52e218cb7e9f2c06b45b85e69:yesod-core/Yesod/Core/Class/Handler.hs > ours.hs",
+        "git -C repo.git show 2047efd00a93ac5eb583e30cd15ebd9ea1035f8f:yesod-core/Yesod/Core/Class/Handler.hs > theirs.hs",
+        "git -C repo.git show 6830a9840ccf3ad4a3f55e8c929024379acdf99c:yesod-core/Yesod/Core/Class/Handler.hs > committed.hs",
+        "git merge-file -p --diff3 ours.hs base.hs theirs.hs"
+      ]
+    },
+    {
+      "dir": "haskell/stack-runner",
+      "language": "haskell",
+      "repository": "https://github.com/commercialhaskell/stack",
+      "license": "BSD-3-Clause",
+      "license_file": "licenses/commercialhaskell-stack.txt",
+      "base": "ad524e5ebffeb0ed771ff68a5f76b56e1e7bd89e",
+      "ours": "22f85f4829da949df601f2facf2d9b8c794232cf",
+      "theirs": "15decc8517862bd93e2685a063e93684769871f6",
+      "merge": "cfb96c251e5676bca01208ba19eb8cbe32812cb7",
+      "path": "src/Stack/Types/Runner.hs",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Ours removes a field of the record with its long comment, two imports and a line of a function, theirs adds a field, a lens, an import and a parameter. In the record, the import list and the function each side has its own change."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/commercialhaskell/stack repo.git",
+        "git -C repo.git show ad524e5ebffeb0ed771ff68a5f76b56e1e7bd89e:src/Stack/Types/Runner.hs > base.hs",
+        "git -C repo.git show 22f85f4829da949df601f2facf2d9b8c794232cf:src/Stack/Types/Runner.hs > ours.hs",
+        "git -C repo.git show 15decc8517862bd93e2685a063e93684769871f6:src/Stack/Types/Runner.hs > theirs.hs",
+        "git -C repo.git show cfb96c251e5676bca01208ba19eb8cbe32812cb7:src/Stack/Types/Runner.hs > committed.hs",
+        "git merge-file -p --diff3 ours.hs base.hs theirs.hs"
+      ]
+    },
+    {
+      "dir": "haskell/stack-ide",
+      "language": "haskell",
+      "repository": "https://github.com/commercialhaskell/stack",
+      "license": "BSD-3-Clause",
+      "license_file": "licenses/commercialhaskell-stack.txt",
+      "base": "f1121dc8f99b5b1836be77247a2de78de36302b1",
+      "ours": "bb769695de0890d856f019a476e31716c8eec74b",
+      "theirs": "a7d3fb7b564c8c4897b4e495d3f3507ad55f55a9",
+      "merge": "a0d2857c28d40ae636446d0f82ae711c3db284b0",
+      "path": "src/Stack/IDE.hs",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/commercialhaskell/stack repo.git",
+        "git -C repo.git show f1121dc8f99b5b1836be77247a2de78de36302b1:src/Stack/IDE.hs > base.hs",
+        "git -C repo.git show bb769695de0890d856f019a476e31716c8eec74b:src/Stack/IDE.hs > ours.hs",
+        "git -C repo.git show a7d3fb7b564c8c4897b4e495d3f3507ad55f55a9:src/Stack/IDE.hs > theirs.hs",
+        "git -C repo.git show a0d2857c28d40ae636446d0f82ae711c3db284b0:src/Stack/IDE.hs > committed.hs",
+        "git merge-file -p --diff3 ours.hs base.hs theirs.hs"
+      ]
+    },
+    {
+      "dir": "r/ggplot2-scale-binned",
+      "language": "r",
+      "repository": "https://github.com/tidyverse/ggplot2",
+      "license": "MIT",
+      "license_file": "licenses/tidyverse-ggplot2.txt",
+      "base": "0d0de37decd4e5c101d70d3f4a4764622e3c70e5",
+      "ours": "eb79313d5253190fabdf29649ab638d390907dd2",
+      "theirs": "bee7034edda69d2fe2ce23bbebd6c354aba88bad",
+      "merge": "77f6aaf7adb5543ff3bc1f28e3f2299b9c40fa05",
+      "path": "tests/testthat/test-scale-binned.R",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": true,
+        "why": "Each side adds two calls of test_that at the end of the file. All four tests are there whole, ours first, each with a blank line in front of it."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/tidyverse/ggplot2 repo.git",
+        "git -C repo.git show 0d0de37decd4e5c101d70d3f4a4764622e3c70e5:tests/testthat/test-scale-binned.R > base.R",
+        "git -C repo.git show eb79313d5253190fabdf29649ab638d390907dd2:tests/testthat/test-scale-binned.R > ours.R",
+        "git -C repo.git show bee7034edda69d2fe2ce23bbebd6c354aba88bad:tests/testthat/test-scale-binned.R > theirs.R",
+        "git -C repo.git show 77f6aaf7adb5543ff3bc1f28e3f2299b9c40fa05:tests/testthat/test-scale-binned.R > committed.R",
+        "git merge-file -p --diff3 ours.R base.R theirs.R"
+      ]
+    },
+    {
+      "dir": "r/dplyr-mutate-windowed",
+      "language": "r",
+      "repository": "https://github.com/tidyverse/dplyr",
+      "license": "MIT",
+      "license_file": "licenses/tidyverse-dplyr.txt",
+      "base": "94d9a00a64e2e190b04550ee6cc9e717c5dc2cbf",
+      "ours": "4468fee4d97ef52a1f2dc6ccd5ecbf3173db7751",
+      "theirs": "49c7f2aea871d9835323600fec76130b77bb1e77",
+      "merge": "5dfc539553d703074eee61d6f929bc1dbeec3d37",
+      "path": "inst/tests/test-mutate-windowed.R",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours adds a test for row_number, theirs one for the cumulative functions at the same place and a column in the data frame on top. Both tests are there, ours first, and the new column; the commit has one more blank line inside a test."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/tidyverse/dplyr repo.git",
+        "git -C repo.git show 94d9a00a64e2e190b04550ee6cc9e717c5dc2cbf:inst/tests/test-mutate-windowed.R > base.R",
+        "git -C repo.git show 4468fee4d97ef52a1f2dc6ccd5ecbf3173db7751:inst/tests/test-mutate-windowed.R > ours.R",
+        "git -C repo.git show 49c7f2aea871d9835323600fec76130b77bb1e77:inst/tests/test-mutate-windowed.R > theirs.R",
+        "git -C repo.git show 5dfc539553d703074eee61d6f929bc1dbeec3d37:inst/tests/test-mutate-windowed.R > committed.R",
+        "git merge-file -p --diff3 ours.R base.R theirs.R"
+      ]
+    },
+    {
+      "dir": "r/ggplot2-position",
+      "language": "r",
+      "repository": "https://github.com/tidyverse/ggplot2",
+      "license": "MIT",
+      "license_file": "licenses/tidyverse-ggplot2.txt",
+      "base": "ed6afe509071ac48cca3c9b0b6cd48b5de80b1f1",
+      "ours": "99e9b7e607f2f34fa2f75ad4148a29d1781f9968",
+      "theirs": "5b0ea0bffe87b1da17d0ff7610380b82219a83ae",
+      "merge": "3e842332bb6d3e86c1bf95c2f0c195242499a4a2",
+      "path": "R/position-.R",
+      "how": "structural",
+      "verdict": {
+        "result": "correct",
+        "same_as_committed": false,
+        "why": "Correct. Ours adds the function is_position, theirs is.position at the same place and new methods in the object above. Both functions are there with their roxygen comments; the person who merged moved is.position to a file of deprecated functions."
+      },
+      "reproduce": [
+        "git clone --bare https://github.com/tidyverse/ggplot2 repo.git",
+        "git -C repo.git show ed6afe509071ac48cca3c9b0b6cd48b5de80b1f1:R/position-.R > base.R",
+        "git -C repo.git show 99e9b7e607f2f34fa2f75ad4148a29d1781f9968:R/position-.R > ours.R",
+        "git -C repo.git show 5b0ea0bffe87b1da17d0ff7610380b82219a83ae:R/position-.R > theirs.R",
+        "git -C repo.git show 3e842332bb6d3e86c1bf95c2f0c195242499a4a2:R/position-.R > committed.R",
+        "git merge-file -p --diff3 ours.R base.R theirs.R"
+      ]
+    },
+    {
+      "dir": "r/dplyr-order-by",
+      "language": "r",
+      "repository": "https://github.com/tidyverse/dplyr",
+      "license": "MIT",
+      "license_file": "licenses/tidyverse-dplyr.txt",
+      "base": "6648cbb76b942a1077ef0df4281818986391599e",
+      "ours": "0e93f576c12a99c9a2915f69684778205ff96597",
+      "theirs": "ebdf223645c12acab50d6ebbbcafe8da8be5f1ed",
+      "merge": "57150cf0dc6305de84e7d29019b2d7450ac23a39",
+      "path": "R/order-by.R",
+      "how": "partial",
+      "verdict": null,
+      "reproduce": [
+        "git clone --bare https://github.com/tidyverse/dplyr repo.git",
+        "git -C repo.git show 6648cbb76b942a1077ef0df4281818986391599e:R/order-by.R > base.R",
+        "git -C repo.git show 0e93f576c12a99c9a2915f69684778205ff96597:R/order-by.R > ours.R",
+        "git -C repo.git show ebdf223645c12acab50d6ebbbcafe8da8be5f1ed:R/order-by.R > theirs.R",
+        "git -C repo.git show 57150cf0dc6305de84e7d29019b2d7450ac23a39:R/order-by.R > committed.R",
+        "git merge-file -p --diff3 ours.R base.R theirs.R"
+      ]
+    }
+  ]
+}

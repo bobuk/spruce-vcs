@@ -3,7 +3,7 @@
 //! of `spruce-vcs` the binary; `scripts/langs1_features.sh` runs both in builds with other features.
 
 /// The cargo features of the grammars, in the order of the table of languages.
-pub const FEATURES: [&str; 16] = [
+pub const FEATURES: [&str; 25] = [
     "javascript",
     "typescript",
     "python",
@@ -20,6 +20,15 @@ pub const FEATURES: [&str; 16] = [
     "cpp",
     "csharp",
     "php",
+    "scala",
+    "dart",
+    "elixir",
+    "zig",
+    "bash",
+    "markdown",
+    "hcl",
+    "haskell",
+    "r",
 ];
 
 /// The features this build was asked for: `LANGS1_FEATURES` when the script says so (names with commas; empty: no
@@ -44,6 +53,15 @@ macro_rules! features_of_this_build {
             ("cpp", cfg!(feature = "cpp")),
             ("csharp", cfg!(feature = "csharp")),
             ("php", cfg!(feature = "php")),
+            ("scala", cfg!(feature = "scala")),
+            ("dart", cfg!(feature = "dart")),
+            ("elixir", cfg!(feature = "elixir")),
+            ("zig", cfg!(feature = "zig")),
+            ("bash", cfg!(feature = "bash")),
+            ("markdown", cfg!(feature = "markdown")),
+            ("hcl", cfg!(feature = "hcl")),
+            ("haskell", cfg!(feature = "haskell")),
+            ("r", cfg!(feature = "r")),
         ]
         .into_iter()
         .filter_map(|(name, on)| on.then_some(name))
@@ -66,17 +84,29 @@ pub struct Sample {
     after: &'static str,
     /// The line of each side, with `NAME` in it.
     line: &'static str,
+    /// Instead of all that: base, one, two and merged. For Markdown, where two sections at one place have no order.
+    whole: Option<[&'static str; 4]>,
 }
 
 impl Sample {
     pub fn base(&self) -> String {
-        format!("{}{}", self.before, self.after)
+        match self.whole {
+            Some([base, ..]) => base.to_string(),
+            None => format!("{}{}", self.before, self.after),
+        }
     }
     pub fn side(&self, name: &str) -> String {
-        format!("{}{}{}", self.before, self.line.replace("NAME", name), self.after)
+        match self.whole {
+            Some([_, one, two, _]) => if name == "one" { one } else { two }.to_string(),
+            None => format!("{}{}{}", self.before, self.line.replace("NAME", name), self.after),
+        }
     }
     pub fn merged(&self) -> String {
-        format!("{}{}{}{}", self.before, self.line.replace("NAME", "one"), self.line.replace("NAME", "two"), self.after)
+        let line = |name| self.line.replace("NAME", name);
+        match self.whole {
+            Some([.., merged]) => merged.to_string(),
+            None => format!("{}{}{}{}", self.before, line("one"), line("two"), self.after),
+        }
     }
 }
 
@@ -87,8 +117,16 @@ const fn sample(
     line: &'static str,
     after: &'static str,
 ) -> Sample {
-    Sample { features, path, before, after, line }
+    Sample { features, path, before, after, line, whole: None }
 }
+
+const fn whole(features: &'static [&'static str], path: &'static str, texts: [&'static str; 4]) -> Sample {
+    Sample { features, path, before: "", after: "", line: "", whole: Some(texts) }
+}
+
+/// One side edits the last section, the other adds one behind it.
+const SECTIONS: [&str; 4] =
+    ["# A\n\ntext\n", "# A\n\ntext one\n", "# A\n\ntext\n\n# Two\n", "# A\n\ntext one\n\n# Two\n"];
 
 /// Every language, every file pattern of the new ones, and the kinds of `.h` file.
 pub const SAMPLES: &[Sample] = &[
@@ -119,6 +157,22 @@ pub const SAMPLES: &[Sample] = &[
     sample(&["cpp"], "only_cpp.h", "namespace n {\nint a();\n", "int NAME();\n", "}\n"),
     sample(&["csharp"], "A.cs", "class A\n{\n    int a;\n", "    int NAME;\n", "}\n"),
     sample(&["php"], "a.php", "<?php\nfunction a() {}\n", "function NAME() {}\n", ""),
+    sample(&["scala"], "A.scala", "object A {\n  def a = 1\n", "  def NAME = 1\n", "}\n"),
+    sample(&["scala"], "build.sbt", "def a = 1\n", "def NAME = 1\n", ""),
+    sample(&["dart"], "a.dart", "void a() {}\n", "void NAME() {}\n", ""),
+    sample(&["elixir"], "a.ex", "defmodule A do\n  def a, do: 1\n", "  def NAME, do: 1\n", "end\n"),
+    sample(&["elixir"], "a.exs", "defmodule A do\n  def a, do: 1\n", "  def NAME, do: 1\n", "end\n"),
+    sample(&["zig"], "a.zig", "fn a() void {}\n", "fn NAME() void {}\n", ""),
+    sample(&["bash"], "a.sh", "a() { :; }\n", "NAME() { :; }\n", ""),
+    sample(&["bash"], "a.bash", "a() { :; }\n", "NAME() { :; }\n", ""),
+    whole(&["markdown"], "a.md", SECTIONS),
+    whole(&["markdown"], "a.markdown", SECTIONS),
+    sample(&["hcl"], "a.tf", "variable \"a\" {}\n", "variable \"NAME\" {}\n", ""),
+    sample(&["hcl"], "a.tfvars", "a = 1\n", "NAME = 1\n", ""),
+    sample(&["hcl"], "a.hcl", "a = 1\n", "NAME = 1\n", ""),
+    sample(&["haskell"], "A.hs", "a = 1\n", "NAME = 1\n", ""),
+    sample(&["r"], "a.R", "a <- function() 1\n", "NAME <- function() 1\n", ""),
+    sample(&["r"], "a.r", "a <- function() 1\n", "NAME <- function() 1\n", ""),
 ];
 
 /// Whether a build with `features` merges the sample by declarations.
