@@ -109,6 +109,8 @@ that several sources have is always `SOURCE:ID`.
 | `sources[].sessions` | number | Sessions it has here. |
 | `sources[].pending` | number or null | Active `remote` source: sessions with steps its repository does not have yet, as far as this clone knows. |
 | `sources[].sync_error` | string or null | Why the last exchange with the journal repository failed, without secrets. |
+| `sources[].pending_steps` | number | Steps accepted for this source that are not in its journals yet: the next successful command writes them. Not `pending`, which is about sending. |
+| `sources[].skipped_steps` | number | Steps that could not be kept (`unrecorded` of `spruce journal list` has what is known of them). |
 | `mode` | string | `journal.mode` as configured. |
 | `error` | string or null | Why nothing is recorded now. |
 
@@ -128,6 +130,19 @@ that several sources have is always `SOURCE:ID`.
 | `events[].snapshot` | string | The working-tree snapshot commit, when one was taken (absent otherwise). |
 | `events[].keep` | bool | The session was marked kept by this step or an earlier one. |
 | `keep` | bool | The session is kept: `journal prune` never deletes it. |
+| `unrecorded` | array of object | The steps that are not in the journals, for each source (all sessions of it), also when there are none. |
+| `unrecorded[].source` | string | The journal source. |
+| `unrecorded[].pending` | number | Steps that wait: they are safe on disk, and the next successful command writes them. |
+| `unrecorded[].skipped` | number | Steps that were not kept, without the ones recorded later. |
+| `unrecorded[].skipped_from`, `unrecorded[].skipped_to` | string or null | The time of the first and of the last of them. |
+| `unrecorded[].losses` | array of object | What is known of single ones, oldest first, at most 64; `skipped` counts the others too. |
+| `unrecorded[].losses[].id` | string | The id of the step. |
+| `unrecorded[].losses[].session`, `unrecorded[].losses[].time`, `unrecorded[].losses[].type` | string | The session, time and type of the step; never its contents. |
+| `unrecorded[].losses[].reason` | string | Why, in general words (`no space left on the disk`). |
+| `unrecorded[].losses[].recovered` | bool | The step was given again with the same id and is in the journal now. |
+
+Without a session to show it is `no_journal`, but not when a step waits or was skipped: then `session` and `source` are
+null and `events` is empty. `spruce doctor` has the same `unrecorded`.
 
 `spruce journal sessions`:
 
@@ -157,11 +172,13 @@ that several sources have is always `SOURCE:ID`.
 | `event.snapshot` | string | Snapshot commit, when taken. |
 | `event.tree` | string | Snapshot tree, when taken. |
 | `event.changed` | bool | The working tree changed. |
+| `event.id` | string | The stable id of the step: given by the caller, or made when it was accepted. Absent in steps of older versions. |
 
 `spruce journal diff N` reports `source`, `diff`, and `from` and `to` (the snapshots) when there are two.
 `spruce restore --step N` reports `session`, `source`, `step`, `snapshot`, `paths`, and `undo_step` in `undo_session`: the
-tree as it was. `undo_session` is `session`, or a new one when that is not in the active source; `spruce undo` has
-`source` and `undo_session` too. `spruce journal prune` has `source`: what was pruned; its
+tree as it was (null when that step could not be written at once: a warning says so). `undo_session` is `session`, or a new one when that is not in the active source; `spruce undo` has
+`source` and `undo_session` too. `spruce journal prune` has `source`: what was pruned, and in `pruned[].pending` how many
+steps of the session waited to be written (they go too); its
 error `prune_incomplete` has `left[]` next to `error`: `path` and `reason` of each file or folder that is still on disk
 (the first 1000). `spruce journal stats` counts
 every source; `sources[]` has `id`, `active`, `sessions`, `events`, `size_bytes`, `prunable` of each. `spruce journal
@@ -214,8 +231,18 @@ mode refuses do fail it, before anything is committed or pushed.) `spruce commit
 and pushed: not without `--push`, and not with `committed: false`. `spruce init` and `spruce clone` have `warnings` (array
 of string) when journals could not be fetched.
 
-`spruce journal record [--session S] STEP|-` reads one step as JSON and reports `event` (as in `list`) and `source`. The step's
-fields (all but `session` and `kind` may be left out):
+`spruce journal record [--session S] STEP|-` reads one step as JSON and reports:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `outcome` | string | `recorded`; `queued`: the step is safe on disk and the next successful command writes it, as it is; `skipped`: the disk took neither the step nor its place in the queue. The exit code is 0 for each: a full disk does not stop an agent. |
+| `event` | object or null | The step (as in `list`), when it is recorded. |
+| `source` | string | The journal source it belongs to. |
+| `id` | string | Its id. |
+| `reason` | string | `queued`, `skipped`: why, in general words. |
+| `noted` | bool | `skipped`: the loss is counted in `unrecorded`; `false`: not even that could be written. |
+
+The step's fields (all but `session` and `kind` may be left out):
 
 | Field | Type | Meaning |
 |---|---|---|

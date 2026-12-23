@@ -35,7 +35,7 @@
         "changed": "bool",
         "keep": "bool",
         "seq": "number",
-        "snapshot": "string",
+        "snapshot": "null|string",
         "summary": "string",
         "time": "string",
         "type": "string"
@@ -47,6 +47,46 @@
       "string"
     ],
     "session": "string",
+    "source": "string",
+    "unrecorded": [
+      {
+        "losses": [
+          {
+            "id": "string",
+            "reason": "string",
+            "recovered": "bool",
+            "session": "string",
+            "time": "string",
+            "type": "string"
+          }
+        ],
+        "pending": "number",
+        "skipped": "number",
+        "skipped_from": "string",
+        "skipped_to": "string",
+        "source": "string"
+      }
+    ]
+  },
+  "journal record": {
+    "event": {
+      "branch": "string",
+      "changed": "bool",
+      "keep": "bool",
+      "seq": "number",
+      "snapshot": "null",
+      "summary": "string",
+      "time": "string",
+      "type": "string"
+    },
+    "id": "string",
+    "noted": "bool",
+    "ok": "bool",
+    "outcome": "string",
+    "reason": "string",
+    "recommended_next_commands": [
+      "string"
+    ],
     "source": "string"
   },
   "journal sessions": {
@@ -72,6 +112,7 @@
       "changed": "bool",
       "data": "object",
       "format": "number",
+      "id": "string",
       "seq": "number",
       "session": "string",
       "snapshot": "string",
@@ -85,6 +126,27 @@
       "string"
     ],
     "source": "string"
+  },
+  "journal sources": {
+    "error": "null",
+    "mode": "string",
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "sources": [
+      {
+        "active": "bool",
+        "destination": "null",
+        "id": "string",
+        "mode": "string",
+        "pending": "null",
+        "pending_steps": "number",
+        "sessions": "number",
+        "skipped_steps": "number",
+        "sync_error": "null"
+      }
+    ]
   },
   "log": {
     "commits": [

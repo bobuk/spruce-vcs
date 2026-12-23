@@ -110,13 +110,14 @@ fn turn(dir: &Path, trace: &Path, session: &str, n: usize) -> (Vec<Event>, Vec<V
     (vec![a, b], vec![with, without, open])
 }
 
-/// An event as the comparison sees it: no time, no session, and the snapshot commit (whose id has its time) as
+/// An event as the comparison sees it: no time, no session, no id (each step has its own), and the snapshot commit (whose id has its time) as
 /// its tree and parents.
 fn norm(dir: &Path, e: &Event) -> Value {
     let mut v = serde_json::to_value(e).unwrap();
     let o = v.as_object_mut().unwrap();
     o.remove("time");
     o.remove("session");
+    assert!(o.remove("id").is_some_and(|id| id.as_str().is_some_and(|id| id.len() == 32)));
     if let Some(s) = e.snapshot.as_deref() {
         o.insert(
             "snapshot".into(),

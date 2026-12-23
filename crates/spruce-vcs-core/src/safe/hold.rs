@@ -37,19 +37,29 @@ pub(crate) enum Target {
 
 /// The kernel's lock on an open file, without waiting: held until the file is closed, so until the process ends in
 /// whatever way. (`File::try_lock` is newer than the Rust this is built with.)
-#[cfg(unix)]
 pub(crate) fn try_lock(f: &File) -> bool {
+    lock_now(f).unwrap_or(false)
+}
+
+/// [`try_lock`]: `Ok(false)` when another has it, an error where files cannot be locked.
+#[cfg(unix)]
+pub(crate) fn lock_now(f: &File) -> std::io::Result<bool> {
     unsafe extern "C" {
         fn flock(fd: i32, operation: i32) -> i32;
     }
     const EXCLUSIVE_NOW: i32 = 2 | 4;
     // SAFETY: the descriptor is open as long as `f` is borrowed
-    unsafe { flock(std::os::fd::AsRawFd::as_raw_fd(f), EXCLUSIVE_NOW) == 0 }
+    if unsafe { flock(std::os::fd::AsRawFd::as_raw_fd(f), EXCLUSIVE_NOW) } == 0 {
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    let other = matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted);
+    if other { Ok(false) } else { Err(e) }
 }
 
 #[cfg(not(unix))]
-pub(crate) fn try_lock(_: &File) -> bool {
-    false
+pub(crate) fn lock_now(_: &File) -> std::io::Result<bool> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// The file in a scratch folder that its owner has locked as long as it lives.

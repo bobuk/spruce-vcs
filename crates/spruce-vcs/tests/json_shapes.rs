@@ -113,6 +113,15 @@ fn json_shapes_are_stable_and_documented() {
         got.insert(name.into(), shape(&env.ok(&dir, args)));
     };
     take("status", &["status"]);
+    // a step that is lost, one that waits, and one that is recorded (the one that waits goes first)
+    let mut steps = vec![];
+    for faults in ["queue=enospc;publish=enospc", "publish=enospc", ""] {
+        let args = ["--json", "journal", "record", "--session", "s1", "--type", "note", "--no-snapshot"];
+        let mut c = env.cmd(env!("CARGO_BIN_EXE_spruce"), &dir, &args);
+        let o = c.env("SPRUCE_TEST_JOURNAL", faults).output().unwrap();
+        steps.push(shape(&serde_json::from_slice(&o.stdout).unwrap()));
+    }
+    take("journal sources", &["journal", "sources"]);
     take("journal list", &["journal", "list", "--session", "s1"]);
     take("journal sessions", &["journal", "sessions"]);
     take("journal show", &["journal", "show", "--session", "s1", "3"]);
@@ -148,6 +157,7 @@ fn json_shapes_are_stable_and_documented() {
     let (code, v) = env.spruce(&dir, &["safe", "check", "--history"]);
     assert_eq!(code, 8, "{v:#}");
     got.insert("safe check".into(), shape(&v));
+    got.insert("journal record".into(), steps.into_iter().reduce(merge).unwrap());
     // a command's shape is the union over the runs above
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
     for (k, v) in got {
