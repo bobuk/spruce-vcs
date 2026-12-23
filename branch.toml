@@ -5,7 +5,7 @@ created = "2026-12-23T06:10:56Z"
 base = "f3248dca0b5dbfcc5715e9330fe1a09795cab819"
 status = "open"
 head = "4b573eb6e0494d477d00ddb209097409d3940e23"
-ready_head = "4b573eb6e0494d477d00ddb209097409d3940e23"
+ready_head = "b165c139bf4583f21ee7668d5abc48c4721fa44c"
 external_id = "publicjournal#01"
 
 [[revisions]]
@@ -13,4 +13,11 @@ n = 1
 head = "4b573eb6e0494d477d00ddb209097409d3940e23"
 base = "f3248dca0b5dbfcc5715e9330fe1a09795cab819"
 time = "2026-12-23T06:11:08Z"
+desc = "42b164ade76a787d"
+
+[[revisions]]
+n = 2
+head = "b165c139bf4583f21ee7668d5abc48c4721fa44c"
+base = "663e068c51230b8b417034cd584b1161570cc8c1"
+time = "2026-12-23T09:50:21Z"
 desc = "42b164ade76a787d"
