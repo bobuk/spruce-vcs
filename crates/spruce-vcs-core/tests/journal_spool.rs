@@ -216,9 +216,10 @@ fn child() {
     let dir = PathBuf::from(args[1]);
     let repo = open_at(&dir);
     match args[0] {
-        "accept" => {
+        "accept" | "accept-plain" => {
+            let of = (args[0] == "accept").then_some(dir.as_path());
             for id in &args[3..] {
-                repo.journal_accept(id, step(args[2], id, Some(&dir))).unwrap();
+                repo.journal_accept(id, step(args[2], id, of)).unwrap();
             }
         }
         "race" => {
@@ -403,9 +404,14 @@ fn input_and_configuration_errors_stay_errors() {
 fn stopped_at_every_point() {
     for mode in MODES {
         // (where it ends, whether that step is in the queue or in the journal)
-        for (point, kept) in
-            [("queue", false), ("accepted", true), ("publish", true), ("ref", true), ("published", true)]
-        {
+        for (point, kept) in [
+            ("queue", false),
+            ("stored", false),
+            ("accepted", true),
+            ("publish", true),
+            ("ref", true),
+            ("published", true),
+        ] {
             let w = World::new(mode);
             let repo = w.open();
             recorded(repo.journal_accept("0", step("S", "0", Some(&w.app))).unwrap());
@@ -698,11 +704,17 @@ fn a_prune_takes_what_waits_and_no_replay_brings_it_back() {
             let s = Step { keep: true, ..step("K", "kept", Some(&w.app)) };
             queued(repo.journal_accept("1", s).unwrap());
         });
+        // and one whose process was stopped while it wrote it
+        let args = format!("accept-plain {} S HALF-WRITTEN", w.app.display());
+        assert_eq!(spawn(&args, "stored=exit").wait().unwrap().code(), Some(86));
+        assert!(contains(&files(&w.app.join(".git/spruce")), "HALF-WRITTEN"));
         let out = prune(&repo).unwrap_or_else(|e| panic!("{mode}: {e:?}"));
         assert_eq!(out.data["pruned"].as_array().unwrap().len(), 2, "{mode}: {}", out.data);
         assert_eq!(totals(&repo), (1, 0), "{mode}");
         let queue = files(&w.app.join(".git/spruce"));
-        assert!(!contains(&queue, "PRUNED-TEXT") && !contains(&queue, "PRUNED-TOO"), "{mode}");
+        for text in ["PRUNED-TEXT", "PRUNED-TOO", "HALF-WRITTEN"] {
+            assert!(!contains(&queue, text), "{mode} {text}");
+        }
         assert_eq!(w.open().journal_replay().published, 1, "{mode}");
         let repo = w.open();
         assert_eq!(repo.journal_sessions().unwrap(), ["K"], "{mode}");

@@ -618,7 +618,8 @@ pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option
 }
 
 /// The one way into every journal: the step is accepted first (kept as a file, see [`crate::journal_spool`]), then
-/// published with those that wait before it. An error means the step was refused: by what the caller gave, the configuration or safe mode.
+/// published with those that wait before it. An error means the step was refused: by what the caller gave, the
+/// configuration or safe mode.
 pub fn append_step(
     repo: &Repo,
     id: StepId,

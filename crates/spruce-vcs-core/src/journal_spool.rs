@@ -174,9 +174,9 @@ pub struct Replay {
 // ---- failures ----
 
 /// Make the points of this module fail in this thread, for tests: `<point>=<what>;...`. The points are `snapshot`,
-/// `queue`, `accepted`, `sync`, `publish`, `ref`, `published`, `reserve`, `reserve-create`; what: `enospc` (the error of
-/// a full disk), `exit` (the process ends there), `wait:<file>` (`<file>.at` is made, and it goes on when `<file>` is
-/// there). Another process takes them from `SPRUCE_TEST_JOURNAL`. Does nothing in a release build.
+/// `queue`, `stored`, `accepted`, `sync`, `publish`, `ref`, `published`, `reserve`, `reserve-create`; what: `enospc`
+/// (the error of a full disk), `exit` (the process ends there), `wait:<file>` (`<file>.at` is made, and it goes on when
+/// `<file>` is there). Another process takes them from `SPRUCE_TEST_JOURNAL`. Does nothing in a release build.
 #[doc(hidden)]
 pub fn set_faults(spec: &str) {
     FAULTS.with(|f| *f.borrow_mut() = spec.to_string());
@@ -1142,6 +1142,7 @@ impl Spool {
         let tmp = store::TmpDir::new(&self.dir.join("tmp"), "step")?;
         let file = tmp.0.join("step");
         crate::git::write_new(&file, &step.encode()?)?;
+        fault("stored")?;
         std::fs::rename(&file, self.pending().join(&name))?;
         Ok(Accepted::Waits(name))
     }
@@ -1188,7 +1189,14 @@ impl Spool {
 
     /// Take away these stored steps for good; returns what could not be deleted. The caller has [`Spool::publishing`].
     pub fn forget(&self, repo: &Repo, store: &Store, names: &[String]) -> Vec<Left> {
-        let left = store::erase(names.iter().map(|n| self.pending().join(n)).collect());
+        let mut all: Vec<PathBuf> = names.iter().map(|n| self.pending().join(n)).collect();
+        // and steps whose process was stopped while it wrote them: with this lock nobody writes one
+        let turn = lock(&self.dir.join("accept.lock"), PATIENCE).ok().flatten();
+        if turn.is_some() {
+            let tmp = std::fs::read_dir(self.dir.join("tmp")).into_iter().flatten().flatten();
+            all.extend(tmp.filter(|e| e.file_name().to_string_lossy().starts_with("step-")).map(|e| e.path()));
+        }
+        let left = store::erase(all);
         names.iter().for_each(|n| self.unpin(repo, store, n));
         left
     }
