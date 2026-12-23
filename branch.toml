@@ -1,0 +1,8 @@
+format = 1
+name = "cm/pathowners-01"
+author = "CM"
+created = "2026-12-23T09:18:25Z"
+base = "9e20c272c94e8e050796d095ca0c75d86056d9a6"
+status = "open"
+head = "28cd88818b537fa9c280464ec4660a8d045a0f6e"
+external_id = "pathowners#01"
