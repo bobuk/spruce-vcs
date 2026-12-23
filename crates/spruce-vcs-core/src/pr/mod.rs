@@ -3,17 +3,21 @@
 //! The task's metadata (`branch.toml`) names its PR (`pr = {host, repo, number, ...}`). `pr sync` keeps the whole
 //! discussion in `pr.toml` next to `review.toml` in the task's meta commit, with downloaded attachments as blobs
 //! `pr-file-<sha256>.<ext>` beside it, so it travels with the other records. A review that requests changes (or
-//! approves) also becomes a spruce review comment by `github:@login`.
+//! approves) also becomes a spruce review comment by `github:@login`. Threads on lines go both ways (`threads.rs`).
 
 pub mod cmd;
 mod data;
 pub(crate) mod gh;
 mod ops;
 mod sync;
+mod threads;
 
-pub use data::{Attachment, Discussion, LineComment, PrCheck, PrComment, PrCommit, PrEvent, PrReview};
+pub use data::{
+    Attachment, Discussion, LineComment, PrCheck, PrComment, PrCommit, PrEvent, PrMessage, PrReview, PrThread,
+};
 pub use gh::{Gh, GhRepo, parse_pr_url, parse_remote_url};
 pub use sync::{FILE_CAP, TASK_CAP};
+pub(crate) use threads::describe;
 
 use crate::error::Result;
 use crate::meta;
@@ -96,6 +100,16 @@ pub struct OpenPr {
     pub draft: bool,
 }
 
+/// A message, or the state of a thread, that GitHub does not have.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Unsent {
+    /// The id of the thread in the review.
+    pub thread: String,
+    /// The id of the message (the thread's own for its first one), or `resolution`.
+    pub message: String,
+    pub reason: String,
+}
+
 /// What a sync brought: counts of new items and the PR's state.
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct PrSynced {
@@ -119,6 +133,14 @@ pub struct PrSynced {
     pub review_decision: Option<String>,
     /// The PR's head commit.
     pub head: String,
+    /// Threads on lines that came from GitHub.
+    pub threads: usize,
+    /// Messages and resolutions sent to GitHub.
+    pub sent: usize,
+    /// What GitHub does not have, and why.
+    pub unsent: Vec<Unsent>,
+    /// Changes are requested on the task, as `spruce review` and the merge policy see it.
+    pub changes_requested: bool,
 }
 
 /// The discussion kept in meta commit `commit` (`None`: none there).

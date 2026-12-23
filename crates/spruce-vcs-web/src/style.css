@@ -282,7 +282,30 @@ table.diff tr.add td.n { background: var(--add-strong); }
 table.diff tr.del td.c { background: var(--del); }
 table.diff tr.del td.n { background: var(--del-strong); }
 table.diff tr.hunk td { background: var(--hunk); color: var(--muted); padding-top: 3px; padding-bottom: 3px; }
-table.diff tr.meta td { color: var(--faint); font-style: italic; }
+table.diff tr.meta td, table.diff td.c.meta { color: var(--faint); font-style: italic; }
+table.diff.split { table-layout: fixed; min-width: 760px; }
+table.diff.split td.n { width: 52px; }
+table.diff.split td.c { white-space: pre-wrap; overflow-wrap: anywhere; }
+table.diff.split td.c + td.n { border-left: 1px solid var(--border); }
+table.diff td.c.add { background: var(--add); }
+table.diff td.n.add { background: var(--add-strong); }
+table.diff td.c.del { background: var(--del); }
+table.diff td.n.del { background: var(--del-strong); }
+table.diff td.void { background: var(--surface-2); }
+table.diff td.n a { display: block; color: inherit; }
+table.diff td.n a:hover { color: var(--accent); text-decoration: underline; }
+table.diff td.n:target, table.diff td.n.sel { background: var(--accent); color: var(--surface); }
+table.diff tr.thread > td { white-space: normal; padding: 10px 14px; background: var(--surface-2); font-size: 13.5px; }
+/* the table may be wider than what is seen of it */
+.file .diff-scroll { container-type: inline-size; }
+.at { position: sticky; left: 14px; max-width: min(calc(100cqw - 28px), 820px); font-family: var(--sans); }
+.files > .tabs.view { margin: 0; }
+.files > .pager { margin: 0; flex-wrap: wrap; }
+/* code */
+.hk { color: var(--open); }
+.hs { color: var(--accent); }
+.hn { color: var(--merged); }
+.hc { color: var(--faint); font-style: italic; }
 .note { padding: 10px 16px; color: var(--muted); font-size: 12.5px; }
 
 /* journal: prompts are the human's voice, replies the agent's, tools are log lines */

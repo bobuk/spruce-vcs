@@ -265,17 +265,40 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PrCmd,
     },
-    /// Review comments of a branch; with --comment add one (optionally requesting changes or approving)
+    /// The review of a branch, threads on lines included; with --comment add a comment (optionally requesting changes or
+    /// approving), or with --at, --reply, --resolve talk about lines of its diff
     Review {
         branch: Option<String>,
-        #[arg(long, short = 'm')]
+        /// What to say
+        #[arg(long, short = 'm', value_name = "TEXT")]
         comment: Option<String>,
         /// Mark the branch "changes requested" (it cannot land until an approval, or a push and a new `spruce ready`)
         #[arg(long, conflicts_with = "approve")]
         request_changes: bool,
-        /// Approve the branch at its head; ends a change request there
+        /// Approve the branch at its head; ends a change request there, but not the fixes requested in threads
         #[arg(long)]
         approve: bool,
+        /// Start a thread on lines of the branch's diff: PATH:LINE or PATH:FIRST-LAST, with --comment
+        #[arg(long, value_name = "PATH:LINES", conflicts_with_all = ["request_changes", "approve"])]
+        at: Option<String>,
+        /// Count the lines of --at in the file as the branch has it (new), or as it was before (old: deleted lines)
+        #[arg(long, value_name = "SIDE", requires = "at", default_value = "new", value_parser = ["new", "old"])]
+        side: String,
+        /// The branch cannot land until the thread is resolved, whatever is pushed or approved meanwhile
+        #[arg(long, requires = "at")]
+        request_fix: bool,
+        /// Answer in a thread, with --comment
+        #[arg(long, value_name = "THREAD", conflicts_with_all = ["request_changes", "approve", "at"])]
+        reply: Option<String>,
+        /// Resolve a thread; --comment is its last reply
+        #[arg(long, value_name = "THREAD", conflicts_with_all = ["request_changes", "approve", "at", "reply"])]
+        resolve: Option<String>,
+        /// Open a resolved thread again
+        #[arg(long, value_name = "THREAD", conflicts_with_all = ["request_changes", "approve", "at", "reply", "resolve"])]
+        reopen: Option<String>,
+        /// Show one thread
+        #[arg(long, value_name = "THREAD", conflicts_with_all = ["comment", "request_changes", "approve", "at", "reply", "resolve", "reopen"])]
+        thread: Option<String>,
     },
     /// Close branches without merging (they can be reopened)
     Close {
@@ -1270,7 +1293,9 @@ fn op_name(cmd: &Cmd) -> Option<&'static str> {
         Cmd::Ready { .. } => "ready",
         Cmd::Finish { .. } => "finish",
         Cmd::Merge { dry_run: false, .. } => "merge",
-        Cmd::Review { comment, request_changes, approve, .. } if comment.is_some() || *request_changes || *approve => {
+        Cmd::Review { comment, request_changes, approve, resolve, reopen, .. }
+            if comment.is_some() || *request_changes || *approve || resolve.is_some() || reopen.is_some() =>
+        {
             "review"
         }
         Cmd::Close { .. } => "close",
@@ -1482,8 +1507,26 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
             merge::merge_in(repo, name, &opts)
         }
         Cmd::Pr { cmd } => pr_cmd(repo, cmd),
-        Cmd::Review { branch, comment, request_changes, approve } => {
-            review::review(repo, branch, comment, request_changes, approve)
+        Cmd::Review {
+            branch,
+            comment,
+            request_changes,
+            approve,
+            at,
+            side,
+            request_fix,
+            reply,
+            resolve,
+            reopen,
+            thread,
+        } => {
+            let side = spruce_vcs_core::Side::parse(&side).unwrap_or_default();
+            let on = review::OnLines { at, side, request_fix, reply, resolve, reopen, thread };
+            let lines = [&on.at, &on.reply, &on.resolve, &on.reopen, &on.thread].iter().any(|o| o.is_some());
+            match lines {
+                true => review::on_lines(repo, branch, comment, on),
+                false => review::review(repo, branch, comment, request_changes, approve),
+            }
         }
         Cmd::Close { names, reason } => branch::close(repo, names, reason),
         Cmd::Branch { cmd } => match cmd.unwrap_or(BranchCmd::List { all: false, ready: false }) {

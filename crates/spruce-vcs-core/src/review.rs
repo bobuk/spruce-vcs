@@ -3,13 +3,20 @@
 //!
 //! A verdict (a change request or an approval) is about the head it was given at. A change request is open while the
 //! branch head is still that one and no approval came after it: neither a comment nor `spruce ready` ends it, the next
-//! push does. The merge policy (`policy.rs`) asks the same.
+//! push does.
+//!
+//! Threads on lines of the diff (`threads.rs`) are in the same file. One that requests a fix is open until somebody
+//! resolves it: no push, `spruce ready`, approval or reply ends it.
+//!
+//! [`Review::requests`] says what of both keeps a branch from landing. The merge policy (`policy.rs`), `review`,
+//! `status`, the lists, the viewer and the pull request summaries all ask it.
 
 use crate::error::{Error, Result, USAGE};
 use crate::git::Git;
 use crate::meta::{self, BranchMeta, Status, meta_ref};
 use crate::repo::{RefUpdate, Repo};
-use crate::util::{now, ts_ms};
+use crate::threads::{self, NewThread, Reply, Resolution, ReviewThread, Thread};
+use crate::util::{now, rand_hex, ts_ms};
 use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = "review.toml";
@@ -59,9 +66,39 @@ pub struct Comment {
 pub struct Review {
     #[serde(default, rename = "comment")]
     pub comments: Vec<Comment>,
+    /// Threads on lines, in the order they were made.
+    #[serde(default, rename = "thread", skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<Thread>,
+}
+
+/// What reviewers want changed before a head may land.
+#[derive(Clone, Debug, Default)]
+pub struct Requests<'a> {
+    /// The change request that stands at the head.
+    pub general: Option<&'a Comment>,
+    /// The threads that request a fix and are not resolved.
+    pub fixes: Vec<&'a Thread>,
+}
+
+impl Requests<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.general.is_none() && self.fixes.is_empty()
+    }
 }
 
 impl Review {
+    /// Everything that is requested at `head` and not done.
+    pub fn requests(&self, head: &str) -> Requests<'_> {
+        Requests {
+            general: self.standing_request(head),
+            fixes: self.threads.iter().filter(|t| t.is_open_fix()).collect(),
+        }
+    }
+
+    pub fn thread(&self, id: &str) -> Option<&Thread> {
+        self.threads.iter().find(|t| t.id == id)
+    }
+
     /// Indexes of the verdicts given at `head`, in the order they were given.
     fn verdicts(&self, head: &str) -> Vec<usize> {
         self.ordered(|c| c.head == head)
@@ -229,13 +266,28 @@ pub fn head_of(repo: &Repo, m: &BranchMeta) -> String {
     repo.remote_head(&m.name).unwrap_or_else(|| m.head.clone())
 }
 
-/// Open change request and the comments after it, for the branch as it is now.
+/// Open change request and the comments after it, for the branch as it is now. Without the threads that request a fix.
 pub fn open_items(repo: &Repo, m: &BranchMeta) -> Vec<Comment> {
     read(&repo.git, &m.name).open_items(m, &head_of(repo, m)).to_vec()
 }
 
 pub fn changes_requested(repo: &Repo, m: &BranchMeta) -> bool {
-    m.status == Status::Open && read(&repo.git, &m.name).open_request(m, &head_of(repo, m)).is_some()
+    m.status == Status::Open && !read(&repo.git, &m.name).requests(&head_of(repo, m)).is_empty()
+}
+
+/// The threads of the review in the metadata commit `record` of `m`, as they are now: where their lines went, what blocks,
+/// and what the pull request has of them.
+pub fn threads_at(repo: &Repo, m: &BranchMeta, record: &str) -> Vec<ReviewThread> {
+    let review = read_at(&repo.git, record);
+    if review.threads.is_empty() {
+        return vec![];
+    }
+    let mut seen = threads::Locator::new(repo, m);
+    let open = m.status == Status::Open;
+    let mut all: Vec<ReviewThread> =
+        review.threads.iter().map(|t| ReviewThread::new(t, open, seen.locate(&t.anchor))).collect();
+    crate::pr::describe(repo, m, record, &mut all);
+    all
 }
 
 /// Fetch just this branch's metadata, quietly (offline is fine), so a fresh review shows up in `spruce status`. Not
@@ -250,8 +302,51 @@ pub fn refresh(repo: &Repo, name: &str) {
     }
 }
 
-/// Add a review comment (fetch, append, push the meta ref with compare-and-swap; retry on races).
-/// A change request also takes back "ready".
+/// How often a change is tried again when somebody else changed the metadata meanwhile.
+const TRIES: u32 = 10;
+
+/// Change the review of a branch: fetch, let `f` change what is there now, push the metadata with compare-and-swap; once
+/// more when somebody else was faster, so that nobody's words are lost. `f` returns the event for the branch's activity,
+/// `None` when there is nothing to change.
+fn edit<T>(
+    repo: &Repo,
+    name: &str,
+    f: impl Fn(&mut BranchMeta, &mut Review) -> Result<(Option<&'static str>, T)>,
+) -> Result<(BranchMeta, Review, T)> {
+    let attempt = || {
+        repo.fetch()?;
+        let (mut m, old) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
+        let head = head_of(repo, &m);
+        m.head = head.clone();
+        let mut r = read_at(&repo.git, &old);
+        let (event, done) = f(&mut m, &mut r)?;
+        let Some(event) = event else { return Ok((m, r, done)) };
+        let record = toml::to_string(&r)?;
+        repo.check_record(FILE, record.as_bytes(), event)?;
+        let blob = repo.git.hash_blob(record.as_bytes())?;
+        let new = meta::write_with(&repo.git, &m, &[old.clone(), head], event, &[(FILE.into(), blob)])?;
+        repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
+        Ok((m, r, done))
+    };
+    // the retries too are one publication
+    let _publication = repo.publication();
+    let mut n = 0;
+    loop {
+        match repo.holding(attempt) {
+            Err(e) if e.slug == "remote_moved" && n + 1 < TRIES => n += 1,
+            done => return done,
+        }
+        // not all at the same moment again
+        let jitter = u64::from_str_radix(&rand_hex(4), 16).unwrap_or(0) % 40;
+        std::thread::sleep(std::time::Duration::from_millis(u64::from(n) * 10 + jitter));
+    }
+}
+
+fn not_open(m: &BranchMeta) -> Error {
+    Error::new(USAGE, "not_open", format!("{} is {}", m.name, m.status.as_str()))
+}
+
+/// Add a review comment. A change request also takes back "ready".
 pub fn add(repo: &Repo, name: &str, verdict: Verdict, text: &str) -> Result<(BranchMeta, Review)> {
     let text = text.trim();
     if verdict == Verdict::Comment && text.is_empty() {
@@ -264,40 +359,171 @@ pub fn add(repo: &Repo, name: &str, verdict: Verdict, text: &str) -> Result<(Bra
         let _ = repo.fetch_soft();
         Ok(vec![format!("{FILE}#comment[{}].text", read(&repo.git, name).comments.len())])
     })?;
-    let mut last = None;
-    let attempt = || {
-        repo.fetch()?;
-        let (mut m, old) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
+    let (m, r, ()) = edit(repo, name, |m, r| {
         if verdict != Verdict::Comment && m.status != Status::Open {
-            return Err(Error::new(USAGE, "not_open", format!("{name} is {}", m.status.as_str())));
+            return Err(not_open(m));
         }
-        let head = head_of(repo, &m);
-        m.head = head.clone();
-        let mut r = read_at(&repo.git, &old);
         r.comments.push(Comment {
             time: now(),
             author: repo.user(),
             verdict,
-            head: head.clone(),
+            head: m.head.clone(),
             text: text.to_string(),
         });
         if verdict == Verdict::RequestChanges {
             m.ready_head = None;
         }
-        let record = toml::to_string(&r)?;
-        repo.check_record(FILE, record.as_bytes(), verdict.event())?;
-        let blob = repo.git.hash_blob(record.as_bytes())?;
-        let new = meta::write_with(&repo.git, &m, &[old.clone(), head], verdict.event(), &[(FILE.into(), blob)])?;
-        repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
-        Ok((m, r))
-    };
-    let _publication = repo.publication();
-    for _ in 0..3 {
-        match repo.holding(attempt) {
-            Ok(done) => return Ok(done),
-            Err(e) if e.slug == "remote_moved" => last = Some(e),
-            Err(e) => return Err(e),
-        }
+        Ok((Some(verdict.event()), ()))
+    })?;
+    Ok((m, r))
+}
+
+// ---------- threads on lines ----------
+
+/// `t-3f0c…`: random, so that two people who write at the same time never get the same one.
+fn new_id(kind: &str) -> String {
+    format!("{kind}-{}", rand_hex(12))
+}
+
+fn said(text: &str) -> Result<&str> {
+    match text.trim() {
+        "" => Err(Error::new(USAGE, "empty_comment", "the comment is empty")),
+        t => Ok(t),
     }
-    Err(last.expect("retried"))
+}
+
+fn find<'a>(r: &'a mut Review, name: &str, id: &str) -> Result<&'a mut Thread> {
+    r.threads.iter_mut().find(|t| t.id == id).ok_or_else(|| {
+        Error::new(USAGE, "unknown_thread", format!("no thread {id} in the review of {name}"))
+            .next(format!("spruce review {name}"))
+    })
+}
+
+/// Safe mode: `text` may become a reply in the thread `id`.
+fn check_reply(repo: &Repo, name: &str, id: &str, text: &str) -> Result<()> {
+    repo.safe_values("review", &[text], || {
+        let _ = repo.fetch_soft();
+        let r = read(&repo.git, name);
+        let at = r.threads.iter().position(|t| t.id == id).unwrap_or_default();
+        let replies = r.threads.get(at).map_or(0, |t| t.replies.len());
+        Ok(vec![format!("{FILE}#thread[{at}].reply[{replies}].text")])
+    })
+}
+
+/// Start a thread on lines of the branch's diff; its id. One that requests a fix takes back "ready".
+pub fn start_thread(repo: &Repo, name: &str, new: &NewThread) -> Result<(BranchMeta, Review, String)> {
+    let text = said(&new.text)?;
+    repo.safe_values("review", &[text], || {
+        let _ = repo.fetch_soft();
+        Ok(vec![format!("{FILE}#thread[{}].text", read(&repo.git, name).threads.len())])
+    })?;
+    let id = new_id("t");
+    edit(repo, name, |m, r| {
+        if new.request_fix && m.status != Status::Open {
+            return Err(not_open(m));
+        }
+        r.threads.push(Thread {
+            id: id.clone(),
+            author: repo.user(),
+            time: now(),
+            request_fix: new.request_fix,
+            text: text.to_string(),
+            anchor: threads::anchor(repo, m, new)?,
+            ..Thread::default()
+        });
+        if new.request_fix {
+            m.ready_head = None;
+        }
+        Ok((Some(if new.request_fix { "request a fix" } else { "comment on lines" }), id.clone()))
+    })
+}
+
+/// Answer in a thread; the id of the reply.
+pub fn reply(repo: &Repo, name: &str, id: &str, text: &str) -> Result<(BranchMeta, Review, String)> {
+    let text = said(text)?;
+    check_reply(repo, name, id, text)?;
+    let new = new_id("r");
+    edit(repo, name, |m, r| {
+        find(r, &m.name, id)?.replies.push(Reply {
+            id: new.clone(),
+            author: repo.user(),
+            time: now(),
+            text: text.to_string(),
+        });
+        Ok((Some("reply in a thread"), new.clone()))
+    })
+}
+
+/// Resolve a thread (`open`: reopen it), with `text` as a last reply. Whether anything changed: a thread that is so
+/// already stays as it is. A reopened request for a fix takes back "ready".
+pub fn resolve(
+    repo: &Repo,
+    name: &str,
+    id: &str,
+    text: Option<&str>,
+    open: bool,
+) -> Result<(BranchMeta, Review, bool)> {
+    let text = text.map(str::trim).filter(|t| !t.is_empty());
+    if let Some(t) = text {
+        check_reply(repo, name, id, t)?;
+    }
+    let new = new_id("r");
+    edit(repo, name, |m, r| {
+        let t = find(r, &m.name, id)?;
+        let changes = t.resolved.is_some() == open;
+        if let Some(text) = text {
+            t.replies.push(Reply { id: new.clone(), author: repo.user(), time: now(), text: text.to_string() });
+        }
+        if changes {
+            t.resolved = (!open).then(|| Resolution { author: repo.user(), time: now() });
+            if t.is_open_fix() {
+                m.ready_head = None;
+            }
+        }
+        let event = if open { "reopen a thread" } else { "resolve a thread" };
+        Ok(((changes || text.is_some()).then_some(event), changes))
+    })
+}
+
+impl Repo {
+    /// The threads on lines of a branch's diff, resolved ones too, in the order they were made (no fetch).
+    pub fn review_threads(&self, name: &str) -> Result<Vec<ReviewThread>> {
+        let (m, commit) = meta::read(&self.git, name)?.ok_or_else(|| meta::not_found(name))?;
+        Ok(threads_at(self, &m, &commit))
+    }
+
+    /// One of [`Repo::review_threads`].
+    pub fn review_thread(&self, name: &str, id: &str) -> Result<ReviewThread> {
+        let all = self.review_threads(name)?;
+        all.into_iter().find(|t| t.id == id).ok_or_else(|| {
+            Error::new(USAGE, "unknown_thread", format!("no thread {id} in the review of {name}"))
+                .next(format!("spruce review {name}"))
+        })
+    }
+
+    fn thread_op(&self, name: &str, what: &str, f: impl FnOnce() -> Result<String>) -> Result<ReviewThread> {
+        let args = vec![what.to_string(), name.to_string()];
+        let id = self.op_noted("review", &args, f)?;
+        self.review_thread(name, &id)
+    }
+
+    /// Start a thread on a line or a range of lines of the branch's diff.
+    pub fn review_comment(&self, name: &str, new: &NewThread) -> Result<ReviewThread> {
+        self.thread_op(name, "review_comment", || start_thread(self, name, new).map(|(.., id)| id))
+    }
+
+    /// Answer in the thread `id`.
+    pub fn review_reply(&self, name: &str, id: &str, text: &str) -> Result<ReviewThread> {
+        self.thread_op(name, "review_reply", || reply(self, name, id, text).map(|_| id.to_string()))
+    }
+
+    /// Resolve the thread `id`, with `text` as a last reply. A thread that is resolved already stays as it is.
+    pub fn review_resolve(&self, name: &str, id: &str, text: Option<&str>) -> Result<ReviewThread> {
+        self.thread_op(name, "review_resolve", || resolve(self, name, id, text, false).map(|_| id.to_string()))
+    }
+
+    /// Open the thread `id` again.
+    pub fn review_reopen(&self, name: &str, id: &str, text: Option<&str>) -> Result<ReviewThread> {
+        self.thread_op(name, "review_reopen", || resolve(self, name, id, text, true).map(|_| id.to_string()))
+    }
 }

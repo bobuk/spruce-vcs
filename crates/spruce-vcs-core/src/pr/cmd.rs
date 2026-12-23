@@ -26,6 +26,7 @@ fn synced_human(s: &PrSynced) -> String {
     add(s.comments, "comment(s)");
     add(s.reviews, "review(s)");
     add(s.line_comments, "line comment(s)");
+    add(s.threads, "thread(s) on lines");
     add(s.events, "event(s)");
     add(s.checks, "check(s)");
     add(s.commits, "commit(s)");
@@ -35,7 +36,13 @@ fn synced_human(s: &PrSynced) -> String {
         0 => String::new(),
         n => format!("; {n} attachment(s) kept as links only"),
     };
-    format!("{} {} ({}): {new}{skipped}", s.branch, s.pr.key(), s.state.as_str())
+    let sent = if s.sent > 0 { format!("; sent {} message(s) and resolution(s)", s.sent) } else { String::new() };
+    let asked = if s.changes_requested { "; changes requested" } else { "" };
+    let mut human = format!("{} {} ({}): {new}{skipped}{sent}{asked}", s.branch, s.pr.key(), s.state.as_str());
+    for u in &s.unsent {
+        human.push_str(&format!("\n  not sent: {} of thread {}: {}", u.message, u.thread, u.reason));
+    }
+    human
 }
 
 pub fn adopt_cmd(repo: &Repo, gh: &Gh, number: u64, remote: Option<String>, name: Option<String>) -> Result<Out> {
@@ -119,7 +126,8 @@ pub fn timeline(d: &Discussion) -> Vec<Value> {
     }));
     items.extend(d.line_comments.iter().map(|c| {
         json!({ "type": "line_comment", "id": c.id, "time": c.time, "author": c.author, "text": c.body,
-                "path": c.path, "line": c.line.or(c.original_line), "side": c.side, "commit": c.commit,
+                "path": c.path, "line": c.line.or(c.original_line), "start_line": c.start_line.or(c.original_start_line),
+                "side": c.side, "commit": c.commit,
                 "reply_to": c.reply_to, "url": c.url })
     }));
     items.extend(d.events.iter().map(|e| {
@@ -199,9 +207,18 @@ pub fn show_cmd(repo: &Repo, target: Option<String>, files: Option<&Path>) -> Re
         .next(format!("spruce pr sync {b}")));
     };
     let items = timeline(&d);
+    let threads = crate::review::threads_at(repo, &m, &commit);
+    let requested = crate::review::changes_requested(repo, &m);
     let mut human = format!("{} {} — {}\n{}\n\n", pr.key(), d.state.as_str(), d.title, pr.url);
+    if requested {
+        human.push_str(&format!("changes requested: spruce review {b}\n\n"));
+    }
     for i in &items {
         human.push_str(&human_item(i));
+    }
+    for t in &threads {
+        human.push('\n');
+        human.push_str(&crate::ops::review::thread_human(t));
     }
     if !d.files.is_empty() {
         human.push_str("\nattachments:\n");
@@ -224,7 +241,7 @@ pub fn show_cmd(repo: &Repo, target: Option<String>, files: Option<&Path>) -> Re
     let mut out = Out::new(
         human,
         json!({ "branch": b, "pr": pr, "state": d.state.as_str(), "title": d.title, "timeline": items,
-                "discussion": d, "extracted": extracted, "fetched_secs_ago": ago }),
+                "changes_requested": requested, "threads": threads, "discussion": d, "extracted": extracted, "fetched_secs_ago": ago }),
     );
     if files.is_none() && d.files.iter().any(|a| a.fetched) {
         out = out.next(format!("spruce pr show {b} --files <dir>"));
