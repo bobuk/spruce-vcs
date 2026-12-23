@@ -1,9 +1,11 @@
 //! Review on the branch page: comments, the agent's steps, and actions (merge, request changes, comment,
-//! close, reopen) as plain HTML forms. POSTs need the per-server CSRF token and a Host/Origin of this server;
-//! they answer with 303 back to the branch page, carrying the outcome as a short-lived flash.
+//! close, reopen) as plain HTML forms. Whether the visitor may act is decided once per request (`auth.rs`), for the
+//! forms and the POSTs alike; a POST needs the per-server CSRF token too. It answers with 303 back to the branch page,
+//! carrying the outcome as a short-lived flash.
 
+use super::auth::{self, Access, same};
 use super::html::{ago, enc, esc, pill, text};
-use spruce_vcs_core::error::Error;
+use spruce_vcs_core::error::{Error, Result};
 use spruce_vcs_core::journal::{self, Event};
 use spruce_vcs_core::journal_store::short_id;
 use spruce_vcs_core::meta::{BranchMeta, Status};
@@ -13,14 +15,11 @@ use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::review::{self, Comment, Verdict};
 use spruce_vcs_core::util::{one_line, short};
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 struct Server {
     token: String,
-    /// Host header values that name this server; empty = any (bound to all interfaces).
-    hosts: Vec<String>,
     flashes: Mutex<HashMap<String, Flash>>,
 }
 
@@ -34,55 +33,17 @@ struct Flash {
 
 static SERVER: OnceLock<Server> = OnceLock::new();
 
-fn random_token() -> String {
-    let mut b = [0u8; 16];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok() {
-        return b.iter().map(|x| format!("{x:02x}")).collect();
-    }
-    format!("{}{}", spruce_vcs_core::util::rand_hex(16), spruce_vcs_core::util::rand_hex(16))
-}
-
 /// Called once when the server starts listening.
-pub fn init(bind: &str, port: u16) {
-    let hosts = match bind {
-        "0.0.0.0" | "::" | "[::]" => vec![],
-        b => {
-            let b = if b.contains(':') && !b.starts_with('[') { format!("[{b}]") } else { b.to_string() };
-            vec![
-                format!("{b}:{port}"),
-                format!("127.0.0.1:{port}"),
-                format!("localhost:{port}"),
-                format!("[::1]:{port}"),
-            ]
-        }
-    };
-    let _ = SERVER.set(Server { token: random_token(), hosts, flashes: Mutex::new(HashMap::new()) });
+pub fn init() -> Result<()> {
+    let _ = SERVER.set(Server { token: auth::random_hex(16)?, flashes: Mutex::new(HashMap::new()) });
+    Ok(())
 }
 
 fn token() -> &'static str {
     SERVER.get().map(|s| s.token.as_str()).unwrap_or("")
 }
 
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-/// The request comes from a page of this server: Host names it, Origin (or Referer) agrees.
-fn origin_ok(srv: &Server, headers: &[(String, String)]) -> bool {
-    let h = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    let Some(host) = h("host") else { return false };
-    if !srv.hosts.is_empty() && !srv.hosts.iter().any(|x| x.eq_ignore_ascii_case(host)) {
-        return false;
-    }
-    let me = format!("http://{host}");
-    match (h("origin"), h("referer")) {
-        (Some(o), _) => o.eq_ignore_ascii_case(&me),
-        (None, Some(r)) => r.starts_with(&format!("{me}/")),
-        (None, None) => true,
-    }
-}
-
-fn form(body: &[u8]) -> HashMap<String, String> {
+pub fn form(body: &[u8]) -> HashMap<String, String> {
     let dec = |s: &str| super::html::pct_decode(&s.replace('+', " "));
     String::from_utf8_lossy(body)
         .split('&')
@@ -101,20 +62,20 @@ fn refuse(status: u16, msg: &str) -> Resp {
     Resp { status, body: msg.to_string(), location: None }
 }
 
-/// Handle a POST to `/branch/<name>/<action>`.
-pub fn post(root: &Path, target: &str, headers: &[(String, String)], body: &[u8]) -> Resp {
+/// Handle a POST to `/branch/<name>/<action>`. `access` was decided before: Host, Origin and login are in it.
+pub fn post(root: &Path, path: &str, access: Access, body: &[u8]) -> Resp {
+    if !access.act {
+        // whatever key came along
+        return refuse(
+            403,
+            if access.guest() { "forbidden: log in first" } else { "forbidden: this server is read-only" },
+        );
+    }
     let Some(srv) = SERVER.get() else { return refuse(403, "forbidden") };
-    if crate::read_only() {
-        return refuse(403, "forbidden: this server is read-only");
-    }
-    if !origin_ok(srv, headers) {
-        return refuse(403, "forbidden: cross-origin request");
-    }
     let f = form(body);
     if srv.token.is_empty() || !f.get("token").is_some_and(|t| same(t, &srv.token)) {
         return refuse(403, "forbidden: missing or stale form token; reload the page");
     }
-    let path = target.split_once('?').map(|(p, _)| p).unwrap_or(target);
     let segs: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(super::html::pct_decode).collect();
     if let [j, session, step, fork] = segs.as_slice()
         && j == "journal"
@@ -160,14 +121,7 @@ pub fn post(root: &Path, target: &str, headers: &[(String, String)], body: &[u8]
         Ok(t) => Flash { ok: true, text: t, paths: vec![], next: vec![] },
         Err(e) => flash_err(e),
     };
-    let id = random_token()[..12].to_string();
-    if let Ok(mut m) = srv.flashes.lock() {
-        if m.len() > 200 {
-            m.clear();
-        }
-        m.insert(id.clone(), flash);
-    }
-    Resp { status: 303, body: String::new(), location: Some(format!("/branch/{}?flash={id}", enc(name))) }
+    Resp { status: 303, body: String::new(), location: Some(stash(srv, flash, &format!("/branch/{}", enc(name)))) }
 }
 
 /// POST `/journal/<session>/<step>/fork`: start a branch from that step's working tree (not checked out).
@@ -215,7 +169,7 @@ fn fork_step(srv: &Server, root: &Path, session: &str, step: &str, f: &HashMap<S
 
 /// Keep a flash for the page at `path`; the URL to redirect to.
 fn stash(srv: &Server, flash: Flash, path: &str) -> String {
-    let id = random_token()[..12].to_string();
+    let Ok(id) = auth::random_hex(6) else { return path.to_string() };
     if let Ok(mut m) = srv.flashes.lock() {
         if m.len() > 200 {
             m.clear();
@@ -225,9 +179,9 @@ fn stash(srv: &Server, flash: Flash, path: &str) -> String {
     format!("{path}?flash={id}")
 }
 
-/// "Start a branch from here" on a journal step page (not in read-only mode).
+/// "Start a branch from here" on a journal step page, for who may act.
 pub fn fork_card(session: &str, step: u64) -> String {
-    if crate::read_only() {
+    if !auth::current().act {
         return String::new();
     }
     format!(
@@ -254,6 +208,9 @@ fn flash_err(e: Error) -> Flash {
 
 /// The outcome of the last action, if the page was reached through its redirect.
 pub fn flash(query: &str) -> String {
+    if !auth::current().act {
+        return String::new();
+    }
     let Some(id) = super::html::qparam(query, "flash") else { return String::new() };
     let Some(f) = SERVER.get().and_then(|s| s.flashes.lock().ok().and_then(|m| m.get(&id).cloned())) else {
         return String::new();
@@ -320,7 +277,7 @@ pub fn review_card(repo: &Repo, m: &BranchMeta) -> String {
         inner.push_str("</div>");
     }
     let open = m.status == Status::Open;
-    if crate::read_only() {
+    if !auth::current().act {
         return format!(
             "<section class=\"card\" id=\"review\"><h2>Review · {}</h2>{inner}</section>",
             r.comments.len()
@@ -361,7 +318,7 @@ fn blockers_html(m: &BranchMeta, blockers: &[Blocker]) -> String {
 /// Merge / close / reopen. `blockers`: what the merge policy has against landing the branch as the page shows it; the
 /// POST asks again.
 pub fn actions_card(repo: &Repo, m: &BranchMeta, blockers: &[Blocker]) -> String {
-    if crate::read_only() {
+    if !auth::current().act {
         return String::new();
     }
     let action = |what: &str| format!("/branch/{}/{what}", enc(&m.name));

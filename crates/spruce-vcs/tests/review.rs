@@ -157,12 +157,17 @@ fn enc(s: &str) -> String {
 }
 
 fn post(srv: &Server, path: &str, host: &str, origin: Option<&str>, fields: &[(&str, &str)]) -> (String, String) {
-    let body: String = fields.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect::<Vec<_>>().join("&");
     let origin = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
+    post_with(srv, path, host, &origin, fields)
+}
+
+/// `extra`: header lines, each with its line end.
+fn post_with(srv: &Server, path: &str, host: &str, extra: &str, fields: &[(&str, &str)]) -> (String, String) {
+    let body: String = fields.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect::<Vec<_>>().join("&");
     let (status, head, _) = request(
         &srv.addr,
         &format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Content-Type: application/x-www-form-urlencoded\r\n\
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/x-www-form-urlencoded\r\n\
              Content-Length: {}\r\n\r\n{body}",
             body.len()
         ),
@@ -220,6 +225,17 @@ fn review_actions_from_the_viewer() {
     let good = [("token", token.as_str()), ("action", "request_changes"), ("text", "Please rename & retry")];
     assert!(post(&srv, path, &srv.addr, Some("http://evil.example"), &good).0.contains("403"));
     assert!(post(&srv, path, "evil.example", None, &good).0.contains("403"));
+    assert!(post(&srv, path, "evil.example", Some("http://evil.example"), &good).0.contains("403"));
+    // neither Origin nor Referer; a Referer of another site, of another port, and one that Origin contradicts
+    assert!(post(&srv, path, &srv.addr, None, &good).0.contains("403"));
+    for referer in
+        ["http://evil.example/branch/add-feature".to_string(), format!("{me}1/x"), format!("https://{}/", srv.addr)]
+    {
+        let extra = format!("Referer: {referer}\r\n");
+        assert!(post_with(&srv, path, &srv.addr, &extra, &good).0.contains("403"), "{referer}");
+        let extra = format!("Origin: http://evil.example\r\nReferer: {me}{path}\r\n");
+        assert!(post_with(&srv, path, &srv.addr, &extra, &good).0.contains("403"), "Referer only stands in for Origin");
+    }
     assert_eq!(env.ok(&b, &["review", "add-feature"])["comments"], json!([]), "nothing was written");
     // GET-only routes stay 404 for POST
     assert!(post(&srv, "/branch/add-feature/explode", &srv.addr, Some(&me), &good).0.contains("404"));
@@ -240,9 +256,10 @@ fn review_actions_from_the_viewer() {
     let (_, list) = get(&srv, "/branches");
     assert!(list.contains("pill warn\">changes requested"), "branch list shows the pill");
 
-    // a plain comment without Origin (non-browser client) but with the token
+    // a plain comment without Origin: the Referer of the page says where it comes from
     let c = [("token", token.as_str()), ("action", "comment"), ("text", "Nice+tidy")];
-    assert!(post(&srv, path, &srv.addr, None, &c).0.contains("303"));
+    let referer = format!("Referer: {me}/branch/add-feature\r\n");
+    assert!(post_with(&srv, path, &srv.addr, &referer, &c).0.contains("303"));
     assert_eq!(env.ok(&b, &["review", "add-feature"])["comments"][1]["text"], "Nice+tidy");
 
     // merge: a conflict is reported back on the page

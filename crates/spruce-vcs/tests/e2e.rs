@@ -249,7 +249,7 @@ fn full_cycle_conflicts_and_journal() {
     let addr = line.split("http://").nth(1).unwrap().split('/').next().unwrap().to_string();
     let get = |path: &str| -> (String, String) {
         let mut s = std::net::TcpStream::connect(&addr).unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
         let mut resp = String::new();
         std::io::Read::read_to_string(&mut s, &mut resp).unwrap();
         let (head, body) = resp.split_once("\r\n\r\n").unwrap();

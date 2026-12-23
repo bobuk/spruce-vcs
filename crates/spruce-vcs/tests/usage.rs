@@ -221,7 +221,7 @@ fn usage_totals_dedupe_branches_cost_and_resync() {
     let addr = first.split("http://").nth(1).unwrap().split('/').next().unwrap().to_string();
     let get = |path: &str| -> String {
         let mut s = std::net::TcpStream::connect(&addr).unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
         let mut resp = String::new();
         std::io::Read::read_to_string(&mut s, &mut resp).unwrap();
         resp
