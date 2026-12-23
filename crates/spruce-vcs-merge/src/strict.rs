@@ -960,8 +960,14 @@ fn free(s: &Strict, c: &Chunk) -> bool {
     !c.anon && !label(c) && s.free.contains(&c.key.split([' ', '(']).next().unwrap_or(""))
 }
 
+/// Whether the order of two declarations means nothing, whoever changed it. Two imports are so where the language says
+/// it of them ([`Strict::apart`]), but not in C and C++: an `#include` can define what the next one asks for.
+fn any_order(s: &Strict, x: &Chunk, y: &Chunk) -> bool {
+    (free(s, x) && free(s, y)) || (!s.macros && import(x) && import(y) && (s.apart)(&added(x), &added(y)))
+}
+
 /// Every two declarations stand in the order the side that wrote or changed it gives them, unless both are of a kind
-/// whose order means nothing.
+/// whose order means nothing ([`any_order`]).
 fn in_order(s: &Strict, b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) -> Result<(), String> {
     let at =
         |l: &[Chunk]| -> HashMap<String, usize> { l.iter().enumerate().map(|(i, c)| (c.key.clone(), i)).collect() };
@@ -978,7 +984,7 @@ fn in_order(s: &Strict, b: &[Chunk], o: &[Chunk], t: &[Chunk], out: &[Chunk]) ->
     let places: Vec<[Option<usize>; 3]> = out.iter().map(|c| [&pb, &po, &pt].map(|p| p.get(&c.key).copied())).collect();
     for (j, y) in out.iter().enumerate() {
         for (i, x) in out[..j].iter().enumerate() {
-            if (free(s, x) && free(s, y)) || (import(x) && import(y) && (s.apart)(&added(x), &added(y))) {
+            if any_order(s, x, y) {
                 continue;
             }
             let before = |v: usize| Some(places[i][v]? < places[j][v]?);

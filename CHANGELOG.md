@@ -129,6 +129,8 @@
     adds a `#define`, `#undef` or `#include` its condition or its code can depend on, also by way of other macros of the
     file; or, anywhere in the file, one side defines, undefines or removes a macro, or changes its parameters, and the other
     begins to ask for it, in a declaration or a branch that was there too.
+  - C and C++: the merge would break the order one side gives its `#include`s or using declarations: one side sorts them and
+    the other adds one between them, or both add the same two in opposite orders.
   - One side removes a declaration or an import that the other begins to use, gives a declaration another signature that
     the other removes or changes otherwise, or adds a name that is something else on the other side.
   - `examples/replay.rs` counts a `.h` file, and picks it for `--lang`, as the language the merge reads it as; it was C

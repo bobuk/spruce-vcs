@@ -1530,3 +1530,110 @@ void a(void) { ours(); }
 void b(void) {}
 
 void c(void) { theirs(); }
+
+## ours sorts the includes, and theirs adds one between them
+covers: imports, order, unsafe
+how: conflict
+note: which a side has after it
+@@ base
+#include "config.h"
+#include "api.h"
+
+int a;
+@@ ours
+#include "api.h"
+#include "config.h"
+
+int a;
+@@ theirs
+#include "config.h"
+#include "types.h"
+#include "api.h"
+
+int a;
+
+## both sides add the same two includes, in opposite orders
+covers: imports, order, unsafe
+how: conflict
+note: in different orders
+@@ base
+#include <stdio.h>
+
+int a;
+@@ ours
+#include <stdio.h>
+#include <winsock2.h>
+#include <windows.h>
+
+int a;
+@@ theirs
+#include <stdio.h>
+#include <windows.h>
+#include <winsock2.h>
+
+int a;
+
+## the same two includes added in opposite orders, in a branch of an unchanged condition
+covers: imports, order, unsafe, conditions, nested
+how: conflict
+note: in different orders
+@@ base
+#ifdef _WIN32
+#ifndef PLAIN
+#include <stdio.h>
+#endif
+#endif
+
+int a;
+@@ ours
+#ifdef _WIN32
+#ifndef PLAIN
+#include <stdio.h>
+#include <winsock2.h>
+#include <windows.h>
+#endif
+#endif
+
+int a;
+@@ theirs
+#ifdef _WIN32
+#ifndef PLAIN
+#include <stdio.h>
+#include <windows.h>
+#include <winsock2.h>
+#endif
+#endif
+
+int a;
+
+## ours sorts the includes, and each side adds one behind them all
+covers: imports, order
+how: structural
+@@ base
+#include "b.h"
+#include "a.h"
+#include "z.h"
+
+int a;
+@@ ours
+#include "a.h"
+#include "b.h"
+#include "z.h"
+#include "ours.h"
+
+int a;
+@@ theirs
+#include "b.h"
+#include "a.h"
+#include "z.h"
+#include "theirs.h"
+
+int a;
+@@ expected
+#include "a.h"
+#include "b.h"
+#include "z.h"
+#include "ours.h"
+#include "theirs.h"
+
+int a;

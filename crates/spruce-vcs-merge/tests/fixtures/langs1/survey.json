@@ -186,10 +186,10 @@
       "language": "cpp",
       "files": 286,
       "headers": 60,
-      "clean": 12,
+      "clean": 11,
       "same": 4,
       "partial": 69,
-      "kept": 205,
+      "kept": 206,
       "unparsed": 131
     },
     {
@@ -351,15 +351,6 @@
       "verdict": "correct",
       "adapted_by_hand": false,
       "why": "Only the indentation of one `#include` inside a condition is different from the commit."
-    },
-    {
-      "language": "cpp",
-      "repository": "https://github.com/SFML/SFML",
-      "merge": "d9f8df9ca0c43540327a2cdde4e18aaaaee6cbfc",
-      "path": "src/SFML/Window/Keyboard.cpp",
-      "verdict": "correct",
-      "adapted_by_hand": false,
-      "why": "The same includes; InputImpl.hpp stands at another line than in the commit, which sorted them by hand."
     },
     {
       "language": "cpp",

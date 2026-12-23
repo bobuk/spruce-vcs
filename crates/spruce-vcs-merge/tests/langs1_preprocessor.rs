@@ -1,7 +1,8 @@
 //! What two sides add at one place of a C or C++ file, against a small preprocessor: when the merge is clean, the
 //! lines that are compiled and the macros defined at the end are the same whichever side's addition comes first, for
 //! every setting of the names asked. And what one side changes in a declaration that was there compiles in a clean
-//! merge as it does on that side, whatever macros the other adds or removes. Written with none of the crate's code.
+//! merge as it does on that side, whatever macros the other adds or removes. And the order in which a side puts
+//! directives, `#include`s among them, is kept. Written with none of the crate's code.
 
 use spruce_vcs_merge::{Lang, structural};
 use std::collections::{BTreeMap, BTreeSet};
@@ -278,4 +279,85 @@ fn c_changes_that_ask_for_a_macro_of_the_other_side_are_not_merged() {
 #[test]
 fn cpp_changes_that_ask_for_a_macro_of_the_other_side_are_not_merged() {
     check_changed(Lang::Cpp);
+}
+
+/// What can stand in any order as far as the grammar goes, and in one only as far as the preprocessor does.
+const ORDERED: &[&[&str]] = &[
+    &["#include \"a.h\"", "#include \"b.h\"", "#include \"c.h\"", "#include <d.h>"],
+    &["#include \"a.h\"", "#define ONE 1", "#include \"b.h\"", "#undef TWO"],
+    &["#include \"a.h\"", "#ifdef ASKED\n#include \"b.h\"\n#endif", "#pragma once", "#include \"c.h\""],
+];
+const USING: &[&str] = &["using a::one;", "using b::two;", "#include \"c.h\"", "using d::four;"];
+
+/// Every list of some of `items`, each once, in every order.
+fn lists(items: &[&'static str]) -> Vec<Vec<&'static str>> {
+    let mut out = vec![vec![]];
+    let mut from = 0;
+    while from < out.len() {
+        for x in items {
+            if !out[from].contains(x) {
+                let longer = [&out[from][..], &[*x]].concat();
+                out.push(longer);
+            }
+        }
+        from += 1;
+    }
+    out
+}
+
+/// Whether `x` stands in front of `y`; `None` when one of them is not there.
+fn before(l: &[&str], x: &str, y: &str) -> Option<bool> {
+    let at = |s: &str| l.iter().position(|z| *z == s);
+    Some(at(x)? < at(y)?)
+}
+
+/// In a clean merge every two directives stand as a side has them: as both do, else as the one that changed the order
+/// of the base, or that alone has the two. Two that both sides add in different orders are never merged.
+fn check_order(lang: Lang, items: &[&'static str], (head, tail): (&str, &str)) {
+    if lang.grammar().is_none() {
+        return;
+    }
+    let (mut clean, mut refused) = (0, 0);
+    let sides = lists(items);
+    // one side has all items, in any order, and the other any of them; which one is ours changes from pair to pair
+    let pairs = sides.iter().filter(|l| l.len() == items.len()).flat_map(|x| sides.iter().map(move |y| (x, y)));
+    let pairs = pairs.enumerate().map(|(i, (x, y))| if i % 2 == 0 { (x, y) } else { (y, x) });
+    for ((ours, theirs), base) in pairs.flat_map(|p| [(p, &items[..2]), (p, &items[..3])]) {
+        let text = |l: &[&str]| format!("{head}{}{tail}", l.iter().map(|x| format!("{x}\n")).collect::<String>());
+        let got = match structural(lang, &text(base), &text(ours), &text(theirs)) {
+            Ok((got, conflicts)) if conflicts.is_empty() => got,
+            Ok(_) => continue,
+            Err(_) => {
+                refused += 1;
+                continue;
+            }
+        };
+        clean += 1;
+        let mut merged: Vec<&str> = items.iter().copied().filter(|x| got.contains(x)).collect();
+        merged.sort_by_key(|x| got.find(x));
+        for (x, y) in merged.iter().enumerate().flat_map(|(i, x)| merged[i + 1..].iter().map(move |y| (x, y))) {
+            let kept = match (before(ours, x, y), before(theirs, x, y)) {
+                (Some(p), Some(q)) if p != q => before(base, x, y) == Some(false),
+                (p, q) => p.or(q).unwrap_or(true),
+            };
+            assert!(kept, "{x} in front of {y} in\n{got}\nbase {base:?}\nours {ours:?}\ntheirs {theirs:?}");
+        }
+    }
+    assert!(clean > 100 && refused > 100, "{clean} clean, {refused} refused");
+}
+
+/// At the top of the file, and in a branch of a condition inside another.
+const TOP: (&str, &str) = ("int start;\n", "int end;\n");
+const NESTED: (&str, &str) = ("#ifdef OUTER\n#if INNER\nint start;\n", "int end;\n#endif\n#endif\n");
+
+#[test]
+fn c_directives_keep_the_order_a_side_gives_them() {
+    ORDERED.iter().for_each(|items| check_order(Lang::C, items, TOP));
+    check_order(Lang::C, ORDERED[0], NESTED);
+}
+
+#[test]
+fn cpp_directives_and_using_declarations_keep_the_order_a_side_gives_them() {
+    ORDERED.iter().for_each(|items| check_order(Lang::Cpp, items, TOP));
+    check_order(Lang::Cpp, USING, NESTED);
 }

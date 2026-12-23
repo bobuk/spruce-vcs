@@ -306,7 +306,9 @@ not known.
 **Preprocessor (C, C++, C#).** No macro is expanded and no condition evaluated. `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#else` and `#endif` are scopes: when the conditions are the same in all versions, declarations merge inside
 the branch they are in, at any depth, and the same name in two branches is two declarations. A `#define` of several lines is one
-declaration. A changed condition, a directive that opens or closes in the middle of a declaration, or an addition whose
+declaration. Directives, `#include`s and C++ using declarations among them, keep the order each side gives them: when one
+side sorts the `#include`s and the other adds one between them, or both add the same two in opposite orders, the line merge
+stands. Different `#include`s that the two sides add at one place are both kept, ours first. A changed condition, a directive that opens or closes in the middle of a declaration, or an addition whose
 place among `#include`, `#define` and `#undef` is not given makes the line merge stand. An `#if` with all its branches counts
 there by what it asks and what it holds: next to a `#define X` or `#undef X` of the other side it is refused when its
 condition asks `defined X` or for the value of any macro, or when code in it uses `X`, also by way of other macros of

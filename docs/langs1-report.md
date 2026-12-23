@@ -184,18 +184,19 @@ wrong resolution. The verdicts, case by case:
 `examples/replay.rs` merged every conflicted file of these languages again in 40 public repositories: for C and C++ in all
 merges of each history, for the other five in the newest 200 merges of each. `tests/fixtures/langs1/survey.json` has the
 commit each history was read from, the counts and every verdict, and `langs1_replay.rs` checks them against this section.
-This is the state of the rules after the ticket `langs1#02`, which is later than the builds measured above.
+This is the state of the rules after the ticket `langs1#03`, which is later than the builds measured above. (It changed a
+rule of C and C++ only; their files were merged again, the others are as after `langs1#02`.)
 
 | Language | Files | of these `.h` | Clean, by declarations | Same as committed | Different | Partial | Line merge kept | of these, a version does not parse |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
 | c | 542 | 133 | 16 | 7 | 9 | 139 | 387 | 320 |
-| cpp | 286 | 60 | 12 | 4 | 8 | 69 | 205 | 131 |
+| cpp | 286 | 60 | 11 | 4 | 7 | 69 | 206 | 131 |
 | csharp | 103 | 0 | 14 | 6 | 8 | 33 | 56 | 32 |
 | java | 36 | 0 | 12 | 7 | 5 | 10 | 14 | 0 |
 | kotlin | 131 | 0 | 22 | 12 | 10 | 65 | 44 | 20 |
 | php | 389 | 0 | 91 | 50 | 41 | 220 | 78 | 9 |
 | swift | 195 | 0 | 11 | 4 | 7 | 67 | 117 | 48 |
-| all | 1682 | 193 | 178 | 90 | 88 | 603 | 901 | 560 |
+| all | 1682 | 193 | 177 | 90 | 87 | 603 | 902 | 560 |
 
 - The repositories, all on github.com: Alamofire/Alamofire, App-vNext/Polly, AutoMapper/AutoMapper, catchorg/Catch2,
   composer/composer, DapperLib/Dapper, fmtlib/fmt, gabime/spdlog, google/gson, h2o/h2o, Humanizr/Humanizer,
@@ -209,8 +210,8 @@ This is the state of the rules after the ticket `langs1#02`, which is later than
   `100000` in place of `200` for `c` and `cpp`.
 - A `.h` file counts for the language the merge reads it as; when it reads it as neither, for the one of the two
   grammars that finds fewer errors in it, and for C when they find as many.
-- All 88 clean results that differ from the commit were read against it and both sides, and each has its verdict below. In
-  addition a script counted the lines of all 88: each occurs as often as the changes of the two sides say. No
+- All 87 clean results that differ from the commit were read against it and both sides, and each has its verdict below. In
+  addition a script counted the lines of all 87: each occurs as often as the changes of the two sides say. No
   project was built and none of their tests was run.
 - In 20 of them the person who merged also adapted what one side had added to what the other side had changed, often in other
   files (`adapted_by_hand` in the file): a renamed field, attributes for annotations. The result has both sides as they were
@@ -227,6 +228,11 @@ This is the state of the rules after the ticket `langs1#02`, which is later than
   ([4027b7c244](https://github.com/sebastianbergmann/phpunit/commit/4027b7c244), `Generator.php`): ours writes a PHP class in full and
   drops its `use`, theirs uses the short name once more. It is a rule and a conflict too. Names are compared as words of
   one file: this finds such cases, but it is no proof that there are no others.
+- One more was counted as correct after `langs1#02` and was not
+  ([SFML d9f8df9ca0](https://github.com/SFML/SFML/commit/d9f8df9ca0c43540327a2cdde4e18aaaaee6cbfc), `Keyboard.cpp`): ours swaps two
+  `#include`s and theirs adds a third behind both, and the result had it between them, in front of one that theirs has before
+  it. The order of `#include`s and using declarations is now kept as that of all other directives is, and the file is
+  a conflict as git leaves it.
 
 The clean results that differ from the commit, all judged correct:
 
@@ -244,7 +250,6 @@ The clean results that differ from the commit, all judged correct:
 | cpp | [SFML/SFML a5dbe59f07](https://github.com/SFML/SFML/commit/a5dbe59f07a9f168c9c3c10b0aee49f082247fab) | `include/SFML/Window/Vulkan.hpp` | Theirs adds `#include <cstddef>` and ours changes the class. The result has the include; the commit left it out. |
 | cpp | [SFML/SFML dc9d794722](https://github.com/SFML/SFML/commit/dc9d794722b76dff5818e035f11bfee6ee4ca65c) | `src/SFML/Window/DRM/DRMContext.hpp` | Theirs adds members that use Uint32, ours changes the ones that were there. The result has them as theirs wrote them; the commit renamed the type to std::uint32_t and formatted them anew. |
 | cpp | [SFML/SFML a5dbe59f07](https://github.com/SFML/SFML/commit/a5dbe59f07a9f168c9c3c10b0aee49f082247fab) | `src/SFML/Window/EglContext.hpp` | Only the indentation of one `#include` inside a condition is different from the commit. |
-| cpp | [SFML/SFML d9f8df9ca0](https://github.com/SFML/SFML/commit/d9f8df9ca0c43540327a2cdde4e18aaaaee6cbfc) | `src/SFML/Window/Keyboard.cpp` | The same includes; InputImpl.hpp stands at another line than in the commit, which sorted them by hand. |
 | cpp | [fmtlib/fmt b3cc9c0567](https://github.com/fmtlib/fmt/commit/b3cc9c056754926425916bd03aee913582d4b4a2) | `test/chrono-test.cc` | Only a blank line is different from the commit. |
 | cpp | [fmtlib/fmt b00053247c](https://github.com/fmtlib/fmt/commit/b00053247ceb7fc3d95bbdc9b250ddaa4436313d) | `test/format-impl-test.cc` | Ours adds a comment and the include of printf.cc, theirs the include of printf.h. The result has both; the commit left out ours'. |
 | cpp | [fmtlib/fmt 3f4839ce3d](https://github.com/fmtlib/fmt/commit/3f4839ce3d72f197cca62a43df3e92080524cf31) | `test/ostream-test.cc` | Both sides remove a macro and add one include and one test alike, ours changes other tests. All of it is there once; the only difference is that the file ends without a line break, as theirs has it. |
