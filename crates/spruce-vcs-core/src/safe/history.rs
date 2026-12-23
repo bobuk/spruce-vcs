@@ -269,8 +269,10 @@ fn main_record(tree: &[u8]) -> Option<&'static str> {
     }
     let names: Vec<String> = entries.iter().map(|(_, n)| String::from_utf8_lossy(n).into_owned()).collect();
     let of_branch = |n: &String| {
-        matches!(n.as_str(), "branch.toml" | "description.md" | crate::review::FILE | crate::pr::FILE)
-            || n.starts_with(crate::pr::FILE_PREFIX)
+        matches!(
+            n.as_str(),
+            "branch.toml" | "description.md" | crate::review::FILE | crate::pr::FILE | crate::agent_landing::FILE
+        ) || n.starts_with(crate::pr::FILE_PREFIX)
     };
     let has = |name: &str| names.iter().any(|n| n == name);
     match ["op.json", "mark.toml", "locks.toml"].into_iter().find(|n| has(n)) {
@@ -545,4 +547,21 @@ fn resolve(git: &Git, sources: Vec<(String, String)>, batch: &mut Batch<'_>) -> 
         }
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::main_record;
+
+    #[test]
+    fn a_record_with_every_file_of_a_branch_is_one() {
+        let tree = |names: &[&str]| -> Vec<u8> {
+            names.iter().flat_map(|n| [b"100644 ", n.as_bytes(), b"\0", [7; 20].as_slice()].concat()).collect()
+        };
+        let mut names =
+            vec![crate::agent_landing::FILE, "branch.toml", "description.md", crate::pr::FILE, crate::review::FILE];
+        assert_eq!(main_record(&tree(&names)), Some("branch.toml"));
+        names.push("src.rs");
+        assert_eq!(main_record(&tree(&names)), None, "a project's");
+    }
 }

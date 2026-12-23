@@ -1,5 +1,6 @@
 //! Branch metadata lives in `refs/spruce/branches/<name>`: one commit per event,
-//! tree = branch.toml + description.md (+ review.toml, see `review.rs`; pr.toml and its attachments, see `pr`),
+//! tree = branch.toml + description.md (+ review.toml, see `review.rs`; pr.toml and its attachments, see `pr`;
+//! agent_landing.toml, see `agent_landing`),
 //! parents = [previous meta, branch head].
 
 use crate::error::{Error, INTEGRITY, Result, USAGE};
@@ -132,27 +133,18 @@ pub struct BranchMeta {
     /// in the `Spruce-Review` trailer of the landing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_review: Option<String>,
-    /// Its landing was made by an agent (`spruce merge --agent`): how, and for whom. The same is in the trailers
-    /// `Spruce-Landed-Via` and `Spruce-Sponsor` of the landing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_landing: Option<crate::agent_landing::AgentLanding>,
     #[serde(skip)]
     pub description: String,
 }
 
 /// Trailers a landing commit on main carries: `Spruce-Branch`, `Spruce-Head` (the head that was landed: the ready
-/// head, else the last known head), `Spruce-Author`, `Spruce-Merged-By` when `merged_by` is set, and `Spruce-Landed-Via`
-/// and `Spruce-Sponsor` when `agent_landing` is. A program that lands a branch itself appends them to its commit message
-/// (after a blank line).
+/// head, else the last known head), `Spruce-Author`, and `Spruce-Merged-By` when `merged_by` is set. A program that
+/// lands a branch itself appends them to its commit message (after a blank line).
 pub fn trailers(m: &BranchMeta) -> String {
     let head = m.ready_head.as_deref().unwrap_or(&m.head);
     let mut t = format!("Spruce-Branch: {}\nSpruce-Head: {head}\nSpruce-Author: {}\n", m.name, m.author);
     if let Some(by) = &m.merged_by {
         t.push_str(&format!("Spruce-Merged-By: {by}\n"));
-    }
-    if let Some(a) = &m.agent_landing {
-        let (via, sponsor) = (crate::agent_landing::VIA, crate::agent_landing::SPONSOR);
-        t.push_str(&format!("{via}: {}\n{sponsor}: {}\n", a.method, a.sponsor));
     }
     t
 }

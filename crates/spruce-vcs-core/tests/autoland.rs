@@ -2,7 +2,7 @@
 //! exactly the commit that lands, what the record and the trailers keep of it, and how `verify` judges it afterwards.
 
 use spruce_vcs_core::config::{self, DEFAULT_CONFIG};
-use spruce_vcs_core::landing::{Checked, Report};
+use spruce_vcs_core::landing::{self, Attribution, Checked, Landing, Report};
 use spruce_vcs_core::meta::{self, BranchMeta, Status};
 use spruce_vcs_core::ops::{branch, merge, setup, work};
 use spruce_vcs_core::policy::{BlockerKind, PolicyOverride};
@@ -195,7 +195,22 @@ impl World {
     }
 
     fn agent(&self, name: &str) -> Result<Merged, MergeError> {
-        self.dev().branch_merge_as_agent(name, CLAUDE, &MergeOpts::default())
+        self.dev().branch_merge_as_agent(name, CLAUDE, &MergeOpts::default()).map(|r| r.merged)
+    }
+
+    fn by_agent(&self, name: &str) -> Option<AgentLanding> {
+        self.dev().agent_landing(name).unwrap()
+    }
+
+    fn attribution(&self, commit: &str) -> Attribution {
+        let r = self.dev();
+        let log = landing::log_attributed(&r, None).unwrap().into_iter().find(|a| a.landing.commit == commit).unwrap();
+        // `verify` says the same of it
+        let (report, by) = landing::verify_attributed(&r).unwrap();
+        assert_eq!(report.checked.len(), by.len());
+        let at = report.checked.iter().position(|c| c.landing.commit == commit).unwrap();
+        assert_eq!(by[at], log.by);
+        log.by
     }
 
     fn refs(&self) -> Vec<String> {
@@ -285,7 +300,7 @@ fn kinds(c: &Checked) -> Vec<&str> {
     c.violations.iter().map(|v| v.kind.as_str()).collect()
 }
 
-fn landing() -> AgentLanding {
+fn landed() -> AgentLanding {
     AgentLanding { method: "agent".into(), agent: AGENT.into(), sponsor: SPONSOR.into() }
 }
 
@@ -303,15 +318,15 @@ fn an_agent_lands_what_it_checked_under_a_human_identity() {
         // a preview says the same and moves nothing
         let refs = w.refs();
         let r = w.dev().branch_merge_as_agent("t1", CLAUDE, &MergeOpts { dry_run: true, ..at.clone() }).unwrap();
-        assert_eq!((r.commit, r.agent_landing, w.refs()), (None, Some(landing()), refs));
+        assert_eq!((r.merged.commit, r.agent_landing, w.refs()), (None, landed(), refs));
         // (an address is the same in any case; the record has it as registered)
         let r = w.dev().branch_merge_as_agent("t1", "Claude@Agents.Example", &at).unwrap();
-        let commit = r.commit.unwrap();
-        assert_eq!((r.head, r.agent_landing), (head.clone(), Some(landing())));
+        let commit = r.merged.commit.unwrap();
+        assert_eq!((r.merged.head, r.agent_landing), (head.clone(), landed()));
         assert_eq!((w.main(), git(&w.dir, &["rev-parse", &format!("{commit}^")])), (commit.clone(), before));
         let m = w.record("t1");
         assert_eq!((m.status, m.merged_as.as_deref()), (Status::Merged, Some(commit.as_str())));
-        assert_eq!((m.merged_by.as_deref(), m.agent_landing), (Some(AGENT), Some(landing())));
+        assert_eq!((m.merged_by.as_deref(), w.by_agent("t1")), (Some(AGENT), Some(landed())));
         let said = git(&w.dir, &["log", "-1", "--format=%(trailers)", &commit]);
         for t in [
             format!("Spruce-Head: {head}"),
@@ -324,7 +339,8 @@ fn an_agent_lands_what_it_checked_under_a_human_identity() {
         assert_eq!(git(&w.dir, &["log", "-1", "--format=%cn", &commit]), "Dev", "the identity here is nobody else's");
         let c = w.checked(&commit);
         assert_eq!((kinds(&c), c.role.as_deref(), c.on_behalf_of.as_deref()), (vec![], Some("agent"), Some(SPONSOR)));
-        assert_eq!((c.landing.landed_via.as_deref(), c.landing.sponsor.as_deref()), (Some("agent"), Some(SPONSOR)));
+        let a = w.attribution(&commit);
+        assert_eq!((a.landed_via.as_deref(), a.sponsor.as_deref()), (Some("agent"), Some(SPONSOR)));
         // once more: nothing lands twice, and it is told what became of it
         match w.agent("t1").unwrap_err() {
             MergeError::AlreadyMerged => {}
@@ -341,9 +357,8 @@ fn people_and_programs_land_as_before() {
     let w = World::new();
     w.task("t1");
     let r = w.dev().branch_merge("t1", &MergeOpts::default()).unwrap();
-    assert_eq!(r.agent_landing, None);
     let m = w.record("t1");
-    assert_eq!((m.merged_by.as_deref(), m.agent_landing), (Some("Dev <dev@example.com>"), None));
+    assert_eq!((m.merged_by.as_deref(), w.by_agent("t1")), (Some("Dev <dev@example.com>"), None));
     let said = git(&w.dir, &["log", "-1", "--format=%B", &r.commit.clone().unwrap()]);
     assert!(!said.contains("Landed-Via") && !said.contains("Sponsor"), "{said}");
     // a train: it moves main, then says so
@@ -354,10 +369,10 @@ fn people_and_programs_land_as_before() {
     assert_eq!(said.lines().count(), 4, "what a train appends is what it was: {said}");
     let sha = w.force(&[("t2.txt", "1\n")], &format!("Task t2\n\n{said}Committed-By: Queue"));
     let m = w.dev().branch_merged("t2", &sha, Some(queue.into())).unwrap();
-    assert_eq!((m.merged_by.as_deref(), m.agent_landing), (Some(queue), None));
+    assert_eq!((m.merged_by.as_deref(), w.by_agent("t2")), (Some(queue), None));
     let c = w.checked(&sha);
     assert_eq!((c.role.as_deref(), c.on_behalf_of.as_deref()), (Some("external_agent"), Some(SPONSOR)));
-    assert_eq!((c.landing.landed_via, c.landing.sponsor), (None, None));
+    assert_eq!(w.attribution(&sha), Attribution::default());
     // an agent that lands without saying so: as it always was, also where agents may land
     w.task("t3");
     let r = w.by("Claude").branch_merge("t3", &MergeOpts::default()).unwrap();
@@ -482,7 +497,7 @@ fn an_agent_has_no_override_and_writes_its_own_trailers() {
         assert_eq!(e.slug(), "bad_trailer");
     }
     let o = MergeOpts { trailers: vec![("Refs".into(), "#1".into())], ..MergeOpts::default() };
-    let r = w.dev().branch_merge_as_agent("t1", CLAUDE, &o).unwrap();
+    let r = w.dev().branch_merge_as_agent("t1", CLAUDE, &o).unwrap().merged;
     assert!(git(&w.dir, &["log", "-1", "--format=%B", &r.commit.unwrap()]).ends_with("Refs: #1"));
 }
 
@@ -556,7 +571,7 @@ fn only_the_checked_head_lands() {
     assert_eq!(e.slug(), "dirty");
     assert_eq!(w.mode("t1").reason, None, "(`spruce status` looks at the work tree)");
     std::fs::remove_file(w.dir.join("more.txt")).unwrap();
-    let r = w.dev().branch_merge_as_agent("t1", CLAUDE, &at(&head)).unwrap();
+    let r = w.dev().branch_merge_as_agent("t1", CLAUDE, &at(&head)).unwrap().merged;
     assert_eq!(r.head, head);
     assert!(!git(&w.remote, &["for-each-ref", "refs/heads"]).contains("t1"), "the branch is gone");
 }
@@ -585,7 +600,7 @@ fn a_stack_lands_whole_or_not_at_all() {
     assert_eq!(v["merged"], serde_json::json!(["low", "top"]));
     for (i, name) in ["low", "top"].iter().enumerate() {
         assert_eq!(v["landings"][i]["agent_landing"]["sponsor"], SPONSOR);
-        assert_eq!((w.record(name).agent_landing, w.record(name).status), (Some(landing()), Status::Merged));
+        assert_eq!((w.by_agent(name), w.record(name).status), (Some(landed()), Status::Merged));
     }
     assert_eq!(w.verify().violations, 0);
 
@@ -699,7 +714,7 @@ fn a_local_people_file_has_no_past() {
     // without it (another clone, CI) nobody can tell who landed, but main still says that agents may
     std::fs::remove_file(&local).unwrap();
     let c = w.checked(&sha);
-    assert_eq!((kinds(&c), c.role.as_deref(), c.landing.sponsor.as_deref()), (vec![], None, Some(SPONSOR)));
+    assert_eq!((kinds(&c), c.role.as_deref(), w.attribution(&sha).sponsor.as_deref()), (vec![], None, Some(SPONSOR)));
     // main's own file wins as soon as it is there, for what lands then
     put(local, PEOPLE);
     w.change("people", &[(".spruce/people.toml", "[[people]]\nname = \"Dev\"\nemail = \"dev@example.com\"\n")]);
@@ -713,15 +728,38 @@ fn old_records_are_read_and_an_undone_landing_is_forgotten() {
     let old = "format = 1\nname = \"t1\"\nauthor = \"Dev\"\ncreated = \"2026-12-01T00:00:00Z\"\nbase = \"b\"\n\
                status = \"merged\"\nhead = \"h\"\nmerged_as = \"c\"\nmerged_by = \"CM <cm@localhost>\"\n";
     let m: BranchMeta = toml::from_str(old).unwrap();
-    assert_eq!((m.merged_by.as_deref(), m.agent_landing.clone()), (Some("CM <cm@localhost>"), None));
-    assert!(!toml::to_string(&m).unwrap().contains("agent_landing"), "nothing new in records of others");
+    assert_eq!(m.merged_by.as_deref(), Some("CM <cm@localhost>"));
     let w = World::with(Place::Local, DEFAULT_CONFIG, PEOPLE);
-    w.task("t1");
-    let r = w.dev();
-    r.branch_merge_as_agent("t1", CLAUDE, &MergeOpts::default()).unwrap();
-    oplog::undo(&w.dev(), None, false).unwrap();
-    let m = w.record("t1");
-    assert_eq!((m.status, m.merged_by, m.agent_landing), (Status::Open, None, None));
+    // a file of its own, about this landing; branch.toml has nothing that older versions would drop
+    w.task("kept");
+    let sha = w.agent("kept").unwrap().commit.unwrap();
+    let file = |name: &str| git(&w.dir, &["show", &format!("refs/spruce/branches/kept:{name}")]);
+    assert!(file("agent_landing.toml").contains(&sha) && !file("branch.toml").contains("agent_landing"));
+    // what is written later (here a review) leaves it alone
+    review::add(&w.dev(), "kept", Verdict::Comment, "seen").unwrap();
+    assert_eq!((w.by_agent("kept"), file("review.toml").contains("seen")), (Some(landed()), true));
+    let list = branch::list(&w.dev(), true, false).unwrap().data;
+    assert_eq!(list["branches"][0]["agent_landing"]["sponsor"], SPONSOR);
+    for place in [Place::Local, Place::Remote] {
+        let w = World::with(place, DEFAULT_CONFIG, PEOPLE);
+        w.task("t1");
+        w.agent("t1").unwrap();
+        assert_eq!(w.by_agent("t1"), Some(landed()));
+        // undone (with a remote: by a landing that takes it back, and the record goes on)
+        oplog::undo(&w.dev(), None, false).unwrap();
+        let m = w.record("t1");
+        assert_eq!((m.status, m.merged_by, w.by_agent("t1")), (Status::Open, None, None));
+        let files = git(&w.dir, &["ls-tree", "--name-only", "refs/spruce/branches/t1"]);
+        assert_eq!(files.contains("agent_landing.toml"), place == Place::Remote, "{files}");
+        // landed anew by a person: the agent's landing, still told in the record, is not taken for this one
+        branch::switch(&w.dev(), Some("t1".into()), false).unwrap();
+        w.push("Dev", &[("t1.txt", "2\n")]);
+        w.ready();
+        w.dev().branch_merge("t1", &MergeOpts::default()).unwrap();
+        assert_eq!((w.record("t1").status, w.by_agent("t1")), (Status::Merged, None));
+        let list = branch::list(&w.dev(), true, false).unwrap().data;
+        assert!(list["branches"][0]["agent_landing"].is_null(), "{list}");
+    }
 }
 
 // ---- setting up
@@ -780,6 +818,73 @@ fn literals_of_programs_still_build() {
         local_only: false,
         gh: None,
         override_reason: None,
+    };
+    let revision = "c0ffee".to_string();
+    let _ = BranchMeta {
+        format: 1,
+        name: "n".into(),
+        author: "A".into(),
+        created: "2026-12-01T00:00:00Z".into(),
+        base: revision.clone(),
+        status: Status::Merged,
+        head: revision.clone(),
+        ready_head: None,
+        merged_as: None,
+        closed_reason: None,
+        merged_by: None,
+        external_id: None,
+        parent: None,
+        parent_head: None,
+        structural: vec![],
+        split_from: None,
+        forked_from: None,
+        revisions: vec![],
+        conflicts: vec![],
+        reverted: vec![],
+        pr: None,
+        policy_override: None,
+        landed_review: None,
+        description: "d".into(),
+    };
+    let _ = Merged {
+        branch: "n".into(),
+        commit: None,
+        tree: revision.clone(),
+        main_before: revision.clone(),
+        head: revision.clone(),
+        structural: vec![],
+        ready: true,
+        certified: true,
+        stat: String::new(),
+        journals: vec![],
+        auto_pull: serde_json::Value::Null,
+        policy_override: None,
+        path_owners: None,
+    };
+    let landing = Landing {
+        commit: revision,
+        title: "t".into(),
+        time: "2026-12-01T00:00:00Z".into(),
+        branch: None,
+        head: None,
+        author: None,
+        merged_by: "A".into(),
+        merged_by_source: "committer".into(),
+        journals: vec![],
+        review: None,
+    };
+    let checked =
+        Checked { landing, role: None, on_behalf_of: None, violations: vec![], accepted: None, record_pending: false };
+    let _ = Report {
+        checked: vec![checked],
+        before_spruce: 0,
+        people: false,
+        people_file: None,
+        verify_file: None,
+        marks: vec![],
+        violations: 0,
+        accepted: 0,
+        warnings: vec![],
     };
     let _ = config::Merge { structural: "builtin".into(), required_approvals: 0 };
     let _ = PolicyOverride { reason: "r".into(), bypassed: vec![] };

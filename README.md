@@ -403,7 +403,8 @@ What is missing is in the `merge_policy` error (exit 9): `agent_landing_off`, `a
 the other conditions. The task stays open and `main` where it was.
 
 **What is kept.** `Spruce-Merged-By` and `merged_by` name the agent, whatever git identity it works under;
-`Spruce-Landed-Via: agent` and `Spruce-Sponsor` (in the task's record: `agent_landing`) say how it landed and for whom.
+`Spruce-Landed-Via: agent` and `Spruce-Sponsor` (in the task's record: the file `agent_landing.toml`, `agent_landing`
+in JSON) say how it landed and for whom.
 `spruce log --json` and `spruce verify` show both. (The trailers are in the commit on `main`, for everyone who can read it;
 [public copies](#public-repositories) of the task's record name neither the agent nor its sponsor.) verify asks the rules `main` had right before each such landing, so a
 permission taken back later does not make old landings wrong, and one given later does not make them right.
@@ -1725,7 +1726,7 @@ The typed methods on `Repo` are the API for programs:
 
 | Area | Methods |
 |---|---|
-| Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`, `override_reason`; typed `Merged` / `MergeError`), `branch_merge_as_agent(name, agent, &MergeOpts)` (the same as a registered [agent](#landings-by-agents)), `landing_mode(name)` (who lands here and what is in an agent's way, as `landing` of `spruce status`), `merge_blockers(name, head)` (what the [merge policy](#merge-policy), path owners included, has against landing it: ask before moving main yourself), `branch_merged(name, merged_as, merged_by)` |
+| Task branches | `branch_list`, `branch(name)`, `branch_adopt(Adopt)` (with `parent`: stacked), `branch_ready(name, head, description)`, `branch_merge(name, &MergeOpts)` (land it: a given head, `expect_main`/`expect_tree`, `local_only` with no network, `auto_pull`, more `trailers`, `override_reason`; typed `Merged` / `MergeError`), `branch_merge_as_agent(name, agent, &MergeOpts)` (the same as a registered [agent](#landings-by-agents); gives `MergedByAgent`: the `Merged` and its `AgentLanding`), `agent_landing(name)` (which agent landed a task and for whom, from its record), `landing_mode(name)` (who lands here and what is in an agent's way, as `landing` of `spruce status`), `merge_blockers(name, head)` (what the [merge policy](#merge-policy), path owners included, has against landing it: ask before moving main yourself), `branch_merged(name, merged_as, merged_by)` |
 | Journal | `journal_record(Step)`, `journal_sessions`, `journal(session)`, `journal_diff(session, step)`, `restore_step(session, step)`, `journal_push`, `journal_policy` (what a push would send now, and who decided), `last_publication` and `take_publication_notices` (who can read what was sent), `journal_sources`, `journal_source(session)`, `journal_sessions_in(source)`, `take_journal_warnings`, `journal_export(&Select, have, &mut writer)`, `journal_import(&mut reader, &ImportOpts)`, `journal_have(&Select, into, &mut writer)` (`spruce_vcs_core::journal_stream`: one content at a time in memory) |
 | History | `why(path, line, rev)`, `log(limit)` (landings on main with their trailers), `verify` (landings checked against `people.toml`, and marks) |
 | Marks | `marks`, `mark(name)`, `mark_events(name)`, `mark_create(name, at, paths)`, `mark_move(name, to)`, `mark_rollback(name, to, reason)`, `mark_pause(name, reason)`, `mark_resume`, `mark_log(name, text)`, `mark_delete` (recorded in the operation log; `spruce_vcs_core::marks` has the same without it, plus `verify`) |

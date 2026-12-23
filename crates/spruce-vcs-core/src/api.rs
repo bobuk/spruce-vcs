@@ -67,6 +67,15 @@ pub enum MergeError {
     Other(Error),
 }
 
+/// What [`Repo::branch_merge_as_agent`] did.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct MergedByAgent {
+    pub merged: crate::ops::merge::Merged,
+    /// Who landed it (in a dry run: would), and for whom.
+    pub agent_landing: crate::AgentLanding,
+}
+
 impl MergeError {
     /// The error's slug, as the CLI's JSON `kind` says it.
     pub fn slug(&self) -> &str {
@@ -466,7 +475,7 @@ impl Repo {
         name: &str,
         opts: &crate::ops::merge::MergeOpts,
     ) -> std::result::Result<crate::ops::merge::Merged, MergeError> {
-        self.branch_merge_by(name, None, opts)
+        Ok(self.branch_merge_by(name, None, opts)?.merged)
     }
 
     /// [`Repo::branch_merge`] by a registered agent, as `spruce merge --agent`: `agent` is its address, exactly as
@@ -481,8 +490,16 @@ impl Repo {
         name: &str,
         agent: &str,
         opts: &crate::ops::merge::MergeOpts,
-    ) -> std::result::Result<crate::ops::merge::Merged, MergeError> {
-        self.branch_merge_by(name, Some(agent), opts)
+    ) -> std::result::Result<MergedByAgent, MergeError> {
+        let r = self.branch_merge_by(name, Some(agent), opts)?;
+        Ok(MergedByAgent { merged: r.merged, agent_landing: r.by_agent.unwrap_or_default() })
+    }
+
+    /// The landing of task `name` by an agent (`spruce merge --agent`), as its record here has it: the agent and the person
+    /// it landed for. `None`: it has not landed, or in the usual way.
+    pub fn agent_landing(&self, name: &str) -> Result<Option<crate::AgentLanding>> {
+        let (m, _) = meta::read(&self.git, name)?.ok_or_else(|| meta::not_found(name))?;
+        crate::agent_landing::of_task(self, &m)
     }
 
     /// Whether agents may land here, which are registered, and with `name` what is in the way of that task (what
@@ -500,8 +517,8 @@ impl Repo {
         name: &str,
         agent: Option<&str>,
         opts: &crate::ops::merge::MergeOpts,
-    ) -> std::result::Result<crate::ops::merge::Merged, MergeError> {
-        let go = || crate::ops::merge::land(self, name, opts, agent).map(|(m, _, _)| m);
+    ) -> std::result::Result<crate::ops::merge::Landed, MergeError> {
+        let go = || crate::ops::merge::land(self, name, opts, agent);
         let res = if opts.dry_run {
             go()
         } else {

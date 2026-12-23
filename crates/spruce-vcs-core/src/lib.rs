@@ -66,7 +66,7 @@ pub mod visibility;
 pub mod why;
 
 pub use agent_landing::{AgentLanding, LandingMode};
-pub use api::{Adopt, MergeError, Step};
+pub use api::{Adopt, MergeError, MergedByAgent, Step};
 pub use error::{Error, ErrorKind, Result};
 pub use journal_spool::StepOutcome;
 pub use marks::Mark;

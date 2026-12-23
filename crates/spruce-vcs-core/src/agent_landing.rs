@@ -37,10 +37,70 @@ pub struct AgentLanding {
 }
 
 impl AgentLanding {
+    /// The trailers of the landing about it, after those of [`crate::meta::trailers`].
+    pub(crate) fn trailers(&self) -> String {
+        format!("{VIA}: {}\n{SPONSOR}: {}\n", self.method, self.sponsor)
+    }
+
     /// `Claude <claude@example.com> for Ann <ann@example.com>`.
     pub fn human(&self) -> String {
         format!("{} for {}", self.agent, self.sponsor)
     }
+}
+
+/// The file in a task's metadata commit, next to `branch.toml`, that says an agent landed it. A file of its own: versions
+/// of spruce that do not know it carry it along, and public copies of records ([`crate::record_public`]) are without it.
+pub const FILE: &str = "agent_landing.toml";
+const FORMAT: u32 = 1;
+
+/// [`FILE`]. It is about one landing: undone, or landed anew by someone else, the task was not landed by the agent.
+#[derive(Serialize, Deserialize)]
+struct Recorded {
+    #[serde(default)]
+    format: u32,
+    /// The landing commit.
+    commit: String,
+    method: String,
+    agent: String,
+    sponsor: String,
+}
+
+/// [`FILE`] for the landing `commit`, written: its name and blob.
+pub(crate) fn record(repo: &Repo, commit: &str, l: &AgentLanding) -> Result<(String, String)> {
+    let AgentLanding { method, agent, sponsor } = l.clone();
+    let text = toml::to_string(&Recorded { format: FORMAT, commit: commit.into(), method, agent, sponsor })?;
+    repo.check_record(FILE, text.as_bytes(), "")?;
+    Ok((FILE.into(), repo.write_blob(text.as_bytes())?))
+}
+
+/// What [`FILE`] with this text says of the landing `m` has now.
+fn recorded(m: &BranchMeta, text: Option<Vec<u8>>) -> Result<Option<AgentLanding>> {
+    let Some(text) = text else { return Ok(None) };
+    let r: Recorded = toml::from_str(&String::from_utf8_lossy(&text))?;
+    crate::util::check_format("agent landing", &m.name, r.format, FORMAT)?;
+    let now = m.status == Status::Merged && m.merged_as.as_deref() == Some(r.commit.as_str());
+    Ok(now.then_some(AgentLanding { method: r.method, agent: r.agent, sponsor: r.sponsor }))
+}
+
+/// The agent's landing of the task `m`, from its record here; `None`: it is not landed, or was in the usual way.
+pub(crate) fn of_task(repo: &Repo, m: &BranchMeta) -> Result<Option<AgentLanding>> {
+    if m.status != Status::Merged {
+        return Ok(None);
+    }
+    let found = repo.git.read_commit_files(&crate::meta::meta_ref(&m.name), &[FILE], &[])?;
+    recorded(m, found.and_then(|mut f| f.files.remove(0)).map(|(_, text)| text))
+}
+
+/// [`of_task`] of many, each with its metadata commit, at once.
+pub(crate) fn of_tasks(git: &Git, tasks: &[(BranchMeta, String)]) -> Result<Vec<Option<AgentLanding>>> {
+    let landed = || tasks.iter().filter(|(m, _)| m.status == Status::Merged);
+    let specs: Vec<String> = landed().map(|(_, c)| format!("{c}:{FILE}")).collect();
+    let mut texts = if specs.is_empty() { vec![] } else { git.read_many(&specs)? }.into_iter();
+    let one = |(m, _): &(BranchMeta, String)| match m.status {
+        Status::Merged => recorded(m, texts.next().flatten()),
+        _ => Ok(None),
+    };
+    tasks.iter().map(one).collect()
 }
 
 /// `[merge] agent` as it counts.

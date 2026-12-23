@@ -101,8 +101,6 @@ fn public_task(m: &BranchMeta, ids: &Ids) -> BranchMeta {
         policy_override: None,
         // (the commit with the reviews stays here: nobody could look it up)
         landed_review: None,
-        // (who the agent is and who answers for it; the landing on main says so itself)
-        agent_landing: None,
         description: String::new(),
     }
 }
@@ -376,7 +374,6 @@ fn import(repo: &Repo, kind: Kind, onto: &str, s: &Step) -> Result<String> {
         }
         // (by whom, and why, stays with the state it was said of)
         m.merged_by = m.merged_by.filter(|_| m.merged_as.is_some());
-        m.agent_landing = m.agent_landing.filter(|_| m.merged_as.is_some());
         m.closed_reason = m.closed_reason.filter(|_| m.status == crate::meta::Status::Closed);
         let more = new.revisions.into_iter().skip(m.revisions.len());
         m.revisions.extend(more);

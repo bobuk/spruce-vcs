@@ -243,6 +243,11 @@ fn others_see_who_landed_only_where_records_are_private() {
         for r in refs.lines() {
             said += &w.git(&remote, &["log", "--format=%an %ae %cn %ce %B", r, "--", "branch.toml"]);
             said += &w.git(&remote, &["show", &format!("{r}:branch.toml")]);
+            let files = w.git(&remote, &["ls-tree", "--name-only", r]);
+            if files.contains("agent_landing.toml") {
+                said += &w.git(&remote, &["show", &format!("{r}:agent_landing.toml")]);
+            }
+            said += &files;
         }
         assert!(said.contains(v["commit"].as_str().unwrap()), "the landing is there: {said}");
         for name in ["claude@agents.example", "ann@example.com", "agent_landing"] {
@@ -1033,7 +1038,10 @@ fn the_documents_name_everything() {
         ("SPEC.md", &["--agent", "Spruce-Landed-Via", "Spruce-Sponsor", "head_moved", "agent_landing_off", "CM Run"]),
         ("docs/json.md", &["agent_not_registered", "head_moved", "agent_override", "landing.eligible", "landed_via"]),
         ("docs/ci.md", &["Landings by agents", "no local `people.toml`"]),
-        ("CHANGELOG.md", &["What CM changes", "AgentLandingOff", "agent_landing: Option<AgentLanding>"]),
+        (
+            "CHANGELOG.md",
+            &["What CM changes", "AgentLandingOff", "MergedByAgent", "agent_landing.toml", "log_attributed"],
+        ),
     ];
     for (file, parts) in all {
         let text = doc(file);

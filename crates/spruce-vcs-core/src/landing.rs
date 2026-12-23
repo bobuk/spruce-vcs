@@ -40,13 +40,29 @@ pub struct Landing {
     pub merged_by_source: String,
     /// `Spruce-Journal` sessions.
     pub journals: Vec<String>,
+    /// `Spruce-Review`: the metadata commit whose reviews path owners were counted by (None: no protected file changed,
+    /// or nobody asked).
+    pub review: Option<String>,
+}
+
+/// What a landing says of how it was made and for whom (not in [`Landing`], which programs may build themselves).
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Attribution {
     /// `Spruce-Landed-Via`: `agent` for a landing with `spruce merge --agent` (None: in the usual way).
     pub landed_via: Option<String>,
     /// `Spruce-Sponsor`: the person that agent landed for.
     pub sponsor: Option<String>,
-    /// `Spruce-Review`: the metadata commit whose reviews path owners were counted by (None: no protected file changed,
-    /// or nobody asked).
-    pub review: Option<String>,
+}
+
+/// A [`Landing`], or a [`Checked`] one, with its [`Attribution`]; in JSON one object.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Attributed<T> {
+    #[serde(flatten)]
+    pub landing: T,
+    #[serde(flatten)]
+    pub by: Attribution,
 }
 
 /// A landing checked against the policy.
@@ -120,12 +136,17 @@ const FMT: &str = "%H%x1f%s%x1f%aI%x1f%cn <%ce>%x1f%(trailers:key=Spruce-Branch,
 
 /// First-parent commits of main, newest first (`limit`: at most that many).
 pub fn log(repo: &Repo, limit: Option<usize>) -> Result<Vec<Landing>> {
+    Ok(log_attributed(repo, limit)?.into_iter().map(|a| a.landing).collect())
+}
+
+/// [`log`], and how each of them was landed.
+pub fn log_attributed(repo: &Repo, limit: Option<usize>) -> Result<Vec<Attributed<Landing>>> {
     let Some(main) = repo.main_head() else { return Ok(vec![]) };
     log_from(repo, &main, limit)
 }
 
 /// `log` from commit `main`.
-fn log_from(repo: &Repo, main: &str, limit: Option<usize>) -> Result<Vec<Landing>> {
+fn log_from(repo: &Repo, main: &str, limit: Option<usize>) -> Result<Vec<Attributed<Landing>>> {
     let fmt = format!("--format={FMT}");
     let mut args = vec!["log", "--first-parent", &fmt];
     let n;
@@ -149,7 +170,8 @@ fn log_from(repo: &Repo, main: &str, limit: Option<usize>) -> Result<Vec<Landing
                 Some(m) => (m, "trailer"),
                 None => (f[3].to_string(), "committer"),
             };
-            Some(Landing {
+            let by = Attribution { landed_via: opt(f[10]), sponsor: opt(f[11]) };
+            let landing = Landing {
                 commit: f[0].into(),
                 title: f[1].into(),
                 time: f[2].into(),
@@ -160,9 +182,8 @@ fn log_from(repo: &Repo, main: &str, limit: Option<usize>) -> Result<Vec<Landing
                 merged_by_source: source.into(),
                 journals: f[8].split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
                 review: opt(f[9]),
-                landed_via: opt(f[10]),
-                sponsor: opt(f[11]),
-            })
+            };
+            Some(Attributed { landing, by })
         })
         .collect())
 }
@@ -262,12 +283,14 @@ fn owner_violations(
 fn agent_rules(
     repo: &Repo,
     checked: &[Landing],
+    by: &[Attribution],
     before: Option<&Landing>,
     now: Option<&People>,
 ) -> Result<HashMap<String, Option<Rules>>> {
     let below = checked.iter().skip(1).chain(before).map(Some).chain([None]);
-    let by_agents: Vec<(&Landing, Option<&Landing>)> =
-        checked.iter().zip(below).filter(|(l, _)| l.landed_via.as_deref() == Some(agent_landing::METHOD)).collect();
+    let by_agents =
+        checked.iter().zip(below).zip(by).filter(|(_, a)| a.landed_via.as_deref() == Some(agent_landing::METHOD));
+    let by_agents: Vec<_> = by_agents.map(|(l, _)| l).collect();
     let specs: Vec<String> =
         by_agents.iter().filter_map(|(_, p)| p.as_ref()).flat_map(|p| agent_landing::files(&p.commit)).collect();
     let mut texts = repo.git.read_many(&specs)?.into_iter();
@@ -287,7 +310,12 @@ fn agent_rules(
 }
 
 /// Whether the agent of the landing `l` was allowed to make it: its role, its sponsor and what is wrong.
-fn by_agent(repo: &Repo, l: &Landing, rules: Option<&Rules>) -> (Option<String>, Option<String>, Vec<Violation>) {
+fn by_agent(
+    repo: &Repo,
+    l: &Landing,
+    a: &Attribution,
+    rules: Option<&Rules>,
+) -> (Option<String>, Option<String>, Vec<Violation>) {
     let no = |kind: &str, why: String| violation(kind, format!("{}: {why}", l.merged_by));
     let Some(rules) = rules else {
         return (None, None, vec![no("agent_landed", "no main before it allowed agents to land".into())]);
@@ -301,14 +329,14 @@ fn by_agent(repo: &Repo, l: &Landing, rules: Option<&Rules>) -> (Option<String>,
     }
     let agent = Some(Role::Agent.as_str().to_string());
     match rules.registered(&people::split_ident(&l.merged_by).1) {
-        Ok(a) => {
+        Ok(then) => {
             let address = |s: &str| people::split_ident(s).1.to_lowercase();
-            if l.sponsor.as_deref().map(address) != Some(address(&a.sponsor)) {
-                let said = l.sponsor.as_deref().unwrap_or("nobody");
-                let why = format!("the landing names {said} as its sponsor, main right before it {}", a.sponsor);
+            if a.sponsor.as_deref().map(address) != Some(address(&then.sponsor)) {
+                let said = a.sponsor.as_deref().unwrap_or("nobody");
+                let why = format!("the landing names {said} as its sponsor, main right before it {}", then.sponsor);
                 found.push(no("no_sponsor", why));
             }
-            (agent, Some(a.sponsor), found)
+            (agent, Some(then.sponsor), found)
         }
         Err(e) if e.kind == crate::BlockerKind::NoSponsor => {
             found.push(no("no_sponsor", e.message));
@@ -384,12 +412,18 @@ fn apply_accepts(accepts: &accept::Accepts, checked: &mut [Checked], before: &[L
 
 /// Check every landing on main since the first spruce landing.
 pub fn verify(repo: &Repo) -> Result<Report> {
+    Ok(verify_attributed(repo)?.0)
+}
+
+/// [`verify`], and how each of [`Report::checked`] was landed, in the same order.
+pub fn verify_attributed(repo: &Repo) -> Result<(Report, Vec<Attribution>)> {
     // main, its landings and the two files on it: three git processes
     let main = repo.main_head();
     let all = match &main {
         Some(m) => log_from(repo, m, None)?,
         None => vec![],
     };
+    let (all, by): (Vec<Landing>, Vec<Attribution>) = all.into_iter().map(|a| (a.landing, a.by)).unzip();
     let files = match &main {
         Some(m) => repo.git.read_many(&[format!("{m}:{}", people::PATH), format!("{m}:{}", accept::PATH)])?,
         None => vec![],
@@ -430,9 +464,9 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         None => false,
     };
     let mut unowned = owner_violations(repo, checked_part, all.get(checked_part.len()), &metas, &copies)?;
-    let rules = agent_rules(repo, checked_part, all.get(checked_part.len()), people.as_ref())?;
+    let rules = agent_rules(repo, checked_part, &by, all.get(checked_part.len()), people.as_ref())?;
     let mut checked = vec![];
-    for l in checked_part {
+    for (l, a) in checked_part.iter().zip(&by) {
         let mut v = vec![];
         let mut pending = false;
         match &l.branch {
@@ -456,7 +490,7 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         v.extend(unowned.remove(&l.commit));
         let (mut role, mut sponsor) = (None, None);
         if let Some(then) = rules.get(&l.commit) {
-            let (r, s, found) = by_agent(repo, l, then.as_ref());
+            let (r, s, found) = by_agent(repo, l, a, then.as_ref());
             (role, sponsor) = (r, s);
             v.extend(found);
         } else if let (Some(p), Some(file)) = (&people, &people_file) {
@@ -503,7 +537,8 @@ pub fn verify(repo: &Repo) -> Result<Report> {
     let accepted = landing_violations.clone().filter(|v| v.accepted).count();
     let violations =
         landing_violations.filter(|v| !v.accepted).count() + marks.iter().map(|m| m.violations.len()).sum::<usize>();
-    Ok(Report {
+    let by = by.into_iter().take(checked.len()).collect();
+    let report = Report {
         checked,
         before_spruce: before,
         people: people.is_some(),
@@ -513,5 +548,6 @@ pub fn verify(repo: &Repo) -> Result<Report> {
         violations,
         accepted,
         warnings,
-    })
+    };
+    Ok((report, by))
 }

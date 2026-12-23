@@ -16,8 +16,9 @@
   - The merge policy and path owners hold as for people, more strictly: no `--override` (`agent_override`), and approvals
     given as the agent, as the task's author or under the clone's git identity do not count.
   - `Spruce-Merged-By` and `merged_by` name the agent, also under a person's git identity; new trailers
-    `Spruce-Landed-Via: agent` and `Spruce-Sponsor`, `agent_landing` in the task's record. `spruce verify` judges such a
-    landing by the rules main had right before it. Other landings by an `agent` are `agent_landed`, as before.
+    `Spruce-Landed-Via: agent` and `Spruce-Sponsor`, the file `agent_landing.toml` in the task's record (`agent_landing` in
+    JSON). `spruce verify` judges such a landing by the rules main had right before it. Other landings by an `agent` are
+    `agent_landed`, as before.
   - A landing whose push got no answer is looked up before it counts as failed, so it is not repeated.
   - `spruce status` (also `init`, `agent run`) shows who lands and what is in an agent's way: `landing` in JSON.
     `already_merged` now says `merged_as` and `merged_by`. JSON fields are only added (docs/json.md).
@@ -43,16 +44,18 @@
 
   **What CM changes.** Nothing to go on as it is: the train lands as `external_agent`, `trailers()`, `branch_merged` and
   `merge_blockers` work as before, and `merge.agent` does not concern it.
-  - To build: `BranchMeta` has the new field `agent_landing: Option<AgentLanding>`, `Merged` too, `Landing` has
-    `landed_via: Option<String>` and `sponsor: Option<String>`: a literal without `..Default::default()` needs them
-    (`None`). `BlockerKind` has the new variants `AgentLandingOff`, `AgentNotRegistered` and `NoSponsor` (it is
-    `non_exhaustive`). `Options`, `Identity`, `Adopt`, `MergeOpts` and `config::Merge` are as they were; nothing was
-    renamed or removed. New: `Repo::branch_merge_as_agent`, `Repo::landing_mode`, `agent_landing`.
+  - To build: nothing. No public struct has a new field, so literals build as they are (`BranchMeta`, `Merged`, `Landing`,
+    `Options`, `Identity`, `Adopt`, `MergeOpts`, `config::Merge`), and nothing was renamed or removed. `BlockerKind` has the
+    new variants `AgentLandingOff`, `AgentNotRegistered` and `NoSponsor` (it is `non_exhaustive`).
+  - New, next to them: `Repo::branch_merge_as_agent` (gives `MergedByAgent`: `Merged` and `AgentLanding`),
+    `Repo::agent_landing(name)` (what a task's record says), `Repo::landing_mode`, `landing::log_attributed` and
+    `landing::verify_attributed` (the landings with their `Attribution`: `landed_via`, `sponsor`).
   - `DEFAULT_CONFIG` has `agent = true`: a program that creates projects with it and does not want that changes the line.
   - The installed instructions tell an agent in a CM Run (`CM_RUN_PGID` is set) to follow CM and land nothing. A Run that
     does not set it has to say so in its prompt.
-  - Older versions read the new records and drop `agent_landing` when they write one again; their `verify` reports every
-    landing by an agent. Install this version everywhere, CI too, before a project turns this on.
+  - Older versions read the new records and keep `agent_landing.toml` when they write one again (their safe mode looks at
+    such a record as at files of the project); their `verify` reports every landing by an agent. Install this version
+    everywhere, CI too, before a project turns this on.
 
 - **A public repository gets short metadata of agents' work, and nothing people or agents wrote.** Before each publication
   spruce looks at where the push really goes (push URLs included) and asks the installed `gh` whether that very repository

@@ -1,4 +1,5 @@
 use super::{cleanup_local, work};
+use crate::agent_landing::{self, AgentLanding};
 use crate::error::{CONFLICT, DIRTY, Error, NETWORK, Result, USAGE};
 use crate::meta::{self, BranchMeta, Status, meta_ref};
 use crate::output::Out;
@@ -543,6 +544,10 @@ fn reopen_now(repo: &Repo, name: String) -> Result<Out> {
 }
 
 pub fn meta_json(repo: &Repo, m: &BranchMeta) -> Value {
+    json_with(repo, m, agent_landing::of_task(repo, m).ok().flatten().as_ref())
+}
+
+fn json_with(repo: &Repo, m: &BranchMeta, by_agent: Option<&AgentLanding>) -> Value {
     json!({
         "name": m.name,
         "status": m.status.as_str(),
@@ -563,7 +568,7 @@ pub fn meta_json(repo: &Repo, m: &BranchMeta) -> Value {
         "structural": m.structural,
         "policy_override": m.policy_override,
         "landed_review": m.landed_review,
-        "agent_landing": m.agent_landing,
+        "agent_landing": by_agent,
     })
 }
 
@@ -615,13 +620,14 @@ pub fn merged(repo: &Repo, name: &str, commit: &str, by: Option<String>) -> Resu
 
 pub fn list(repo: &Repo, all: bool, ready_only: bool) -> Result<Out> {
     let online = repo.fetch_to_read()?;
-    let mut metas: Vec<BranchMeta> = meta::list(&repo.git)?
+    let mut found: Vec<(BranchMeta, String)> = meta::list(&repo.git)?
         .into_iter()
-        .map(|(m, _)| m)
-        .filter(|m| all || m.status == Status::Open)
-        .filter(|m| !ready_only || meta::is_ready(repo, m))
+        .filter(|(m, _)| all || m.status == Status::Open)
+        .filter(|(m, _)| !ready_only || meta::is_ready(repo, m))
         .collect();
-    metas.sort_by(|a, b| b.created.cmp(&a.created));
+    found.sort_by(|(a, _), (b, _)| b.created.cmp(&a.created));
+    let by_agents = agent_landing::of_tasks(&repo.git, &found)?;
+    let metas: Vec<BranchMeta> = found.into_iter().map(|(m, _)| m).collect();
     let current = repo.current_branch();
     let overlaps = crate::overlap::all(repo).unwrap_or_default();
     let mut human = String::new();
@@ -651,8 +657,9 @@ pub fn list(repo: &Repo, all: bool, ready_only: bool) -> Result<Out> {
     }
     let rows: Vec<Value> = metas
         .iter()
-        .map(|m| {
-            let mut v = meta_json(repo, m);
+        .zip(&by_agents)
+        .map(|(m, a)| {
+            let mut v = json_with(repo, m, a.as_ref());
             v["overlaps"] = crate::overlap::to_json(overlaps.get(&m.name).map(Vec::as_slice).unwrap_or_default());
             v
         })
@@ -679,7 +686,8 @@ pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
     let stat = crate::stack::diff_base(repo, &m, &head)
         .and_then(|mb| repo.git.run(&["diff", "--shortstat", &mb, &head]).ok())
         .unwrap_or_default();
-    let mut data = meta_json(repo, &m);
+    let by_agent = agent_landing::of_task(repo, &m)?;
+    let mut data = json_with(repo, &m, by_agent.as_ref());
     data["events"] = json!(events);
     data["fetched_secs_ago"] = crate::fetched::secs_ago(repo, None);
     data["stat"] = json!(stat.trim());
@@ -694,7 +702,7 @@ pub fn show(repo: &Repo, name: Option<String>) -> Result<Out> {
     };
     let overrode = m.policy_override.as_ref().map(|o| format!("\nlanded over the merge policy ({})", o.human()));
     let overrode = overrode.unwrap_or_default();
-    let by_agent = m.agent_landing.as_ref().map(|a| format!("\nlanded by an agent: {}", a.human())).unwrap_or_default();
+    let by_agent = by_agent.map(|a| format!("\nlanded by an agent: {}", a.human())).unwrap_or_default();
     let mut human = format!(
         "{} — {}{}{conflicted}{overrode}{by_agent}\nauthor {}, created {}\n{}\n\n{}\n\nevents:\n",
         m.name,

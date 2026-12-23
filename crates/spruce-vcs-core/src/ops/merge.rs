@@ -91,8 +91,15 @@ pub struct Merged {
     pub policy_override: Option<PolicyOverride>,
     /// What path owners said to exactly this change of main; `None`: main has no `.spruce/owners`.
     pub path_owners: Option<PathOwners>,
+}
+
+/// What [`land`] did.
+pub(crate) struct Landed {
+    pub merged: Merged,
     /// An agent landed it (in a dry run: would), and for whom; `None`: landed in the usual way.
-    pub agent_landing: Option<AgentLanding>,
+    pub by_agent: Option<AgentLanding>,
+    title: String,
+    pulled: Option<super::autopull::Report>,
 }
 
 pub fn merge(repo: &Repo, branch: Option<String>, dry_run: bool, offline: bool) -> Result<Out> {
@@ -122,8 +129,8 @@ pub fn merge_in(repo: &Repo, name: String, opts: &MergeOpts) -> Result<Out> {
 /// [`crate::agent_landing`]). It takes no [override](MergeOpts::override_reason), and [`MergeOpts::head`] then is what the
 /// published head must be, not another one to land.
 pub fn merge_as(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>) -> Result<Out> {
-    let (r, title, pulled) = land(repo, &name, opts, agent)?;
-    let by = |what: &str| r.agent_landing.as_ref().map(|a| format!("\n{what} by {}", a.human())).unwrap_or_default();
+    let Landed { merged: r, by_agent, title, pulled } = land(repo, &name, opts, agent)?;
+    let by = |what: &str| by_agent.as_ref().map(|a| format!("\n{what} by {}", a.human())).unwrap_or_default();
     let over = |what: &str| {
         let o = r.policy_override.as_ref();
         o.map(|o| format!("\n{what} the merge policy ({})", o.human())).unwrap_or_default()
@@ -146,7 +153,7 @@ pub fn merge_as(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>
             json!({ "mergeable": true, "certified": r.certified, "ready": r.ready, "tree": r.tree, "stat": r.stat,
                     "main": r.main_before, "head": r.head, "structural": r.structural,
                     "policy_override": r.policy_override, "path_owners": r.path_owners,
-                    "agent_landing": r.agent_landing }),
+                    "agent_landing": by_agent }),
         )
         .next(match (&r.policy_override, agent) {
             (Some(_), _) => format!("spruce merge {name} --override \"<reason>\""),
@@ -171,7 +178,7 @@ pub fn merge_as(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>
         json!({ "merged": name, "commit": squash, "was_ready": r.ready, "stat": r.stat, "journals": r.journals,
                 "auto_pull": r.auto_pull, "structural": r.structural, "tree": r.tree, "main_before": r.main_before,
                 "head": r.head, "policy_override": r.policy_override, "path_owners": r.path_owners,
-                "agent_landing": r.agent_landing }),
+                "agent_landing": by_agent }),
     )
     .next("spruce start \"<summary>\""))
 }
@@ -198,12 +205,7 @@ fn delete_branch(name: &str, head: &str) -> RefUpdate {
 }
 
 /// The landing itself: the typed result, the description's first line and the auto-pull report.
-pub(crate) fn land(
-    repo: &Repo,
-    name: &str,
-    opts: &MergeOpts,
-    agent: Option<&str>,
-) -> Result<(Merged, String, Option<super::autopull::Report>)> {
+pub(crate) fn land(repo: &Repo, name: &str, opts: &MergeOpts, agent: Option<&str>) -> Result<Landed> {
     if name == repo.main {
         return Err(Error::new(USAGE, "usage", "name the branch to merge into main"));
     }
@@ -267,12 +269,7 @@ fn landed_anyway(repo: &Repo, name: &str, squash: &str, before: &str) -> bool {
     repo.main_head().is_some_and(|m| m == squash || repo.git.is_ancestor(squash, &m))
 }
 
-fn land_now(
-    repo: &Repo,
-    name: String,
-    opts: &MergeOpts,
-    agent: Option<&str>,
-) -> Result<(Merged, String, Option<super::autopull::Report>)> {
+fn land_now(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>) -> Result<Landed> {
     // (one publication for all of its tries)
     let _publication = repo.publication();
     let no_fetch = opts.offline || opts.local_only;
@@ -378,11 +375,10 @@ fn land_now(
             auto_pull: Value::Null,
             policy_override: policy_override.clone(),
             path_owners,
-            agent_landing: by.clone(),
         };
         let title = first_line(&m.description).to_string();
         if opts.dry_run {
-            return Ok((r, title, None));
+            return Ok(Landed { merged: r, by_agent: by, title, pulled: None });
         }
         if m.description.trim().is_empty() {
             return Err(Error::new(USAGE, "no_description", format!("{name} has no description"))
@@ -408,8 +404,9 @@ fn land_now(
         nm.structural = structural;
         nm.policy_override = policy_override;
         nm.landed_review = review;
-        nm.agent_landing = by;
-        let new_meta = meta::write(&repo.git, &nm, &[old.clone(), head.clone()], &format!("merge {}", short(&squash)))?;
+        let said: Vec<_> = by.iter().map(|a| agent_landing::record(repo, &squash, a)).collect::<Result<_>>()?;
+        let event = format!("merge {}", short(&squash));
+        let new_meta = meta::write_with(&repo.git, &nm, &[old.clone(), head.clone()], &event, &said)?;
         let mut ups = vec![
             RefUpdate { src: Some(squash.clone()), dst: format!("refs/heads/{}", repo.main), expect: Some(main_old) },
             RefUpdate { src: Some(new_meta), dst: meta_ref(&name), expect: Some(old) },
@@ -452,7 +449,7 @@ fn land_now(
                 r.commit = Some(squash);
                 r.journals = sessions;
                 r.auto_pull = pulled.json();
-                return Ok((r, title, Some(pulled)));
+                return Ok(Landed { merged: r, by_agent: by, title, pulled: Some(pulled) });
             }
             Err(e) if e.slug == "remote_moved" => last = Some(e),
             Err(e) => return Err(e),
@@ -701,13 +698,9 @@ fn message(
     agent: Option<&AgentLanding>,
 ) -> String {
     let by = lander(repo, agent);
-    let landed = BranchMeta {
-        ready_head: Some(head.to_string()),
-        merged_by: Some(by.clone()),
-        agent_landing: agent.cloned(),
-        ..m.clone()
-    };
+    let landed = BranchMeta { ready_head: Some(head.to_string()), merged_by: Some(by.clone()), ..m.clone() };
     let mut msg = format!("{}\n\n{}", m.description.trim(), meta::trailers(&landed));
+    msg.push_str(&agent.map(AgentLanding::trailers).unwrap_or_default());
     if let Some(r) = review {
         msg.push_str(&format!("{}: {r}\n", crate::landing::REVIEW));
     }

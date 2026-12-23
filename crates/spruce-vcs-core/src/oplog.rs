@@ -636,7 +636,6 @@ fn reopen_reverted(repo: &Repo, m: &BranchMeta, old: &str, revert: &str, reopen:
     nm.ready_head = None;
     nm.policy_override = None;
     nm.landed_review = None;
-    nm.agent_landing = None;
     let mut ups = branch_back(repo, m, reopen);
     if reopen {
         nm.status = Status::Open;
