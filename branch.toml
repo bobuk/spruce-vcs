@@ -3,9 +3,11 @@ name = "cm/viewerlogin-01"
 author = "CM"
 created = "2026-12-23T06:51:09Z"
 base = "4a3a31fd7da0733049e35a2b473f73327bf4d1ca"
-status = "open"
+status = "merged"
 head = "97f5848198d6b8a956a91643205d851488819e12"
 ready_head = "97f5848198d6b8a956a91643205d851488819e12"
+merged_as = "3b638568bf82a67eabe6cac60e3d83d925723ca7"
+merged_by = "CM <cm@localhost>"
 external_id = "viewerlogin#01"
 
 [[revisions]]
