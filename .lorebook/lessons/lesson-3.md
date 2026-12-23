@@ -2,7 +2,7 @@
 key = "lesson-3"
 kind = "lesson"
 number = 3
-state = "active"
+state = "replaced"
 version = "v-d9093899aa070442"
 seq = 5
 base = "v-fae1262590c28ffa"
