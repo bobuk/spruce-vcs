@@ -175,7 +175,7 @@ fn other_journals(repo: &Repo, git: &Git, batch: &mut Batch<'_>) -> Result<usize
     batch.within(Some("normal"));
     let mut own: Vec<(String, String)> = vec![];
     for shot in journal_spool::audit(&base.join(journal_spool::PROJECT_SPOOL), batch) {
-        own.extend(shot.commit.map(|c| ("pending".to_string(), c)));
+        own.push(("pending".to_string(), shot.commit.unwrap_or(shot.tree)));
     }
     history::walk(git, &own, &[], batch)?;
     for (dir, id, _) in &queued {
@@ -186,7 +186,7 @@ fn other_journals(repo: &Repo, git: &Git, batch: &mut Batch<'_>) -> Result<usize
         batch.within(Some(&id));
         let waiting = journal_spool::audit(&dir.join(journal_spool::SPOOL), batch);
         let waiting: Vec<(String, String)> =
-            waiting.into_iter().filter_map(|s| Some(("pending".to_string(), s.commit?))).collect();
+            waiting.into_iter().map(|s| ("pending".to_string(), s.commit.unwrap_or(s.tree))).collect();
         let own = Git::with_envs(&dir, repo.git.envs().to_vec()).only_in(&dir);
         let own = history::plain(&own.vetted());
         let sources = refs(&own, &[], batch)?;
@@ -197,10 +197,14 @@ fn other_journals(repo: &Repo, git: &Git, batch: &mut Batch<'_>) -> Result<usize
     batch.within(Some("local"));
     match LocalStore::of_common(&repo.common_dir) {
         Some(store) => count += ordinary_files(&store, git, batch)?,
-        None if !matches!(base.join("journal-local/sessions").try_exists(), Ok(false)) => {
-            batch.failed(b"journal-local", "a journal folder that spruce does not know as one");
+        // a step without a snapshot waits, or is noted as lost, before there is a journal
+        None => {
+            let dir = base.join("journal-local");
+            let shots = journal_spool::audit(&dir.join(journal_spool::SPOOL), batch);
+            if !shots.is_empty() || !matches!(dir.join("sessions").try_exists(), Ok(false)) {
+                batch.failed(b"journal-local", "a journal folder that spruce does not know as one");
+            }
         }
-        None => {}
     }
     batch.within(None);
     Ok(count)
@@ -246,6 +250,8 @@ fn ordinary_files(store: &LocalStore, git: &Git, batch: &mut Batch<'_>) -> Resul
     let mut snapshots = Snapshots { store, seen: HashSet::new(), files: vec![] };
     for shot in journal_spool::audit(&store.dir.join(journal_spool::SPOOL), batch) {
         snapshots.look(shot.commit, "pending", batch);
+        // (without a commit of its own, a step has only the tree)
+        snapshots.tree(shot.tree, Some("pending"), batch);
     }
     let sessions = folders(&store.dir.join("sessions"), batch);
     for dir in &sessions {
@@ -278,6 +284,15 @@ fn ordinary_files(store: &LocalStore, git: &Git, batch: &mut Batch<'_>) -> Resul
     Ok(sessions.len())
 }
 
+/// Every file of the snapshot tree `tree` of a journal in ordinary files, and the names of its folders with them, as
+/// [`history::tree`] looks at one that git has.
+pub(crate) fn local_tree(store: &LocalStore, git: &Git, tree: &str, batch: &mut Batch<'_>) -> Result<()> {
+    batch.also_in(&store.odb);
+    let mut snapshots = Snapshots { store, seen: HashSet::new(), files: vec![] };
+    snapshots.tree(tree.to_string(), None, batch);
+    history::files(&history::plain(git), snapshots.files, batch)
+}
+
 /// The snapshots of a journal in ordinary files, each folder and file once.
 struct Snapshots<'a> {
     store: &'a LocalStore,
@@ -300,11 +315,11 @@ impl Snapshots<'_> {
             };
             batch.commit(&data);
             todo.extend(parents);
-            self.tree(tree, at, batch);
+            self.tree(tree, Some(at), batch);
         }
     }
 
-    fn tree(&mut self, tree: String, at: &str, batch: &mut Batch<'_>) {
+    fn tree(&mut self, tree: String, at: Option<&str>, batch: &mut Batch<'_>) {
         let mut todo = vec![(vec![], tree)];
         while let Some((dir, id)) = todo.pop() {
             if !self.seen.insert((dir.clone(), id.clone())) {
@@ -321,7 +336,7 @@ impl Snapshots<'_> {
                     "40000" => todo.push((path, e.id)),
                     GITLINK => batch.file_name(&path, None),
                     _ if self.seen.insert((path.clone(), e.id.clone())) => {
-                        self.files.push(Placed { path, id: e.id, rev: Some(at.to_string()) });
+                        self.files.push(Placed { path, id: e.id, rev: at.map(String::from) });
                     }
                     _ => {}
                 }

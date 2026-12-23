@@ -25,8 +25,8 @@
 //! - **Lost**: a step that cannot be accepted either is noted in `reserve`, a file of fixed size written over in place:
 //!   when, what kind and why, never what was in it. When its slots are used up, the rest is counted.
 //! - **Protection**: everything is checked and masked before the first byte is written, as for the journal itself, and
-//!   checked again when a step is replayed: rules that became stricter meanwhile hold. A refused step is dropped and
-//!   noted, never kept for later.
+//!   checked again when a step is replayed, as it was stored and then as it is masked now, with the whole tree of its
+//!   snapshot: rules that became stricter meanwhile hold. A refused step is dropped and noted, never kept for later.
 //!
 //! Nothing here is an event or a journal ref, so no exchange with a remote takes it along, and nothing here starts one.
 
@@ -431,6 +431,12 @@ fn step_id(repo: &Repo, given: StepId) -> Result<String> {
     if clean(repo, id, 200) != id { bad("must not look like a secret") } else { Ok(id.to_string()) }
 }
 
+/// The id a stored step is written with now: its own, or the hash of one that has come to look like a secret by rules
+/// that are newer than it. ([`find`] knows both.)
+fn known_as(repo: &Repo, id: &str) -> String {
+    if clean(repo, id, 200) == id { id.to_string() } else { digest(id.as_bytes()) }
+}
+
 /// A text for a note or a message: in one line, short, and with nothing in it that looks like a secret.
 fn clean(repo: &Repo, s: &str, max: usize) -> String {
     let mut t = crate::safe::scrub(s);
@@ -653,8 +659,9 @@ impl Put {
 
 /// The event of the step `id`, when the session has it.
 fn find(repo: &Repo, store: &Store, session: &str, id: &str) -> Result<Option<Event>> {
-    let evs = store.events(repo, session)?;
-    Ok(evs.iter().rev().find(|(_, e)| e.id.as_deref() == Some(id)).map(|(_, e)| e.clone()))
+    let (evs, hash) = (store.events(repo, session)?, digest(id.as_bytes()));
+    let is = |e: &Event| e.id.as_deref().is_some_and(|i| i == id || i == hash);
+    Ok(evs.iter().rev().find(|(_, e)| is(e)).map(|(_, e)| e.clone()))
 }
 
 /// Write a step into the journal after `tip` (`None`: it is read).
@@ -825,13 +832,16 @@ const LOST: &str = "step_lost";
 /// A stored step by the rules of now: masked again when they changed, and all of it looked at again in safe mode, its
 /// snapshot too.
 fn recheck(repo: &Repo, store: &Store, mut step: Stored) -> Result<Stored> {
+    // as it was stored: what a mask or a cut would hide is refused, as for a new step (`journal::check_step`)
+    step.check(repo)?;
     if step.rules != rules(repo) {
         let mut r = Rec::new(&step.kind, &step.summary, std::mem::take(&mut step.data));
         r.attach = std::mem::take(&mut step.attach);
         let r = journal::masked(repo, r)?;
         (step.summary, step.data, step.attach) = (r.summary, r.data, r.attach);
+        step.id = known_as(repo, &step.id);
+        step.check(repo)?;
     }
-    step.check(repo)?;
     if let Some(shot) = &step.shot {
         let there = |git: &crate::git::Git| {
             git.ok(&["cat-file", "-e", &format!("{}^{{tree}}", shot.commit.as_deref().unwrap_or(&shot.tree))])
@@ -843,9 +853,10 @@ fn recheck(repo: &Repo, store: &Store, mut step: Stored) -> Result<Stored> {
                 if !whole {
                     return Err(lost());
                 }
-                if let Some(c) = shot.commit.as_deref().filter(|_| repo.is_safe()) {
-                    let view = store.view(repo, &[c])?;
-                    repo.check_tree_in(&store::reading(&repo.git, &[&view]), &shot.tree, "snapshot")?;
+                // (also without a commit of its own: the step before may have been published by looser rules)
+                if let Some(mut batch) = repo.batch() {
+                    crate::safe::audit::local_tree(l, &repo.git, &shot.tree, &mut batch)?;
+                    batch.done("snapshot")?;
                 }
             }
             _ => {
@@ -1278,7 +1289,7 @@ fn lose(repo: &Repo, store: &Store, id: &str, session: &str, kind: &str, time: O
     // (a caller's time may be anything)
     let time = time.filter(|t| chrono::DateTime::parse_from_rfc3339(t).is_ok()).map_or_else(now, String::from);
     let loss = Loss {
-        id: id.to_string(),
+        id: known_as(repo, id),
         session: clean(repo, session, 120),
         time,
         kind: clean(repo, kind, 120),
@@ -1406,7 +1417,8 @@ impl Reserve {
         }
         let mut r = Reserve::open(dir)?;
         let (single, _) = Reserve::parse(&r.slots()?);
-        for (i, l) in single.into_iter().filter(|(_, l)| l.id == id && !l.recovered) {
+        let hash = digest(id.as_bytes());
+        for (i, l) in single.into_iter().filter(|(_, l)| (l.id == id || l.id == hash) && !l.recovered) {
             r.write(i, serde_json::to_string(&Loss { recovered: true, ..l })?)?;
         }
         Ok(())
@@ -1433,9 +1445,9 @@ pub(crate) fn audit(dir: &Path, batch: &mut crate::safe::Batch<'_>) -> Vec<Shot>
             vec![]
         }
     };
-    for e in entries {
-        batch.at(Some(&format!("pending/{}", e.name)));
-        match spool.read(&spool.pending().join(&e.name)) {
+    let mut look = |at: &str, path: &Path, whole: bool, batch: &mut crate::safe::Batch<'_>| {
+        batch.at(Some(at));
+        match spool.read(path) {
             Ok(Read::Step(s)) => {
                 match serde_json::to_vec(&*s) {
                     Ok(b) => batch.record("event.json", &b),
@@ -1445,15 +1457,41 @@ pub(crate) fn audit(dir: &Path, batch: &mut crate::safe::Batch<'_>) -> Vec<Shot>
                     batch.record_name(name.as_bytes());
                     batch.record(name, bytes);
                 }
-                shots.extend(s.shot);
+                // (one that was never accepted is not published: its snapshot may be gone)
+                shots.extend(s.shot.filter(|_| whole));
             }
             Ok(Read::Gone) => {}
+            // cut off where its process was stopped: what there is of it
+            Ok(Read::Damaged) if !whole => match std::fs::read(path) {
+                Ok(b) => batch.record("event.json", &b),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => batch.failed(b"event.json", "the step cannot be read"),
+            },
             _ => batch.failed(b"event.json", "the step cannot be read"),
         }
+    };
+    for e in entries {
+        look(&format!("pending/{}", e.name), &spool.pending().join(&e.name), true, batch);
     }
-    if let Ok(bytes) = std::fs::read(dir.join(RESERVE)) {
-        batch.at(Some(RESERVE));
-        batch.text("reserve", &String::from_utf8_lossy(&bytes));
+    // steps whose process was stopped while it stored them
+    match std::fs::read_dir(dir.join("tmp")).and_then(|d| d.collect::<std::io::Result<Vec<_>>>()) {
+        Ok(all) => {
+            let mut names: Vec<_> = all.into_iter().map(|e| e.file_name()).collect();
+            names.sort();
+            for n in names.iter().filter(|n| n.to_string_lossy().starts_with("step-")) {
+                look("tmp", &dir.join("tmp").join(n).join("step"), false, batch);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => batch.failed(b"journal-spool", "the folder cannot be read"),
+    }
+    batch.at(Some(RESERVE));
+    match std::fs::read(dir.join(RESERVE)) {
+        Ok(bytes) => {
+            batch.text("reserve", &String::from_utf8_lossy(&bytes));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => batch.failed(b"reserve", "the notes on lost steps cannot be read"),
     }
     batch.at(None);
     shots
