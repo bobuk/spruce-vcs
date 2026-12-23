@@ -5,6 +5,7 @@ mod collide;
 mod color;
 mod explain;
 mod merge_cache;
+mod native;
 mod pricing;
 mod print;
 mod run;
@@ -807,7 +808,8 @@ enum JournalCmd {
         #[arg(long)]
         stat: bool,
     },
-    /// Re-import prompts and replies from the agent transcript that the journal lacks; recount token usage
+    /// Re-import from the agent's session history (Claude Code, Codex, Antigravity, Pi) the steps the journal lacks;
+    /// recount token usage
     Resync {
         #[arg(long, conflicts_with = "all")]
         session: Option<String>,
@@ -1002,14 +1004,14 @@ enum ServeCmd {
 
 #[derive(Subcommand)]
 enum AgentCmd {
-    /// Install journal hooks and the skill for an agent (claude, codex, gemini, cursor)
+    /// Install journal hooks and the skill for an agent (claude, codex, antigravity, pi, cursor, gemini)
     Install {
         agent: String,
         /// Write .claude/settings.local.json instead of settings.json (claude only)
         #[arg(long, conflicts_with = "global")]
         local: bool,
-        /// Install into the user's config (~/.claude or $CLAUDE_CONFIG_DIR, $CODEX_HOME or ~/.codex, ~/.gemini,
-        /// ~/.cursor); acts only in spruce repos
+        /// Install into the user's config (~/.claude or $CLAUDE_CONFIG_DIR, $CODEX_HOME or ~/.codex, ~/.gemini/config
+        /// for antigravity, $PI_CODING_AGENT_DIR or ~/.pi/agent, ~/.cursor, ~/.gemini); acts only in spruce repos
         #[arg(long)]
         global: bool,
         /// Call this binary by absolute path from hooks
@@ -1048,7 +1050,7 @@ enum AgentCmd {
         #[arg(last = true)]
         extra: Vec<String>,
     },
-    /// Hook entry point (reads the agent's hook JSON on stdin; claude, codex, gemini, cursor)
+    /// Hook entry point (reads the agent's hook JSON on stdin; claude, codex, antigravity, pi, cursor, gemini)
     Hook { agent: String },
     /// Import the agent transcript into the journal and push it (run by hooks)
     #[command(hide = true)]

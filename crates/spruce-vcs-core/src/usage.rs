@@ -4,6 +4,10 @@
 //! tier), `data.stream` says where they were read from ("main" = the session transcript, otherwise the path
 //! of a subagent transcript). Events of the main stream hold increments; an event with `reset: true`
 //! replaces everything its stream recorded before (resync, subagent transcripts are always read whole).
+//!
+//! What an agent does not report is unknown, not zero: a row names the counters its requests lack (`missing`), and a
+//! session whose agent talked but reported nothing is [`Unmeasured`]. Sums say whether they are all there is
+//! ([`Status`]).
 
 use crate::error::{Error, Result, USAGE};
 use crate::journal::{self, Event, Rec, record};
@@ -15,6 +19,9 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 pub const MAIN_STREAM: &str = "main";
+
+/// The counters a request may lack, as [`Row::missing`] names them (`cache_write` covers both kinds of cache writes).
+pub const COUNTERS: [&str; 4] = ["input", "output", "cache_write", "cache_read"];
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -74,6 +81,11 @@ impl Tokens {
         }
     }
 
+    /// The counters `message.usage` of a transcript line should have and does not.
+    pub fn missing_in(u: &Value) -> Vec<String> {
+        ["input", "output"].into_iter().filter(|k| !u[format!("{k}_tokens")].is_u64()).map(String::from).collect()
+    }
+
     /// What `self` has beyond `seen`, field by field; `seen` becomes the maximum of both.
     pub fn take_new(&self, seen: &mut Tokens) -> Tokens {
         let d = |a: u64, b: &mut u64| {
@@ -95,18 +107,21 @@ impl Tokens {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     pub model: String,
-    /// Price tier other than the standard one: "fast", "long" (long-context prices)
+    /// Price tier other than the standard one: "fast", "long" (long-context prices), "fast+long"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
     #[serde(default)]
     pub branch: Option<String>,
     #[serde(flatten)]
     pub tokens: Tokens,
+    /// Counters ([`COUNTERS`]) these requests were reported without: their zeros mean "unknown".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
 
 impl Row {
     fn same(&self, o: &Row) -> bool {
-        self.model == o.model && self.tier == o.tier && self.branch == o.branch
+        self.model == o.model && self.tier == o.tier && self.branch == o.branch && self.missing == o.missing
     }
 }
 
@@ -123,8 +138,23 @@ pub fn canon(rows: &[Row]) -> Vec<Row> {
         merge_row(&mut out, r.clone());
     }
     out.retain(|r| r.tokens != Tokens::default());
-    out.sort_by(|a, b| (&a.model, &a.tier, &a.branch).cmp(&(&b.model, &b.tier, &b.branch)));
+    out.sort_by(|a, b| (&a.model, &a.tier, &a.branch, &a.missing).cmp(&(&b.model, &b.tier, &b.branch, &b.missing)));
     out
+}
+
+/// What `all` has beyond `counted`; `None` when it does not contain it (something was counted otherwise).
+pub fn rows_beyond(all: &[Row], counted: &[Row]) -> Option<Vec<Row>> {
+    let (mut rest, counted) = (canon(all), canon(counted));
+    for c in &counted {
+        let t = &mut rest.iter_mut().find(|r| r.same(c))?.tokens;
+        t.input = t.input.checked_sub(c.tokens.input)?;
+        t.output = t.output.checked_sub(c.tokens.output)?;
+        t.cache_write = t.cache_write.checked_sub(c.tokens.cache_write)?;
+        t.cache_write_1h = t.cache_write_1h.checked_sub(c.tokens.cache_write_1h)?;
+        t.cache_read = t.cache_read.checked_sub(c.tokens.cache_read)?;
+        t.requests = t.requests.checked_sub(c.tokens.requests)?;
+    }
+    Some(canon(&rest))
 }
 
 // ---------- pricing ----------
@@ -154,12 +184,13 @@ impl Price {
     }
 }
 
-/// Prices of one model: standard, above a prompt-length threshold, and fast mode.
+/// Prices of one model: standard, above a prompt-length threshold, fast mode, and both at once.
 #[derive(Clone, Copy, Debug)]
 pub struct ModelPrice {
     pub base: Price,
     pub long: Option<(u64, Price)>,
     pub fast: Option<Price>,
+    pub fast_long: Option<Price>,
 }
 
 /// `[pricing."<model>"]` in the config: USD per million tokens. Fields left out keep the built-in price; for
@@ -192,6 +223,8 @@ pub struct Pricing {
     builtin: Vec<(Vec<String>, ModelPrice)>,
     overrides: Vec<(String, PriceOverride)>,
     normalize: fn(&str) -> String,
+    /// (model ids, from when (ms), price): announced changes of the built-in prices, the earliest first.
+    changes: Vec<(Vec<String>, i64, ModelPrice)>,
 }
 
 /// Model ids as they are: lower-cased and trimmed.
@@ -206,7 +239,14 @@ impl Pricing {
         normalize: fn(&str) -> String,
         cfg: &BTreeMap<String, PriceOverride>,
     ) -> Pricing {
-        Pricing { builtin, overrides: cfg.iter().map(|(k, v)| (normalize(k), v.clone())).collect(), normalize }
+        let overrides = cfg.iter().map(|(k, v)| (normalize(k), v.clone())).collect();
+        Pricing { builtin, overrides, normalize, changes: vec![] }
+    }
+
+    /// The same with built-in prices that change at a given time (epoch ms), the earliest change first.
+    pub fn changing(mut self, changes: Vec<(Vec<String>, i64, ModelPrice)>) -> Pricing {
+        self.changes = changes;
+        self
     }
 
     /// Only the config's `[pricing]` table.
@@ -214,39 +254,61 @@ impl Pricing {
         Pricing::new(vec![], plain_id, &repo.config.pricing)
     }
 
+    /// The prices of a model now.
     pub fn model(&self, model: &str) -> Option<ModelPrice> {
+        self.model_at(model, chrono::Utc::now().timestamp_millis())
+    }
+
+    /// The prices of a model at a time (epoch ms).
+    pub fn model_at(&self, model: &str, at: i64) -> Option<ModelPrice> {
         let id = (self.normalize)(model);
-        let builtin = self.builtin.iter().find(|(ids, _)| ids.contains(&id)).map(|(_, p)| *p);
+        let listed = self.builtin.iter().find(|(ids, _)| ids.contains(&id)).map(|(_, p)| *p);
+        let changed = self.changes.iter().rfind(|(ids, from, _)| *from <= at && ids.contains(&id)).map(|(.., p)| *p);
+        let builtin = changed.or(listed);
         match self.overrides.iter().find(|(k, _)| *k == id) {
             None => builtin,
-            Some((_, o)) => Some(ModelPrice {
-                base: o.over(builtin.map(|b| b.base))?,
-                long: builtin.and_then(|b| b.long),
-                fast: builtin.and_then(|b| b.fast),
-            }),
+            Some((_, o)) => {
+                let base = o.over(builtin.map(|b| b.base))?;
+                Some(ModelPrice {
+                    base,
+                    long: builtin.and_then(|b| b.long),
+                    // the only price there is, is the one given
+                    fast: Some(builtin.and_then(|b| b.fast).unwrap_or(base)),
+                    fast_long: builtin.and_then(|b| b.fast_long),
+                })
+            }
         }
     }
 
     pub fn price(&self, model: &str, tier: Option<&str>) -> Option<Price> {
-        let mp = self.model(model)?;
-        Some(match tier {
-            Some("fast") => mp.fast.unwrap_or(mp.base),
-            Some("long") => mp.long.map(|(_, p)| p).unwrap_or(mp.base),
-            _ => mp.base,
-        })
+        self.price_at(model, tier, chrono::Utc::now().timestamp_millis())
+    }
+
+    /// `None`: no price is known, for the model or for this tier of it.
+    pub fn price_at(&self, model: &str, tier: Option<&str>, at: i64) -> Option<Price> {
+        let mp = self.model_at(model, at)?;
+        match tier {
+            Some("fast") => mp.fast,
+            Some("long") => Some(mp.long.map(|(_, p)| p).unwrap_or(mp.base)),
+            Some("fast+long") => mp.fast_long,
+            _ => Some(mp.base),
+        }
     }
 
     pub fn cost(&self, r: &Row) -> Option<f64> {
         self.price(&r.model, r.tier.as_deref()).map(|p| p.cost(&r.tokens))
     }
 
-    /// Price tier of one request: fast mode, or a prompt above the model's long-context threshold.
+    /// Price tier of one request: fast mode, a prompt above the model's long-context threshold, or both.
     pub fn tier(&self, model: &str, usage: &Value, t: &Tokens) -> Option<String> {
-        if usage["speed"].as_str() == Some("fast") {
-            return Some("fast".into());
-        }
-        let (threshold, _) = self.model(model)?.long?;
-        (t.prompt() > threshold).then(|| "long".into())
+        let long = self.model(model).and_then(|m| m.long).is_some_and(|(threshold, _)| t.prompt() > threshold);
+        let tier = match (usage["speed"].as_str() == Some("fast"), long) {
+            (true, true) => "fast+long",
+            (true, false) => "fast",
+            (false, true) => "long",
+            (false, false) => return None,
+        };
+        Some(tier.into())
     }
 }
 
@@ -333,20 +395,87 @@ pub fn session_entries(session: &str, evs: &[(String, Event)]) -> Vec<Entry> {
     streams.into_iter().flat_map(|(_, v)| v).collect()
 }
 
+/// A session whose agent worked without its tokens ever being reported.
+#[derive(Clone, Debug)]
+pub struct Unmeasured {
+    pub session: String,
+    /// The branches it worked on.
+    pub branches: Vec<String>,
+}
+
+/// What is known of the usage of some sessions, and which of them nothing is known of.
+#[derive(Default)]
+pub struct Counted {
+    pub entries: Vec<Entry>,
+    pub unmeasured: Vec<Unmeasured>,
+}
+
+/// The session, when a model answered in it (since `since_ms`) and no event has its token counts.
+pub fn unmeasured(session: &str, evs: &[(String, Event)], since_ms: Option<i64>) -> Option<Unmeasured> {
+    let mut found: Option<Unmeasured> = None;
+    for (_, e) in evs {
+        match e.kind.as_str() {
+            "usage" => return None,
+            "message" | "stop" if since_ms.is_none_or(|c| ts_ms(&e.time) >= c) => {
+                let u = found.get_or_insert_with(|| Unmeasured { session: session.to_string(), branches: vec![] });
+                if let Some(b) = &e.branch
+                    && !u.branches.contains(b)
+                {
+                    u.branches.push(b.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// Usage of the given sessions (all when `None`); sessions idle since before `since_ms` are skipped.
 pub fn entries(repo: &Repo, only: Option<&[String]>, since_ms: Option<i64>) -> Result<Vec<Entry>> {
-    let mut out = vec![];
+    Ok(counted(repo, only, since_ms)?.entries)
+}
+
+/// [`entries`], and the sessions that have none though an agent worked in them.
+pub fn counted(repo: &Repo, only: Option<&[String]>, since_ms: Option<i64>) -> Result<Counted> {
+    let mut out = Counted::default();
     let keep = |s: &str, tip: &journal::Event| {
         // a day of slack: events imported late carry the transcript's time
         only.is_none_or(|o| o.iter().any(|x| x == s)) && since_ms.is_none_or(|c| ts_ms(&tip.time) >= c - 86_400_000)
     };
     for (s, evs) in journal::all_events_where(repo, keep)? {
-        out.extend(session_entries(&s, &evs));
+        out.entries.extend(session_entries(&s, &evs));
+        out.unmeasured.extend(unmeasured(&s, &evs, since_ms));
     }
     if let Some(c) = since_ms {
-        out.retain(|e| ts_ms(&e.time) >= c);
+        out.entries.retain(|e| ts_ms(&e.time) >= c);
     }
     Ok(out)
+}
+
+impl Counted {
+    /// Only what was done for this branch.
+    pub fn on_branch(mut self, branch: &str) -> Counted {
+        self.entries.retain(|e| e.row.branch.as_deref() == Some(branch));
+        self.unmeasured.retain(|u| u.branches.iter().any(|b| b == branch));
+        self.unmeasured.iter_mut().for_each(|u| u.branches = vec![branch.to_string()]);
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.unmeasured.is_empty()
+    }
+}
+
+/// How much of a sum is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// All of it: a zero is a measured zero.
+    Complete,
+    /// A part: the sum is at least this.
+    Partial,
+    /// Nothing: the sum is zero because nothing was reported (or, of a cost, because no price is known).
+    Unknown,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -356,18 +485,140 @@ pub struct Group {
     pub cost: f64,
     /// Tokens of models without a price.
     pub unpriced: u64,
+    /// Counters some requests were reported without ([`COUNTERS`]).
+    pub missing: Vec<String>,
+    /// Sessions of which no tokens are known.
+    pub unmeasured: u64,
+    /// Which of [`COUNTERS`] some request did report.
+    reported: [bool; 4],
+    /// Some tokens have a price.
+    priced: bool,
+    /// Something that costs is not in `cost`.
+    cost_gap: bool,
 }
 
 impl Group {
+    fn add(&mut self, row: &Row, price: Option<&Price>) {
+        self.tokens.add(&row.tokens);
+        for (i, c) in COUNTERS.iter().enumerate() {
+            if !row.missing.iter().any(|m| m == c) {
+                self.reported[i] = true;
+            } else if !self.missing.iter().any(|m| m == c) {
+                self.missing.push(c.to_string());
+            }
+        }
+        let Some(p) = price else {
+            self.unpriced += row.tokens.total();
+            self.cost_gap = true;
+            return;
+        };
+        self.cost += p.cost(&row.tokens);
+        // cache writes that are not told apart are in the input: that matters only when they cost something else
+        self.cost_gap |= row.missing.iter().any(|m| m != "cache_write" || p.cache_write != p.input);
+        self.priced |= row.tokens.total() > 0 || row.missing.is_empty();
+    }
+
+    fn lacks(&self, counter: &str) -> bool {
+        self.missing.iter().any(|m| m == counter)
+    }
+
+    /// Of one of [`COUNTERS`].
+    pub fn counter_status(&self, counter: &str) -> Status {
+        let reported = COUNTERS.iter().position(|c| *c == counter).is_some_and(|i| self.reported[i]);
+        let gap = self.unmeasured > 0 || self.lacks(counter);
+        match (reported, gap) {
+            (_, false) => Status::Complete,
+            (true, true) => Status::Partial,
+            (false, true) => Status::Unknown,
+        }
+    }
+
+    /// Of all tokens together. Cache writes an agent does not tell apart are counted as input: they miss from the
+    /// split, not from the sum.
+    pub fn tokens_status(&self) -> Status {
+        let each = ["input", "output", "cache_read"].map(|c| self.counter_status(c));
+        if each.iter().all(|s| *s == Status::Complete) {
+            Status::Complete
+        } else if each.iter().all(|s| *s == Status::Unknown) {
+            Status::Unknown
+        } else {
+            Status::Partial
+        }
+    }
+
+    pub fn cost_status(&self) -> Status {
+        match (self.priced, self.cost_gap || self.unmeasured > 0) {
+            (_, false) => Status::Complete,
+            (true, true) => Status::Partial,
+            (false, true) => Status::Unknown,
+        }
+    }
+
+    /// For people: `12k`, `12k+` (at least that) or `?`.
+    pub fn show(&self, counters: &[&str]) -> String {
+        let t = &self.tokens;
+        let n = |c: &str| match c {
+            "input" => t.input,
+            "output" => t.output,
+            "cache_write" => t.cache_write + t.cache_write_1h,
+            _ => t.cache_read,
+        };
+        let each: Vec<Status> = counters.iter().map(|c| self.counter_status(c)).collect();
+        shown(&fmt_tokens(counters.iter().map(|c| n(c)).sum()), &each)
+    }
+
+    /// All tokens for people, as in [`Group::show`].
+    pub fn show_total(&self) -> String {
+        shown(&fmt_tokens(self.tokens.total()), &[self.tokens_status()])
+    }
+
+    /// The cost for people: `~$1.23`, `~$1.23+` (at least that), `unpriced` or `?` (no tokens known).
+    pub fn show_cost(&self) -> String {
+        match self.cost_status() {
+            Status::Unknown if self.unpriced > 0 => "unpriced".into(),
+            s => shown(&fmt_cost(self.cost), &[s]),
+        }
+    }
+
     pub fn json(&self, key_name: &str) -> Value {
-        let mut v = serde_json::to_value(self.tokens).unwrap_or(json!({}));
+        let t = &self.tokens;
+        let n = |counter: &str, n: u64| match self.counter_status(counter) {
+            Status::Unknown => Value::Null,
+            _ => json!(n),
+        };
+        let mut v = json!({
+            "input": n("input", t.input),
+            "output": n("output", t.output),
+            "cache_write": n("cache_write", t.cache_write),
+            "cache_write_1h": n("cache_write", t.cache_write_1h),
+            "cache_read": n("cache_read", t.cache_read),
+            "requests": t.requests,
+            "total_tokens": t.total(),
+            "tokens_status": self.tokens_status(),
+            "cost_usd": round(self.cost),
+            "cost_status": self.cost_status(),
+        });
         v[key_name] = json!(self.key);
-        v["total_tokens"] = json!(self.tokens.total());
-        v["cost_usd"] = json!(round(self.cost));
         if self.unpriced > 0 {
             v["unpriced_tokens"] = json!(self.unpriced);
         }
+        if !self.missing.is_empty() {
+            v["missing_counters"] = json!(self.missing);
+        }
+        if self.unmeasured > 0 {
+            v["unmeasured_sessions"] = json!(self.unmeasured);
+        }
         v
+    }
+}
+
+fn shown(n: &str, parts: &[Status]) -> String {
+    if parts.iter().all(|s| *s == Status::Complete) {
+        n.into()
+    } else if parts.iter().all(|s| *s == Status::Unknown) {
+        "?".into()
+    } else {
+        format!("{n}+")
     }
 }
 
@@ -394,25 +645,38 @@ pub fn model_label(r: &Row) -> String {
 }
 
 pub fn report(pricing: &Pricing, entries: &[Entry]) -> Report {
+    summed(pricing, entries, &[])
+}
+
+/// [`report`] of what is known and of the sessions nothing is known of.
+pub fn report_of(pricing: &Pricing, counted: &Counted) -> Report {
+    summed(pricing, &counted.entries, &counted.unmeasured)
+}
+
+fn summed(pricing: &Pricing, entries: &[Entry], unmeasured: &[Unmeasured]) -> Report {
     let mut rep = Report::default();
     let mut groups: [BTreeMap<String, Group>; 3] = Default::default();
+    fn group(m: &mut BTreeMap<String, Group>, k: String) -> &mut Group {
+        m.entry(k.clone()).or_insert_with(|| Group { key: k, ..Default::default() })
+    }
     for e in entries {
-        let cost = pricing.cost(&e.row);
-        if cost.is_none() && !rep.unpriced_models.contains(&e.row.model) {
+        let price = pricing.price_at(&e.row.model, e.row.tier.as_deref(), ts_ms(&e.time));
+        if price.is_none() && !rep.unpriced_models.contains(&e.row.model) {
             rep.unpriced_models.push(e.row.model.clone());
         }
         let keys = [model_label(&e.row), e.row.branch.clone().unwrap_or_else(|| NO_BRANCH.into()), e.session.clone()];
-        let targets = groups
-            .iter_mut()
-            .zip(keys)
-            .map(|(g, k)| g.entry(k.clone()).or_insert_with(|| Group { key: k, ..Default::default() }));
-        for g in targets.chain(std::iter::once(&mut rep.total)) {
-            g.tokens.add(&e.row.tokens);
-            match cost {
-                Some(c) => g.cost += c,
-                None => g.unpriced += e.row.tokens.total(),
-            }
+        for (m, k) in groups.iter_mut().zip(keys) {
+            group(m, k).add(&e.row, price.as_ref());
         }
+        rep.total.add(&e.row, price.as_ref());
+    }
+    for u in unmeasured {
+        let none = [NO_BRANCH.to_string()];
+        for b in if u.branches.is_empty() { &none[..] } else { &u.branches[..] } {
+            group(&mut groups[1], b.clone()).unmeasured += 1;
+        }
+        group(&mut groups[2], u.session.clone()).unmeasured += 1;
+        rep.total.unmeasured += 1;
     }
     let sorted = |m: BTreeMap<String, Group>| {
         let mut v: Vec<Group> = m.into_values().collect();
@@ -473,13 +737,13 @@ pub fn parse_since(s: &str) -> Result<i64> {
     chrono::DateTime::parse_from_rfc3339(s).map(|t| t.timestamp_millis()).map_err(|_| bad())
 }
 
-fn breakdown(t: &Tokens) -> String {
-    let mut parts = vec![format!("input {}", fmt_tokens(t.input)), format!("output {}", fmt_tokens(t.output))];
-    if t.cache_write + t.cache_write_1h > 0 {
-        parts.push(format!("cache write {}", fmt_tokens(t.cache_write + t.cache_write_1h)));
-    }
-    if t.cache_read > 0 {
-        parts.push(format!("cache read {}", fmt_tokens(t.cache_read)));
+fn breakdown(g: &Group) -> String {
+    let mut parts = vec![format!("input {}", g.show(&["input"])), format!("output {}", g.show(&["output"]))];
+    for (c, label) in [("cache_write", "cache write"), ("cache_read", "cache read")] {
+        let n = g.show(&[c]);
+        if n != "0" {
+            parts.push(format!("{label} {n}"));
+        }
     }
     parts.join(" · ")
 }
@@ -488,20 +752,32 @@ fn table(title: &str, groups: &[Group], limit: usize, short_keys: bool) -> Strin
     let mut s = format!("\n{:<34} {:>8} {:>8} {:>10} {:>10}\n", title, "input", "output", "cache", "est. cost");
     for g in groups.iter().take(limit) {
         let key = if short_keys { crate::journal_store::short_id(&g.key) } else { &g.key };
-        let cost = if g.unpriced > 0 && g.cost == 0.0 { "unpriced".into() } else { fmt_cost(g.cost) };
         s.push_str(&format!(
             "  {:<32} {:>8} {:>8} {:>10} {:>10}\n",
             crate::util::one_line(key, 32),
-            fmt_tokens(g.tokens.input),
-            fmt_tokens(g.tokens.output),
-            fmt_tokens(g.tokens.cache_write + g.tokens.cache_write_1h + g.tokens.cache_read),
-            cost
+            g.show(&["input"]),
+            g.show(&["output"]),
+            g.show(&["cache_write", "cache_read"]),
+            g.show_cost()
         ));
     }
     if groups.len() > limit {
         s.push_str(&format!("  … {} more\n", groups.len() - limit));
     }
     s
+}
+
+/// What is not in the sums, for people (`None`: nothing).
+pub fn gaps(rep: &Report) -> Option<String> {
+    let mut parts = vec![];
+    if rep.total.unmeasured > 0 {
+        parts.push(format!("{} session(s) without any token counts", rep.total.unmeasured));
+    }
+    if !rep.total.missing.is_empty() {
+        let names = rep.total.missing.join(", ").replace('_', " ");
+        parts.push(format!("some requests were reported without: {names}"));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// `spruce usage`: tokens and estimated cost, by model, branch and session.
@@ -523,12 +799,11 @@ pub fn cmd(
         Some(g) => Some(vec![journal::resolve_session(repo, Some(g.clone()))?]),
         None => None,
     };
-    let mut es = entries(repo, only.as_deref(), since_ms)?;
+    let mut all = counted(repo, only.as_deref(), since_ms)?;
     if let Some(b) = &branch {
-        es.retain(|e| e.row.branch.as_deref() == Some(b.as_str()));
+        all = all.on_branch(b);
     }
-
-    let rep = report(pricing, &es);
+    let rep = report_of(pricing, &all);
 
     let one = match only.as_deref() {
         Some([s]) => Some(s),
@@ -544,19 +819,21 @@ pub fn cmd(
     if let Some(s) = one {
         scope.push(format!("session {s}"));
     }
-    let t = &rep.total.tokens;
     let mut human = format!(
         "usage{}\ntokens  {}  ({}) · {} requests\ncost    {} (estimate from list prices; override with [pricing.\"<model>\"] in .spruce/config.toml)\n",
         if scope.is_empty() { String::new() } else { format!(" · {}", scope.join(" · ")) },
-        fmt_tokens(t.total()),
-        breakdown(t),
-        t.requests,
-        fmt_cost(rep.total.cost)
+        rep.total.show_total(),
+        breakdown(&rep.total),
+        rep.total.tokens.requests,
+        rep.total.show_cost()
     );
+    if let Some(g) = gaps(&rep) {
+        human.push_str(&format!("not all is known (`+`: at least that much, `?`: not reported): {g}\n"));
+    }
     if !rep.unpriced_models.is_empty() {
         human.push_str(&format!("no price for: {} (tokens counted, cost left out)\n", rep.unpriced_models.join(", ")));
     }
-    if es.is_empty() {
+    if all.is_empty() {
         human =
             "no usage recorded yet (it is read from agent transcripts; `spruce journal resync --all` backfills)".into();
     } else {
@@ -576,9 +853,10 @@ pub fn cmd(
         "by_branch": rep.by_branch.iter().map(|g| g.json("branch")).collect::<Vec<_>>(),
         "by_session": rep.by_session.iter().map(|g| g.json("session")).collect::<Vec<_>>(),
         "unpriced_models": rep.unpriced_models,
+        "unmeasured_sessions": all.unmeasured.iter().map(|u| &u.session).collect::<Vec<_>>(),
     });
     let mut out = Out::new(human, data);
-    if es.is_empty() {
+    if all.entries.is_empty() {
         out = out.next("spruce journal resync --all");
     }
     Ok(out)
