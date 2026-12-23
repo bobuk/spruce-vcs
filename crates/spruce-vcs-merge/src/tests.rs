@@ -392,6 +392,9 @@ fn an_incremental_parse_is_a_fresh_parse_on_the_corpus() {
     let mut checked = 0;
     for d in std::fs::read_dir(&root).unwrap() {
         let dir = d.unwrap().path();
+        if dir.ends_with("langs1") {
+            continue; // recorded merges: `tests/langs1_replay.rs`
+        }
         let mut texts = vec![];
         let mut ext = String::new();
         for f in std::fs::read_dir(&dir).unwrap() {
