@@ -1191,7 +1191,9 @@ fn an_existing_project_moves_over_as_the_page_says() {
     // the example of the whole people file allows the same agent, and the changelog's
     let who = page.split("\n### Who may land").nth(1).unwrap();
     let changes = doc("CHANGELOG.md");
-    let changes = toml_blocks(changes.split("\n## ").nth(1).unwrap());
+    // (in the section of the version that brought it, whatever came above it since)
+    let brought = changes.split("\n## ").find(|v| v.contains("[merge]\n") && v.contains("[[people]]"));
+    let changes = toml_blocks(brought.unwrap());
     assert!(changes[0].contains("[merge]\nagent = true\n"), "{changes:?}");
     let ann = "[[people]]\nname = \"Ann\"\nemail = \"ann@example.com\"\n\n";
     for (i, text) in [toml_blocks(who).remove(0), format!("{ann}{}", changes[1])].iter().enumerate() {
