@@ -1003,6 +1003,15 @@ matched by `*.json` (package-lock.json) still goes to the lock driver.
 | C++ | `*.cc` `*.cpp` `*.cxx` `*.hpp` `*.hh` `*.hxx` `*.h` | as C; methods, constructors, destructors, classes, namespaces, templates | `cpp` | strict; preprocessor and `*.h`: below |
 | C# | `*.cs` | namespaces, types, methods, constructors, properties, fields, `using` directives | `csharp` | strict; preprocessor: below |
 | PHP | `*.php` | functions, classes, interfaces, traits, enums, methods, properties, namespaces, `use` declarations | `php` | strict |
+| Scala | `*.scala` `*.sbt` | classes, traits, objects, enums, methods, values, types, givens, extensions, imports; bodies in braces or by indentation | `scala` | strict; statements and values keep their order |
+| Dart | `*.dart` | classes, mixins, extensions, enums, methods, constructors, getters, setters, operators, fields, functions, typedefs, imports | `dart` | strict |
+| Elixir | `*.ex` `*.exs` | modules, protocols, functions and macros by name and number of arguments, tests, `alias`, `import` and `require` | `elixir` | strict; the clauses of one function are one declaration |
+| Zig | `*.zig` | functions, constants, variables, structs, enums, unions, their fields and functions, tests | `zig` | strict; fields of packed and extern containers keep their order |
+| Bash, shell | `*.sh` `*.bash` | functions; the commands between them stay runs in their order | `bash` | strict |
+| Markdown | `*.md` `*.markdown` | sections, from a heading to the next one of the same or a higher rank, and the sections inside them | `markdown` | strict; two new sections at one place are a conflict |
+| HCL (Terraform) | `*.tf` `*.tfvars` `*.hcl` | blocks by all their labels, nested blocks, arguments | `hcl` | strict; a module's `source` and `version` are one thing; not `.terraform.lock.hcl` |
+| Haskell | `*.hs` | functions with their signatures and equations, data types, classes, instances and their methods, imports | `haskell` | strict; code that needs CPP to parse stays git's |
+| R | `*.R` `*.r` | functions, values, `test_that` blocks; other commands stay in their order | `r` | strict |
 
 - added on one side: taken; added on both sides under different names: both kept (ours first, then theirs, after the
   declaration they follow);
@@ -1040,9 +1049,9 @@ pull` output (`structural`), in the branch's metadata and as a "structural merge
 `[merge] structural = "off"` keeps plain line merges; `"mergiraf"` uses [mergiraf](https://mergiraf.org) instead when it
 is installed (it is GPL-licensed and never bundled).
 
-**The strict languages** (Java, Kotlin, Swift, C, C++, C#, PHP) have overloads, nested scopes and conditional
-compilation, so a declaration is known by its scope, its kind and the parts of its signature that tell overloads
-apart (Java `method f(int)`, Swift `func f(at:Int)`), and more is asked of a merge. The line merge stands, byte for
+**The strict languages** (all but the first nine of the table) have overloads, nested scopes, conditional compilation or
+statements between their declarations, so a declaration is known by its scope, its kind and the parts of its signature
+that tell overloads apart (Java `method f(int)`, Swift `func f(at:Int)`, Elixir `def f/2`), and more is asked of a merge. The line merge stands, byte for
 byte with its markers and exit code, when
 
 - one of the three versions does not parse without an error, or holds conflict markers or a NUL byte, or they mix line
@@ -1054,6 +1063,8 @@ byte with its markers and exit code, when
   else added at one place is kept from both sides, ours first;
 - an import was edited on one side and edited otherwise or removed on the other, or a side each changed one of several
   constants (`#define`) that stand together, such as the parts of a version;
+- what runs from top to bottom would come from both sides at one place: commands of a script, Scala values, module
+  attributes of Elixir, clauses of one Elixir function, equations of one Haskell function;
 - the result, parsed again, has an error, or lost, doubled, changed or moved a declaration or a comment.
 
 What a merge by declarations does not see in these languages: whether the merged program compiles or means the same.
@@ -1068,6 +1079,17 @@ place among `#include`, `#define` and `#undef` is not given makes the line merge
 once macros are expanded: a macro in place of a keyword or a brace, and `extern "C" {` opened and closed in two
 `#ifdef __cplusplus` blocks. In such C and C++ code (in projects we tried, 18 to 75 % of the files) the merge is git's.
 
+**Markdown.** A section is a heading, `## Name` or underlined, and all up to the next heading of the same or a higher rank;
+sections of a lower rank are inside it, and what stands before the first heading is a piece of its own. Headings in
+code blocks, quotes, lists and HTML are text. Each side may work in another section, remove one, or add one where the
+other side adds none. Two new sections at one place, a heading that is there twice in one parent and was changed on both
+sides, and changes of both sides to the text of one section (two entries in one list of a changelog) are for a person:
+the first two leave git's result, the last one a conflict in that section only. So the versions of a `CHANGELOG.md` and
+the entries in them keep their order.
+
+**YAML and SQL** are not merged by declarations, nor are HTML, CSS and others:
+[docs/langs2-report.md](docs/langs2-report.md) has every candidate with the reason.
+
 **`*.h` files** can be C or C++. The driver takes the one grammar that reads all three versions without an error.
 When both do, they must see the same declarations with the same boundaries; when they do not, or neither reads all
 three, the line merge stands. In a build with only one of `c` and `cpp`, that one is tried.
@@ -1080,8 +1102,9 @@ line stays the same, so clones with other builds share it. For example only Kotl
 cargo install --locked spruce-vcs --no-default-features --features kotlin,java,json
 ```
 
-What the seven strict languages add to the binary and to its build time, and how they did on real merges, is in
-[docs/langs1-report.md](docs/langs1-report.md).
+What the strict languages add to the binary and to its build time, and how they did on real merges, is in
+[docs/langs1-report.md](docs/langs1-report.md) (Java to PHP) and [docs/langs2-report.md](docs/langs2-report.md) (Scala to R,
+with the languages that were looked at and left out). How to add one: [docs/adding-a-language.md](docs/adding-a-language.md).
 
 A merge train merges the same three versions of a file several times (a gate, a check, the Batch itself). The driver
 keeps each result in `<common git dir>/spruce/merge-cache/` (at most 256 entries; the oldest go first), keyed by the

@@ -15,11 +15,12 @@ refused, and the line merge kept, when it does not parse, keeps a line a wrong n
 lines to settle than the line merge.
 
 Languages, one cargo feature each (all on by default): `javascript` (and JSX), `typescript` (and TSX), `python`,
-`rust`, `go`, `lua`, `ruby`, `json`, `toml`, `java`, `kotlin`, `swift`, `c`, `cpp`, `csharp`, `php`. `PATTERNS` are the
+`rust`, `go`, `lua`, `ruby`, `json`, `toml`, `java`, `kotlin`, `swift`, `c`, `cpp`, `csharp`, `php`, `scala`,
+`dart`, `elixir`, `zig`, `bash`, `markdown` (sections by headings), `hcl` (Terraform), `haskell`, `r`. `PATTERNS` are the
 file patterns of all of them; `Lang::all()` are those of this build. A `.h` file is read as C or as C++: with the one
 grammar that reads all three versions.
 
-Java, Kotlin, Swift, C, C++, C# and PHP are strict (`Lang::is_strict`): the line merge stands, byte for byte, when a
+All from `java` on are strict (`Lang::is_strict`): the line merge stands, byte for byte, when a
 version does not parse without an error, when a declaration, an overload or an `#if` branch is ambiguous, when the order
 of two additions could matter, or when the parsed result lost, doubled or moved something. No macro is expanded, no
 type looked up, nothing compiled. The [README of spruce](https://github.com/bobuk/spruce-vcs#code-merges-by-declarations)
@@ -38,6 +39,7 @@ match r.how {
 ```
 
 `cargo run --release -p spruce-vcs-merge --example replay -- <repo>` replays the merges of a repository's history and
-reports how many conflicts the structural merge resolves.
+reports how many conflicts the structural merge resolves. [How to add a
+language](https://github.com/bobuk/spruce-vcs/blob/main/docs/adding-a-language.md).
 
 License: MIT.
