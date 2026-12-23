@@ -3,9 +3,11 @@ name = "cm/journalgc-02"
 author = "CM"
 created = "2026-12-23T23:31:54Z"
 base = "ab4aa189028882a2ab044cdba91e0c0c5e813762"
-status = "open"
+status = "merged"
 head = "53aaa3212e1214d3ff86a815f0d9afd729134ff5"
 ready_head = "53aaa3212e1214d3ff86a815f0d9afd729134ff5"
+merged_as = "316c4297fa26031875b2e522e49c95ca4f945baa"
+merged_by = "CM <cm@localhost>"
 external_id = "journalgc#02"
 
 [[revisions]]
