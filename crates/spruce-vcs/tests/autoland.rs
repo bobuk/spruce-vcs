@@ -417,13 +417,15 @@ impl Skill {
     }
 }
 
+type Checks<'a> = Box<dyn FnMut(usize, &str) -> Check + 'a>;
+
 /// One who does what the instructions say, and nothing else.
 struct Agent<'a> {
     w: &'a World,
     dir: PathBuf,
     skill: Skill,
     /// The result of the n-th run of the checks (from 1), at this head.
-    checks: Box<dyn FnMut(usize, &str) -> Check + 'a>,
+    checks: Checks<'a>,
     /// Settle what is in the way: `check`, `conflict` or `review`.
     fix: Box<dyn FnMut(&str) + 'a>,
     /// What others do right before a step.
