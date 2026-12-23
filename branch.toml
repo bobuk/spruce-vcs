@@ -5,4 +5,12 @@ created = "2026-12-23T10:26:56Z"
 base = "c0d101458ebc5ac42a2a4c58139120413236a6ab"
 status = "open"
 head = "32b8d56187971482a72283ba5965b1c893122d0d"
+ready_head = "32b8d56187971482a72283ba5965b1c893122d0d"
 external_id = "linecomments#01"
+
+[[revisions]]
+n = 1
+head = "32b8d56187971482a72283ba5965b1c893122d0d"
+base = "c0d101458ebc5ac42a2a4c58139120413236a6ab"
+time = "2026-12-23T10:27:06Z"
+desc = "efa638e5799fd931"
