@@ -6,6 +6,7 @@
 //! recommended next commands) and print nothing.
 
 pub mod accept;
+mod anonymous;
 pub mod api;
 pub mod branch_wait;
 pub mod config;
@@ -37,12 +38,15 @@ pub mod oplog;
 pub mod ops;
 pub mod output;
 pub mod overlap;
+pub mod owners;
 pub mod paths;
 pub mod people;
 pub mod policy;
 pub mod pr;
 pub mod prepare;
 pub mod preview;
+pub mod publications;
+mod record_public;
 mod record_sync;
 pub mod records;
 pub mod redact;
@@ -68,5 +72,7 @@ pub use marks::Mark;
 pub use meta::{BranchMeta, trailers};
 pub use ops::merge::{MergeOpts, Merged};
 pub use output::Out;
+pub use owners::{OwnedPath, PathOwners, StaleApproval};
 pub use policy::{Blocker, BlockerKind, PolicyOverride};
 pub use repo::{Identity, JournalPush, Main, MainMode, Options, Repo};
+pub use visibility::{Destination, Visibility};

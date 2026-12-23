@@ -478,7 +478,8 @@ impl Repo {
 
     /// What the merge policy has against landing `name` at `head` (default: its published head) now; empty: nothing.
     /// For a program that moves main itself: `branch_merge` asks this on its own, [`Repo::branch_merged`] never does, it
-    /// records what has happened. As this clone knows the branch: no fetch.
+    /// records what has happened. As this clone knows the branch: no fetch. Path owners (`.spruce/owners` on main) are
+    /// asked about what merging `head` into main as it is now changes; a branch stacked on open ones, after these.
     pub fn merge_blockers(&self, name: &str, head: Option<&str>) -> Result<Vec<crate::policy::Blocker>> {
         let (m, commit) = meta::read(&self.git, name)?.ok_or_else(|| meta::not_found(name))?;
         let head = match head {
@@ -488,7 +489,10 @@ impl Repo {
                 .ok_or_else(|| Error::not_found("commit", format!("no commit {h}")))?,
             None => crate::review::head_of(self, &m),
         };
-        Ok(crate::policy::blockers_at(self, &m, &commit, &head, self.main_head().as_deref()))
+        let mut found = crate::policy::blockers_at(self, &m, &commit, &head, self.main_head().as_deref());
+        let owners = crate::ops::merge::owners_ahead(self, &m, &commit, &head)?;
+        found.extend(crate::policy::owner_blockers(self, &m, Some(&commit), &head, owners.as_ref()));
+        Ok(found)
     }
 
     /// Record that another program landed `name` on main as commit `merged_as`, by `merged_by` (`Name <email>`;

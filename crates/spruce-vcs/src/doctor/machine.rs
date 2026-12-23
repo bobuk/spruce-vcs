@@ -117,6 +117,9 @@ pub fn place_part() -> Value {
         repo.git.run(args).map(|o| o.lines().map(shown_url).collect()).unwrap_or_default()
     };
     let j = &repo.config.journal;
+    // (none: who can read the project's remote decides)
+    let push = spruce_vcs_core::visibility::chosen(&repo);
+    let push_by = push.as_ref().map(spruce_vcs_core::visibility::source_text);
     let has_remote = repo.has_remote();
     let (active, problem) = match spruce_vcs_core::journal_store::active_place(&repo) {
         Ok(a) => (json!({ "id": a.id, "mode": a.mode.as_str(), "dir": a.dir, "url": a.url }), None),
@@ -128,8 +131,8 @@ pub fn place_part() -> Value {
         "fetch_urls": if has_remote { ask(&["remote", "get-url", "--all", &repo.remote]) } else { vec![] },
         "push_urls": if has_remote { ask(&["remote", "get-url", "--push", "--all", &repo.remote]) } else { vec![] },
         "local_records": repo.local_records(),
-        "journal": { "enabled": j.enabled, "mode": j.mode, "push": j.push, "active": active, "problem": problem,
-                     "remote_ignored": j.remote_ignored },
+        "journal": { "enabled": j.enabled, "mode": j.mode, "push": push.map(|p| p.push), "push_by": push_by,
+                     "active": active, "problem": problem, "remote_ignored": j.remote_ignored },
     })
 }
 

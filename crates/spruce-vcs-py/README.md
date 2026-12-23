@@ -24,7 +24,8 @@ except spruce.SpruceError as e:
 
 Methods mirror `spruce_vcs_core::Repo`: `branches`, `branch`, `branch_ready`, `branch_merged`, `branch_adopt`,
 `journal_sessions`, `journal`, `journal_record`, `journal_diff`, `restore_step`, `why`, `log`, `verify`,
-`prepare_worktree`, `journal_push`, `journal_sources`, `journal_source`, `take_journal_warnings`. They return plain dicts and lists (the same fields as the library's types; see
+`prepare_worktree`, `journal_push`, `journal_sources`, `journal_source`, `take_journal_warnings`,
+`take_publication_notices`. They return plain dicts and lists (the same fields as the library's types; see
 `spruce.pyi`), release the GIL while git works, and raise `spruce.SpruceError` with `kind`, `code` (the CLI exit
 code), `slug`, `message`, `next` and `data`.
 
@@ -56,7 +57,8 @@ repo.start("Threaded lid", name="lid")
 repo.commit()                         # {"ok": True, "committed": True, "commit": "...", ...}
 repo.finish("Threaded lid\n\n- M60 thread")
 repo.merge("lid")                     # squash into main; a person usually decides this. Not ready, changes requested or
-                                      # approvals missing: SpruceError, kind "merge_policy" (override_reason="..." lands it)
+                                      # approvals missing: SpruceError, kind "merge_policy" (override_reason="..." lands it;
+                                      # not when owners of protected files, .spruce/owners, have not approved)
 p = repo.pull()                       # main into the current branch
 if p["conflicts"]:                     # committed with markers: fix the files, then
     repo.resolve()

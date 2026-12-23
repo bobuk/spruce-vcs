@@ -1,5 +1,5 @@
 //! `push --dry-run`, `finish --dry-run`, `merge --dry-run`: what they say would be sent is what the server has after the
-//! real command, in every mode of the journal, and they leave nothing behind, here or there.
+//! real command, in every mode of the journal, whoever can read the remote, and they leave nothing behind, here or there.
 
 mod common;
 use common::*;
@@ -22,9 +22,26 @@ struct World {
     journal: PathBuf,
 }
 
+/// `f` for each of `all`, side by side: every one has a world of its own.
+fn each<T: Send>(all: impl IntoIterator<Item = T>, f: impl Fn(T) + Sync) {
+    let f = &f;
+    std::thread::scope(|s| {
+        for one in all {
+            s.spawn(move || f(one));
+        }
+    });
+}
+
+/// Who can read the remote, as far as anybody can tell (`common/github.rs`).
+const PLACES: [&str; 3] = ["private", "public", "unknown"];
+
 /// Task `t1` with one commit that was not pushed, and journals by `config` (the personal `[journal]`).
-fn world(config: &str) -> World {
+fn world(place: &str, config: &str) -> World {
     let env = Env::new();
+    match place {
+        "unknown" => env.plain_remotes(),
+        _ => say(&env, place),
+    }
     let (app, origin) = (env.root.join("app"), env.root.join("origin.git"));
     let journal = env.root.join("journal.git");
     std::fs::create_dir_all(&app).unwrap();
@@ -38,7 +55,18 @@ fn world(config: &str) -> World {
     w
 }
 
+/// What `gh` says of the project's remote from now on.
+fn say(env: &Env, visibility: &str) {
+    let f = env.root.join(".gh/fixture/origin");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(f, visibility.to_uppercase()).unwrap();
+}
+
 impl World {
+    fn open(&self) -> Repo {
+        Repo::open(&self.app, Options { git_env: self.env.git_env(), ..Options::from_config() }).unwrap()
+    }
+
     fn config(&self, text: &str) {
         let f = self.app.join(".git/spruce/config.toml");
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -179,38 +207,95 @@ fn asked(contains: &Value) -> [bool; 4] {
 
 #[test]
 fn full_journals() {
-    let w = world("[journal]\npush = \"all\"\n");
-    let [first, _, finish, merge] = w.life();
-    let p = project(&first);
-    assert_eq!((&p["remote"], &p["visibility"]), (&json!("origin"), &json!("unknown")), "{p:#}");
-    assert_eq!(p["push_urls"], json!([w.origin]));
-    assert_eq!((&p["branches"][0]["commit_count"], &p["branches"][0]["first"]), (&json!(1), &json!(false)), "{p:#}");
-    assert_eq!(p["journals"]["kind"], "full");
-    assert_eq!(asked(&p["journals"]["contains"]), [true; 4]);
-    assert_eq!(p["journals"]["contains"]["counts"]["steps"], 3);
-    assert!(p["bytes"]["journals"].as_u64().unwrap() > 0, "{p:#}");
-    // who can read a folder is not known: it counts as public
-    let kinds = p["first_public"]["new_kinds"].as_array().unwrap();
-    assert!(kinds.contains(&json!("journals_full")), "{p:#}");
-    assert!(p["first_public"]["refs"].as_array().unwrap().contains(&json!("refs/spruce/journal/s1")));
-    // later, only what is new counts
-    let p = project(&finish);
-    assert_eq!(p["journals"]["contains"]["counts"]["steps"], 1);
-    assert_eq!(asked(&p["journals"]["contains"]), [false, true, false, false], "{p:#}");
-    assert_eq!(p["first_public"]["new_kinds"], json!([]), "{p:#}");
-    let p = project(&merge);
-    let gone = p["branches"].as_array().unwrap().iter().find(|b| b["name"] == "t1").unwrap();
-    assert_eq!(gone["change"], "delete");
-    assert!(p["records"].as_array().unwrap().iter().any(|r| r["kind"] == "locks"), "the lock is released: {p:#}");
+    // (nobody has to choose them for a private repository)
+    each(
+        [("private", ""), ("public", "[journal]\npush = \"all\"\n"), ("unknown", "[journal]\npush = \"all\"\n")],
+        |(place, config)| {
+            let w = world(place, config);
+            let [first, _, finish, merge] = w.life();
+            let p = project(&first);
+            assert_eq!((&p["remote"], &p["visibility"]), (&json!("origin"), &json!(place)), "{p:#}");
+            if place == "unknown" {
+                assert_eq!(p["push_urls"], json!([w.origin]));
+            }
+            assert_eq!(
+                (&p["branches"][0]["commit_count"], &p["branches"][0]["first"]),
+                (&json!(1), &json!(false)),
+                "{p:#}"
+            );
+            assert_eq!(p["journals"]["kind"], "full");
+            assert_eq!(p["journals"]["sessions"][0]["session"], "s1");
+            assert_eq!(asked(&p["journals"]["contains"]), [true; 4]);
+            assert_eq!(p["journals"]["contains"]["counts"]["steps"], 3);
+            assert!(p["bytes"]["journals"].as_u64().unwrap() > 0, "{p:#}");
+            let later = project(&finish);
+            records_are_as_they_should(place, later);
+            if place == "private" {
+                assert_eq!((&p["first_public"], &later["first_public"]), (&Value::Null, &Value::Null), "{p:#}");
+            } else {
+                let kinds = p["first_public"]["new_kinds"].as_array().unwrap();
+                assert!(kinds.contains(&json!("journals_full")), "{p:#}");
+                assert!(p["first_public"]["refs"].as_array().unwrap().contains(&json!("refs/spruce/journal/s1")));
+                // (the lock table is new)
+                assert_eq!(later["first_public"]["new_kinds"], json!([]), "{later:#}");
+            }
+            // later, only what is new counts
+            assert_eq!(later["journals"]["contains"]["counts"]["steps"], 1);
+            assert_eq!(asked(&later["journals"]["contains"]), [false, true, false, false], "{later:#}");
+            let p = project(&merge);
+            let gone = p["branches"].as_array().unwrap().iter().find(|b| b["name"] == "t1").unwrap();
+            assert_eq!(gone["change"], "delete");
+            assert!(
+                p["records"].as_array().unwrap().iter().any(|r| r["kind"] == "locks"),
+                "the lock is released: {p:#}"
+            );
+            records_are_as_they_should(place, p);
+        },
+    );
+}
+
+/// The task goes under its own name to a private place only, else as a public copy.
+fn records_are_as_they_should(place: &str, to: &Value) {
+    let task = to["records"].as_array().unwrap().iter().find(|r| r["kind"] == "task").unwrap();
+    let (name, copy_of) = (task["name"].as_str().unwrap(), &task["copy_of"]);
+    match place {
+        "private" => assert_eq!((name, copy_of), ("t1", &Value::Null), "{task:#}"),
+        _ => assert!(name.starts_with("task-") && *copy_of == "t1", "{task:#}"),
+    }
 }
 
 #[test]
 fn metadata_journals() {
-    let w = world("[journal]\npush = \"metadata\"\n");
-    let [first, ..] = w.life();
-    let j = &project(&first)["journals"];
-    assert_eq!(j["kind"], "metadata");
-    assert_eq!((&j["contains"]["output"], &j["contains"]["snapshots"]), (&json!(false), &json!(false)), "{j:#}");
+    // (and nobody has to choose these for any other repository)
+    each([("private", "[journal]\npush = \"metadata\"\n"), ("public", ""), ("unknown", "")], |(place, config)| {
+        let w = world(place, config);
+        let [first, _, finish, merge] = w.life();
+        records_are_as_they_should(place, project(&finish));
+        records_are_as_they_should(place, project(&merge));
+        let p = project(&first);
+        let j = &p["journals"];
+        assert_eq!(j["kind"], "metadata");
+        assert_eq!(asked(&j["contains"]), [false; 4], "{j:#}");
+        assert_eq!(j["contains"]["counts"]["steps"], 3, "{j:#}");
+        // called here as it is here, and there by its identifier
+        let s = &j["sessions"][0];
+        assert_eq!(s["session"], "s1");
+        assert!(s["ref"].as_str().unwrap().starts_with("refs/spruce/journal-meta/session-"), "{s:#}");
+    });
+}
+
+/// What a repository has under one name goes there under another when more people, or fewer, can read it.
+#[test]
+fn a_repository_that_is_opened_and_closed() {
+    let w = world("private", "");
+    for (i, place) in ["private", "public", "private", "public"].into_iter().enumerate() {
+        say(&w.env, place);
+        w.work(i as u32);
+        w.commit(&format!("{i}.txt"));
+        let v = w.check(&["push"]);
+        assert_eq!(project(&v)["visibility"], place, "{v:#}");
+        assert_eq!(asked(&project(&v)["journals"]["contains"]), [place == "private"; 4], "{v:#}");
+    }
 }
 
 #[test]
@@ -220,69 +305,80 @@ fn journals_that_stay() {
         "[journal]\npush = \"all\"\nmode = \"local\"\n",
         "records = \"local\"\n[journal]\npush = \"all\"\n",
     ] {
-        let w = world(config);
-        let [first, ..] = w.life();
-        assert!(first["would_send"]["journals_stay"].is_string(), "{config}: {first:#}");
-        assert!(project(&first)["journals"].is_null(), "{config}: {first:#}");
-        if config.starts_with("records") {
-            assert_eq!(project(&first)["records"], json!([]), "{first:#}");
-        }
+        each(PLACES, |place| {
+            let w = world(place, config);
+            let [first, _, finish, _] = w.life();
+            assert!(first["would_send"]["journals_stay"].is_string(), "{config}: {first:#}");
+            assert!(project(&first)["journals"].is_null(), "{config}: {first:#}");
+            if config.starts_with("records") {
+                assert_eq!(project(&first)["records"], json!([]), "{first:#}");
+            } else {
+                records_are_as_they_should(place, project(&finish));
+            }
+        });
     }
 }
 
 #[test]
 fn journals_of_another_repository() {
-    for push in ["all", "metadata"] {
-        let w = world(&format!("[journal]\npush = \"{push}\"\nmode = \"remote\"\nremote = \"JOURNAL\"\n"));
+    each(["all", "metadata"], |push| {
+        let w = world("private", &format!("[journal]\npush = \"{push}\"\nmode = \"remote\"\nremote = \"JOURNAL\"\n"));
         let [first, ..] = w.life();
         assert!(project(&first)["journals"].is_null(), "{first:#}");
         let to = &first["would_send"]["destinations"][1];
         assert_eq!((&to["role"], &to["push_urls"]), (&json!("journal"), &json!([w.journal])), "{to:#}");
         assert_eq!(to["journals"]["kind"], if push == "all" { "full" } else { "metadata" });
-    }
+    });
 }
 
 #[test]
 fn journals_that_are_not_fetched_are_asked_for() {
-    let w = world("[journal]\npush = \"all\"\nfetch = \"none\"\n");
-    w.work(1);
-    w.check(&["push"]);
-    // as in a clone that never saw what the remote has
-    for r in w.refs(&w.app).keys().filter(|r| r.starts_with("refs/spruce/remotes/origin/journal")) {
-        w.env.git(&w.app, &["update-ref", "-d", r]);
-    }
-    w.record("message", json!({ "text": format!("more {REPLY}") }));
-    let v = w.env.ok(&w.app, &["push", "--dry-run"]);
-    let s = &project(&v)["journals"]["sessions"][0];
-    assert_eq!((&s["first"], &s["contains"]["counts"]["steps"]), (&json!(false), &json!(1)), "{v:#}");
-    assert_eq!(project(&v)["first_public"]["new_kinds"], json!([]));
+    each(["all", "metadata"], |push| {
+        let w = world("unknown", &format!("[journal]\npush = \"{push}\"\nfetch = \"none\"\n"));
+        w.work(1);
+        w.check(&["push"]);
+        // as in a clone that never saw what the remote has
+        for r in w.refs(&w.app).keys().filter(|r| r.starts_with("refs/spruce/remotes/origin/journal")) {
+            w.env.git(&w.app, &["update-ref", "-d", r]);
+        }
+        w.record("message", json!({ "text": format!("more {REPLY}") }));
+        let v = w.env.ok(&w.app, &["push", "--dry-run"]);
+        let s = &project(&v)["journals"]["sessions"][0];
+        assert_eq!((&s["first"], &s["contains"]["counts"]["steps"]), (&json!(false), &json!(1)), "{v:#}");
+        assert_eq!(project(&v)["first_public"]["new_kinds"], json!([]));
+    });
 }
 
 #[test]
 fn records_that_wait_go_along() {
-    let w = world("[journal]\npush = \"none\"\n");
-    w.check(&["push"]);
-    // the record of another task, changed here and not sent yet
-    w.env.ok(&w.app, &["start", "--name", "t2", "Another"]);
-    w.commit("b.txt");
-    w.env.ok(&w.app, &["push"]);
-    w.env.ok(&w.app, &["switch", "t1"]);
-    let config = ("GIT_CONFIG_GLOBAL".to_string(), w.env.gitconfig.to_str().unwrap().to_string());
-    let repo = Repo::open(&w.app, Options { git_env: vec![config], ..Options::from_config() }).unwrap();
-    let (mut m, old) = meta::read(&repo.git, "t2").unwrap().unwrap();
-    m.description = "changed here".into();
-    let new = meta::write(&repo.git, &m, &[old.clone(), m.head.clone()], "desc").unwrap();
-    let dst = "refs/spruce/branches/t2".to_string();
-    repo.update_local(&[RefUpdate { src: Some(new.clone()), dst: dst.clone(), expect: Some(old) }]).unwrap();
-    w.commit("c.txt");
-    let v = w.check(&["push"]);
-    let records = project(&v)["records"].as_array().unwrap();
-    assert!(records.iter().any(|r| r["ref"] == json!(dst) && r["to"] == json!(new)), "{v:#}");
+    each(PLACES, |place| {
+        let w = world(place, "[journal]\npush = \"none\"\n");
+        w.check(&["push"]);
+        // the record of another task, changed here and not sent yet
+        w.env.ok(&w.app, &["start", "--name", "t2", "Another"]);
+        w.commit("b.txt");
+        w.env.ok(&w.app, &["push"]);
+        w.env.ok(&w.app, &["switch", "t1"]);
+        let repo = w.open();
+        let (mut m, old) = meta::read(&repo.git, "t2").unwrap().unwrap();
+        m.description = "changed here".into();
+        let new = meta::write(&repo.git, &m, &[old.clone(), m.head.clone()], "desc").unwrap();
+        let dst = "refs/spruce/branches/t2".to_string();
+        repo.update_local(&[RefUpdate { src: Some(new.clone()), dst: dst.clone(), expect: Some(old) }]).unwrap();
+        w.commit("c.txt");
+        let v = w.check(&["push"]);
+        let records = project(&v)["records"].as_array().unwrap();
+        let there = |r: &&Value| match place {
+            "private" => r["ref"] == json!(dst) && r["to"] == json!(new),
+            _ => r["copy_of"] == "t2" && r["to"] != json!(new),
+        };
+        assert!(records.iter().any(|r| there(&r)), "{v:#}");
+    });
 }
 
 #[test]
 fn what_the_real_command_would_refuse() {
-    let w = world("[journal]\npush = \"none\"\n");
+    let w = world("private", "[journal]\npush = \"none\"\n");
     w.env.ok(&w.app, &["finish", "--desc", "Done"]);
     std::fs::write(w.app.join("left.txt"), "left").unwrap();
     let v = w.env.ok(&w.app, &["merge", "t1", "--dry-run"]);
@@ -304,13 +400,15 @@ fn what_the_real_command_would_refuse() {
 
 #[test]
 fn people_read_it_in_words() {
-    let w = world("[journal]\npush = \"all\"\n");
+    let w = world("unknown", "[journal]\npush = \"all\"\n");
     w.work(1);
-    let out = w.env.cmd(env!("CARGO_BIN_EXE_spruce"), &w.app, &["push", "--dry-run"]).output().unwrap();
+    let out =
+        w.env.cmd(env!("CARGO_BIN_EXE_spruce"), &w.app, &["finish", "--desc", "Done", "--dry-run"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     for part in [
-        "nothing was sent",
+        "nothing was committed or sent",
         "take it for public",
+        "task t1, as the anonymous copy task-",
         "texts of prompts: YES, in 1 step(s)",
         "replies of the agent: YES",
         "output of commands: YES",
@@ -322,43 +420,31 @@ fn people_read_it_in_words() {
     }
 }
 
-/// `gh` says who can read a repository on github.com; what is new in a private one is not pointed out.
-#[cfg(unix)]
+/// A password in the address is not shown, and what is new in a private repository is not pointed out.
 #[test]
-fn a_private_repository() {
-    use std::os::unix::fs::PermissionsExt;
-    let w = world("[journal]\npush = \"all\"\n");
+fn the_address_is_shown_without_its_password() {
+    let w = world("private", "");
     w.work(1);
-    let bin = w.env.root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    w.env.git(&w.app, &["config", "remote.origin.pushurl", "https://user:secret@github.com/o/n.git"]);
-    for (visibility, first) in [("PRIVATE", false), ("PUBLIC", true)] {
-        let gh = bin.join("gh");
-        let answer = json!({ "nameWithOwner": "o/n", "visibility": visibility });
-        std::fs::write(&gh, format!("#!/bin/sh\necho '{answer}'\n")).unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut c = w.env.cmd(env!("CARGO_BIN_EXE_spruce"), &w.app, &["--json", "push", "--dry-run"]);
-        let out = c.env("PATH", &path).output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        let v: Value = serde_json::from_str(&text).unwrap();
+    w.env.git(&w.app, &["config", "remote.origin.pushurl", "https://user:secret@github.com/fixture/origin.git"]);
+    for (place, first) in [("private", false), ("public", true)] {
+        say(&w.env, place);
+        let v = w.env.ok(&w.app, &["push", "--dry-run"]);
         let p = project(&v);
-        assert_eq!(p["visibility"], visibility.to_lowercase(), "{v:#}");
-        assert_eq!((&p["repository"], p["first_public"].is_object()), (&json!("o/n"), first), "{v:#}");
-        assert!(!text.contains("secret"), "{text}");
+        assert_eq!((&p["visibility"], &p["repository"]), (&json!(place), &json!("fixture/origin")), "{v:#}");
+        assert_eq!(p["first_public"].is_object(), first, "{v:#}");
+        assert!(!v.to_string().contains("secret"), "{v:#}");
     }
 }
 
 /// The branch of a PR on a fork gets the code too, whatever the project's own remote has.
 #[test]
 fn the_fork_of_a_pr() {
-    let w = world("[journal]\npush = \"none\"\n");
+    let w = world("private", "[journal]\npush = \"none\"\n");
     let fork = w.env.root.join("fork.git");
     w.env.git(&w.env.root, &["init", "-q", "--bare", fork.to_str().unwrap()]);
     w.env.git(&w.app, &["remote", "add", "fork", fork.to_str().unwrap()]);
     w.env.ok(&w.app, &["push"]);
-    let config = ("GIT_CONFIG_GLOBAL".to_string(), w.env.gitconfig.to_str().unwrap().to_string());
-    let repo = Repo::open(&w.app, Options { git_env: vec![config], ..Options::from_config() }).unwrap();
+    let repo = w.open();
     let pr = json!({ "host": "github.com", "repo": "o/n", "number": 1, "author": "a", "url": "https://github.com/o/n/pull/1", "remote": "fork",
                      "head_branch": "theirs" });
     meta::mutate(&repo, "t1", "pr", |m| {
@@ -388,7 +474,7 @@ fn the_fork_of_a_pr() {
 /// Safe mode refuses in the dry run what it refuses in the push.
 #[test]
 fn safe_mode_refuses_the_same() {
-    let w = world("[journal]\npush = \"none\"\n");
+    let w = world("private", "[journal]\npush = \"none\"\n");
     let secret = format!("ghp_{}", "aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zA2bC4");
     std::fs::write(w.app.join("k.txt"), format!("token = \"{secret}\"\n")).unwrap();
     w.env.git(&w.app, &["add", "k.txt"]);

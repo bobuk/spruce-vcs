@@ -490,6 +490,11 @@ impl Repo {
         self.call(py, || spruce_vcs_core::journal::try_push_journals(&self.inner))
     }
 
+    /// The lines about pushes since the last call that went where others can read them, or nobody can tell who can.
+    fn take_publication_notices<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.call(py, || Ok(self.inner.take_publication_notices()))
+    }
+
     /// Exchanges with the journal repository that failed since the last call (without secrets).
     fn take_journal_warnings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.call(py, || Ok(self.inner.take_journal_warnings()))
@@ -617,7 +622,8 @@ impl Repo {
 
     /// Squash-merge a branch (default: the current one) into main, like `spruce merge`. `stack`: land the open
     /// branches it is stacked on first. A dry run only says whether it would land; there is none of a stack. What the
-    /// merge policy refuses raises with kind `merge_policy`; `override_reason` lands it anyway and is kept in the record.
+    /// merge policy refuses raises with kind `merge_policy`; `override_reason` lands it anyway and is kept in the record,
+    /// but does not let path owners (`.spruce/owners`) past.
     #[pyo3(signature = (branch=None, dry_run=false, offline=false, stack=false, override_reason=None))]
     fn merge<'py>(
         &self,

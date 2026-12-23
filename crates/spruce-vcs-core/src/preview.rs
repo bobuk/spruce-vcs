@@ -3,7 +3,10 @@
 //! The updates come from the code that pushes: `work::plan`, `merge::landing`, `record_sync::would_deliver`,
 //! `journal_sync::would_push`. They run in a repository whose new objects are in a scratch folder ([`Repo::aside`]), so
 //! nothing is left here and no ref moves. What is said of them is read from the commits that would go, never concluded
-//! from the settings: a journal has prompts when one of its steps to be sent has one.
+//! from the settings: a journal has prompts when one of its steps to be sent has one. A place that others can read gets
+//! public copies of records and journals ([`crate::record_public`]): those are what is shown, under the names they have
+//! there. For that the clone's key of these names ([`crate::anonymous`]) is made if it has none yet, the one thing a
+//! preview leaves behind: with another one the names would not be those of the push.
 
 use crate::error::Result;
 use crate::git::Git;
@@ -12,7 +15,8 @@ use crate::journal_dest::scrub;
 use crate::journal_sync::{self, Leaving, Ns, Would};
 use crate::ops::work::Planned;
 use crate::pr::PrRef;
-use crate::record_sync::tracking;
+use crate::record_public::{self, Sent};
+use crate::record_sync::{tracking, unit_of};
 use crate::records::{BRANCHES, LOCKS, MARKS, TARGETS};
 use crate::repo::{RefUpdate, Repo};
 use crate::util::{one_line, short};
@@ -56,6 +60,8 @@ struct To {
 struct Ref {
     kind: &'static str,
     name: String,
+    /// It goes as a public copy of the record that has this name here.
+    copy_of: Option<String>,
     dst: String,
     from: Option<String>,
     to: Option<String>,
@@ -229,10 +235,15 @@ fn weigh(git: &Git, tips: &[&str], known: &[String]) -> Option<u64> {
     git.run_input(&args, Some((tips.join("\n") + "\n").as_bytes())).ok()?.trim().parse().ok()
 }
 
-fn describe(git: &Git, u: &RefUpdate, from: Option<String>, known: &[String]) -> Result<Ref> {
+/// The kind of a ref, and its name without the folder.
+fn kind_of(r: &str) -> (&'static str, &str) {
     let named = [(BRANCHES, "task"), (MARKS, "mark"), (TARGETS, "mark_target"), (LOCKS, "locks")];
-    let named = named.iter().find_map(|(p, k)| u.dst.strip_prefix(p).map(|n| (*k, n)));
-    let (kind, name) = named.unwrap_or(("branch", u.dst.strip_prefix("refs/heads/").unwrap_or(&u.dst)));
+    let named = named.iter().find_map(|(p, k)| r.strip_prefix(p).map(|n| (*k, n)));
+    named.unwrap_or(("branch", r.strip_prefix("refs/heads/").unwrap_or(r)))
+}
+
+fn describe(git: &Git, u: &Sent, known: &[String]) -> Result<Ref> {
+    let ((kind, name), from) = (kind_of(&u.dst), u.lease.clone());
     let replaces = matches!((&from, &u.src), (Some(f), Some(t)) if !git.is_ancestor(f, t));
     let (mut commits, mut count, mut files) = (vec![], 0, vec![]);
     match &u.src {
@@ -251,7 +262,8 @@ fn describe(git: &Git, u: &RefUpdate, from: Option<String>, known: &[String]) ->
         }
         _ => {}
     }
-    Ok(Ref { kind, name: name.into(), dst: u.dst.clone(), from, to: u.src.clone(), replaces, commits, count, files })
+    let (name, dst, to) = (name.into(), u.dst.clone(), u.src.clone());
+    Ok(Ref { kind, name, copy_of: None, dst, from, to, replaces, commits, count, files })
 }
 
 /// Git options for everything the project's remote is known to have.
@@ -276,6 +288,8 @@ pub(crate) struct Fork<'a> {
 /// What a push of `ups` would send: these, the records that wait, the journals and the branch of the PR. `look`: made by
 /// [`Repo::aside`] after a fetch. An error is the one the push would give.
 pub(crate) fn of(look: &Repo, mut ups: Vec<RefUpdate>, fork: Option<Fork>) -> Result<Preview> {
+    // (who can read the remote is asked once, as in the push)
+    let _publication = look.publication();
     if look.has_remote() && !look.local_records() {
         crate::record_sync::refuse_conflicts(look, &ups)?;
     }
@@ -284,10 +298,12 @@ pub(crate) fn of(look: &Repo, mut ups: Vec<RefUpdate>, fork: Option<Fork>) -> Re
     ups.retain(|u| look.goes_to_remote(u));
     let known = known_of(&look.remote);
     let mut refs = vec![];
-    for (u, from) in ups.iter().zip(crate::record_sync::leases(look, &ups)) {
-        if from != u.src {
-            refs.push(describe(&look.git, u, from, &known)?);
+    for w in record_public::outgoing(look, &ups.iter().collect::<Vec<_>>())?.iter().filter(|w| w.lease != w.src) {
+        let mut r = describe(&look.git, w, &known)?;
+        if record_public::is_protected(&w.dst) && !record_public::is_own(&unit_of(&w.dst).0) {
+            r.copy_of = Some(kind_of(&ups[w.of].dst).1.to_string());
         }
+        refs.push(r);
     }
     let mut p = Preview { to: vec![], journals_stay: None, journals_error: None, notes: vec![] };
     let mut own: Option<Leaving> = None;
@@ -304,8 +320,7 @@ pub(crate) fn of(look: &Repo, mut ups: Vec<RefUpdate>, fork: Option<Fork>) -> Re
         p.notes.push("records are local: tasks, reviews, marks and locks stay in this clone".into());
     }
     if own.is_some() || !refs.is_empty() {
-        let place = visibility::ask(look, visibility::urls(look, &look.remote));
-        let mut to = To::new("project", Some(look.remote.clone()), place);
+        let mut to = To::new("project", Some(look.remote.clone()), look.destination());
         to.code_bytes = weigh(&look.git, &tips(&refs), &known);
         to.new_kinds = new_kinds(look, &refs);
         to.refs = refs;
@@ -317,7 +332,7 @@ pub(crate) fn of(look: &Repo, mut ups: Vec<RefUpdate>, fork: Option<Fork>) -> Re
     if let Some(l) = elsewhere
         && let Some((repo, _, address)) = &l.store
     {
-        let mut to = To::new("journal", None, visibility::ask(look, vec![address.clone()]));
+        let mut to = To::new("journal", None, visibility::ask(look, vec![address.clone()], None));
         to.add_journals(repo, &l, &known_of(&repo.remote))?;
         p.to.push(to);
     }
@@ -345,13 +360,12 @@ fn to_fork(look: &Repo, f: &Fork) -> Result<Option<To>> {
     let mut known = known_of(remote);
     known.extend(look.main_head());
     known.extend(from.clone().filter(has));
-    let up = RefUpdate { src: Some(f.head.into()), dst, expect: None };
-    let mut found = describe(&look.git, &up, None, &known)?;
+    let mut found = describe(&look.git, &Sent { src: Some(f.head.into()), dst, lease: None, of: 0 }, &known)?;
     found.replaces = from.as_ref().is_some_and(|c| !look.git.is_ancestor(c, f.head));
     found.from = from;
     let named = look.git.ok(&["config", "--get", &format!("remote.{remote}.url")]);
     let urls = if named { visibility::urls(look, remote) } else { vec![remote.to_string()] };
-    let mut to = To::new("pr", named.then(|| remote.to_string()), visibility::ask(look, urls));
+    let mut to = To::new("pr", named.then(|| remote.to_string()), visibility::ask(look, urls, None));
     to.code_bytes = weigh(&look.git, &[f.head], &known);
     to.refs = vec![found];
     Ok(Some(to))
@@ -404,6 +418,7 @@ impl Ref {
             v["commit_count"] = json!(self.count);
         } else {
             (v["kind"], v["files"]) = (json!(self.kind), json!(self.files));
+            v["copy_of"] = json!(self.copy_of);
         }
         v
     }
@@ -420,7 +435,10 @@ impl Ref {
             "replace" => "REPLACES what is there",
             _ => "goes on from what is there",
         };
-        let mut line = format!("{what} {}: {how}", self.name);
+        let mut line = match &self.copy_of {
+            Some(own) if *own != self.name => format!("{what} {own}, as the anonymous copy {}: {how}", self.name),
+            _ => format!("{what} {}: {how}", self.name),
+        };
         if self.kind == "branch" && self.to.is_some() {
             line.push_str(&format!(", {} commit(s)", self.count));
         }
@@ -557,7 +575,8 @@ impl To {
                 if j.sessions.len() > SHOWN {
                     names.push(format!("and {} more", j.sessions.len() - SHOWN));
                 }
-                inner.push(format!("sessions: {}", names.join(", ")));
+                let named = if j.ns == Ns::Meta { "sessions (sent without their names)" } else { "sessions" };
+                inner.push(format!("{named}: {}", names.join(", ")));
                 let title = format!("journals ({}), {} session(s), {} step(s):", j.kind(), j.sessions.len(), all.steps);
                 part(title, inner);
             }

@@ -15,6 +15,7 @@
 //! leaves a state the next fetch settles without a loss.
 
 use crate::error::{CONFLICT, Error, LOCKED, Result};
+use crate::record_public::{Sent, outgoing};
 use crate::records::{ALL, BRANCHES, LOCKS, MARKS, Refs, TARGETS, called, parse, refs_under};
 use crate::repo::{RefUpdate, Repo};
 use serde::{Deserialize, Serialize};
@@ -42,11 +43,11 @@ impl Side {
         self.id.is_none() && self.target.is_none()
     }
 
-    fn get(&self, target: bool) -> &Option<String> {
+    pub(crate) fn get(&self, target: bool) -> &Option<String> {
         if target { &self.target } else { &self.id }
     }
 
-    fn set(&mut self, target: bool, id: Option<String>) {
+    pub(crate) fn set(&mut self, target: bool, id: Option<String>) {
         *(if target { &mut self.target } else { &mut self.id }) = id;
     }
 
@@ -205,14 +206,14 @@ pub(crate) fn is_record(r: &str) -> bool {
 }
 
 /// The record a ref belongs to, and whether it is a mark's target.
-fn unit_of(r: &str) -> (String, bool) {
+pub(crate) fn unit_of(r: &str) -> (String, bool) {
     match r.strip_prefix(TARGETS) {
         Some(m) => (format!("{MARKS}{m}"), true),
         None => (r.to_string(), false),
     }
 }
 
-fn ref_of(unit: &str, target: bool) -> Option<String> {
+pub(crate) fn ref_of(unit: &str, target: bool) -> Option<String> {
     if !target {
         return Some(unit.into());
     }
@@ -220,17 +221,32 @@ fn ref_of(unit: &str, target: bool) -> Option<String> {
 }
 
 /// Refs of units, with whether each is a mark's target.
-fn refs_of(unit: &str) -> impl Iterator<Item = (String, bool)> {
+pub(crate) fn refs_of(unit: &str) -> impl Iterator<Item = (String, bool)> {
     [false, true].into_iter().filter_map(|t| ref_of(unit, t).map(|r| (r, t))).collect::<Vec<_>>().into_iter()
 }
 
-fn units(refs: &Refs) -> BTreeMap<String, Side> {
+pub(crate) fn units(refs: &Refs) -> BTreeMap<String, Side> {
     let mut found: BTreeMap<String, Side> = BTreeMap::new();
     for (r, id) in refs {
         let (u, target) = unit_of(r);
         found.entry(u).or_default().set(target, Some(id.clone()));
     }
     found
+}
+
+/// The records this clone has or knows something of.
+pub(crate) fn known_units(repo: &Repo) -> BTreeSet<String> {
+    let here = units(&refs_under(repo, &ALL).unwrap_or_default());
+    let known = load(repo).unwrap_or_default().records;
+    here.into_keys().chain(known.into_keys()).collect()
+}
+
+/// The versions known here of a record: the last one the remote had first, then the one here.
+pub(crate) fn last_known(repo: &Repo, unit: &str) -> Vec<String> {
+    let known = load(repo).unwrap_or_default();
+    let e = known.entry(unit);
+    let sides = [known.base(unit), here_of(repo, unit).ok(), e.deleted, e.conflict];
+    sides.into_iter().flatten().filter_map(|s| s.id).collect()
 }
 
 fn apart(repo: &Repo, what: &str, r: &str) -> String {
@@ -261,8 +277,12 @@ impl Scope {
         let spec = |r: String| format!("+{r}:{}", tracking(repo, &r));
         match self {
             Scope::All => ALL.iter().map(|p| spec(format!("{p}*"))).collect(),
-            Scope::Tasks(name) => vec![spec(format!("{BRANCHES}{name}*"))],
-            Scope::One(r) => vec![spec(r.clone())],
+            Scope::Tasks(name) => {
+                // (and those of them the remote has as public copies, under other names)
+                let copies = crate::record_public::also(repo, &|u| self.has(u)).into_iter().map(|p| format!("{p}*"));
+                copies.chain([format!("{BRANCHES}{name}*")]).map(spec).collect()
+            }
+            Scope::One(r) => vec![spec(crate::record_public::public_name(repo, r).unwrap_or_else(|| r.clone()))],
         }
     }
 
@@ -307,7 +327,7 @@ pub(crate) fn alone(repo: &Repo) -> Result<Locked> {
     lock_file(repo, "records-fetch.lock", Duration::from_secs(600))
 }
 
-/// The records a fetch found, by their names there: from what it said (`said`), else from the refs it wrote.
+/// The records a fetch found, by their names here: from what it said (`said`), else from the refs it wrote.
 pub(crate) fn answer(repo: &Repo, scope: &Scope, said: Option<&str>) -> Result<Refs> {
     let real: Vec<(String, String)> = ALL.iter().map(|p| (tracking(repo, p), p.to_string())).collect();
     let name = |r: &str| real.iter().find_map(|(t, p)| r.strip_prefix(t.as_str()).map(|n| format!("{p}{n}")));
@@ -328,10 +348,11 @@ pub(crate) fn answer(repo: &Repo, scope: &Scope, said: Option<&str>) -> Result<R
             refs.into_iter().filter_map(|(r, id)| Some((name(&r)?, id))).collect()
         }
     };
+    let found = crate::record_public::incoming(repo, found)?;
     Ok(found.into_iter().filter(|(r, _)| scope.has(&unit_of(r).0)).collect())
 }
 
-fn unreadable() -> Error {
+pub(crate) fn unreadable() -> Error {
     Error::new(crate::error::GENERAL, "refs", "the refs of this clone cannot be read")
 }
 
@@ -382,7 +403,7 @@ fn decide(
     }
 }
 
-fn made_from(repo: &Repo, a: &Side, b: &Side) -> bool {
+pub(crate) fn made_from(repo: &Repo, a: &Side, b: &Side) -> bool {
     match (&a.id, &b.id) {
         (Some(x), Some(y)) => x != y && repo.git.is_ancestor(x, y),
         // (a mark without a history: someone pushed the pointer with plain git)
@@ -473,6 +494,9 @@ pub(crate) fn settle(repo: &Repo, scope: &Scope, found: &Refs, began: Began) -> 
         let before = known.clone();
         let names: BTreeSet<&String> = here.keys().chain(there.keys()).chain(before.records.keys()).collect();
         let nothing = Side::default();
+        // a full record is not given up where only its public copy, or what an older spruce sent, can have been deleted
+        let alone = std::cell::OnceCell::new();
+        let alone = || *alone.get_or_init(|| crate::record_public::only_here(repo));
         let mut takes: Vec<(String, Vec<String>)> = vec![];
         let mut next: Vec<(String, Entry)> = vec![];
         for u in names.into_iter().filter(|u| scope.has(u) && !old(u, &before)) {
@@ -483,6 +507,9 @@ pub(crate) fn settle(repo: &Repo, scope: &Scope, found: &Refs, began: Began) -> 
             let mut verdict = decide(from, h, t, e.deleted.as_ref(), &|a, b| made_from(repo, a, b));
             if verdict == Verdict::Keep && base.is_none() && t.absent() && e.conflict.is_some() {
                 verdict = Verdict::Conflict; // (from before the address changed)
+            }
+            if verdict == Verdict::Take && t.absent() && crate::record_public::is_own(u) && alone() {
+                verdict = Verdict::Keep;
             }
             match verdict {
                 Verdict::Same | Verdict::Take => {
@@ -546,7 +573,7 @@ pub(crate) fn settle(repo: &Repo, scope: &Scope, found: &Refs, began: Began) -> 
 // ---- changes made here ----
 
 /// This clone's version of one unit.
-fn here_of(repo: &Repo, unit: &str) -> Result<Side> {
+pub(crate) fn here_of(repo: &Repo, unit: &str) -> Result<Side> {
     let mut side = Side::default();
     let files = crate::git::Files::new(&repo.common_dir, &repo.common_dir, repo.git.envs());
     for (r, t) in refs_of(unit) {
@@ -642,7 +669,7 @@ pub(crate) fn refuse_conflicts(repo: &Repo, updates: &[RefUpdate]) -> Result<()>
 
 /// What each update may replace on the remote: what its caller expects, but for a record whose version here (the one the
 /// caller changed) the remote has not got yet: there it is the last one it is known to have.
-pub(crate) fn leases(repo: &Repo, updates: &[RefUpdate]) -> Vec<Option<String>> {
+pub(crate) fn leases(repo: &Repo, updates: &[&RefUpdate]) -> Vec<Option<String>> {
     let mut known = None;
     let mut lease = |u: &RefUpdate| -> Option<Option<String>> {
         if !is_record(&u.dst) {
@@ -658,10 +685,11 @@ pub(crate) fn leases(repo: &Repo, updates: &[RefUpdate]) -> Vec<Option<String>> 
 }
 
 /// The remote has taken `updates`. The refs here follow; a version someone wrote here meanwhile stays, and waits.
-/// `accepted`: what was sent was the version here, so such a version was made knowing it.
-pub(crate) fn confirm(repo: &Repo, updates: &[&RefUpdate], accepted: bool) -> Result<()> {
+/// `accepted`: what was sent was the version here, so such a version was made knowing it. `sent`: the refs as they are
+/// on the remote now.
+pub(crate) fn confirm(repo: &Repo, updates: &[&RefUpdate], wire: &[Sent], accepted: bool) -> Result<()> {
     let mut sent: BTreeMap<String, Vec<(bool, &RefUpdate)>> = BTreeMap::new();
-    for u in updates {
+    for u in updates.iter().filter(|u| is_record(&u.dst)) {
         let (unit, target) = unit_of(&u.dst);
         sent.entry(unit).or_default().push((target, u));
     }
@@ -710,8 +738,10 @@ pub(crate) fn confirm(repo: &Repo, updates: &[&RefUpdate], accepted: bool) -> Re
             (e.send, e.hold, e.deleted) = (false, None, None);
         }
         known.put(unit, e);
-        let seen = refs_of(unit).map(|(r, t)| (tracking(repo, &r), there.get(t).clone()));
-        let seen = seen.map(|(r, id)| id.map_or_else(|| format!("delete {r}"), |id| format!("update {r} {id}")));
+        let seen = wire.iter().filter(|w| updates.get(w.of).is_some_and(|u| unit_of(&u.dst).0 == *unit));
+        let seen = seen.map(|w| (tracking(repo, &w.dst), &w.src));
+        let seen =
+            seen.map(|(r, id)| id.as_ref().map_or_else(|| format!("delete {r}"), |id| format!("update {r} {id}")));
         run_cmds(repo, &seen.collect::<Vec<_>>());
     }
     if known != before { save(repo, &known) } else { Ok(()) }
@@ -791,7 +821,7 @@ pub(crate) fn deliver(repo: &Repo) -> Result<(Vec<String>, Option<Error>)> {
     let mut together: Vec<(String, RefUpdate)> = vec![];
     for w in waiting.iter().filter(|w| w.there.is_some()) {
         let mut ups = updates_of(w);
-        if let Err(e) = crate::safe::history::publish(repo, Some(&repo.remote), &ups, "push") {
+        if let Err(e) = repo.check_sent(&ups) {
             failed = failed.or(Some(e));
             continue;
         }
@@ -801,18 +831,21 @@ pub(crate) fn deliver(repo: &Repo) -> Result<(Vec<String>, Option<Error>)> {
         }
         // a mark and its commit go together or not at all
         match send(repo, &ups.iter().collect::<Vec<_>>(), true) {
-            (sent, None) => {
-                confirm(repo, &sent, true)?;
+            (_, wire, None) => {
+                confirm(repo, &ups.iter().collect::<Vec<_>>(), &wire, true)?;
                 taken.push(w.unit.clone());
             }
-            (_, e) => failed = failed.or(e),
+            (_, _, e) => failed = failed.or(e),
         }
     }
     // (a command line has a limit)
     for some in together.chunks(400) {
-        let (sent, e) = send(repo, &some.iter().map(|(_, u)| u).collect::<Vec<_>>(), false);
-        confirm(repo, &sent, true)?;
-        taken.extend(some.iter().filter(|(_, u)| sent.iter().any(|s| s.dst == u.dst)).map(|(n, _)| n.clone()));
+        let ups: Vec<&RefUpdate> = some.iter().map(|(_, u)| u).collect();
+        let (sent, mut wire, e) = send(repo, &ups, false);
+        // (numbered by what was sent)
+        wire.retain_mut(|w| sent.iter().position(|i| *i == w.of).inspect(|n| w.of = *n).is_some());
+        confirm(repo, &sent.iter().map(|i| ups[*i]).collect::<Vec<_>>(), &wire, true)?;
+        taken.extend(sent.iter().map(|i| some[*i].0.clone()));
         failed = failed.or(e);
     }
     Ok((taken, failed))
@@ -824,26 +857,32 @@ pub(crate) fn would_deliver(repo: &Repo, with: &[RefUpdate]) -> Result<Vec<RefUp
     let mut found = vec![];
     for w in left(repo)?.pending.iter().filter(|w| w.there.is_some() && !sent.contains(&w.unit)) {
         let ups = updates_of(w);
-        if crate::safe::history::publish(repo, Some(&repo.remote), &ups, "push").is_ok() {
+        if repo.check_sent(&ups).is_ok() {
             found.extend(ups);
         }
     }
     Ok(found)
 }
 
-/// Push `updates`, each with its lease: the ones the remote has now, and what went wrong with others.
-fn send<'a>(repo: &Repo, updates: &[&'a RefUpdate], atomic: bool) -> (Vec<&'a RefUpdate>, Option<Error>) {
+/// Push `updates`, each with its lease: which of them the remote has now, as what, and what went wrong with others.
+fn send(repo: &Repo, updates: &[&RefUpdate], atomic: bool) -> (Vec<usize>, Vec<Sent>, Option<Error>) {
+    let wire = match outgoing(repo, updates) {
+        Ok(w) => w,
+        Err(e) => return (vec![], vec![], Some(e)),
+    };
+    let all = || (0..updates.len()).collect::<Vec<_>>();
+    if wire.is_empty() {
+        return (all(), wire, None);
+    }
     let mut args: Vec<String> = vec!["push".into(), "--porcelain".into()];
     args.extend(atomic.then(|| "--atomic".to_string()));
     args.push(repo.remote.clone());
-    for u in updates {
-        args.push(format!("--force-with-lease={}:{}", u.dst, u.expect.clone().unwrap_or_default()));
-    }
-    args.extend(updates.iter().map(|u| format!("{}:{}", u.src.clone().unwrap_or_default(), u.dst)));
+    args.extend(wire.iter().map(Sent::lease));
+    args.extend(wire.iter().map(Sent::spec));
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = match repo.git.vetted().output(&a, None) {
         Ok(o) => o,
-        Err(e) => return (vec![], Some(e)),
+        Err(e) => return (vec![], vec![], Some(e)),
     };
     let text = String::from_utf8_lossy(&out.stdout);
     let good = text.lines().filter_map(|l| {
@@ -853,11 +892,12 @@ fn send<'a>(repo: &Repo, updates: &[&'a RefUpdate], atomic: bool) -> (Vec<&'a Re
     });
     let good: BTreeSet<String> = good.collect();
     if out.status.success() {
-        return (updates.to_vec(), None);
+        return (all(), wire, None);
     }
-    let sent = if atomic { vec![] } else { updates.iter().copied().filter(|u| good.contains(&u.dst)).collect() };
+    let whole = |i: &usize| wire.iter().filter(|w| w.of == *i).all(|w| good.contains(&w.dst));
+    let sent = if atomic { vec![] } else { all().into_iter().filter(whole).collect() };
     let e = crate::git::classify(&a, &out);
-    (sent, Some(if repo.is_safe() { crate::safe::scrub_error(e) } else { e }))
+    (sent, wire, Some(if repo.is_safe() { crate::safe::scrub_error(e) } else { e }))
 }
 
 // ---- a person decides ----

@@ -39,6 +39,20 @@ Some errors add fields next to `error` (for example `conflict_paths` on a confli
 (`error.kind` `safe_blocked` or `safe_not_inspected`) has [`safe`](#spruce-safe-check---history): `status`, `findings`
 and `failures`.
 
+A command that sent something to the project's remote, or found out what it would send, also has `publication`; so has
+`spruce init` (`spruce setup`) with a remote:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `publication.remote` | string | The remote's name. |
+| `publication.push_urls` | array of string | Where a push really goes, without passwords. |
+| `publication.repository` | string or null | `owner/name` on github.com that `gh` was asked about. |
+| `publication.visibility` | string | `private`, `public` or `unknown` (handled as public). |
+| `publication.reason` | string or null | Why it is unknown. |
+| `publication.journal` | object | The policy in force: `push` (`all`, `metadata`, `none`; `null` when another value is set, and then no journal is sent), `source` (`options`, `personal`, `project` or `default`: by the visibility) and `generated_setting` (the project's config has the `push = "all"` an older `spruce init` wrote, which does not count). |
+| `publication.records` | string | How tasks and marks go there: `full`, `anonymous`, or `local` (not at all). |
+| `publication.notice` | string or null | The same for a person, in one line; `null` for a private one. |
+
 ## `spruce status`
 
 On a task branch:
@@ -62,6 +76,7 @@ On a task branch:
 | `unresolved_conflicts` | array of object | Files a pull left conflicted (committed with markers), as recorded in the branch metadata: `path`, `base`, `ours`, `theirs` (blob ids, empty when that side has no file), `markers` (bool: the file has conflict markers; otherwise resolve it by name), `with` (what was merged in). |
 | `changes` | array of string | Uncommitted paths. |
 | `changes_requested` | array of object | The change request open at the published head (an approval or a push ends it; `spruce ready` and comments do not) and what was said after it: `time`, `author`, `verdict`, `head`, `text`. |
+| `path_owners` | object or null | What the owners of the protected files have to say to landing the branch now, also before it is ready: see [path owners](#path-owners). `null`: main has no `.spruce/owners`. |
 | `overlaps` | array of object | Other open branches touching the same files: `branch`, `files`, `conflict` (bool: they would conflict), `conflict_files`. |
 | `sparse` | object or null | The worktree's sparse checkout: `cone` (bool: directories; `false`: hand-written patterns) and `paths`; `null` when it has every file. |
 | `records` | object | Where task records are kept: `mode` (`remote` or `local`) and, when local, `reason`: `config` (`records = "local"`), `remote_emptied` (a fetch found that the remote lost them, and kept the ones here), `not_published` (local before, `records` is `"remote"` now), `options` (the program asked for it); `null` with `remote`. And how many of them the remote does not have as they are here, as of the last fetch: `pending` (number: accepted for the remote, sent with the next push), `conflicts` (number: changed here and on the remote, sent only after a decision with `spruce records`), `held` (number: only in this clone on purpose, or since before spruce noted what was sent; no push of something else takes them along), and `conflicted` (array of object: one for each conflict, with `ref` (string), `here` and `remote` (string or null: the commit of each version, `null` where it was deleted)). Each record counts once, in one of the three: a task with its reviews and `pr.toml`, a mark together with the commit it points to, the lock table as a whole; a deletion that waits counts too. With `mode` `local` all are 0 and `conflicted` is empty. |
@@ -88,6 +103,7 @@ On a task branch:
 | `branches[].forked_from` | object or null | Started from a journal step (`spruce start --from-step`): `session`, `step`. |
 | `branches[].structural` | array of string | Files its landing merged by declarations (structural merge driver). |
 | `branches[].policy_override` | object or null | Its landing was let past the merge policy (`spruce merge --override`): `reason` (string) and `bypassed` (array of string: `not_ready`, `changes_requested`, `missing_approvals`). Also in `branch show`, after the branch is gone too. |
+| `branches[].landed_review` | string or null | Its landing changed protected files (`.spruce/owners`): the commit of its metadata whose reviews counted, as in the landing's `Spruce-Review`. |
 | `branches[].split_from` | string or null | The task it was split off (`spruce split`). |
 | `branches[].parent` | string or null | The branch it is stacked on (`spruce start --on`), until restacked onto main. |
 | `online` | bool | Whether the remote was reachable, now or within `git.fetch_fresh_secs` (otherwise the list is from the last fetch). |
@@ -323,6 +339,7 @@ A group:
 | `commits[].merged_by` | string | Who landed it: `Spruce-Merged-By`, else the committer. |
 | `commits[].merged_by_source` | string | `trailer` or `committer`. |
 | `commits[].journals` | array of string | Journal sessions of the task (`Spruce-Journal`). |
+| `commits[].review` | string or null | The commit of the branch's metadata whose reviews path owners were counted by (`Spruce-Review`); `null` when the landing names none. |
 | `commits[].pr` | object or null | The GitHub PR of the task that landed it (or attached to the commit with `spruce pr attach`): the `pr` object of [`spruce pr`](#spruce-pr). |
 
 ## `spruce verify`
@@ -339,7 +356,8 @@ below are next to `error`.
 | `people_file` | string or null | The people file read: `.spruce/people.toml` (main's), or the absolute path of the local one; null: neither. |
 | `verify_file` | string or null | The accepted-exceptions file read: `.spruce/verify.toml` (main's), or the absolute path of the local one (`<git common dir>/spruce/verify.toml`); null: neither. |
 | `before_spruce` | number | Older commits of main, from before the first spruce landing: not checked. |
-| `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted), `record_pending` (bool: with a local main, a landing not on the remote's main yet whose record here is missing or still open, as a fetch left it; not a violation). |
+| `landings` | array of object | Every checked commit of main: the fields of `log`'s `commits[]`, plus `role` (string or null: the lander's role in `people.toml`), `on_behalf_of` (string or null), `violations` (array of `kind`, `message`, `accepted`: bool, and `paths`, array of string, in the kinds about protected files) and `accepted` (string or null: the reason from `.spruce/verify.toml` when some of its violations are accepted), `record_pending` (bool: with a local main, a landing not on the remote's main yet whose record here is missing or still open, as a fetch left it; not a violation). |
+| `landings[].violations[].kind` | string | `no_trailers` (not a spruce landing), `no_meta`, `meta_not_merged`, `meta_other_commit`, `agent_landed`, `unknown_lander`, `no_sponsor`; and about files that `.spruce/owners` of the commit before protects, named in `paths`: `owner_approvals_missing` (the reviews the landing names lack approvals), `owner_evidence_missing` (it names none, or none of its branch, or the record here is a public copy, which has no reviews), `owner_rules_invalid` (it landed while the rules could not be used). |
 | `marks` | array of object | Every mark, and every `refs/marks/*` without metadata, by name. |
 | `marks[].name` | string | The mark. |
 | `marks[].target` | string | The target in its `mark.toml` (for `no_meta`: what `refs/marks/<name>` points to). |
@@ -481,8 +499,9 @@ merge conflicted (empty when none).
 
 ## `spruce push --dry-run`, `spruce finish --dry-run`
 
-They fetch, send nothing and leave the clone's refs, objects and files as they are. A push that would be refused is refused
-here with the same error. `spruce merge NAME --dry-run` has `would_send` too.
+They fetch, send nothing and leave the clone's refs, objects and files as they are (but for `.git/spruce/anonymous.key`,
+made when public copies would go and the clone has none yet). A push that would be refused is refused here with the same
+error. `spruce merge NAME --dry-run` has `would_send` too.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -506,9 +525,9 @@ here with the same error. `spruce merge NAME --dry-run` has `would_send` too.
 | `destinations[].repository` | string or null | `owner/name` on github.com. |
 | `destinations[].reason` | string or null | Why it is `unknown`. |
 | `destinations[].branches` | array of object | `ref`, `name`, `change` (`create`, `update`, `replace`: does not go on from what is there, `delete`), `from` and `to` (string or null: the commit there now, and the new one), `first` (bool: it is not there yet), `commits` (array of `id`, `summary`; newest first, at most 200; a checkpoint's summary is empty) and `commit_count` (number: all of them). |
-| `destinations[].records` | array of object | Records of spruce, also earlier ones that wait: `ref`, `name`, `change`, `from`, `to` and `first` as above, `kind` (`task`, `mark`, `mark_target`: the commit a mark points to, `locks`) and `files` (array of string). |
+| `destinations[].records` | array of object | Records of spruce, also earlier ones that wait: `ref`, `name`, `change`, `from`, `to` and `first` as above, `kind` (`task`, `mark`, `mark_target`: the commit a mark points to, `locks`), `files` (array of string) and `copy_of` (string or null: an anonymous copy goes, and this is the record's name here; `name` and `ref` are the ones there). |
 | `destinations[].journals` | object or null | `kind` (`full` or `metadata`: which copy goes), `sessions`, `contains` (of all sessions) and `refused` (array of string: sessions the place would not take, because it has steps that are not here). |
-| `destinations[].journals.sessions` | array of object | `session`, `ref`, `from`, `to`, `first` and `contains` of each. |
+| `destinations[].journals.sessions` | array of object | `session` (its name here; of `metadata` only an identifier goes, the one in `ref`), `ref`, `from`, `to`, `first` and `contains` of each. |
 | `destinations[].bytes` | object | `code_and_records`, `journals`, `total` (number or null): the size on this machine of the objects the place is not known to have; the transfer is about that. |
 | `destinations[].first_public` | object or null | What becomes readable there for the first time: `refs` (array of string) and `new_kinds` (array of string: `branches`, `tasks`, `marks`, `locks`, `journals_full`, `journals_metadata` of which the place had nothing). `null`: the place is private. |
 | `journals_stay` | string or null | Why no journals go. |
@@ -537,13 +556,14 @@ here with the same error. `spruce merge NAME --dry-run` has `would_send` too.
 | `auto_pull` | object | `updated`, `skipped`: the other worktrees main was brought into. One in `updated` that was not pushed has a `note`; with it `reason` (`safe_blocked`, `safe_not_inspected`) when safe mode refused the push. |
 | `structural` | array of string | See above. |
 | `policy_override` | object or null | `--override` let it past the merge policy: `reason` and `bypassed`, as in `branch list`; `null` when nothing was in its way, also with `--override`. |
+| `path_owners` | object or null | The protected files it changed on main and who approved them: see [path owners](#path-owners). `null`: main had no `.spruce/owners`. |
 
 With `--dry-run` (nothing is written): `mergeable` (true), `certified` (bool: not `--offline`), `ready`, `tree` (the
 merged tree), `stat`, `main` (the main it was merged with), `head` (the head it would land), `structural`,
-`policy_override` (what a landing with this `--override` would record), `would_send` (what the landing would send, as in
-[`spruce push --dry-run`](#spruce-push---dry-run-spruce-finish---dry-run)) and `would_refuse` (null, or `kind` and `message` of what
-the landing would still be refused for: no description, uncommitted or unpushed changes; `would_send` is null then). With
-`--offline` both are null.
+`policy_override` (what a landing with this `--override` would record), `path_owners` (as above), `would_send` (what the
+landing would send, as in [`spruce push --dry-run`](#spruce-push---dry-run-spruce-finish---dry-run)) and `would_refuse` (null, or
+`kind` and `message` of what the landing would still be refused for: no description, uncommitted or unpushed changes;
+`would_send` is null then). With `--offline` both are null.
 A refused merge has `error.kind` `main_moved` (data: `main`, the main now; `tree` and `expected_main` /
 `expected_tree` when the library caller set them), `conflict` (data: `conflict_paths`, `certified`, `main`) or
 `parent_open` (data: `parent`), among others.
@@ -556,7 +576,7 @@ when the branch lacks something at exactly the commit that would land. Nothing i
 | Field | Type | Meaning |
 |---|---|---|
 | `blockers` | array of object | Every condition that is not met; with `--stack`, those of every branch of the stack. |
-| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request) or `missing_approvals` (fewer than `merge.required_approvals` authors approve it). |
+| `blockers[].kind` | string | `not_ready` (not marked ready at this commit), `changes_requested` (the last verdict there is a change request), `missing_approvals` (fewer than `merge.required_approvals` authors approve it), `missing_owner_approvals` (owners of protected files have not approved what lands) or `invalid_owner_rules` (`.spruce/owners` on main, or the one the branch brings, cannot be used). `--override` lets the first three past, never the last two. |
 | `blockers[].branch` | string | The branch. |
 | `blockers[].head` | string | The commit that would land. |
 | `blockers[].ready_head` | string or null | The commit it was marked ready at. |
@@ -564,16 +584,39 @@ when the branch lacks something at exactly the commit that would land. Nothing i
 | `blockers[].required_approvals` | number | How many it takes. |
 | `blockers[].message` | string | For people. |
 | `blockers[].next` | array of string | What removes this blocker; `recommended_next_commands` has those of all. |
+| `blockers[].path_owners` | object | Only in the two kinds about path owners: see below. |
 
 A reason of `--override` that is empty or has several lines is `bad_override` (exit 2). A `merge.required_approvals` that
 is no whole number, or below 0, is `bad_merge_policy` (exit 2), from every command.
+
+### Path owners
+
+`path_owners` of `status`, of a landing and its `--dry-run`, and of the blockers, when main has `.spruce/owners`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path_owners.satisfied` | bool | Nothing is missing. |
+| `path_owners.error` | string or null | Why the owners cannot be asked: rules that cannot be used (`<file>:<line>: ...`), or a conflict with main. |
+| `path_owners.paths` | array of object | Every protected file the landing changes on main, those with all their approvals too. A rename is two: one `deleted`, one `added`. |
+| `path_owners.paths[].path` | string | The file. |
+| `path_owners.paths[].change` | string | `added`, `modified`, `mode_changed`, `type_changed` or `deleted`. |
+| `path_owners.paths[].rule` | string | The line that protects it: `.spruce/owners:4` or `.github/CODEOWNERS:2`. |
+| `path_owners.paths[].pattern` | string | The pattern of that line. |
+| `path_owners.paths[].owners` | array of string | Everyone whose approval counts, as the line names them. |
+| `path_owners.paths[].required_approvals` | number | How many different owners must approve. |
+| `path_owners.paths[].approved_by` | array of string | Owners who approve what lands: `Name <email>` or `github:@login`. |
+| `path_owners.paths[].stale` | array of object | Approvals of owners that do not count for this file: `author`, `head` (the commit reviewed) and `reason`: `changed_since` (another version of the file lands), `not_in_review` (that commit did not change the file) or `unverifiable` (the commit or its base is not in this clone). |
+| `path_owners.paths[].remaining` | number | Approvals still missing. |
+| `path_owners.paths[].possible_approvers` | array of string | While some are missing: owners any of whom may give one; not all of them have to. |
+| `path_owners.paths[].satisfied` | bool | None is missing for this file. |
+| `path_owners.approve_with` | string | What an owner runs. |
 
 ## `spruce merge --stack NAME`
 
 | Field | Type | Meaning |
 |---|---|---|
 | `merged` | array of string | The branches landed, bottom of the stack first. |
-| `landings` | array of object | `branch`, `commit` (its landing commit) and `policy_override` (as above) for each. |
+| `landings` | array of object | `branch`, `commit` (its landing commit), `policy_override` and `path_owners` (as above) for each. |
 
 `spruce start` reports `branch`, `base`, `head` (the first checkpoint when started from a journal step, else
 `base`), `parent` (`--on`: the branch it is stacked on) and `forked_from` (`--from-step`: `session`, `step`).
@@ -866,24 +909,26 @@ text says the same.
 | `records` | object | As in `status`. |
 | `unrecorded` | array of object | As in `journal`: the steps that wait in the queue or were skipped. |
 | `journal` | object or null | See below. `null` outside a repository set up with spruce. |
+| `publications` | object | What the project's remote has of journals, records and marks; see below. |
 | `checks` | array of object | See below, always in the same order. `id` and `scope` together name one. |
 | `totals` | object | How many checks there are: |
 | `totals.ok`, `totals.warning`, `totals.blocker` | number | Checks with this `severity`. |
 | `totals.incomplete`, `totals.not_applicable` | number | Checks with this `status`; the incomplete ones are among the warnings. |
 | `repairs` | array of object | What `--fix` did; empty without it. |
 
-`tracked_secrets`, `records` and `unrecorded` are absent when they were not found out: outside a repository, or when time
-ran out. `recommended_next_commands` has the `commands` of all checks, each once.
+`tracked_secrets`, `records`, `unrecorded` and `publications` are absent when they were not found out: outside a repository
+(`publications`: one set up with spruce), or when time ran out. `recommended_next_commands` has the `commands` of all checks,
+each once.
 
 A check (`checks[]`):
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | string | Stable: `git.version`, `spruce.binary`, `spruce.path`, `repository`, `disk.worktree`, `disk.git`, `disk.journal`, `access.worktree`, `access.git`, `access.spruce`, `access.journal`, `access.temp`, `attributes`, `driver.lock`, `driver.code`, `fsmonitor`, `paths.secrets`, `repository.metadata`, `agent.<name>` (`claude`, `codex`, `gemini`, `cursor`) and, for an agent that is here, `agent.<name>.hooks`, `.command`, `.instructions`, `.duplicate`; `remote.project`, `visibility.project`, `remote.journal`, `visibility.journal`, `signing`, `journal.mode`, `journal.delivery`, `journal.content`, `journal.queue`, `journal.transcripts`, `journal.unsent`. |
+| `id` | string | Stable: `git.version`, `spruce.binary`, `spruce.path`, `repository`, `disk.worktree`, `disk.git`, `disk.journal`, `access.worktree`, `access.git`, `access.spruce`, `access.journal`, `access.temp`, `attributes`, `driver.lock`, `driver.code`, `fsmonitor`, `paths.secrets`, `repository.metadata`, `agent.<name>` (`claude`, `codex`, `gemini`, `cursor`) and, for an agent that is here, `agent.<name>.hooks`, `.command`, `.instructions`, `.duplicate`; `remote.project`, `visibility.project`, `remote.journal`, `visibility.journal`, `signing`, `publications`, `journal.mode`, `journal.delivery`, `journal.content`, `journal.queue`, `journal.transcripts`, `journal.unsent`. |
 | `scope` | string | `machine`, `global` (this user), `project`, `local` (Claude Code's own settings of one person in a project) or `repository`. |
 | `severity` | string or null | `ok`, `warning`, `blocker`; `null` when it does not apply. |
 | `status` | string | `checked`; `incomplete`: not found out, always a warning; `not_applicable`. |
-| `outcome` | string | The answer in one word, e.g. `complete`, `partial`, `old`, `changed`, `malformed`, `duplicate`, `unavailable`, `missing`, `offline`, `timeout`, `not_authorized`, `missing_or_denied`, `locked`, `unknown`. New words may come. |
+| `outcome` | string | The answer in one word, e.g. `complete`, `partial`, `old`, `changed`, `malformed`, `duplicate`, `unavailable`, `missing`, `offline`, `timeout`, `not_authorized`, `missing_or_denied`, `locked`, `unknown`; of `publications`: `exposed` (a public remote has full ones), `may_be_exposed` (who can read the remote is not known), `anonymous`, `private`, `none`, `unreachable`, `unread`. New words may come. |
 | `reason` | string | One line or more for people. Never the contents of a file, a key or what a tool printed. |
 | `agent` | string or null | The agent it is about. |
 | `path` | string or null | The file, folder or program it is about. |
@@ -904,7 +949,7 @@ A repair (`repairs[]`): `check`, `scope` and `agent` of the check, `path` (strin
 |---|---|---|
 | `enabled` | bool | `journal.enabled`. |
 | `mode` | string or null | `normal`, `local`, `remote`; `null` when the configured place cannot be used (check `journal.mode`). |
-| `push` | string or null | `all`, `metadata`, `none`; `null` for another value. |
+| `push` | string or null | What a push sends: `all`, `metadata`, `none`. Without a setting that follows from who can read the project's remote. `null`: another value is set (then nothing is sent), or that was not found out. |
 | `storage` | string or null | The folder on this machine that holds the steps. |
 | `destination` | string or null | Where pushes take them, without a login; `null`: nowhere. |
 | `sent` | bool | By these settings steps leave this clone. |
@@ -915,3 +960,17 @@ A repair (`repairs[]`): `check`, `scope` and `agent` of the check, `path` (strin
 | `unsent_sessions` | number or null | Sessions with steps in the journal here that were not sent yet; `null` when none are sent. |
 
 A number is `null` when it was not found out.
+
+`publications`: the refs as the server lists them now, whatever this clone remembers of them. Nothing is ever deleted.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `destination` | object or null | As [`publication`](#every-command); `null` without a remote. |
+| `servers` | array of object | One for each push URL: |
+| `servers[].url` | string | Without a login. |
+| `servers[].state` | string | `published`, `no_publications` (code only), `empty` (no refs at all) or `unreachable`. |
+| `servers[].error` | string or null | Why it is `unreachable`, in one word: an outcome of `remote.project`. |
+| `servers[].counts` | object or null | Refs of each kind: `journals_full`, `journals_legacy_metadata` (up to 0.9.2: may hold prompts and commands), `journals_metadata`, `tasks_full`, `tasks_anonymous`, `marks_full`, `marks_anonymous` (a mark has two refs), `locks`, `other`. `null` when it is `unreachable`. |
+| `servers[].refs` | array of object | `ref`, `kind` (a key of `counts`) and `checked` (`false`: its content was not looked at, for time ran out or it could not be read, so it is taken for the worse). |
+| `servers[].cleanup` | array of string | Commands that delete the full and the old ones on the server; not those that were not looked at. The `reason` of the check has the first of them; `commands` and `recommended_next_commands` have none. |
+| `warning` | string or null | What deleting them does not do; `null` when there is nothing to delete. |

@@ -86,6 +86,7 @@ enum Cmd {
         cmd: safe::SafeCmd,
     },
     /// Set up spruce in a directory; seeds main on the remote if it is empty
+    #[command(visible_alias = "setup")]
     Init {
         path: Option<PathBuf>,
         /// Any git URL (GitHub, GitLab, ssh, a local path)
@@ -247,8 +248,9 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Squash-merge a branch into main: marked ready at its head, with no change request open there and
-    /// `merge.required_approvals` approvals; else exit 9 (`merge_policy`), also with --dry-run
+    /// Squash-merge a branch into main: marked ready at its head, with no change request open there,
+    /// `merge.required_approvals` approvals, and those of path owners for the protected files it changes
+    /// (.spruce/owners on main); else exit 9 (`merge_policy`), also with --dry-run
     Merge {
         branch: Option<String>,
         /// Land the open branches it is stacked on first, bottom up
@@ -260,8 +262,8 @@ enum Cmd {
         #[arg(long, requires = "dry_run")]
         offline: bool,
         /// Land although the merge policy (ready, no open change request, approvals) does not allow it, and keep REASON
-        /// (one line) and what was bypassed in the task's record. Nothing else is bypassed: not a conflict, a lock, or
-        /// what safe mode refuses
+        /// (one line) and what was bypassed in the task's record. Nothing else is bypassed: not path owners, a conflict,
+        /// a lock, or what safe mode refuses
         #[arg(long = "override", value_name = "REASON")]
         override_reason: Option<String>,
     },
@@ -435,7 +437,7 @@ enum Cmd {
         spec: String,
     },
     /// Check main: every commit a spruce landing with merged metadata, landed by a person or an external agent
-    /// from .spruce/people.toml; and every mark: moved only forward, its ref matching its metadata, on main (exit 1
+    /// from .spruce/people.toml, protected files (.spruce/owners) approved by their owners; and every mark: moved only forward, its ref matching its metadata, on main (exit 1
     /// on violations; those accepted in .spruce/verify.toml on main are reported, not counted). Without these files
     /// on main, <git dir>/spruce/people.toml and verify.toml are read
     Verify,
@@ -1341,7 +1343,7 @@ fn prints_contents(cmd: &Cmd) -> bool {
 fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
     // these look for finished worktrees to remove, in the background (d-0017)
     let prune = matches!(cmd, Cmd::Status | Cmd::Start { .. } | Cmd::Commit { .. });
-    let out = match op_name(&cmd) {
+    let mut out = match op_name(&cmd) {
         Some(name) => {
             let args: Vec<String> = std::env::args().skip(1).collect();
             repo.op(name, &args, || run_cmd(repo, cmd))
@@ -1353,6 +1355,15 @@ fn run_in(repo: &Repo, cmd: Cmd) -> Result<Out> {
     }
     for w in repo.take_journal_warnings() {
         safe::say(&format!("warning: {w}"));
+    }
+    // who can read what this command sent, when others can
+    for line in repo.take_publication_notices() {
+        safe::say(&line);
+    }
+    if let (Ok(out), Some(p)) = (&mut out, repo.last_publication())
+        && let Some(data) = out.data.as_object_mut()
+    {
+        data.entry("publication").or_insert(p);
     }
     out
 }

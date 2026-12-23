@@ -44,7 +44,7 @@ impl Verdict {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Comment {
     pub time: String,
     pub author: String,
@@ -62,13 +62,18 @@ pub struct Review {
 }
 
 impl Review {
-    /// Indexes of the verdicts given at `head`, in the order they were given. That is the order of the record, but for
-    /// a pull request's reviews: a sync appends them when it sees them, so an old approval may stand after a change
-    /// request made here since. Those go by their time.
+    /// Indexes of the verdicts given at `head`, in the order they were given.
     fn verdicts(&self, head: &str) -> Vec<usize> {
+        self.ordered(|c| c.head == head)
+    }
+
+    /// Indexes of the verdicts among the comments `of`, in the order they were given. That is the order of the record,
+    /// but for a pull request's reviews: a sync appends them when it sees them, so an old approval may stand after a
+    /// change request made here since. Those go by their time.
+    fn ordered(&self, of: impl Fn(&Comment) -> bool) -> Vec<usize> {
         let mut order: Vec<usize> = vec![];
         for (i, c) in self.comments.iter().enumerate() {
-            if c.verdict == Verdict::Comment || c.head != head {
+            if c.verdict == Verdict::Comment || !of(c) {
                 continue;
             }
             let at = match c.author.starts_with(SYNCED) {
@@ -117,6 +122,106 @@ pub fn read_at(git: &Git, meta_commit: &str) -> Review {
 
 pub fn read(git: &Git, name: &str) -> Review {
     git.rev(&meta_ref(name)).map(|c| read_at(git, &c)).unwrap_or_default()
+}
+
+/// Who gave a verdict. A comment has the name alone; the address is that of the metadata commit that brought it.
+#[derive(Clone, Debug)]
+pub(crate) struct Reviewer {
+    pub name: String,
+    pub email: Option<String>,
+    /// The review came with a sync of the pull request: its author on GitHub.
+    pub login: Option<String>,
+}
+
+impl Reviewer {
+    fn of(c: &Comment, by: &meta::Written) -> Reviewer {
+        // git leaves these out at the ends of a name
+        let bare = |s: &str| s.trim_matches(|k: char| k.is_whitespace() || ".,:;<>\"\\'".contains(k)).to_string();
+        let own = bare(&c.author) == bare(&by.name);
+        let login = c.author.strip_prefix(SYNCED).filter(|_| !own).map(String::from);
+        let email = Some(by.email.clone()).filter(|e| own && !e.is_empty());
+        Reviewer { name: c.author.clone(), email, login }
+    }
+
+    pub(crate) fn login_key(login: &str) -> String {
+        format!("{SYNCED}{}", login.to_lowercase())
+    }
+
+    /// The same for every verdict of one person, whatever name they had then.
+    fn key(&self) -> String {
+        match (&self.login, &self.email) {
+            (Some(l), _) => Reviewer::login_key(l),
+            (_, Some(e)) => e.to_lowercase(),
+            _ => format!("name {}", self.name),
+        }
+    }
+
+    /// `Ann <ann@example.com>`, `github:@ann`.
+    pub(crate) fn shown(&self) -> String {
+        match &self.email {
+            Some(e) => format!("{} <{e}>", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// The verdict of a reviewer that counts: the last one, whatever head it is for.
+#[derive(Clone, Debug)]
+pub(crate) struct LastVerdict {
+    pub who: Reviewer,
+    pub verdict: Verdict,
+    pub head: String,
+    /// The head of the parent the branch was stacked on then.
+    pub parent_head: Option<String>,
+}
+
+/// The last verdict of everyone in the review of the metadata commit `record`. The commits before it say who wrote each
+/// comment and what the branch was stacked on: a comment is of the oldest one that has it.
+pub(crate) fn last_verdicts(git: &Git, record: &str) -> Result<Vec<LastVerdict>> {
+    let review = read_at(git, record);
+    if review.comments.is_empty() {
+        return Ok(vec![]);
+    }
+    let chain = meta::chain(git, record)?;
+    let files = git.read_many(&chain.iter().map(|w| format!("{}:{FILE}", w.commit)).collect::<Vec<_>>())?;
+    let mut from: Vec<Option<usize>> = vec![None; review.comments.len()];
+    for (at, file) in files.iter().enumerate() {
+        let then: Review =
+            file.as_ref().and_then(|b| toml::from_str(&String::from_utf8_lossy(b)).ok()).unwrap_or_default();
+        let mut any = false;
+        for (i, c) in review.comments.iter().enumerate() {
+            if at.checked_sub(1) == from[i] && then.comments.get(i) == Some(c) {
+                from[i] = Some(at);
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+    let mut last: Vec<(String, usize, Reviewer)> = vec![];
+    for i in review.ordered(|_| true) {
+        let Some(by) = from[i].map(|at| &chain[at]) else { continue };
+        let who = Reviewer::of(&review.comments[i], by);
+        let key = who.key();
+        last.retain(|(k, ..)| *k != key);
+        last.push((key, i, who));
+    }
+    let mut parents = std::collections::HashMap::new();
+    for (_, i, _) in &last {
+        let commit = &chain[from[*i].expect("kept above")].commit;
+        if !parents.contains_key(commit) {
+            parents.insert(commit.clone(), meta::read_commit(git, commit)?.parent_head);
+        }
+    }
+    Ok(last
+        .into_iter()
+        .map(|(_, i, who)| {
+            let c = &review.comments[i];
+            let parent_head = parents[&chain[from[i].expect("kept above")].commit].clone();
+            LastVerdict { who, verdict: c.verdict, head: c.head.clone(), parent_head }
+        })
+        .collect())
 }
 
 /// The head a review of `m` looks at: the pushed branch, or the last known head.
@@ -186,6 +291,7 @@ pub fn add(repo: &Repo, name: &str, verdict: Verdict, text: &str) -> Result<(Bra
         repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
         Ok((m, r))
     };
+    let _publication = repo.publication();
     for _ in 0..3 {
         match repo.holding(attempt) {
             Ok(done) => return Ok(done),

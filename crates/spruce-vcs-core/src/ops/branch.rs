@@ -462,6 +462,8 @@ pub fn finish_preview(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
 }
 
 pub fn finish(repo: &Repo, new_desc: Option<String>) -> Result<Out> {
+    // (what safe mode asks before is part of the publication)
+    let _publication = repo.publication();
     let b = repo.require_branch()?;
     if repo.merge_in_progress() {
         return Err(Error::new(CONFLICT, "merge_in_progress", "a pull is in progress").next("spruce pull --continue"));
@@ -491,6 +493,7 @@ fn close_one(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> 
 
 fn close_now(repo: &Repo, name: &str, reason: Option<String>) -> Result<String> {
     let mut last = None;
+    let _publication = repo.publication();
     for _ in 0..3 {
         repo.fetch()?;
         let (mut m, old) = meta::read(&repo.git, name)?.ok_or_else(|| meta::not_found(name))?;
@@ -590,6 +593,7 @@ pub fn meta_json(repo: &Repo, m: &BranchMeta) -> Value {
         "split_from": m.split_from,
         "structural": m.structural,
         "policy_override": m.policy_override,
+        "landed_review": m.landed_review,
     })
 }
 

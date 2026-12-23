@@ -7,14 +7,85 @@
   branches with their commits, task records, marks and locks, journals and the size. Of the journals it says whether they
   have texts of prompts, replies of the agent, output of commands and snapshots of files, read from the commits that would
   go and not from the settings. What a public place, or one nobody can tell about, gets for the first time is set apart.
-  Nothing changes: no ref, no object, no file; a push that would be refused is refused with the same error. JSON:
-  `would_send` (docs/json.md). `merge --stack` still has no dry run.
+  Where public copies go (below), they are what is shown: under the names they have there, with the name of the record or
+  session here next to it. No ref and no object changes; the one file a dry run may leave is the clone's key of these names,
+  `.git/spruce/anonymous.key`, which the first push would make. A push that would be refused is refused with the same
+  error. JSON: `would_send` (docs/json.md). `merge --stack` still has no dry run.
   - Python: `push(dry_run=True)` and `finish(dry_run=True)`.
 
   **What CM changes.** Nothing to build: `Options`, `Identity` and `Adopt` are as they were, and nothing was renamed or
   removed. To show it before a first send, run `spruce --json push --dry-run`, or call the new `ops::work::push_preview` and
-  `ops::branch::finish_preview` (`Out::data`); new modules `preview` and `visibility`. A `merge --dry-run` that is not `--offline`
+  `ops::branch::finish_preview` (`Out::data`); new module `preview`. A `merge --dry-run` that is not `--offline`
   gained `would_send` and `would_refuse`, and may wait up to 5 seconds for `gh`.
+
+- **A public repository gets short metadata of agents' work, and nothing people or agents wrote.** Before each publication
+  spruce looks at where the push really goes (push URLs included) and asks the installed `gh` whether that very repository
+  on github.com is private. Public or unknown (no `gh`, an error, a timeout, another host, a folder) is one thing:
+  - **Journals**: with `journal.push` not set, `all` goes to a private repository and `metadata` to a public or unknown
+    one. An explicit `all`, `metadata` or `none` counts as before: `Options::journal_push`, then the personal config, then
+    the project's. The `push = "all"` that `spruce init` wrote up to 0.9.2 is not taken for a choice; it is no longer in the
+    template, and existing configs are not touched. To send full journals to such a remote, set it in the personal config.
+  - **Metadata is a copy made by an allowlist** now: number, time, kind, changed, keep, and anonymous identifiers of
+    session, agent and task. Before, it had summaries, prompts and tool input, under the session's name. Old copies are
+    read, never continued or sent on.
+  - **Task records and marks** go to a public or unknown remote as anonymous copies, `refs/spruce/branches/task-<id>`,
+    `refs/spruce/marks/mark-<id>`, `refs/marks/mark-<id>`: statuses, commit ids, times. `push = "all"` does not change
+    that. This clone keeps the full ones under their names; other clones see the copies. Reviews are not in them:
+    approvals, those of path owners too, count in the clone that lands, and `verify` elsewhere says that it has none.
+  - One line on stderr (hooks: `hook.log`) says who can read the remote and what goes there; JSON has it as `publication`.
+  - **`spruce doctor`** has a check `publications`: what the remote has (full journals, old and new metadata, records,
+    marks), with the commands that remove it. Full ones others may read are a warning. It deletes nothing, and never
+    recommends such a command as the next one to run. JSON: `publications`. Its checks of the journal go by the policy in
+    force: metadata in a public place is `ok`.
+  - `spruce setup` is another name of `spruce init`.
+
+  **What CM changes.**
+  - Nothing to build: `Options`, `Identity`, `Adopt` and the other public structs are as they were, nothing was renamed or
+    removed. New on `Repo`: `journal_policy`, `last_publication`, `take_publication_notices`; new modules `visibility` and
+    `publications` (what `spruce doctor` asks). `journal_sync::strip` has the same signature and returns the new, smaller step.
+  - **Machines need `gh`, logged in, in the `PATH` of the process (or in `Options::git_env`)** for a project whose
+    remote is a private repository on github.com. Without it records go out anonymous, and another Machine or the host
+    sees `task-<id>` instead of the Ticket's branch, with no description, no reviews, no `external_id`. Projects on another
+    host, or with a bare repository in a folder as the remote, are in that case always: exchange records through one
+    clone there, or keep `Options::local_records`.
+  - A program that reads `refs/spruce/branches/<branch>` or `refs/marks/<mark>` on a public remote by name finds nothing
+    new there: use this library in the clone that writes them.
+  - Each publication starts one `gh` (with a network request, at most 5 seconds). Calls with nothing of journals or
+    records to send start none.
+
+- **Path owners: `.spruce/owners` on main names who must approve changes of which files.** Lines are those of CODEOWNERS
+  (the last one that matches wins, one without owners takes files out), `include .github/CODEOWNERS` takes them from
+  there, and `approvals=N` asks for more than one owner. Owners are `Name <email>`, an exact address, or `@login` of
+  reviews synced from GitHub. Nothing changes in a repository without the file; CODEOWNERS alone does nothing.
+  - Every landing asks them (`merge`, `--stack`, `--dry-run`, a local main, the viewer, Python, `Repo::branch_merge`), by
+    the rules of main right before it and about what the merge really changes there. An approval holds while the file is
+    as it was reviewed, whatever else the branch changes; another version of it, or another result of the merge, needs
+    a new one.
+  - A stack is computed whole before its first branch lands: a missing approval at its top moves nothing.
+  - What is missing is a blocker of `merge_policy` (exit 9): `missing_owner_approvals`, or `invalid_owner_rules` with the
+    file and line when the rules cannot be used, and then nothing lands. **`--override` does not let these two past.** A
+    branch that would bring unusable rules to main is refused as well.
+  - `spruce status` (before ready too), the branch's page and the refusal show each protected file, its owners, approvals
+    that count and that do not any more, and who can still approve. JSON: `path_owners`, only added (docs/json.md).
+  - A landing of protected files names the reviews it went by (`Spruce-Review`), and `spruce verify` asks them again by the
+    rules of that time: `owner_approvals_missing`, `owner_evidence_missing`, `owner_rules_invalid`, with the commit and
+    the `paths`.
+  - `spruce op undo` refuses to take a landing of protected files off the remote's main: use `spruce revert`.
+  - It is the client that enforces this: write access to `main` on the server is the way round, and `verify` shows it.
+
+  **What CM changes.** Nothing while no repository it lands in has `.spruce/owners` on main.
+  - To build: `BranchMeta` has the new field `landed_review: Option<String>`, `Merged` and `Blocker` the new field
+    `path_owners: Option<PathOwners>`, `Landing` `review: Option<String>`, `Violation` `paths: Vec<String>`: a literal
+    without `..Default::default()` needs them (`None`, empty). `BlockerKind` has the new variants
+    `MissingOwnerApprovals` and `InvalidOwnerRules`: a `match` without a wildcard needs arms. `Options`, `Identity`,
+    `Adopt` and `MergeOpts` are as they were, and nothing was renamed or removed.
+  - `Repo::merge_blockers` reports path owners too, against main as this clone has it: ask it for each branch of a Batch
+    after the ones before it are on the main it is asked about, else a change that only the Batch makes is not seen.
+  - **`Repo::branch_merged` still only records.** For a repository with owners the train adds the trailer
+    `Spruce-Review: <id of refs/spruce/branches/<name> when it asked merge_blockers>` (`landing::REVIEW`) to its landing
+    commit, next to those of `trailers()`. Without it `verify` reports `owner_evidence_missing` for protected files.
+  - Records with `landed_review` are read by older versions, which drop the field when they write the record again; the
+    trailer is what `verify` goes by. An older `spruce` asks no owners: install this version everywhere.
 
 - **Java, Kotlin, Swift, C, C++, C# and PHP merge by declarations.** Where git's line merge of such a file conflicts,
   `spruce merge-driver code` now merges it by functions, methods, types, imports and so on, as it did for nine languages

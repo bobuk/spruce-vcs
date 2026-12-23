@@ -289,10 +289,17 @@ pub(crate) fn parse(text: &str, sep: char) -> Refs {
     refs.filter(|(id, r)| good(id) && r.starts_with("refs/")).map(|(id, r)| (r.to_string(), id.to_string())).collect()
 }
 
-/// The records the remote has now.
+/// The records the remote has now, as this clone names them.
 pub(crate) fn on_remote(repo: &Repo) -> Result<Refs> {
+    let found = listed(repo, &repo.remote)?;
+    crate::record_public::follow(repo, &found)?;
+    crate::record_public::incoming(repo, found)
+}
+
+/// The refs of records at `address` (a remote or a URL) now, by their names there.
+pub(crate) fn listed(repo: &Repo, address: &str) -> Result<Refs> {
     let patterns = ALL.map(|p| format!("{p}*"));
-    let mut args = vec!["ls-remote", "--quiet", &repo.remote];
+    let mut args = vec!["ls-remote", "--quiet", address];
     args.extend(patterns.iter().map(String::as_str));
     let mut found = parse(&repo.git.run(&args)?, '\t');
     // (a pattern matches the end of a name)
@@ -376,8 +383,13 @@ pub(crate) fn called(r: &str) -> String {
 fn compare(repo: &Repo, here: &Refs, there: &Refs) -> Result<Vec<Differs>> {
     let record = |r: &&String| !r.starts_with(TARGETS);
     // what the remote has and this clone has not seen: the objects only, no ref here moves
-    let news: Vec<&String> =
-        there.iter().filter(|(r, id)| record(r) && here.get(*r).is_some_and(|h| h != *id)).map(|(r, _)| r).collect();
+    let news: Vec<&String> = there
+        .iter()
+        .filter(|(r, id)| {
+            record(r) && here.get(*r).is_some_and(|h| h != *id) && !crate::record_public::is_here(repo, id)
+        })
+        .map(|(r, _)| r)
+        .collect();
     for some in news.chunks(400) {
         let mut args = vec!["fetch", "--quiet", "--no-prune", "--no-tags", "--no-write-fetch-head", "--refmap="];
         args.push(&repo.remote);
@@ -527,10 +539,11 @@ fn publish_left(repo: &Repo, yes: bool, diverged: Option<&str>) -> Result<Out> {
     let (undecided, undecided_data) = list_of(repo, &both.iter().collect::<Vec<_>>());
     let ups: Vec<RefUpdate> =
         sent.iter().map(|d| RefUpdate { src: d.here.clone(), dst: d.name.clone(), expect: d.there.clone() }).collect();
-    let commits = commits_of(repo, &ups);
+    let (commits, as_copies) = goes_as(repo, &ups)?;
     let mut data = json!({ "publish": data, "commits": commits, "diverged": undecided_data, "published": false,
-                           "remote": address(repo) });
-    let what = format!("{} record(s) to {}{list}", send.len(), repo.remote);
+                           "remote": address(repo), "anonymous": as_copies });
+    let form = if as_copies { COPIES } else { "" };
+    let what = format!("{} record(s) to {}{form}{list}", send.len(), repo.remote);
     let choices = |e: Error| {
         e.next("spruce records publish --yes --diverged ours     # this clone's replace the remote's")
             .next("spruce records publish --yes --diverged theirs   # the remote's replace this clone's")
@@ -589,6 +602,10 @@ fn address(repo: &Repo) -> Option<String> {
 /// from now on. `diverged` (`ours` | `theirs`): what to do with records both sides changed.
 pub fn publish_cmd(repo: &Repo, yes: bool, diverged: Option<&str>) -> Result<Out> {
     decidable(repo, "publish")?;
+    repo.publishing(|| publish(repo, yes, diverged))
+}
+
+fn publish(repo: &Repo, yes: bool, diverged: Option<&str>) -> Result<Out> {
     if !repo.records.kept_here() {
         return publish_left(repo, yes, diverged);
     }
@@ -612,15 +629,16 @@ pub fn publish_cmd(repo: &Repo, yes: bool, diverged: Option<&str>) -> Result<Out
     }
     let (list, data) = list_of(repo, &send);
     let (undecided, undecided_data) = list_of(repo, if diverged.is_none() { &both } else { &[] });
-    let commits = commits_of(repo, &ups);
+    let (commits, as_copies) = goes_as(repo, &ups)?;
     let mut data = json!({ "publish": data, "commits": commits, "diverged": undecided_data, "published": false,
-                           "remote": address(repo) });
-    let what = format!(
-        "{} record(s) to {}, with {commits} commit(s) it does not have (the records' events, and the checkpoints of \
-         their branches){list}",
-        send.len(),
-        repo.remote
-    );
+                           "remote": address(repo), "anonymous": as_copies });
+    let with = match as_copies {
+        true => format!("{COPIES}, {commits} commit(s)"),
+        false => format!(
+            ", with {commits} commit(s) it does not have (the records' events, and the checkpoints of their branches)"
+        ),
+    };
+    let what = format!("{} record(s) to {}{with}{list}", send.len(), repo.remote);
     if !undecided.is_empty() {
         let head = format!("{} record(s) changed here and on the remote:{undecided}", both.len());
         if yes {
@@ -642,6 +660,19 @@ pub fn publish_cmd(repo: &Repo, yes: bool, diverged: Option<&str>) -> Result<Out
     share(repo, &mine)?;
     data["published"] = json!(true);
     Ok(Out::new(format!("published {what}\nrecords go to the remote from now on"), data))
+}
+
+const COPIES: &str = " as anonymous copies (others may read it: statuses, commit ids and times, no texts or names)";
+
+/// How many commits the remote gets with these records, and whether they are public copies.
+fn goes_as(repo: &Repo, ups: &[RefUpdate]) -> Result<(u64, bool)> {
+    let copied = ups.iter().any(|u| crate::record_public::is_protected(&u.dst)) && !repo.destination().is_private();
+    if !copied {
+        return Ok((commits_of(repo, ups), false));
+    }
+    let sent = crate::record_public::outgoing(repo, &ups.iter().collect::<Vec<_>>())?;
+    let sent = sent.into_iter().map(|s| RefUpdate { src: s.src, dst: s.dst, expect: s.lease });
+    Ok((commits_of(repo, &sent.collect::<Vec<_>>()), true))
 }
 
 /// How many commits the remote gets with `ups`, as far as this clone knows its branches.

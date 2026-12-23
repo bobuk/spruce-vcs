@@ -35,6 +35,8 @@ pub fn split(repo: &Repo, name: String, paths: Vec<String>, new: Option<String>,
 }
 
 fn split_now(repo: &Repo, name: String, paths: Vec<String>, new: Option<String>, summary: String) -> Result<Out> {
+    // (what safe mode asks before is part of the publication)
+    let _publication = repo.publication();
     if paths.is_empty() {
         return Err(Error::new(USAGE, "no_paths", "name the paths to move with --paths"));
     }

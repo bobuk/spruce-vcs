@@ -125,6 +125,9 @@ class Repo:
         """`pushed`, `mode` (the policy), `source`, and `error` when it failed. With `journal.mode = "local"` nothing is
         ever sent, with `"remote"` only to the journal repository, whatever `journal_push` says. A refusal of safe mode
         is raised."""
+    def take_publication_notices(self) -> list[str]:
+        """One line for each push since the last call to a remote that is public, or whose visibility is unknown: who
+        can read it and what goes there."""
     def take_journal_warnings(self) -> list[str]:
         """Exchanges with the journal repository that failed since the last call."""
 
@@ -158,9 +161,11 @@ class Repo:
         override_reason: Optional[str] = None,
     ) -> JSON:
         """Land a branch. A `SpruceError` of kind `merge_policy` (code 9) when it is not ready at its head, a change
-        request is open there or approvals are missing: `data["blockers"]`, each with `kind`, `branch`, `head`,
-        `ready_head`, `approvals`, `required_approvals`, `message` and `next`. `override_reason` (one line) lands it
-        anyway, each branch of a `stack` too; `policy_override` (`reason`, `bypassed`) says so in the result and in
+        request is open there, approvals are missing, or owners of the protected files it changes (`.spruce/owners` on
+        main) have not approved them: `data["blockers"]`, each with `kind`, `branch`, `head`, `ready_head`, `approvals`,
+        `required_approvals`, `message` and `next`, those about owners with `path_owners` too (also in the result, and
+        in `status()`). `override_reason` (one line) lands it anyway, each branch of a `stack` too, but not past path
+        owners (`missing_owner_approvals`, `invalid_owner_rules`); `policy_override` (`reason`, `bypassed`) says so in the result and in
         `branch(name)`. `stack` with `dry_run` is a `ValueError`."""
     def close(self, names: Optional[Sequence[str]] = None, reason: Optional[str] = None) -> JSON: ...
     def reopen(self, name: str) -> JSON: ...

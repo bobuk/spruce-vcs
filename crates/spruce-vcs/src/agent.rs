@@ -363,6 +363,9 @@ fn record_hook(agent: &str, h: &Hook, from_cursor: bool) -> Result<Option<String
     if let Err(e) = &done {
         log(&repo, &format!("{}: {} ({})", h.event, e.message, e.slug));
     }
+    for line in repo.take_publication_notices() {
+        log(&repo, &line);
+    }
     if done.is_ok() && journal_spool::anything_waits(&repo.root) {
         repo.journal_replay();
     }
@@ -931,6 +934,9 @@ pub fn flush_cmd(session: String, transcript: Option<PathBuf>, delay: u64) -> Re
     if done.as_ref().is_err_and(|e: &Error| e.slug == "unknown_session") {
         pruned(&repo); // meanwhile
         return Ok(());
+    }
+    for line in repo.take_publication_notices() {
+        log(&repo, &line);
     }
     if let Err(e) = &done {
         log(&repo, &format!("late flush: {} ({})", e.message, e.slug));

@@ -381,6 +381,8 @@ pub(crate) fn checked_out_in(repo: &Repo, refname: &str) -> Option<std::path::Pa
 /// (`force`: local refs are put back anyway). Main on the remote is never rewound: its change is undone by landing a
 /// revert, and a branch that operation landed is reopened.
 pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
+    // (what safe mode asks before is part of the publication)
+    let _publication = repo.publication();
     let all = list(repo, None)?;
     let target =
         match n {
@@ -599,15 +601,19 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
     // the reverse is a landing like any other; where that needs approvals, nothing of it is published to wait for them
     let required = crate::policy::required_approvals(repo, Some(&main_now));
     let mut blockers = crate::policy::blockers(&m, &Default::default(), &commit, required);
+    let owners = crate::owners::evaluate(&repo.git, &name, None, &main_now, &tree)?;
+    blockers.extend(crate::policy::owner_blockers(repo, &m, None, &commit, owners.as_ref()));
     if !blockers.is_empty() {
+        let who = match blockers.iter().any(|b| b.kind == crate::BlockerKind::MissingApprovals) {
+            true => format!("{required} approval(s)"),
+            false => "the approval of path owners".to_string(),
+        };
         for b in &mut blockers {
             b.next = vec![format!("spruce revert {}", short(after))];
         }
         let mut e = crate::policy::refusal(blockers);
-        e.message = format!(
-            "undoing operation {} changes {}, which needs {required} approval(s): revert it as a task",
-            op.seq, repo.main
-        );
+        e.message =
+            format!("undoing operation {} changes {}, which needs {who}: revert it as a task", op.seq, repo.main);
         return Err(e);
     }
     let mc = meta::write(&repo.git, &m, std::slice::from_ref(&commit), "start")?;
@@ -629,6 +635,7 @@ fn reopen_reverted(repo: &Repo, m: &BranchMeta, old: &str, revert: &str, reopen:
     nm.merged_by = None;
     nm.ready_head = None;
     nm.policy_override = None;
+    nm.landed_review = None;
     let mut ups = branch_back(repo, m, reopen);
     if reopen {
         nm.status = Status::Open;

@@ -302,6 +302,7 @@ fn busy(name: &str, spent: Duration) -> Error {
 /// retried when someone else changed either meanwhile. `f` returns the event message, or `None` when there is
 /// nothing to do (nothing is written).
 pub fn mutate(repo: &Repo, name: &str, mut f: impl FnMut(&mut Mark) -> Result<Option<String>>) -> Result<Changed> {
+    let _publication = repo.publication();
     retry(name, PATIENCE, || {
         repo.fetch()?;
         let (before, old) = read(repo, name)?.ok_or_else(|| not_found(name))?;
@@ -322,6 +323,7 @@ pub fn mutate(repo: &Repo, name: &str, mut f: impl FnMut(&mut Mark) -> Result<Op
 pub fn create(repo: &Repo, name: &str, at: Option<&str>, paths: &[String]) -> Result<Mark> {
     validate_name(repo, name)?;
     let paths = crate::locks::rel(repo, paths);
+    let _publication = repo.publication();
     retry(name, PATIENCE, || {
         repo.fetch()?;
         if read(repo, name)?.is_some() {
@@ -472,6 +474,7 @@ pub fn log(repo: &Repo, name: &str, text: &str) -> Result<Changed> {
 
 /// Remove the mark: both refs, in one compare-and-swap push. Returns the mark as it was.
 pub fn delete(repo: &Repo, name: &str) -> Result<Mark> {
+    let _publication = repo.publication();
     retry(name, PATIENCE, || {
         repo.fetch()?;
         let (m, old) = read(repo, name)?.ok_or_else(|| not_found(name))?;
@@ -494,7 +497,7 @@ pub struct Checked {
 }
 
 fn violation(kind: &str, message: String) -> Violation {
-    Violation { kind: kind.into(), message, accepted: false }
+    Violation { kind: kind.into(), message, paths: vec![], accepted: false }
 }
 
 /// Check every mark: each move went forward and each rollback back, nothing else moved it, `refs/marks/<name>`

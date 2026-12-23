@@ -16,6 +16,7 @@ mod agents;
 mod fix;
 mod journal;
 mod machine;
+mod publications;
 mod remote;
 
 pub use agents::remind;
@@ -27,6 +28,7 @@ use spruce_vcs_core::error::{Error, GENERAL, NETWORK};
 use spruce_vcs_core::util::sh_quote;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -41,7 +43,7 @@ const ROUND: Duration = Duration::from_secs(10);
 /// Probes that run at the same time.
 const WORKERS: usize = 8;
 /// More than this of a tool's answer is not kept.
-const MAX_ANSWER: u64 = 64 << 20;
+const MAX_ANSWER: usize = 64 << 20;
 
 // ---- the model ----
 
@@ -392,7 +394,7 @@ impl Limit {
                 let _ = std::io::Write::write_all(&mut to, &bytes);
             });
         }
-        let (out, err) = (gather(child.stdout.take()), gather(child.stderr.take()));
+        let mut said = [Said::on(child.stdout.take()), Said::on(child.stderr.take())];
         let group = child.id() as i32;
         let gone = || {
             if let Ok(mut all) = RUNNING.lock() {
@@ -401,7 +403,11 @@ impl Limit {
         };
         let status = loop {
             // (not reaped: until then the number stays its own)
-            if ended(group) {
+            let over = ended(group);
+            // what it wrote is in the pipes when it has ended: an answer is whole then, however busy the machine is, and
+            // what left the group and still holds them is not waited for
+            said.iter_mut().for_each(Said::read);
+            if over {
                 // what it left behind was started for it too, and has nobody to work for now
                 stop_group(group);
                 gone();
@@ -413,12 +419,11 @@ impl Limit {
                 let _ = child.wait();
                 return Ran::Timeout;
             }
-            std::thread::sleep(Duration::from_millis(4));
+            wait_for_more(&said, 4);
         };
         let Ok(status) = status else { return Ran::Missing };
-        // (what left the group may still hold the pipes: it is not waited for)
-        let read = |from: mpsc::Receiver<Vec<u8>>| from.recv_timeout(Duration::from_millis(300)).unwrap_or_default();
-        Ran::Done { ok: status.success(), code: status.code(), out: read(out), err: read(err) }
+        let [out, err] = said.map(|s| s.bytes);
+        Ran::Done { ok: status.success(), code: status.code(), out, err }
     }
 }
 
@@ -432,16 +437,48 @@ fn ended(pid: i32) -> bool {
     }
 }
 
-fn gather(from: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = vec![];
-        if let Some(from) = from {
-            let _ = from.take(MAX_ANSWER).read_to_end(&mut bytes);
+/// What a program says on one of its pipes. Reading it never waits.
+struct Said {
+    /// Nothing after its end, and when there is more than anybody reads.
+    from: Option<std::fs::File>,
+    bytes: Vec<u8>,
+}
+
+impl Said {
+    fn on(pipe: Option<impl Into<OwnedFd>>) -> Said {
+        let from = pipe.map(|p| std::fs::File::from(p.into()));
+        if let Some(f) = &from {
+            // SAFETY: the flags of a descriptor that is open; this end of the pipe is nobody else's
+            unsafe {
+                let flags = libc::fcntl(f.as_raw_fd(), libc::F_GETFL);
+                libc::fcntl(f.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
         }
-        let _ = tx.send(bytes);
-    });
-    rx
+        Said { from, bytes: vec![] }
+    }
+
+    /// Take what is there by now. A pipe holds less than is taken here at most, so that is all of it; and somebody who
+    /// writes on and on does not keep us.
+    fn read(&mut self) {
+        let mut some = [0; 64 << 10];
+        for _ in 0..64 {
+            let Some(from) = &mut self.from else { return };
+            match from.read(&mut some) {
+                Ok(n) if n > 0 && self.bytes.len() < MAX_ANSWER => self.bytes.extend_from_slice(&some[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => self.from = None,
+            }
+        }
+    }
+}
+
+/// Until one of them has more to read or its end, at most this long.
+fn wait_for_more(said: &[Said], ms: i32) {
+    let fd = |f: &std::fs::File| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    let mut open: Vec<libc::pollfd> = said.iter().filter_map(|s| s.from.as_ref()).map(fd).collect();
+    // SAFETY: the list is as long as is said
+    unsafe { libc::poll(open.as_mut_ptr(), open.len() as libc::nfds_t, ms) };
 }
 
 /// git here, asked in a way that starts no daemon, stops none and shows no window.
@@ -461,9 +498,15 @@ fn quiet(c: &mut Command) {
 
 /// A part of the report from this binary in a process of its own.
 fn part(name: &str, cwd: &Path, limit: Limit) -> Option<Value> {
+    part_with(name, cwd, limit, None)
+}
+
+/// [`part`], with this ssh for its git.
+fn part_with(name: &str, cwd: &Path, limit: Limit, ssh: Option<&str>) -> Option<Value> {
     let mut c = Command::new(std::env::current_exe().ok()?);
     c.current_dir(cwd).args(["--json", "doctor", "--part", name]);
     c.env("SPRUCE_DOCTOR_MS", limit.until.saturating_duration_since(Instant::now()).as_millis().to_string());
+    c.envs(ssh.map(|s| ("GIT_SSH_COMMAND", s)));
     quiet(&mut c);
     serde_json::from_str(&limit.run(&mut c).text()?).ok()
 }
@@ -549,6 +592,8 @@ pub struct Facts {
     project: Option<remote::Reach>,
     journal_remote: Option<remote::Reach>,
     project_seen: Option<remote::Seen>,
+    /// What the project's remote has of journals and records, who can read it there and what a push sends.
+    publications: Option<Value>,
     journal_seen: Option<remote::Seen>,
     signing: Option<remote::Signing>,
     /// Files spruce installs that git tracks here (relative to the root); `None`: not found out.
@@ -572,6 +617,15 @@ impl Facts {
     /// Set up with spruce: what does not work here is in the way of the work.
     fn is_spruce(&self) -> bool {
         self.repo().is_some_and(|r| r["spruce"] == true)
+    }
+
+    /// Who can see the project's repository. What pushes go by comes first: the checks must not contradict it.
+    fn seen_by(&self) -> Option<remote::Seen> {
+        match self.publications.as_ref().and_then(|p| p["destination"]["visibility"].as_str()) {
+            Some("public") => Some(remote::Seen::Public),
+            Some("private") => Some(remote::Seen::Private),
+            _ => self.project_seen,
+        }
     }
 
     /// Where the agents keep their files, read now.
@@ -668,6 +722,7 @@ fn judge(f: &Facts) -> Vec<Check> {
     let mut all = machine::checks(f);
     all.extend(agents::checks(f));
     all.extend(remote::checks(f));
+    all.push(publications::check(f));
     all.extend(journal::checks(f));
     all
 }
@@ -730,6 +785,9 @@ fn report(f: &Facts, checks: &[Check], repairs: &[Repair], fix: bool) -> Out {
         if let Some(v) = f.contents.as_ref().and_then(|c| c.get(key)) {
             data[key] = v.clone();
         }
+    }
+    if let Some(v) = publications::facts(f) {
+        data["publications"] = v;
     }
     data["journal"] = journal::facts(f);
     data["checks"] = checks.iter().map(Check::json).collect();
@@ -809,6 +867,7 @@ fn part_of(name: &str) -> Value {
         "daemons" => daemons_part(spruce_vcs_core::fsmonitor::daemons()),
         "contents" => journal::contents_part(),
         "journal" => journal::missing_part(until),
+        "publications" => publications::part(until),
         _ => Value::Null,
     }
 }
@@ -865,5 +924,29 @@ mod tests {
         assert!(matches!(ran, Ran::Done { ok: false, code: Some(3), out, .. } if out == b"hi\n"));
         std::thread::sleep(Duration::from_millis(1200));
         assert!(!mark.exists(), "what it left behind went on");
+    }
+
+    #[test]
+    fn an_answer_is_whole_when_the_program_has_ended() {
+        let say = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            Limit { until: Instant::now() + Duration::from_secs(60) }.run(&mut c)
+        };
+        // more than a pipe holds, on both of them
+        let ran = say("head -c 3000000 /dev/zero; head -c 2000000 /dev/zero >&2");
+        assert!(
+            matches!(&ran, Ran::Done { ok: true, out, err, .. } if (out.len(), err.len()) == (3_000_000, 2_000_000))
+        );
+        // nobody came to read while it ran
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo out; echo err >&2"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.process_group(0);
+        let child = c.spawn().unwrap();
+        while !ended(child.id() as i32) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ran = Limit { until: Instant::now() + PROBE }.wait(child, None);
+        assert!(matches!(ran, Ran::Done { ok: true, out, err, .. } if out == b"out\n" && err == b"err\n"));
     }
 }

@@ -1,6 +1,10 @@
 //! `Repo::branch_merge`: the landing a program makes through the library, with its options (a given head, the main
 //! and tree it must land on, a landing with no network, no auto-pull, more trailers) and its typed errors.
 
+#[path = "../../spruce-vcs/tests/common/github.rs"]
+#[allow(dead_code)]
+mod github;
+
 use spruce_vcs_core::meta::{self, Status};
 use spruce_vcs_core::repo::RefUpdate;
 use spruce_vcs_core::{Adopt, Identity, Main, MergeError, MergeOpts, Options, Repo, Step};
@@ -11,6 +15,7 @@ fn isolated() -> Vec<(String, String)> {
     vec![
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("PATH".into(), github::path_with_gh()),
         // no fsmonitor daemon for test repositories
         ("GIT_CONFIG_COUNT".into(), "1".into()),
         ("GIT_CONFIG_KEY_0".into(), "core.fsmonitor".into()),
@@ -60,6 +65,7 @@ fn world(tmp: &Path) -> (PathBuf, PathBuf, Repo) {
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-q", "-m", "start"]);
     git(&work, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    github::make_private(&work);
     git(&work, &["push", "-q", "origin", "main"]);
     git(&work, &["fetch", "-q", "origin"]);
     branch(&work, "task", "main", "b.txt", "b\n");

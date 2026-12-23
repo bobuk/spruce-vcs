@@ -128,6 +128,10 @@ pub struct BranchMeta {
     /// Its landing was let past the merge policy (`spruce merge --override`): why, and past what.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_override: Option<crate::policy::PolicyOverride>,
+    /// Its landing changed protected files (`.spruce/owners`): the metadata commit whose reviews it went by, the same as
+    /// in the `Spruce-Review` trailer of the landing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_review: Option<String>,
     #[serde(skip)]
     pub description: String,
 }
@@ -233,6 +237,38 @@ fn blobs_of_tree(raw: &[u8], hash_len: usize) -> Vec<(String, String)> {
         i = start + hash_len;
     }
     out
+}
+
+/// A metadata commit and who wrote it.
+#[derive(Clone, Debug)]
+pub(crate) struct Written {
+    pub commit: String,
+    pub name: String,
+    pub email: String,
+}
+
+/// The history of a branch's metadata from `commit` back to its first one, newest first. The first one has a single
+/// parent, the code the branch began with: what comes after it is not metadata, whatever files it has.
+pub(crate) fn chain(git: &Git, commit: &str) -> Result<Vec<Written>> {
+    let mut most = 256;
+    loop {
+        let (n, format) = (format!("--max-count={most}"), "--format=%H%x1f%P%x1f%ae%x1f%an");
+        let args = ["rev-list", "--first-parent", "--no-commit-header", "--encoding=UTF-8", &n, format, commit, "--"];
+        let out = git.run(&args)?;
+        let mut found = vec![];
+        for l in out.lines() {
+            let f: Vec<&str> = l.splitn(4, '\x1f').collect();
+            let [id, parents, email, name] = f[..] else { continue };
+            found.push(Written { commit: id.into(), name: name.into(), email: email.into() });
+            if !parents.contains(' ') {
+                return Ok(found);
+            }
+        }
+        if found.len() < most {
+            return Ok(found);
+        }
+        most *= 8;
+    }
 }
 
 /// Every branch's metadata: one `for-each-ref` and one `cat-file --batch` for all of them.
@@ -404,6 +440,7 @@ fn change_from<T>(
         repo.push(&[RefUpdate { src: Some(new), dst: meta_ref(name), expect: Some(old) }])?;
         Ok(m)
     };
+    let _publication = repo.publication();
     for n in 0..3 {
         match repo.holding(|| attempt(fetched && n == 0)) {
             Ok(m) => return Ok(m),

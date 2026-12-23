@@ -10,6 +10,7 @@
         "external_id": "null",
         "forked_from": "null",
         "head": "string",
+        "landed_review": "null",
         "merged_as": "null|string",
         "merged_by": "null|string",
         "name": "string",
@@ -68,6 +69,53 @@
     },
     "leaked": "number",
     "ok": "bool",
+    "publications": {
+      "destination": {
+        "journal": {
+          "generated_setting": "bool",
+          "push": "string",
+          "source": "string"
+        },
+        "notice": "string",
+        "push_urls": [
+          "string"
+        ],
+        "reason": "string",
+        "records": "string",
+        "remote": "string",
+        "repository": "null|string",
+        "visibility": "string"
+      },
+      "servers": [
+        {
+          "cleanup": [
+            "string"
+          ],
+          "counts": {
+            "journals_full": "number",
+            "journals_legacy_metadata": "number",
+            "journals_metadata": "number",
+            "locks": "number",
+            "marks_anonymous": "number",
+            "marks_full": "number",
+            "other": "number",
+            "tasks_anonymous": "number",
+            "tasks_full": "number"
+          },
+          "error": "null|string",
+          "refs": [
+            {
+              "checked": "bool",
+              "kind": "string",
+              "ref": "string"
+            }
+          ],
+          "state": "string",
+          "url": "string"
+        }
+      ],
+      "warning": "null|string"
+    },
     "recommended_next_commands": [
       "string"
     ],
@@ -223,6 +271,7 @@
           "records": [
             {
               "change": "string",
+              "copy_of": "string",
               "files": [
                 "string"
               ],
@@ -419,6 +468,7 @@
         "merged_by": "string",
         "merged_by_source": "string",
         "pr": "null",
+        "review": "null",
         "time": "string",
         "title": "string"
       }
@@ -482,12 +532,80 @@
       "string"
     ]
   },
+  "merge": {
+    "auto_pull": {
+      "skipped": [],
+      "updated": []
+    },
+    "commit": "string",
+    "head": "string",
+    "journals": [],
+    "main_before": "string",
+    "merged": "string",
+    "ok": "bool",
+    "path_owners": {
+      "approve_with": "string",
+      "error": "null",
+      "paths": [
+        {
+          "approved_by": [
+            "string"
+          ],
+          "change": "string",
+          "owners": [
+            "string"
+          ],
+          "path": "string",
+          "pattern": "string",
+          "possible_approvers": [],
+          "remaining": "number",
+          "required_approvals": "number",
+          "rule": "string",
+          "satisfied": "bool",
+          "stale": []
+        }
+      ],
+      "satisfied": "bool"
+    },
+    "policy_override": "null",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "stat": "string",
+    "structural": [],
+    "tree": "string",
+    "was_ready": "bool"
+  },
   "merge --dry-run": {
     "certified": "bool",
     "head": "string",
     "main": "string",
     "mergeable": "bool",
     "ok": "bool",
+    "path_owners": {
+      "approve_with": "string",
+      "error": "null",
+      "paths": [
+        {
+          "approved_by": [
+            "string"
+          ],
+          "change": "string",
+          "owners": [
+            "string"
+          ],
+          "path": "string",
+          "pattern": "string",
+          "possible_approvers": [],
+          "remaining": "number",
+          "required_approvals": "number",
+          "rule": "string",
+          "satisfied": "bool",
+          "stale": []
+        }
+      ],
+      "satisfied": "bool"
+    },
     "policy_override": "null",
     "ready": "bool",
     "recommended_next_commands": [
@@ -498,63 +616,70 @@
     "tree": "string",
     "would_refuse": "null",
     "would_send": {
-      "destinations": [
-        {
-          "branches": [
-            {
-              "change": "string",
-              "commit_count": "number",
-              "commits": [
-                {
-                  "id": "string",
-                  "summary": "string"
-                }
-              ],
-              "first": "bool",
-              "from": "string",
-              "name": "string",
-              "ref": "string",
-              "to": "null|string"
-            }
-          ],
-          "bytes": {
-            "code_and_records": "number",
-            "journals": "number",
-            "total": "number"
-          },
-          "first_public": {
-            "new_kinds": [],
-            "refs": []
-          },
-          "journals": "null",
-          "push_urls": [
-            "string"
-          ],
-          "reason": "string",
-          "records": [
-            {
-              "change": "string",
-              "files": [
-                "string"
-              ],
-              "first": "bool",
-              "from": "string",
-              "kind": "string",
-              "name": "string",
-              "ref": "string",
-              "to": "string"
-            }
-          ],
-          "remote": "string",
-          "repository": "null",
-          "role": "string",
-          "visibility": "string"
-        }
-      ],
+      "destinations": [],
       "journals_error": "null",
       "journals_stay": "string",
-      "notes": []
+      "notes": [
+        "string"
+      ]
     }
+  },
+  "merge refused": {
+    "blockers": [
+      {
+        "approvals": "number",
+        "branch": "string",
+        "head": "string",
+        "kind": "string",
+        "message": "string",
+        "next": [
+          "string"
+        ],
+        "path_owners": {
+          "approve_with": "string",
+          "error": "null",
+          "paths": [
+            {
+              "approved_by": [
+                "string"
+              ],
+              "change": "string",
+              "owners": [
+                "string"
+              ],
+              "path": "string",
+              "pattern": "string",
+              "possible_approvers": [
+                "string"
+              ],
+              "remaining": "number",
+              "required_approvals": "number",
+              "rule": "string",
+              "satisfied": "bool",
+              "stale": [
+                {
+                  "author": "string",
+                  "head": "string",
+                  "reason": "string"
+                }
+              ]
+            }
+          ],
+          "satisfied": "bool"
+        },
+        "ready_head": "string",
+        "required_approvals": "number"
+      }
+    ],
+    "error": {
+      "code": "number",
+      "kind": "string",
+      "message": "string"
+    },
+    "ok": "bool",
+    "recommended_next_commands": [
+      "string"
+    ]
   },
   "op log": {
     "ok": "bool",
@@ -584,6 +709,22 @@
     "recommended_next_commands": [
       "string"
     ]
+  },
+  "publication": {
+    "journal": {
+      "generated_setting": "bool",
+      "push": "string",
+      "source": "string"
+    },
+    "notice": "string",
+    "push_urls": [
+      "string"
+    ],
+    "reason": "string",
+    "records": "string",
+    "remote": "string",
+    "repository": "null",
+    "visibility": "string"
   },
   "push --dry-run": {
     "branch": "string",
@@ -735,6 +876,75 @@
     "ok": "bool",
     "overlaps": [],
     "parent": "null",
+    "path_owners": "null",
+    "published": "bool",
+    "ready": "bool",
+    "recommended_next_commands": [
+      "string"
+    ],
+    "records": {
+      "conflicted": [],
+      "conflicts": "number",
+      "held": "number",
+      "mode": "string",
+      "pending": "number",
+      "reason": "null"
+    },
+    "sparse": "null",
+    "status": "string",
+    "unresolved_conflicts": []
+  },
+  "status with owners": {
+    "ahead": "number",
+    "behind_main": "number",
+    "behind_remote": "number",
+    "branch": "string",
+    "changes": [],
+    "changes_requested": [],
+    "conflicts": [],
+    "description": "string",
+    "fetched_secs_ago": "null",
+    "head": "string",
+    "locks": {
+      "blocking": [],
+      "held": []
+    },
+    "merge_in_progress": "bool",
+    "ok": "bool",
+    "overlaps": [],
+    "parent": "null",
+    "path_owners": {
+      "approve_with": "string",
+      "error": "null",
+      "paths": [
+        {
+          "approved_by": [
+            "string"
+          ],
+          "change": "string",
+          "owners": [
+            "string"
+          ],
+          "path": "string",
+          "pattern": "string",
+          "possible_approvers": [
+            "string"
+          ],
+          "remaining": "number",
+          "required_approvals": "number",
+          "rule": "string",
+          "satisfied": "bool",
+          "stale": [
+            {
+              "author": "string",
+              "head": "string",
+              "reason": "string"
+            }
+          ]
+        }
+      ],
+      "satisfied": "bool"
+    },
     "published": "bool",
     "ready": "bool",
     "recommended_next_commands": [
@@ -862,6 +1072,7 @@
         "merged_by_source": "string",
         "on_behalf_of": "null",
         "record_pending": "bool",
+        "review": "null",
         "role": "null",
         "time": "string",
         "title": "string",

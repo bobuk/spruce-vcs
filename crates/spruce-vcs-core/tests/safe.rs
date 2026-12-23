@@ -4,6 +4,10 @@
 
 mod template;
 
+#[path = "../../spruce-vcs/tests/common/github.rs"]
+#[allow(dead_code)]
+mod github;
+
 use serde_json::json;
 use spruce_vcs_core::config::DEFAULT_CONFIG;
 use spruce_vcs_core::journal::{self, Rec};
@@ -47,7 +51,9 @@ fn isolated() -> Vec<(String, String)> {
         ("GIT_CONFIG_VALUE_0", "false"),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
-    .to_vec()
+    .into_iter()
+    .chain([("PATH".to_string(), github::path_with_gh())])
+    .collect()
 }
 
 fn opts() -> Options {
@@ -120,6 +126,7 @@ impl World {
             let (tmp, dir, remote) = (tmp.to_path_buf(), tmp.join("work"), tmp.join("remote.git"));
             write(&dir, "a.txt", "a\n");
             setup::init(dir.clone(), None, Some(remote.clone()), DEFAULT_CONFIG, opts()).unwrap();
+            github::make_private(&dir);
             let w = World { _tmp: None, _template: None, tmp, dir, remote };
             branch::start(&w.off(), vec!["Do things".into()], Some("t1".into()), false, None).unwrap();
         });
@@ -138,7 +145,7 @@ impl World {
         copy(made, &tmp);
         let (dir, remote) = (tmp.join("work"), tmp.join("remote.git"));
         let config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-        let config = config.replace(made.join("remote.git").to_str().unwrap(), remote.to_str().unwrap());
+        let config = config.replace(made.to_str().unwrap(), tmp.to_str().unwrap());
         std::fs::write(dir.join(".git/config"), config).unwrap();
         World { _tmp: Some(t), _template: None, tmp, dir, remote }
     }
@@ -2003,18 +2010,21 @@ fn metadata_copies_are_made_only_for_a_push_that_may_go() {
         data: json!({ "prompt": text }),
         ..Step::default()
     };
-    // what stops it is in the copy as it was: made by someone without safe mode, before the project had the rule
+    // what is not published stops nothing: the text of a step, a copy with text that an older spruce made
     let w = World::new();
-    let off = w.off();
-    off.journal_record(step("about zebra-7 now")).unwrap();
-    spruce_vcs_core::journal_sync::build_meta(&off).unwrap();
-    off.journal_record(step("clean")).unwrap();
-    w.personal("safe = true\n[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n");
+    w.off().journal_record(step("about zebra-7 now")).unwrap();
+    let old = w.git(&["rev-parse", "refs/spruce/journal/a"]);
+    w.git(&["update-ref", "refs/spruce/journal-meta/a", &old]);
+    w.personal(CODENAME);
     let r = w.with_journal(JournalPush::Metadata);
-    w.refused_as(safe::BLOCKED, "about zebra-7 now", || journal::try_push_journals(&r));
-    w.refused_as(safe::BLOCKED, "about zebra-7 now", || work::push(&r, false));
+    assert_eq!(journal::try_push_journals(&r).unwrap()["pushed"], true);
+    let there =
+        git(&w.remote, &["for-each-ref", "--format=%(refname)", "refs/spruce/journal", "refs/spruce/journal-meta"]);
+    assert!(there.starts_with("refs/spruce/journal-meta/session-") && there.lines().count() == 1, "{there}");
+    assert!(!git(&w.remote, &["cat-file", "-p", &format!("{there}:event.json")]).contains("zebra"));
+    assert!(!objects(&w.remote).iter().any(|o| o.starts_with(&old)), "the old copy did not go along");
 
-    // or something else that goes with it: the history of a landing, its message
+    // something else that goes with it does: the history of a landing, its message
     let w = World::new();
     w.off().journal_record(step("clean")).unwrap();
     w.finished(&[("m.txt", "m\n")]);
@@ -2044,7 +2054,7 @@ fn metadata_copies_are_made_only_for_a_push_that_may_go() {
     w.refused(|| work::push(&r, false));
     w.write("next.txt", "x\n");
     w.refused(|| work::commit(&r, vec![], true, false));
-    assert_eq!(w.git(&["for-each-ref", "refs/spruce/journal-meta"]), "");
+    assert_eq!(w.git(&["for-each-ref", "refs/spruce/journal-meta", "refs/spruce/public"]), "");
 
     // clean, they are made and sent
     let w = World::new();
@@ -2057,9 +2067,10 @@ fn metadata_copies_are_made_only_for_a_push_that_may_go() {
     assert_eq!(journal::try_push_journals(&r).unwrap()["pushed"], true);
     r.journal_record(step("clean again")).unwrap();
     assert_eq!(work::push(&r, false).unwrap().data["journal"]["pushed"], true);
-    let tip = |d: &Path| git(d, &["rev-parse", "refs/spruce/journal-meta/a"]);
-    assert_eq!(tip(&w.dir), tip(&w.remote));
-    assert_eq!(git(&w.remote, &["rev-list", "--count", "refs/spruce/journal-meta/a"]), "2");
+    let tip = |d: &Path, under: &str| git(d, &["for-each-ref", "--format=%(objectname)", under]);
+    let there = tip(&w.remote, "refs/spruce/journal-meta/");
+    assert_eq!(tip(&w.dir, "refs/spruce/public/journal/"), there);
+    assert_eq!(git(&w.remote, &["rev-list", "--count", &there]), "2");
 }
 
 #[test]
@@ -2080,6 +2091,12 @@ fn journals_are_published_whole_or_not_at_all() {
         off.journal_record(step("b", "clean again")).unwrap();
         w.personal("safe = true\n[[safe_rules.contents]]\nid = \"codename\"\npattern = \"zebra-\\\\d\"\n");
         let r = w.with_journal(mode);
+        if mode == JournalPush::Metadata {
+            // (the copies have no text: nothing in them to refuse, and both go)
+            assert_eq!(journal::try_push_journals(&r).unwrap()["sessions"], 2);
+            assert_eq!(git(&w.remote, &["for-each-ref", "refs/spruce/journal-meta"]).lines().count(), 2);
+            continue;
+        }
         let e = w.refused_as(safe::BLOCKED, "about zebra-7 now", || journal::try_push_journals(&r));
         assert!(found(&e).iter().all(|(_, rule)| rule == "custom/codename"), "{e:?}");
         // the same from a landing or a push of the code: they go together
@@ -2406,6 +2423,14 @@ fn a_journal_repository_gets_only_what_may_be_published() {
         // the rule came later
         w.private("remote", CODENAME);
         let r = w.with_journal(push);
+        if push == JournalPush::Metadata {
+            // (the copies have no text: nothing in them to refuse)
+            assert_eq!(journal::try_push_journals(&r).unwrap()["sessions"], 2);
+            let there = git(&w.journal_repository(), &["for-each-ref", "--format=%(refname)"]);
+            assert!(there.lines().all(|r| r.starts_with("refs/spruce/journal-meta/session-")), "{there}");
+            assert_eq!(there.lines().count(), 2);
+            continue;
+        }
         let e = w.kept_out_as(old, || journal::try_push_journals(&r));
         assert!(found(&e).iter().all(|(_, rule)| rule == "custom/codename"), "{e:?}");
         let store = w.journal_store().file_name().unwrap().to_str().unwrap().to_string();
