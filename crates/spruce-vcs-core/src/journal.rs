@@ -7,10 +7,11 @@
 
 use crate::error::{Error, LOCKED, Result, USAGE};
 use crate::journal_cache::{self as cache, Want};
+use crate::journal_spool::{self as spool, Captured, Shot, StepId, StepOutcome, Stored, Tip, fault};
 use crate::journal_store::{self as store, Store};
 use crate::output::Out;
 use crate::repo::Repo;
-use crate::util::{now, one_line, short, truncate};
+use crate::util::{now, short, truncate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -60,6 +61,10 @@ pub struct Event {
     /// session carries it, so the newest event tells.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep: bool,
+    /// The step's own id: the one its writer gave it ([`Repo::journal_accept`]) or a random one. No session has two
+    /// steps with one id (`None`: an older spruce wrote it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 pub struct Rec {
@@ -151,7 +156,11 @@ pub fn bind_session(repo: &Repo, session: &str) -> Result<String> {
     let mut st = load_state(repo, &bare);
     if st.source.is_none() {
         st.source = Some(store.id().to_string());
-        save_state(repo, &bare, &st)?;
+        match save_state(repo, &bare, &st) {
+            // the disk is full: the steps that are kept say where the session belongs
+            Err(e) if e.slug == "io" => {}
+            saved => saved?,
+        }
     }
     Ok(if store.is_project() && store::only_project(repo) { bare } else { format!("{}:{bare}", store.id()) })
 }
@@ -540,21 +549,37 @@ pub struct SnapshotOf<'a> {
     pub exclude: &'a [String],
 }
 
+/// [`record_step`], for those who need the event: a step that waits or was lost is an error (`journal_queued`,
+/// `journal_skipped`).
 pub fn record(repo: &Repo, session: &str, agent: &str, r: Rec) -> Result<Event> {
+    record_step(repo, StepId::New, session, agent, r)?.event()
+}
+
+/// Record a step of the session, with a snapshot of the repository's worktree when `r` asks for one.
+pub fn record_step(repo: &Repo, id: StepId, session: &str, agent: &str, r: Rec) -> Result<StepOutcome> {
     let snap = (r.snapshot && repo.config.journal.snapshots).then_some(SnapshotOf { dir: &repo.root, exclude: &[] });
-    let ev = append(repo, session, agent, r, snap)?;
-    let session = ev.session.as_str();
-    if ev.snapshot.is_some() {
+    let done = append_step(repo, id, session, agent, r, snap.map(SnapshotSource::Dir))?;
+    let taken = match &done {
+        StepOutcome::Recorded(ev) => ev.snapshot.is_some().then(|| (ev.tree.clone(), ev.snapshot.clone())),
+        StepOutcome::Queued(u) => u.shot.clone().map(|(tree, commit)| (Some(tree), commit)),
+        StepOutcome::Skipped(_) => None,
+    };
+    if let Some((tree, commit)) = taken {
         // the hooks compare the working tree with the one at the prompt (lazy branch start)
+        let session = store::split(session).1;
         let mut st = load_state(repo, session);
-        st.last_tree = ev.tree.clone();
-        st.last_snapshot = ev.snapshot.clone();
+        st.last_tree = tree;
+        st.last_snapshot = commit.or(st.last_snapshot);
         if session != crate::ops::throwaway::SESSION {
             st.source = store::active_id(repo);
         }
-        save_state(repo, session, &st)?;
+        match save_state(repo, session, &st) {
+            // the step is kept: a note about it that is not does not undo that
+            Err(e) if e.slug == "io" => {}
+            saved => saved?,
+        }
     }
-    Ok(ev)
+    Ok(done)
 }
 
 /// Append one event to `refs/spruce/journal/<session>`. Several writers may append to one session at once: the ref
@@ -589,11 +614,24 @@ pub(crate) fn resolve_tree(repo: &Repo, name: &str) -> Result<(String, Option<St
 
 /// [`append`] with any [`SnapshotSource`].
 pub fn append_from(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<SnapshotSource>) -> Result<Event> {
-    repo.holding(|| append_held(repo, session, agent, r, snap))
+    append_step(repo, StepId::New, session, agent, r, snap)?.event()
+}
+
+/// The one way into every journal: the step is accepted first (kept as a file, see [`crate::journal_spool`]), then
+/// published with those that wait before it. An error means the step was refused: by what the caller gave, the configuration or safe mode.
+pub fn append_step(
+    repo: &Repo,
+    id: StepId,
+    session: &str,
+    agent: &str,
+    r: Rec,
+    snap: Option<SnapshotSource>,
+) -> Result<StepOutcome> {
+    crate::journal_spool::append(repo, id, session, agent, r, snap)
 }
 
 /// Safe mode: what the caller gave for a step, before any of it is masked or cut, may be written.
-fn check_step(repo: &Repo, session: &str, agent: &str, r: &Rec) -> Result<()> {
+pub(crate) fn check_step(repo: &Repo, session: &str, agent: &str, r: &Rec) -> Result<()> {
     let Some(g) = &repo.guard else { return Ok(()) };
     let ev = json!({ "session": session, "agent": agent, "branch": r.branch, "type": r.kind, "summary": r.summary,
                      "time": r.time, "data": r.data });
@@ -606,38 +644,20 @@ fn check_step(repo: &Repo, session: &str, agent: &str, r: &Rec) -> Result<()> {
     batch.done("journal step")
 }
 
-fn append_held(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<SnapshotSource>) -> Result<Event> {
-    check_step(repo, session, agent, &r)?;
-    // where the step goes is settled before anything of it is written
-    let (store, session) = store::for_append(repo, session)?;
-    if !store.is_project() {
-        return crate::journal_private::append(repo, &store, &session, agent, r, snap);
-    }
-    let session = session.as_str();
+/// The files the refs and loose objects of `common` are read from when they can be (no git process); else git is asked.
+fn files_of<'a>(repo: &Repo, git_dir: &'a Path, common: Option<&'a PathBuf>) -> Option<crate::git::Files<'a>> {
+    let common = common.filter(|_| repo.odb.is_some() && !git_reads_forced())?;
+    crate::git::Files::new(git_dir, common, repo.git.envs())
+}
+
+/// (journal tip, the worktree's HEAD, HEAD's tree when it was read)
+type TipHead = (Tip, Option<String>, Option<Option<String>>);
+
+/// The last event of a session in the project's refs, and with `head` the HEAD of the worktree `git` runs in.
+fn read_tip(git: &crate::git::Git, files: Option<&crate::git::Files>, session: &str, head: bool) -> Result<TipHead> {
     let refname = jref(session);
-    // a ready tree is resolved first: a bad name leaves the journal as it is
-    let ready = match &snap {
-        Some(SnapshotSource::Tree(name)) => Some(resolve_tree(repo, name)?),
-        _ => None,
-    };
-    if let Some((tree, _)) = &ready {
-        repo.check_tree(tree, "snapshot")?;
-    }
-    let (dir, git_dir) = place_of(repo, &snap)?;
-    let at = repo.git.at(&dir);
-    let with_head = ready.is_none();
-    // the refs and loose objects are read from the files when they can be (no git process); else with git
-    let common = if dir == repo.root { Some(repo.common_dir.clone()) } else { same_common_dir(&git_dir, repo) };
-    let files = match (&repo.odb, &common) {
-        (Some(_), Some(common)) if !git_reads_forced() => crate::git::Files::new(&git_dir, common, repo.git.envs()),
-        _ => None,
-    };
-    // (journal tip, its event, the worktree's HEAD, HEAD's tree when it was read); a ready tree reads no HEAD
-    type Tip = (Option<String>, Option<Event>, Option<String>, Option<Option<String>>);
-    // (journal tip, its event.json, HEAD)
-    type Read = (Option<String>, Option<Vec<u8>>, Option<String>);
-    let from_files = || -> Option<Read> {
-        let f = files.as_ref()?;
+    let from_files = || {
+        let f = files?;
         let tip = f.ref_id(&refname)?;
         let ev = match &tip {
             Some(c) => match f.tree_blob(&f.commit_tree(c)?, "event.json")? {
@@ -646,30 +666,50 @@ fn append_held(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<Sna
             },
             None => None,
         };
-        let head = if with_head { f.ref_id("HEAD")? } else { None };
-        Some((tip, ev, head))
+        Some((tip, ev, if head { f.ref_id("HEAD")? } else { None }))
     };
-    let read_tip = || -> Result<Tip> {
-        let (tip, ev, head, head_tree) = match from_files() {
-            Some((tip, ev, head)) => (tip, ev, head, None),
-            None => {
-                let mut specs = vec![refname.clone(), format!("{refname}:event.json")];
-                if with_head {
-                    specs.extend(["HEAD".to_string(), "HEAD^{tree}".to_string()]);
-                }
-                let got = at.read_many_ids(&specs)?;
-                let id = |i: usize| got.get(i).cloned().flatten().map(|(id, _)| id);
-                let ev = got.get(1).cloned().flatten().map(|(_, b)| b);
-                (id(0), ev, id(2), Some(id(3)))
+    let (name, ev, head, head_tree) = match from_files() {
+        Some((tip, ev, head)) => (tip, ev, head, None),
+        None => {
+            let mut specs = vec![refname.clone(), format!("{refname}:event.json")];
+            if head {
+                specs.extend(["HEAD".to_string(), "HEAD^{tree}".to_string()]);
             }
-        };
-        let ev = ev.and_then(|b| serde_json::from_slice::<Event>(&b).ok());
-        if let (Some(e), Some(t)) = (&ev, &tip) {
-            crate::util::check_format("journal event", t, e.format, FORMAT)?; // never append onto a newer format
+            let got = git.read_many_ids(&specs)?;
+            let id = |i: usize| got.get(i).cloned().flatten().map(|(id, _)| id);
+            let ev = got.get(1).cloned().flatten().map(|(_, b)| b);
+            (id(0), ev, id(2), Some(id(3)))
         }
-        Ok((tip, ev, head, head_tree))
     };
-    let (mut tip, mut tip_ev, head, head_tree) = read_tip()?;
+    let event = ev.and_then(|b| serde_json::from_slice::<Event>(&b).ok());
+    if let (Some(e), Some(t)) = (&event, &name) {
+        crate::util::check_format("journal event", t, e.format, FORMAT)?; // never append onto a newer format
+    }
+    Ok((Tip { name, event }, head, head_tree))
+}
+
+/// The last event of a session in the project's journals.
+pub(crate) fn project_tip(repo: &Repo, session: &str) -> Result<Tip> {
+    let files = files_of(repo, &repo.git_dir, Some(&repo.common_dir));
+    Ok(read_tip(&repo.git, files.as_ref(), session, false)?.0)
+}
+
+/// Take the snapshot of a step for the project's journal, and what else belongs to the moment. `ready`: a ready tree
+/// resolved.
+pub(crate) fn capture(
+    repo: &Repo,
+    store: &Store,
+    session: &str,
+    r: &Rec,
+    snap: &Option<SnapshotSource>,
+    ready: Option<(String, Option<String>)>,
+) -> Result<Captured> {
+    let (dir, git_dir) = place_of(repo, snap)?;
+    let at = repo.git.at(&dir);
+    let common = if dir == repo.root { Some(repo.common_dir.clone()) } else { same_common_dir(&git_dir, repo) };
+    let files = files_of(repo, &git_dir, common.as_ref());
+    // a ready tree reads no HEAD
+    let (tip, head, head_tree) = read_tip(&at, files.as_ref(), session, ready.is_none())?;
     // HEAD's tree, read only when "changed" needs it (no snapshot before in this journal, or a step without one)
     let head_tree = || -> Result<Option<String>> {
         let (Some(h), Some(f)) = (&head, &files) else { return Ok(head_tree.clone().flatten()) };
@@ -692,84 +732,67 @@ fn append_held(repo: &Repo, session: &str, agent: &str, r: Rec, snap: Option<Sna
         }
         Ok(t)
     };
-    // the tree, the snapshot's parents and the tree "changed" compares with when there is no previous one
-    let (tree, parents, base_tree) = match (&snap, &ready) {
-        (None, _) => (None, vec![], None),
-        (Some(_), Some((tree, parent))) => {
-            let base = parent.as_ref().and_then(|p| repo.git.run(&["rev-parse", &format!("{p}^{{tree}}")]).ok());
-            (Some(tree.clone()), parent.iter().cloned().collect(), base)
-        }
-        (Some(SnapshotSource::Dir(s)), None) => {
-            let tree = snapshot_tree(repo, &store, &dir, &git_dir, s.exclude)?;
-            let base = if tip_ev.as_ref().is_some_and(|e| e.tree.is_some()) { None } else { head_tree()? };
-            (Some(tree), head.iter().cloned().collect(), base)
-        }
-        (Some(SnapshotSource::Tree(_)), None) => unreachable!("a ready tree is resolved above"),
-    };
-    // snapshot: reuse the previous one when nothing changed
-    let (snapshot, changed) = match &tree {
-        None => (None, false),
-        Some(tree) => {
-            let prev_tree = tip_ev.as_ref().and_then(|e| e.tree.clone()).or(base_tree);
-            match tip_ev.as_ref().filter(|e| e.tree.as_deref() == Some(tree.as_str())).and_then(|e| e.snapshot.clone())
-            {
-                Some(same) => (Some(same), false),
-                None => {
-                    let c = repo.write_commit(tree, &parents, "spruce snapshot")?;
-                    (Some(c), prev_tree.as_deref() != Some(tree.as_str()))
-                }
-            }
-        }
-    };
-    let r = masked(repo, r)?;
-    let (data, summary) = (r.data, r.summary);
-    let mut attached = vec![];
-    for (name, bytes) in r.attach {
-        repo.check_record(&name, &bytes, "")?;
-        attached.push((name, repo.write_blob(&bytes)?));
-    }
     // a ready tree belongs to no worktree: only the step names its branch
     let branch = if ready.is_some() { r.branch.clone() } else { r.branch.clone().or_else(|| head_branch(&git_dir)) };
-    let time = r.time.unwrap_or_else(now);
+    // the tree, the commit it was taken on and the tree "changed" compares with when there is no snapshot before
+    let (tree, base, base_tree) = match (snap, ready) {
+        (None, _) => return Ok(Captured { shot: None, branch, tip, writing: None }),
+        (Some(_), Some((tree, parent))) => {
+            let base = parent.as_ref().and_then(|p| repo.git.run(&["rev-parse", &format!("{p}^{{tree}}")]).ok());
+            (tree, parent, base)
+        }
+        (Some(SnapshotSource::Dir(s)), None) => {
+            let tree = snapshot_tree(repo, store, &dir, &git_dir, s.exclude)?;
+            let base = if tip.event.as_ref().is_some_and(|e| e.tree.is_some()) { None } else { head_tree()? };
+            (tree, head.clone(), base)
+        }
+        (Some(SnapshotSource::Tree(_)), None) => unreachable!("a ready tree is resolved before"),
+    };
+    // the commit of the step before is used again when nothing changed
+    let same = tip.event.as_ref().is_some_and(|e| e.snapshot.is_some() && e.tree.as_deref() == Some(tree.as_str()));
+    let commit = if same { None } else { Some(store.write_snapshot(repo, &tree, base.as_deref())?) };
+    Ok(Captured { shot: Some(Shot { tree, commit, base, base_tree }), branch, tip, writing: None })
+}
+
+/// Write an accepted step into the project's journal, after `tip`. Several writers may do so at once: the ref moves by
+/// compare-and-swap, and one that lost the race rebuilds the event on the new tip and tries again.
+pub(crate) fn publish(repo: &Repo, store: &Store, step: &Stored, mut tip: Tip) -> Result<Event> {
+    let files = files_of(repo, &repo.git_dir, Some(&repo.common_dir));
+    let refname = jref(&step.session);
+    let mut attached = vec![];
+    for (name, bytes) in &step.attach {
+        repo.check_record(name, bytes, "")?;
+        attached.push((name.clone(), repo.write_blob(bytes)?));
+    }
     for attempt in 0..200u64 {
-        repo.check_completing(session, tip.is_some())?;
-        let ev = Event {
-            format: FORMAT,
-            seq: tip_ev.as_ref().map_or(1, |e| e.seq + 1),
-            time: time.clone(),
-            session: session.into(),
-            agent: agent.into(),
-            branch: branch.clone(),
-            kind: r.kind.clone(),
-            summary: one_line(&summary, 120),
-            data: data.clone(),
-            snapshot: snapshot.clone(),
-            tree: tree.clone(),
-            changed,
-            keep: r.keep || tip_ev.as_ref().is_some_and(|e| e.keep),
-        };
-        let text = serde_json::to_string_pretty(&ev)?;
-        repo.check_record("event.json", text.as_bytes(), &format!("{}: {}", ev.kind, ev.summary))?;
+        step.check_there(&tip)?;
+        let (snapshot, changed) = step.snapshot(repo, store, tip.event.as_ref())?;
+        let ev = step.event(tip.event.as_ref(), snapshot, changed);
+        let text = Stored::check_event(repo, &ev)?;
         let mut entries = vec![("event.json".to_string(), repo.write_blob(text.as_bytes())?)];
         entries.extend(attached.iter().cloned());
         let t = repo.write_tree(&entries)?;
-        let mut parents: Vec<String> = tip.iter().cloned().collect();
-        parents.extend(snapshot.iter().cloned());
+        let mut parents: Vec<String> = tip.name.iter().cloned().collect();
+        parents.extend(ev.snapshot.iter().cloned());
         let c = repo.write_commit(&t, &parents, &format!("{}: {}", ev.kind, ev.summary))?;
-        match update_ref(repo, files.as_ref(), &refname, &c, tip.as_deref()) {
+        fault("ref")?;
+        match update_ref(repo, files.as_ref(), &refname, &c, tip.name.as_deref()) {
             Ok(_) => return Ok(ev),
             Err(e) => {
-                let (now_tip, now_ev, _, _) = read_tip()?;
-                if now_tip == tip {
+                let (now_tip, _, _) = read_tip(&repo.git, files.as_ref(), &step.session, false)?;
+                if now_tip.name == tip.name {
                     return Err(e); // not a race: something else is wrong
                 }
-                (tip, tip_ev) = (now_tip, now_ev);
+                if let Some(ev) = crate::journal_spool::already(repo, store, step, &now_tip)? {
+                    return Ok(ev);
+                }
+                tip = now_tip;
                 // back off a little, more each time, so that many writers spread out
                 std::thread::sleep(Duration::from_micros(200 * (attempt + 1).min(25)));
             }
         }
     }
-    Err(Error::new(LOCKED, "busy", format!("journal {session} keeps moving; try again")))
+    Err(Error::new(LOCKED, "busy", format!("journal {} keeps moving; try again", step.session)))
 }
 
 /// The worktree a step is recorded for and its git directory: the snapshot's, else the repository's.
@@ -1089,7 +1112,19 @@ pub fn brief(e: &Event) -> Value {
 }
 
 pub fn list_cmd(repo: &Repo, session: Option<String>, n: Option<usize>) -> Result<Out> {
-    let s = resolve_session(repo, session)?;
+    let missing = spool::counts(repo);
+    let s = match resolve_session(repo, session) {
+        Ok(s) => s,
+        // nothing is recorded, but there are steps to tell of
+        Err(e) if e.slug == "no_journal" && missing.iter().any(|c| c.pending > 0 || c.skipped > 0) => {
+            return Ok(Out::new(
+                format!("no journal yet\n{}", spool::report(&missing, true)),
+                json!({ "session": null, "source": null, "keep": false, "events": [], "unrecorded": missing }),
+            )
+            .next("spruce journal sources"));
+        }
+        Err(e) => return Err(e),
+    };
     let source = store::source_of(repo, &s);
     let evs = read_events(repo, &s)?;
     let skip = n.map(|n| evs.len().saturating_sub(n)).unwrap_or(0);
@@ -1101,10 +1136,11 @@ pub fn list_cmd(repo: &Repo, session: Option<String>, n: Option<usize>) -> Resul
         human.push_str(&event_line(e));
         human.push('\n');
     }
+    human.push_str(&spool::report(&missing, true));
     Ok(Out::new(
         human,
         json!({ "session": s, "source": source, "keep": keep,
-                "events": shown.iter().map(|e| brief(e)).collect::<Vec<_>>() }),
+                "events": shown.iter().map(|e| brief(e)).collect::<Vec<_>>(), "unrecorded": missing }),
     )
     .next("spruce journal show <N>")
     .next("spruce journal diff <N>")
@@ -1217,9 +1253,31 @@ pub fn record_cmd(repo: &Repo, session: Option<String>, agent: String, r: Rec) -
     let session = session
         .map(|s| sanitize_id(&s))
         .ok_or_else(|| Error::new(USAGE, "no_session", "pass --session or set SPRUCE_SESSION"))?;
-    let e = record(repo, &session, &agent, r)?;
-    let source = store::active_id(repo);
-    Ok(Out::new(format!("recorded step {} in {}", e.seq, e.session), json!({ "event": brief(&e), "source": source })))
+    outcome_out(repo, record_step(repo, StepId::New, &session, &agent, r)?)
+}
+
+/// What `spruce journal record` says of a step. One that waits or was lost does not fail the command: who records is
+/// not to be stopped by a full disk.
+pub fn outcome_out(repo: &Repo, done: StepOutcome) -> Result<Out> {
+    let (what, u) = match done {
+        StepOutcome::Recorded(e) => {
+            return Ok(Out::new(
+                format!("recorded step {} in {}", e.seq, e.session),
+                json!({ "event": brief(&e), "source": store::active_id(repo), "outcome": "recorded", "id": e.id }),
+            ));
+        }
+        StepOutcome::Queued(u) => ("queued", u),
+        StepOutcome::Skipped(u) => ("skipped", u),
+    };
+    let human = match what {
+        "queued" => format!("the step waits ({}): the next spruce command writes it", u.reason),
+        _ => format!("the step was not kept ({})", u.reason),
+    };
+    Ok(Out::new(
+        human,
+        json!({ "event": null, "source": u.source, "outcome": what, "id": u.id, "reason": u.reason, "noted": u.noted }),
+    )
+    .next("spruce journal"))
 }
 
 /// The result of rolling the working tree back to a step.
