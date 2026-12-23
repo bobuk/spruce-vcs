@@ -559,9 +559,12 @@ impl Repo {
         self.run_out(py, || self.inner.op("commit", &args, || work::commit(&self.inner, paths, push, no_verify)))
     }
 
-    /// Push the current branch and its metadata, like `spruce push`.
-    #[pyo3(signature = (force=false))]
-    fn push<'py>(&self, py: Python<'py>, force: bool) -> PyResult<Bound<'py, PyAny>> {
+    /// Push the current branch and its metadata, like `spruce push`. `dry_run`: send nothing, return who would get what.
+    #[pyo3(signature = (force=false, dry_run=false))]
+    fn push<'py>(&self, py: Python<'py>, force: bool, dry_run: bool) -> PyResult<Bound<'py, PyAny>> {
+        if dry_run {
+            return self.run_out(py, || work::push_preview(&self.inner, force));
+        }
         let args = op_args("push", &[("force", switch(force))], &[]);
         self.run_out(py, || self.inner.op("push", &args, || work::push(&self.inner, force)))
     }
@@ -606,9 +609,13 @@ impl Repo {
         self.run_out(py, || self.inner.op("ready", &args, || br::ready(&self.inner, off)))
     }
 
-    /// Commit, push, set the description (if given) and mark ready, like `spruce finish`.
-    #[pyo3(signature = (description=None))]
-    fn finish<'py>(&self, py: Python<'py>, description: Option<String>) -> PyResult<Bound<'py, PyAny>> {
+    /// Commit, push, set the description (if given) and mark ready, like `spruce finish`. `dry_run`: do none of
+    /// it, return who would get what.
+    #[pyo3(signature = (description=None, dry_run=false))]
+    fn finish<'py>(&self, py: Python<'py>, description: Option<String>, dry_run: bool) -> PyResult<Bound<'py, PyAny>> {
+        if dry_run {
+            return self.run_out(py, || br::finish_preview(&self.inner, description));
+        }
         let args = op_args("finish", &[("desc", description.clone())], &[]);
         self.run_out(py, || self.inner.op("finish", &args, || br::finish(&self.inner, description)))
     }

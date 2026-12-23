@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **`spruce push --dry-run` shows who would get what before anything is sent**; `finish --dry-run` is new too, and
+  `merge --dry-run` now says it as well. For each address: whether the public can read it (`gh` is asked about github.com),
+  branches with their commits, task records, marks and locks, journals and the size. Of the journals it says whether they
+  have texts of prompts, replies of the agent, output of commands and snapshots of files, read from the commits that would
+  go and not from the settings. What a public place, or one nobody can tell about, gets for the first time is set apart.
+  Where public copies go (below), they are what is shown: under the names they have there, with the name of the record or
+  session here next to it. No ref and no object changes; the one file a dry run may leave is the clone's key of these names,
+  `.git/spruce/anonymous.key`, which the first push would make. A push that would be refused is refused with the same
+  error. JSON: `would_send` (docs/json.md). `merge --stack` still has no dry run.
+  - Python: `push(dry_run=True)` and `finish(dry_run=True)`.
+
+  **What CM changes.** Nothing to build: `Options`, `Identity` and `Adopt` are as they were, and nothing was renamed or
+  removed. To show it before a first send, run `spruce --json push --dry-run`, or call the new `ops::work::push_preview` and
+  `ops::branch::finish_preview` (`Out::data`); new module `preview`. A `merge --dry-run` that is not `--offline`
+  gained `would_send` and `would_refuse`, and may wait up to 5 seconds for `gh`.
+
 - **Comments on lines of a branch's diff, in threads.** `spruce review --at PATH:LINE[-LAST] [--side old|new] --comment …`
   starts one on added, deleted or unchanged lines; `--reply ID`, `--resolve ID`, `--reopen ID` answer, resolve and open it
   again, `--thread ID` shows it. The viewer does the same with a click on a line number, and the library with

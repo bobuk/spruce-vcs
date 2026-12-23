@@ -211,6 +211,9 @@ enum Cmd {
     Push {
         #[arg(short, long)]
         force: bool,
+        /// Send nothing: show who would get what (branches, commits, records, journals and what is in them)
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Merge main (and the remote branch) into the current branch
     Pull {
@@ -241,6 +244,9 @@ enum Cmd {
         desc: Option<String>,
         #[arg(long, conflicts_with = "desc")]
         desc_file: Option<PathBuf>,
+        /// Commit and send nothing: show who would get what, as `push --dry-run` does
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Squash-merge a branch into main: marked ready at its head, with no change request open there,
     /// `merge.required_approvals` approvals, and those of path owners for the protected files it changes
@@ -250,6 +256,7 @@ enum Cmd {
         /// Land the open branches it is stacked on first, bottom up
         #[arg(long, conflicts_with = "dry_run")]
         stack: bool,
+        /// Land nothing: say whether it would, and show who would get what
         #[arg(long)]
         dry_run: bool,
         #[arg(long, requires = "dry_run")]
@@ -1284,14 +1291,14 @@ fn op_name(cmd: &Cmd) -> Option<&'static str> {
         Cmd::Worktree { cmd: Some(WorktreeCmd::Prune { dry_run: false, auto: false, .. }) } => "worktree prune",
         Cmd::Commit { .. } => "commit",
         Cmd::Desc { text, file, .. } if !text.is_empty() || file.is_some() => "desc",
-        Cmd::Push { .. } => "push",
+        Cmd::Push { dry_run: false, .. } => "push",
         Cmd::Pull { .. } => "pull",
         Cmd::Resolve { .. } => "resolve",
         Cmd::Split { .. } => "split",
         Cmd::Lock { .. } => "lock",
         Cmd::Unlock { .. } => "unlock",
         Cmd::Ready { .. } => "ready",
-        Cmd::Finish { .. } => "finish",
+        Cmd::Finish { dry_run: false, .. } => "finish",
         Cmd::Merge { dry_run: false, .. } => "merge",
         Cmd::Review { comment, request_changes, approve, resolve, reopen, .. }
             if comment.is_some() || *request_changes || *approve || resolve.is_some() || reopen.is_some() =>
@@ -1335,6 +1342,14 @@ fn tells_people(cmd: &Cmd) -> bool {
                 ),
                 ..
             }
+    )
+}
+
+/// The command shows what a push would send: the steps that wait are not written by it, or the push would send more.
+fn previews(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Push { dry_run: true, .. } | Cmd::Finish { dry_run: true, .. } | Cmd::Merge { dry_run: true, .. }
     )
 }
 
@@ -1485,12 +1500,16 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         },
         Cmd::Commit { paths, push, no_verify } => work::commit(repo, paths, push, no_verify),
         Cmd::Desc { text, file, append } => branch::desc(repo, text, text_arg(file)?, append),
-        Cmd::Push { force } => work::push(repo, force),
+        Cmd::Push { force, dry_run: true } => work::push_preview(repo, force),
+        Cmd::Push { force, .. } => work::push(repo, force),
         Cmd::Pull { cont, abort } => work::pull(repo, cont, abort),
         Cmd::Status => work::status(repo),
         Cmd::Diff { branch, stat, args } => work::diff(repo, branch, stat, args),
         Cmd::Ready { off } => branch::ready(repo, off),
-        Cmd::Finish { desc, desc_file } => branch::finish(repo, desc.or(text_arg(desc_file)?)),
+        Cmd::Finish { desc, desc_file, dry_run } => {
+            let desc = desc.or(text_arg(desc_file)?);
+            if dry_run { branch::finish_preview(repo, desc) } else { branch::finish(repo, desc) }
+        }
         Cmd::Merge { branch, stack: true, override_reason, .. } => {
             let name = match branch {
                 Some(b) => b,
@@ -2027,9 +2046,9 @@ fn main() {
     }
     // `mark follow --json` prints one JSON line per event: its result is one line too
     let lines = cli.json && matches!(&cli.cmd, Cmd::Mark { cmd: Some(MarkCmd::Follow { .. }) });
-    let contents = prints_contents(&cli.cmd);
+    let (contents, previews) = (prints_contents(&cli.cmd), previews(&cli.cmd));
     let result = run(cli.cmd).map(|out| if contents { out } else { safe::shown_out(out) }).map_err(safe::shown_error);
-    if result.is_ok() {
+    if result.is_ok() && !previews {
         write_waiting();
     }
     // a stuck fsmonitor daemon spruce stopped on the way

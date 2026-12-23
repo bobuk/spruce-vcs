@@ -119,12 +119,12 @@ pub(crate) fn ask(repo: &Repo, urls: Vec<String>, until: Option<Instant>) -> Des
 
 /// The URLs `git push <remote>` sends to, from the config as it is now (a handle may be older than the last
 /// `git remote set-url`). Empty: they cannot be told.
-pub(crate) fn urls(repo: &Repo) -> Vec<String> {
+pub(crate) fn urls(repo: &Repo, remote: &str) -> Vec<String> {
     let config = crate::gitfiles::config(&repo.git_dir, &repo.common_dir, repo.git.envs());
-    if let Some(urls) = config.and_then(|c| push_urls(&c, &repo.remote)) {
+    if let Some(urls) = config.and_then(|c| push_urls(&c, remote)) {
         return urls;
     }
-    let out = repo.git.run(&["remote", "get-url", "--push", "--all", &repo.remote]).unwrap_or_default();
+    let out = repo.git.run(&["remote", "get-url", "--push", "--all", remote]).unwrap_or_default();
     out.lines().filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
@@ -387,7 +387,7 @@ impl Repo {
     /// kept while the push URLs stay as they are.
     pub(crate) fn destination(&self) -> Destination {
         let me = std::thread::current().id();
-        let urls = urls(self);
+        let urls = urls(self, &self.remote);
         let kept = self.publications.lock().ok().and_then(|p| p.get(&me).and_then(|(_, d)| d.clone()));
         if let Some(d) = kept.filter(|d| d.urls == urls) {
             return d;

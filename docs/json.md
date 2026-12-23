@@ -1,7 +1,7 @@
 # spruce `--json` output
 
 `spruce --json <command>` prints one JSON object on stdout. This page documents the output of the commands that
-programs build on: `status`, `branch list`, `review`, `journal`, `log`, `verify`, `mark`, `why`, `pr`, `ls`, `cat`, `safe check`, `doctor`, and `serve`. Their fields are an interface: new
+programs build on: `status`, `branch list`, `push --dry-run`, `review`, `journal`, `log`, `verify`, `mark`, `why`, `pr`, `ls`, `cat`, `safe check`, `doctor`, and `serve`. Their fields are an interface: new
 fields may be added, existing ones are not renamed, removed or given another type. Read fields by name and ignore
 those you do not know. `crates/spruce-vcs/tests/json_shapes.rs` checks the shapes against
 `crates/spruce-vcs/tests/snapshots/json-shapes.json` and checks that this page names every field.
@@ -538,6 +538,50 @@ Any command that would push a record in conflict: `record_conflict` (exit 5; dat
 Both report `structural` (array of string): the files the code merge driver merged by declarations because a line
 merge conflicted (empty when none).
 
+## `spruce push --dry-run`, `spruce finish --dry-run`
+
+They fetch, send nothing and leave the clone's refs, objects and files as they are (but for `.git/spruce/anonymous.key`,
+made when public copies would go and the clone has none yet). A push that would be refused is refused here with the same
+error. `spruce merge NAME --dry-run` has `would_send` too.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `dry_run` | bool | `true`. |
+| `branch` | string | The task. |
+| `head` | string | The commit that would go. |
+| `uncommitted_changes` | bool | `push`: there are changes that would not go. |
+| `would_commit` | bool | `finish`: the uncommitted changes would be committed first; `head` is that commit, whose id differs in the real run (the time). |
+| `description` | string | `finish`: the description it would have. |
+| `would_send` | object | See below. |
+
+`would_send`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `destinations` | array of object | Each place that gets something; empty: nothing would be sent. |
+| `destinations[].role` | string | `project`, `journal` (the journal repository of `journal.mode = "remote"`) or `pr` (the fork a PR comes from). |
+| `destinations[].remote` | string or null | The git remote's name, when it has one. |
+| `destinations[].push_urls` | array of string | Where the push goes, without passwords. |
+| `destinations[].visibility` | string | `public`, `private` or `unknown`: as `gh` says of a repository on github.com. Take `unknown` for public. |
+| `destinations[].repository` | string or null | `owner/name` on github.com. |
+| `destinations[].reason` | string or null | Why it is `unknown`. |
+| `destinations[].branches` | array of object | `ref`, `name`, `change` (`create`, `update`, `replace`: does not go on from what is there, `delete`), `from` and `to` (string or null: the commit there now, and the new one), `first` (bool: it is not there yet), `commits` (array of `id`, `summary`; newest first, at most 200; a checkpoint's summary is empty) and `commit_count` (number: all of them). |
+| `destinations[].records` | array of object | Records of spruce, also earlier ones that wait: `ref`, `name`, `change`, `from`, `to` and `first` as above, `kind` (`task`, `mark`, `mark_target`: the commit a mark points to, `locks`), `files` (array of string) and `copy_of` (string or null: an anonymous copy goes, and this is the record's name here; `name` and `ref` are the ones there). |
+| `destinations[].journals` | object or null | `kind` (`full` or `metadata`: which copy goes), `sessions`, `contains` (of all sessions) and `refused` (array of string: sessions the place would not take, because it has steps that are not here). |
+| `destinations[].journals.sessions` | array of object | `session` (its name here; of `metadata` only an identifier goes, the one in `ref`), `ref`, `from`, `to`, `first` and `contains` of each. |
+| `destinations[].bytes` | object | `code_and_records`, `journals`, `total` (number or null): the size on this machine of the objects the place is not known to have; the transfer is about that. |
+| `destinations[].first_public` | object or null | What becomes readable there for the first time: `refs` (array of string) and `new_kinds` (array of string: `branches`, `tasks`, `marks`, `locks`, `journals_full`, `journals_metadata` of which the place had nothing). `null`: the place is private. |
+| `journals_stay` | string or null | Why no journals go. |
+| `journals_error` | string or null | The push would go on without the journals, and say this. |
+| `notes` | array of string | For people: what else to know. |
+
+`contains` is read from the steps that would go, whatever the settings are:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `prompts`, `replies`, `output`, `snapshots` | bool | There are texts of prompts, replies of the agent, output of commands, snapshots of files. |
+| `counts` | object | Numbers of steps (`steps`) and of those with `prompts`, `replies`, `thinking`, `commands` (commands and tool input), `output`, `snapshots`, `other_text` (steps of other types with text); and of files: `transcripts` (a whole talk: `prompts`, `replies` and `output` are true with one), `attachments`. |
+
 ## `spruce merge NAME`
 
 | Field | Type | Meaning |
@@ -557,7 +601,10 @@ merge conflicted (empty when none).
 
 With `--dry-run` (nothing is written): `mergeable` (true), `certified` (bool: not `--offline`), `ready`, `tree` (the
 merged tree), `stat`, `main` (the main it was merged with), `head` (the head it would land), `structural`,
-`policy_override` (what a landing with this `--override` would record), `path_owners` (as above).
+`policy_override` (what a landing with this `--override` would record), `path_owners` (as above), `would_send` (what the
+landing would send, as in [`spruce push --dry-run`](#spruce-push---dry-run-spruce-finish---dry-run)) and `would_refuse` (null, or
+`kind` and `message` of what the landing would still be refused for: no description, uncommitted or unpushed changes;
+`would_send` is null then). With `--offline` both are null.
 A refused merge has `error.kind` `main_moved` (data: `main`, the main now; `tree` and `expected_main` /
 `expected_tree` when the library caller set them), `conflict` (data: `conflict_paths`, `certified`, `main`) or
 `parent_open` (data: `parent`), among others.

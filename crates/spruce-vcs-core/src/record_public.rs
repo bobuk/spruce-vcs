@@ -316,7 +316,10 @@ fn copy_of(repo: &Repo, ids: &Ids, unit: &str, commit: &str) -> Result<String> {
     }
     let copy = copy.expect("a step");
     pairs.add(commit, &copy);
-    pairs.save();
+    // (only looking: the copies are gone after that)
+    if !repo.git.scratch() {
+        pairs.save();
+    }
     Ok(copy)
 }
 

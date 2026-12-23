@@ -128,11 +128,26 @@ pub fn merge_in(repo: &Repo, name: String, opts: &MergeOpts) -> Result<Out> {
         for l in r.path_owners.iter().flat_map(PathOwners::lines) {
             human.push_str(&format!("\n{l}"));
         }
+        // (offline nothing is known of the remote, and nobody is asked)
+        let asked = !opts.offline && !opts.local_only;
+        let (sent, refusal) = match asked.then(|| would_send(repo, opts, &r)).transpose()? {
+            Some(Ok(p)) => (Some(p), None),
+            Some(Err(e)) => (None, Some(e)),
+            None => (None, None),
+        };
+        let more = match (&sent, &refusal) {
+            (Some(p), _) => format!("\nthe landing would send:\n{}", p.human()),
+            (_, Some(e)) => format!("\nnothing would be sent, the landing would be refused: {}", e.message),
+            _ => String::new(),
+        };
+        human.push_str(&more);
+        let refusal = refusal.map(|e| json!({ "kind": e.slug, "message": e.message }));
         return Ok(Out::new(
             human,
             json!({ "mergeable": true, "certified": r.certified, "ready": r.ready, "tree": r.tree, "stat": r.stat,
                     "main": r.main_before, "head": r.head, "structural": r.structural,
-                    "policy_override": r.policy_override, "path_owners": r.path_owners }),
+                    "policy_override": r.policy_override, "path_owners": r.path_owners,
+                    "would_send": sent.map(|p| p.json()), "would_refuse": refusal }),
         )
         .next(match &r.policy_override {
             Some(_) => format!("spruce merge {name} --override \"<reason>\""),
@@ -198,6 +213,109 @@ pub(crate) fn land(
     repo.holding(|| land_now(repo, name, opts))
 }
 
+/// What a landing writes: the squash commit, the refs that change (main, the record and, unless it is local only, the
+/// published branch), and the sessions the commit names.
+struct Landing {
+    squash: String,
+    ups: Vec<RefUpdate>,
+    sessions: Vec<String>,
+}
+
+/// The landing `r` of the task `m`, whose record is the commit `old`. No ref moves.
+fn landing(repo: &Repo, opts: &MergeOpts, m: &BranchMeta, old: &str, r: &Merged) -> Result<Landing> {
+    let (name, head) = (&r.branch, &r.head);
+    // only sessions of the project's own journal are named in the commit
+    let sessions = crate::journal_store::project_sessions(repo, name);
+    // (the record its path owners were asked about)
+    let review = r.path_owners.as_ref().filter(|o| !o.paths.is_empty()).map(|_| old.to_string());
+    let msg = message(repo, m, old, head, &sessions, review.as_deref(), opts);
+    let squash = repo.git.commit_tree(&r.tree, std::slice::from_ref(&r.main_before), &msg)?;
+    let mut nm = m.clone();
+    nm.status = Status::Merged;
+    nm.merged_as = Some(squash.clone());
+    nm.merged_by = Some(repo.identity_string());
+    nm.head = head.clone();
+    nm.parent = None;
+    nm.parent_head = None;
+    nm.structural = r.structural.clone();
+    nm.policy_override = r.policy_override.clone();
+    nm.landed_review = review;
+    let event = format!("merge {}", short(&squash));
+    let record = meta::write(&repo.git, &nm, &[old.to_string(), head.clone()], &event)?;
+    let main = format!("refs/heads/{}", repo.main);
+    let mut ups = vec![
+        RefUpdate { src: Some(squash.clone()), dst: main, expect: Some(r.main_before.clone()) },
+        RefUpdate { src: Some(record), dst: meta_ref(name), expect: Some(old.to_string()) },
+    ];
+    // the published branch is deleted when it is the landed head (a given head may be unpublished)
+    if !opts.local_only && (opts.head.is_none() || repo.remote_head(name).as_ref() == Some(head)) {
+        ups.push(delete_branch(name, head));
+    }
+    Ok(Landing { squash, ups, sessions })
+}
+
+/// Who would get what from the landing `r`, or why it would be refused after all (a dry run says only whether it merges
+/// and the policy allows it).
+fn would_send(
+    repo: &Repo,
+    opts: &MergeOpts,
+    r: &Merged,
+) -> Result<std::result::Result<crate::preview::Preview, Error>> {
+    let (m, old) = meta::read(&repo.git, &r.branch)?.ok_or_else(|| meta::not_found(&r.branch))?;
+    if let Err(e) = landable(repo, opts, &m, &r.head) {
+        return Ok(Err(e));
+    }
+    let q = Quarantine::new(&repo.git)?;
+    let look = repo.aside(&q);
+    let mut ups = landing(&look, opts, &m, &old, r)?.ups;
+    ups.extend(crate::locks::would_release(&look, &r.branch)?);
+    let mut sent = crate::preview::of(&look, ups, None)?;
+    if m.pr.is_some() && opts.gh.is_some() {
+        sent.note("what is new in the task's PR on GitHub is taken into its record first");
+    }
+    if opts.auto_pull && repo.config.worktree.auto_pull {
+        let open = super::autopull::published(repo, &r.branch);
+        if !open.is_empty() {
+            let what =
+                "the new main is merged into other worktrees when they are clean, and their branches are pushed again";
+            sent.note(format!("{what}: {}", open.join(", ")));
+        }
+    }
+    Ok(Ok(sent))
+}
+
+/// A landing that is no dry run also wants a description, and of the current branch nothing left behind.
+fn landable(repo: &Repo, opts: &MergeOpts, m: &BranchMeta, head: &str) -> Result<()> {
+    if repo.current_branch().as_deref() == Some(m.name.as_str()) {
+        nothing_left(repo, opts, head)?;
+    }
+    described(m)
+}
+
+/// The worktree of the branch that lands at `head` has nothing that would be left out.
+fn nothing_left(repo: &Repo, opts: &MergeOpts, head: &str) -> Result<()> {
+    if opts.offline || opts.head.is_some() {
+        return Ok(());
+    }
+    if repo.is_dirty()? {
+        return Err(Error::new(DIRTY, "dirty", "uncommitted changes would be left out of the merge")
+            .next("spruce commit --push"));
+    }
+    let local = repo.head().expect("HEAD");
+    if !opts.local_only && !repo.git.is_ancestor(&local, head) {
+        return Err(Error::new(DIRTY, "unpushed", "local commits are not pushed").next("spruce push"));
+    }
+    Ok(())
+}
+
+fn described(m: &BranchMeta) -> Result<()> {
+    if m.description.trim().is_empty() {
+        return Err(Error::new(USAGE, "no_description", format!("{} has no description", m.name))
+            .next("spruce desc \"<what and why>\""));
+    }
+    Ok(())
+}
+
 fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, String, Option<super::autopull::Report>)> {
     // (one publication for all of its tries)
     let _publication = repo.publication();
@@ -237,15 +355,8 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
             None => None,
         };
         let head = head_to_land(repo, &name, opts, current)?;
-        if current && !opts.dry_run && !opts.offline && opts.head.is_none() {
-            if repo.is_dirty()? {
-                return Err(Error::new(DIRTY, "dirty", "uncommitted changes would be left out of the merge")
-                    .next("spruce commit --push"));
-            }
-            let local = repo.head().expect("HEAD");
-            if !opts.local_only && !repo.git.is_ancestor(&local, &head) {
-                return Err(Error::new(DIRTY, "unpushed", "local commits are not pushed").next("spruce push"));
-            }
+        if current && !opts.dry_run {
+            nothing_left(repo, opts, &head)?;
         }
         let main_old = repo.main_head().ok_or_else(|| Error::new(USAGE, "no_main", "no main yet"))?;
         // on the very record the landing replaces: a verdict that comes later moves it, and the push below fails
@@ -275,7 +386,6 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
             policy::owner_blockers(repo, &m, Some(&old), &head, path_owners.as_ref()),
             opts.override_reason.as_deref(),
         )?;
-        let review = path_owners.as_ref().filter(|o| !o.paths.is_empty()).map(|_| old.clone());
         let stat = repo.git.run(&["diff", "--shortstat", &main_old, &tree])?.trim().to_string();
         let mut r = Merged {
             branch: name.clone(),
@@ -283,48 +393,27 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
             tree: tree.clone(),
             main_before: main_old.clone(),
             head: head.clone(),
-            structural: structural.clone(),
+            structural,
             ready: m.ready_head.as_ref() == Some(&head),
             certified: !opts.offline,
             stat,
             journals: vec![],
             auto_pull: Value::Null,
-            policy_override: policy_override.clone(),
+            policy_override,
             path_owners,
         };
         let title = first_line(&m.description).to_string();
         if opts.dry_run {
             return Ok((r, title, None));
         }
-        if m.description.trim().is_empty() {
-            return Err(Error::new(USAGE, "no_description", format!("{name} has no description"))
-                .next("spruce desc \"<what and why>\""));
-        }
+        described(&m)?;
         if !opts.local_only {
             // the journals go to their remote and the task's locks are released right after the landing: refused, they
             // stop it
             crate::journal_sync::check(repo)?;
             crate::locks::check_release(repo, std::slice::from_ref(&name))?;
         }
-        // only sessions of the project's own journal are named in the commit
-        let sessions = crate::journal_store::project_sessions(repo, &name);
-        let msg = message(repo, &m, &old, &head, &sessions, review.as_deref(), opts);
-        let squash = repo.git.commit_tree(&tree, std::slice::from_ref(&main_old), &msg)?;
-        let mut nm = m.clone();
-        nm.status = Status::Merged;
-        nm.merged_as = Some(squash.clone());
-        nm.merged_by = Some(repo.identity_string());
-        nm.head = head.clone();
-        nm.parent = None;
-        nm.parent_head = None;
-        nm.structural = structural;
-        nm.policy_override = policy_override;
-        nm.landed_review = review;
-        let new_meta = meta::write(&repo.git, &nm, &[old.clone(), head.clone()], &format!("merge {}", short(&squash)))?;
-        let mut ups = vec![
-            RefUpdate { src: Some(squash.clone()), dst: format!("refs/heads/{}", repo.main), expect: Some(main_old) },
-            RefUpdate { src: Some(new_meta), dst: meta_ref(&name), expect: Some(old) },
-        ];
+        let Landing { squash, mut ups, sessions } = landing(repo, opts, &m, &old, &r)?;
         let written = if opts.local_only {
             // the local branch goes in the same transaction when it is the landed head and no worktree has it
             let checked_out = || super::worktree::all(repo).iter().any(|w| w.branch.as_deref() == Some(name.as_str()));
@@ -333,12 +422,6 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts) -> Result<(Merged, Stri
             }
             repo.update_local(&ups)
         } else {
-            // the published branch is deleted when it is the landed head (a given head may be unpublished)
-            match (&opts.head, repo.remote_head(&name)) {
-                (None, _) => ups.push(delete_branch(&name, &head)),
-                (Some(_), Some(published)) if published == head => ups.push(delete_branch(&name, &head)),
-                _ => {}
-            }
             repo.push(&ups)
         };
         match written {
