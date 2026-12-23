@@ -108,7 +108,7 @@ fn room_on_the_volumes() {
         (0, "blocker/checked/full"),
     ] {
         for volume in ["worktree", "git", "journal"] {
-            w.set("SPRUCE_TEST_DOCTOR", format!("space.{volume}={bytes}"));
+            w.set("SPRUCE_TEST_DOCTOR", format!("{PATIENT};space.{volume}={bytes}"));
             let r = w.doctor();
             let c = r.is(&format!("disk.{volume}"), "repository", want);
             assert_eq!(r.code, i32::from(bytes == 0));
@@ -1011,7 +1011,7 @@ fn what_is_published_and_who_can_read_it() {
     // asks again and waits longer
     w.git(&w.app, &["config", "--unset", "remote.origin.pushurl"]);
     w.fake("gh", "sleep 60");
-    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=4000");
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=8000;round_ms=60000");
     let r = w.report(&w.app, &["--json", "doctor"]);
     r.is("publications", "", "warning/incomplete/may_be_exposed");
     r.is("journal.mode", "", "ok/checked/normal");
@@ -1042,7 +1042,7 @@ fn copies_only_others_have_are_read_aside() {
     w.fake("slow-pack", "sleep 60");
     let config = w.root.join("gitconfig");
     std::fs::write(&config, read(&config) + "[uploadpack]\n\tpackObjectsHook = slow-pack\n").unwrap();
-    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=4000");
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=8000;round_ms=60000");
     let r = w.report(&w.app, &["--json", "doctor"]);
     let c = r.is("publications", "", "warning/incomplete/unread");
     assert!(c["reason"].as_str().unwrap().contains("1 not looked at: taken for the worse"), "{c:#}");
@@ -1337,12 +1337,13 @@ fn what_takes_too_long_is_stopped_and_the_rest_is_told() {
     w.fake("ssh", &ssh(&slow));
     w.fake("gh", &slow);
     let mut other = w.cmd("sleep", &w.root).arg("60").spawn().unwrap();
-    // (long enough for each to begin: macOS looks at a new script for a while before it runs)
-    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=1500");
+    // (long enough for each to begin, and for the quick ones to end: macOS looks at a new script for a while before it
+    // runs, and other tests run as well. One after the other they would take 11 seconds)
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=4000");
     let start = Instant::now();
     let r = w.report(&w.app, &["--json", "doctor"]);
     let took = start.elapsed();
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
     assert_eq!(r.code, 0);
     r.is("remote.project", "", "warning/incomplete/timeout");
     r.is("visibility.project", "", "warning/incomplete/timeout");
@@ -1357,10 +1358,10 @@ fn what_takes_too_long_is_stopped_and_the_rest_is_told() {
     other.wait().unwrap();
 
     // the time for all of it is over before that of one: nothing is lost of what was found by then
-    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=60000;round_ms=1500");
+    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=60000;round_ms=4000");
     let start = Instant::now();
     let r = w.report(&w.app, &["--json", "doctor"]);
-    assert!(start.elapsed() < Duration::from_secs(6), "{:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
     r.is("remote.project", "", "warning/incomplete/timeout");
     r.is("git.version", "", "ok/checked/supported");
     assert!(read(&pids).lines().all(|p| !alive(p)));
@@ -1382,23 +1383,20 @@ fn a_git_that_hangs_holds_nothing_up() {
 
 #[test]
 fn slow_probes_run_at_the_same_time() {
-    let mut w = World::new();
+    let w = World::new();
     on_a_host(&w);
-    w.set("SPRUCE_TEST_DOCTOR", "probe_ms=10000");
-    let mut took = vec![];
-    // (how long it takes besides depends on the machine and on what else runs there)
-    for sleep in ["", "sleep 1; "] {
-        w.fake("ssh", &ssh(&format!("{sleep}exit 1")));
-        w.fake("gh", &format!("{sleep}{PRIVATE}"));
-        w.fake("spruce", &format!("{sleep}echo 'spruce 0.1.0'"));
-        let start = Instant::now();
-        let r = w.report(&w.app, &["--json", "doctor"]);
-        took.push(start.elapsed());
-        r.is("spruce.path", "", "warning/checked/other_version");
-        r.is("visibility.project", "", "ok/checked/private");
-    }
-    // five seconds of sleep one after the other
-    assert!(took[1] < took[0] + Duration::from_millis(1900), "{took:?}");
+    // each waits for the other two before it answers: one after the other, none would in time
+    let meet = |me: &str| {
+        let here = |who: &str| format!("'{}/{who}.here'", w.root.display());
+        let all: Vec<String> = ["ssh", "gh", "spruce"].iter().map(|who| format!("[ -e {} ]", here(who))).collect();
+        format!("touch {}; until {}; do sleep 0.05; done", here(me), all.join(" && "))
+    };
+    w.fake("ssh", &ssh(&format!("{}; exit 1", meet("ssh"))));
+    w.fake("gh", &format!("{}; {PRIVATE}", meet("gh")));
+    w.fake("spruce", &format!("{}; echo 'spruce 0.1.0'", meet("spruce")));
+    let r = w.report(&w.app, &["--json", "doctor"]);
+    r.is("spruce.path", "", "warning/checked/other_version");
+    r.is("visibility.project", "", "ok/checked/private");
 }
 
 #[test]
