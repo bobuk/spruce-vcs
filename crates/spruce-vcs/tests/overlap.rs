@@ -123,7 +123,7 @@ fn serve(env: &Env, dir: &Path) -> impl Fn(&str) -> String {
     move |path: &str| {
         let _ = &guard;
         let mut s = std::net::TcpStream::connect(&addr).unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
         let mut resp = String::new();
         std::io::Read::read_to_string(&mut s, &mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 200"), "{path}: {resp}");

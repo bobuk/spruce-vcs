@@ -473,6 +473,15 @@ enum Cmd {
         /// Pages only: no review, merge or close actions, no background fetch
         #[arg(long)]
         read_only: bool,
+        /// Let visitors from the network read without a login: the code, the agents' prompts and the output of their
+        /// commands. They never act. Default: without a login the network sees nothing
+        #[arg(long)]
+        public_read: bool,
+        /// The address of the HTTPS reverse proxy on this machine that passes requests to the viewer. Only through it can
+        /// one log in from the network, with the one-time code printed at the start (10 minutes; the login lasts 8 hours).
+        /// Default: none, nobody logs in from the network. Local use needs no login
+        #[arg(long, value_name = "https://HOST[:PORT]")]
+        public_url: Option<String>,
     },
     /// Agent integration
     Agent {
@@ -1625,7 +1634,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         }
         Cmd::Serve { cmd: Some(ServeCmd::Stop), .. } => spruce_vcs_web::stop(repo),
         Cmd::Serve { cmd: Some(ServeCmd::Status), .. } => spruce_vcs_web::status(repo),
-        Cmd::Serve { cmd: None, port, bind, open, fetch_interval, read_only } => {
+        Cmd::Serve { cmd: None, port, bind, open, fetch_interval, read_only, public_read, public_url } => {
             // with --json, the address goes out as soon as the server listens (it then serves until stopped)
             let json = JSON.load(std::sync::atomic::Ordering::Relaxed);
             let ready: Option<spruce_vcs_web::Ready> = json.then(|| {
@@ -1652,6 +1661,8 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                     fetch_interval,
                     pricing: pricing::of(repo),
                     read_only,
+                    public_read,
+                    public_url,
                     ready,
                 },
             )
