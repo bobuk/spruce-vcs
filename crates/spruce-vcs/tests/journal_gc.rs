@@ -569,6 +569,66 @@ fn only_what_the_server_has_now_goes() {
     }
 }
 
+/// Where no full journals are sent, one that is on the server all the same is there to be taken away: it is no backup, and
+/// the server is not asked.
+#[test]
+fn what_is_not_sent_has_no_backup() {
+    for (mode, top, push) in [
+        ("normal", "", "push = \"none\""),
+        ("remote", "", "push = \"none\""),
+        ("normal", "records = \"local\"\n", "push = \"all\""),
+    ] {
+        let case = format!("{mode} {top}{push}");
+        let w = World::new(mode, "");
+        w.task("t1");
+        w.step("s1", "t1", OLD);
+        w.send(&["s1"]);
+        let config = w.spruce_file("config.toml");
+        w.set(push);
+        std::fs::write(&config, format!("{top}{}", std::fs::read_to_string(&config).unwrap())).unwrap();
+        for (i, more) in [&[][..], &["--dry-run"]].into_iter().enumerate() {
+            let trace = w.env.root.join(format!("trace{i}"));
+            let at = (now() + 99 * DAY).to_string();
+            let args = [&["journal", "prune", "--auto", "--now", &at], more].concat();
+            let (code, v) = w.run_in(&w.app, &[("GIT_TRACE", trace.to_str().unwrap())], &args);
+            assert_eq!((code, kinds(&v)), (0, vec![("s1".into(), "not_on_server".into())]), "{case}: {v:#}");
+            assert_eq!((&v["here"]["server_checked"], &v["here"]["error"]), (&Value::Null, &Value::Null), "{case}");
+            let said = std::fs::read_to_string(&trace).unwrap();
+            assert!(said.contains("for-each-ref"), "{case}: the trace works");
+            assert!(!said.contains("ls-remote") && !said.contains("git fetch"), "{case}: {said}");
+        }
+        assert_eq!((w.sessions(), w.on_server()), (vec!["s1".into()], vec!["s1".into()]), "{case}");
+        // with leave to send them there it is one
+        if top.is_empty() {
+            w.set("push = \"all\"");
+            assert_eq!(named(&w.auto(now() + 99 * DAY), "pruned"), ["s1"], "{case}");
+        }
+    }
+}
+
+/// A full journal was taken away from the server, as `spruce doctor` says to: a fetch takes the one here away only where
+/// full journals are what is sent.
+#[test]
+fn a_fetch_takes_no_full_journal_that_is_not_sent() {
+    for mode in ["normal", "remote"] {
+        for (push, stays) in [("none", true), ("metadata", true), ("all", false)] {
+            let w = World::new(mode, "");
+            w.task("t1");
+            w.step("s1", "t1", OLD);
+            w.send(&["s1"]);
+            w.set(&format!("push = \"{push}\""));
+            w.env.always_fetch(&w.app);
+            w.env.git(&w.server(), &["update-ref", "-d", "refs/spruce/journal/s1"]);
+            w.ok(&["branch", "list"]);
+            let remote = if mode == "remote" { "journal" } else { "origin" };
+            let tracking = format!("refs/spruce/remotes/{remote}/journal/");
+            assert_eq!(w.env.git(&w.store(), &["for-each-ref", &tracking]), "", "{mode} {push}: it was fetched");
+            let left = if stays { vec!["s1".to_string()] } else { none() };
+            assert_eq!(w.sessions(), left, "{mode} {push}");
+        }
+    }
+}
+
 #[test]
 fn a_task_that_was_opened_again_on_the_server_keeps_the_session() {
     let w = World::new("normal", "");
