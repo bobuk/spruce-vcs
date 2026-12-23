@@ -5,7 +5,7 @@ created = "2026-12-23T08:43:21Z"
 base = "9e20c272c94e8e050796d095ca0c75d86056d9a6"
 status = "open"
 head = "f8d822fcf0dccc3c10e88b96a414e2a68149f5c2"
-ready_head = "f8d822fcf0dccc3c10e88b96a414e2a68149f5c2"
+ready_head = "d58d1f5ed5f00ea069a6c186bc45cb03798be8b4"
 external_id = "pushpreview#01"
 
 [[revisions]]
@@ -13,4 +13,11 @@ n = 1
 head = "f8d822fcf0dccc3c10e88b96a414e2a68149f5c2"
 base = "9e20c272c94e8e050796d095ca0c75d86056d9a6"
 time = "2026-12-23T08:43:34Z"
+desc = "c6314a1f833b562e"
+
+[[revisions]]
+n = 2
+head = "d58d1f5ed5f00ea069a6c186bc45cb03798be8b4"
+base = "c0d101458ebc5ac42a2a4c58139120413236a6ab"
+time = "2026-12-23T10:27:38Z"
 desc = "c6314a1f833b562e"
