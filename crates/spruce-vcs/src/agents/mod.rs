@@ -247,7 +247,12 @@ impl Adapter {
 
     /// Whether spruce hooks for this agent are installed at the given level.
     pub fn installed(&self, global: bool) -> bool {
-        let Ok(path) = self.config_path(global) else { return false };
+        project_of(global).is_ok_and(|p| self.installed_in(p.as_deref()))
+    }
+
+    /// The same for the project with this root, or the user.
+    fn installed_in(&self, project: Option<&Path>) -> bool {
+        let Ok(path) = self.config_path_in(project) else { return false };
         match self.layout {
             Layout::Extension(_) => std::fs::read_to_string(path).is_ok_and(|t| t.starts_with(pi::MARK)),
             _ => load_settings(&path).is_ok_and(|v| self.has_our_hooks(&v)),
@@ -283,6 +288,13 @@ impl Adapter {
             _ => dot_dir(project, ".agents")?,
         };
         Ok(base.join("skills/spruce"))
+    }
+
+    /// Another adapter that is installed there and reads the same instructions: they stay when this one is uninstalled.
+    pub fn shares_skill_with(&self, project: Option<&Path>) -> Option<&'static Adapter> {
+        let dir = self.skill_dir_in(project).ok()?;
+        let shares = |o: &&Adapter| o.name != self.name && o.skill_dir_in(project).is_ok_and(|d| d == dir);
+        ADAPTERS.iter().copied().filter(shares).find(|o| o.installed_in(project))
     }
 
     /// Add what is missing of the hooks to `settings`; the events they were added for.
@@ -490,8 +502,7 @@ pub fn uninstall(a: &Adapter, global: bool) -> Result<Out> {
     };
     // the skill is shared by the adapters that read it there: keep it while another one is installed
     let dir = a.skill_dir(global)?;
-    let shares = |o: &&&Adapter| o.name != a.name && o.skill_dir(global).is_ok_and(|d| d == dir);
-    let shared = ADAPTERS.iter().filter(shares).any(|o| o.installed(global));
+    let shared = a.shares_skill_with(project_of(global)?.as_deref()).is_some();
     let skill_removed = !shared
         && std::fs::read_to_string(dir.join("SKILL.md")).is_ok_and(|s| s.starts_with("---\nname: spruce\n"))
         && std::fs::remove_dir_all(&dir).is_ok();

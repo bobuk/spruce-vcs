@@ -30,11 +30,11 @@ fn limit() -> Limit {
 pub fn repair(f: &mut Facts, checks: &[Check]) -> Vec<Repair> {
     let mut done: Vec<Repair> = vec![];
     for c in checks.iter().filter(|c| c.is_problem()) {
-        let Some((path, result)) = one(f, c) else { continue };
-        // instructions several agents share are one file
-        if done.iter().any(|r| r.outcome != "skipped" && r.path == path && c.outcome == "old") {
+        // instructions several agents share are one file: it is tried once, whatever came of it
+        if c.outcome == "old" && done.iter().any(|r| r.outcome != "skipped" && r.path == c.path) {
             continue;
         }
+        let Some((path, result)) = one(f, c) else { continue };
         let restore = |b: &PathBuf| path.as_ref().map(|p| format!("cp -p {} {}", arg(b), arg(p)));
         let (outcome, reason, backup) = match result {
             Ok(b) => ("repaired", format!("was {}: put right", c.outcome), Some(b)),
@@ -207,4 +207,34 @@ fn driver(f: &Facts, d: &DriverConfig, config: &Path) -> Done {
         limit().run(&mut c).text().is_some()
     };
     if done { Ok(backup) } else { Err(No::Failed("git could not write its config".into(), Some(backup))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_instructions_are_tried_once_also_when_that_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let dir = root.join(".agents/skills/spruce");
+        let path = dir.join("SKILL.md");
+        let old = include_str!("../../tests/fixtures/doctor/SKILL-0.1.0.md");
+        // a folder where the new text is written first: the copy is made, the file is not replaced
+        let blocked = dir.join(format!(".SKILL.md.spruce-tmp-{}", std::process::id()));
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::write(&path, old).unwrap();
+
+        let mut f = Facts { cwd: root.clone(), agents: agents::look(Some(&root)), ..Facts::default() };
+        let check = |a| Check::warning(format!("agent.{a}.instructions"), "project", "old", "").at(&path).of(a);
+        let checks = ["codex", "gemini", "cursor"].map(check);
+        let done = repair(&mut f, &checks);
+
+        let told: Vec<_> = done.iter().map(|r| (r.check.as_str(), r.outcome)).collect();
+        assert_eq!(told, [("agent.codex.instructions", "failed")]);
+        let files = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        let backups: Vec<PathBuf> = files.filter(|p| p.to_string_lossy().contains("spruce-backup")).collect();
+        assert_eq!(backups, Vec::from_iter(done[0].backup.clone()), "every copy is told of");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+    }
 }

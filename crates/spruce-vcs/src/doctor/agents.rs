@@ -63,6 +63,8 @@ pub struct Skill {
     pub scope: &'static str,
     pub path: PathBuf,
     pub state: Text,
+    /// Of old ones: another agent with hooks in this place that reads the same file.
+    other: Option<&'static Adapter>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,7 +199,9 @@ fn look_at(a: &'static Adapter, programs: &[&str], root: Option<&Path>) -> Found
         if let Ok(d) = a.skill_dir_in(dir) {
             let path = d.join("SKILL.md");
             if !skills.iter().any(|s: &Skill| s.path == path) {
-                skills.push(Skill { scope, state: text_of(&path), path });
+                let state = text_of(&path);
+                let other = if state == Text::Old { a.shares_skill_with(dir) } else { None };
+                skills.push(Skill { scope, path, state, other });
             }
         }
     };
@@ -324,6 +328,9 @@ pub fn checks(f: &Facts) -> Vec<Check> {
 fn of_agent(f: &Facts, a: &Found) -> Vec<Check> {
     let (name, title) = (a.adapter.name, a.adapter.title);
     let id = |part: &str| format!("agent.{name}{part}");
+    // what is wrong for an agent that is not here is in nobody's way
+    let most = if a.is_here() { Severity::Blocker } else { Severity::Warning };
+    let of_it = |all: Vec<Check>| all.into_iter().map(|c| c.of(name).at_most(most)).collect();
     let mut all = vec![];
     if (a.adapter.config_dir)(None).is_err() {
         let why = "HOME is not set: the files of this user cannot be found";
@@ -342,7 +349,7 @@ fn of_agent(f: &Facts, a: &Found) -> Vec<Check> {
     }
     all.extend(a.hooks.iter().filter_map(|h| hooks_check(f, a, h)));
     if !a.is_here() && a.installed().next().is_none() {
-        return all.into_iter().map(|c| c.of(name)).collect();
+        return of_it(all);
     }
     let me = me(f);
     if a.installed().next().is_none() && !a.hooks.iter().any(|h| matches!(h.state, State::Malformed { .. })) {
@@ -358,9 +365,7 @@ fn of_agent(f: &Facts, a: &Found) -> Vec<Check> {
     if places.len() > 1 {
         all.push(duplicate(f, a, &places));
     }
-    // what is wrong for an agent that is not here is in nobody's way
-    let most = if a.is_here() { Severity::Blocker } else { Severity::Warning };
-    all.into_iter().map(|c| c.of(name).at_most(most)).collect()
+    of_it(all)
 }
 
 fn hooks_check(f: &Facts, a: &Found, h: &Hooks) -> Option<Check> {
@@ -503,8 +508,17 @@ fn skill_checks(f: &Facts, a: &Found) -> Vec<Check> {
                     None => c.run(format!("{me} doctor --fix")),
                     Some(why) => {
                         c.reason.push_str(&format!("\n{why}"));
-                        // without hooks here they only stand in the way of those that come with the hooks
-                        c.run(install.unwrap_or_else(|| format!("{me} {}", setup("uninstall", a.adapter, s.scope))))
+                        let run = match (install, s.other) {
+                            (Some(own), _) => own,
+                            // uninstalling this agent would leave them for the other one, as they are
+                            (None, Some(o)) => {
+                                c.reason.push_str(&format!("\n{} has its hooks here and reads the same file", o.title));
+                                format!("{me} {}", setup("install", o, s.scope))
+                            }
+                            // without hooks here they only stand in the way of those that come with the hooks
+                            (None, None) => format!("{me} {}", setup("uninstall", a.adapter, s.scope)),
+                        };
+                        c.run(run)
                     }
                 }
             }

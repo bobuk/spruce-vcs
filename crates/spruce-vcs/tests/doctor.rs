@@ -390,6 +390,16 @@ fn agents_that_are_not_here_need_nothing() {
     r.is("agent.cursor", "global", "-/not_applicable/not_applicable");
     r.is("agent.cursor.command", "project", "warning/checked/unavailable");
     assert_eq!(r.code, 0);
+    // nor is a file with them that cannot be read, until the agent is here
+    std::fs::write(&hooks, format!("{}S3NT1NEL", read(&hooks))).unwrap();
+    let r = w.doctor();
+    r.is("agent.cursor", "global", "-/not_applicable/not_applicable");
+    r.is("agent.cursor.hooks", "project", "warning/checked/malformed");
+    assert_eq!(r.code, 0);
+    let w = w.with_agents();
+    let r = w.doctor();
+    r.is("agent.cursor.hooks", "project", "blocker/checked/malformed");
+    assert_eq!(r.code, 1);
 }
 
 #[test]
@@ -736,6 +746,47 @@ fn fix_leaves_tracked_files_links_and_comments() {
     r.is("agent.gemini.hooks", "global", "warning/checked/partial");
     assert!(r.repair("agent.gemini.hooks", "global")["reason"].as_str().unwrap().contains("comments"));
     assert_eq!(read(&settings), text);
+}
+
+#[test]
+fn tracked_instructions_another_agent_uses_are_updated_by_its_command() {
+    let w = World::new().with_agents();
+    install(&w, "cursor", "");
+    install(&w, "codex", "--global");
+    let skill = w.app.join(AGENTS[1].2);
+    let id = "agent.codex.instructions";
+    let old = || {
+        std::fs::write(&skill, OLD).unwrap();
+        w.git(&w.app, &["add", "-f", ".agents"]);
+        let r = w.fix();
+        assert_eq!(r.repair(id, "project")["outcome"], "skipped");
+        r.is(id, "project", "warning/checked/old").clone()
+    };
+    // uninstalling Codex here would leave the file to Cursor, as it is
+    let c = old();
+    assert_eq!(c["commands"], json!(["spruce agent install cursor"]));
+    assert!(c["reason"].as_str().unwrap().contains("Cursor"), "{c:#}");
+    w.follow(&w.app, &c);
+    let r = w.doctor();
+    r.is(id, "project", "ok/checked/current");
+    r.is("agent.cursor.instructions", "project", "ok/checked/current");
+    r.is("agent.codex.instructions", "global", "ok/checked/current");
+
+    // Pi reads them too, though doctor has no checks of it
+    w.ok(&w.app, &["agent", "install", "pi"]);
+    w.ok(&w.app, &["agent", "uninstall", "cursor"]);
+    let c = old();
+    assert_eq!(c["commands"], json!(["spruce agent install pi"]));
+    w.follow(&w.app, &c);
+    w.doctor().is(id, "project", "ok/checked/current");
+
+    // nobody's hooks are here: the file goes
+    w.ok(&w.app, &["agent", "uninstall", "pi"]);
+    put(&skill, "");
+    let c = old();
+    assert_eq!(c["commands"], json!(["spruce agent uninstall codex"]));
+    w.follow(&w.app, &c);
+    assert!(!skill.exists() && w.doctor().find(id, "project").is_none());
 }
 
 #[test]
