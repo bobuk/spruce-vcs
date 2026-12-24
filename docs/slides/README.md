@@ -2,7 +2,7 @@
 
 **Начните отсюда:**
 
-1. [clips/rough-cut-ru.mp4](clips/rough-cut-ru.mp4): весь ролик начерно, 8:39. Слайды и записи терминала идут подряд, текст рассказа внизу кадра. Звука нет.
+1. [clips/rough-cut-ru.mp4](clips/rough-cut-ru.mp4): весь ролик начерно, 7:57. Слайды и записи терминала идут подряд, текст рассказа внизу кадра. Звука нет.
 2. [narration-ru.md](narration-ru.md): текст рассказа целиком. Над каждым абзацем время и то, что сейчас на экране.
 3. [Скринкасты](clips): шесть записей терминала и браузера для монтажа.
 4. [deck.pdf](deck.pdf): слайды. [youtube-ru.md](youtube-ru.md): название, описание и главы.
@@ -35,7 +35,7 @@ The clips are 1920 × 1080 without sound, and last as long as their paragraphs t
 | What is typed, captions, bright rows | [demo/scenes.py](demo/scenes.py) | `docs/slides/export.sh --record` |
 | What the agent does | [demo/agent.py](demo/agent.py) | `docs/slides/export.sh --record` |
 
-A clip is cut into beats. Each beat has one paragraph in each language, and lasts as long as the slower of them. A quoted row on a slide has to be in [what the commands printed](evidence/session.json), or the export stops. [manifest.json](manifest.json) has the timeline and the source of every quoted row.
+A clip is cut into beats. Each beat has one paragraph in each language, and lasts as long as the slower of them. The scripts, each alone and the video as a whole, have to stay between 6 and 8 minutes. A quoted row on a slide has to be in [what the commands printed](evidence/session.json), or the export stops. [manifest.json](manifest.json) has the timeline and the source of every quoted row.
 
 Run from the repository root, with Git 2.38+ and `uv` (or the versions of [requirements.txt](requirements.txt) in a virtual environment):
 
