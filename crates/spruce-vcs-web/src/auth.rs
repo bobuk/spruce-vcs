@@ -5,14 +5,21 @@
 //! - **Proxy**: a loopback connection whose Host is the authority of `--public-url`: the HTTPS reverse proxy of this
 //!   machine. A guest until it logs in with the one-time code.
 //! - **Direct**: plain HTTP from the network. Always a guest: it is neither asked for a code nor believed a session.
+//! - **Relay**: no connection to this server at all. The bridge (`relay/link.rs`) hands over a request of a paired device,
+//!   and [`Gate::admit_relay`] decides by the key of its encrypted session, by what the owner's personal state says at
+//!   that moment, and by how the viewer of the repository was started. It shares nothing with the other three.
 //!
 //! Headers about forwarding only ever take rights away. The code and the session live in this process's memory alone.
 
+use crate::relay::store::{Allow, State, Viewer};
+use blindrelay::bridge::http;
+use blindrelay::devices::DeviceInfo;
 use spruce_vcs_core::error::{Error, GENERAL, Result, USAGE};
-use std::cell::Cell;
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -114,6 +121,14 @@ fn is_name(s: &str) -> bool {
         && s.split('.').all(label)
         && !last.bytes().all(|b| b.is_ascii_digit())
         && !last.to_ascii_lowercase().starts_with("0x")
+}
+
+/// Whether `host[:port]` is this very computer; `None`: it is no such thing.
+pub fn loopback_authority(s: &str) -> Option<bool> {
+    Some(match Authority::parse(s, 443)?.host {
+        Host::Ip(ip) => ip.to_canonical().is_loopback(),
+        Host::Name(n) => n == "localhost",
+    })
 }
 
 /// `scheme://host[:port]`, as `Origin` has it.
@@ -240,6 +255,17 @@ impl Head {
         Ok(head)
     }
 
+    /// Of a request that came through the bridge: it was never text, so there is nothing to read two ways.
+    pub fn of_bridge(request: &http::Request<Vec<u8>>) -> Head {
+        let value = |v: &http::HeaderValue| String::from_utf8_lossy(v.as_bytes()).into_owned();
+        Head {
+            method: request.method().to_string(),
+            target: request.uri().to_string(),
+            headers: request.headers().iter().map(|(k, v)| (k.as_str().to_string(), value(v))).collect(),
+            content_length: request.body().len(),
+        }
+    }
+
     pub fn get(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
@@ -289,6 +315,7 @@ pub enum Via {
     Local,
     Proxy,
     Direct,
+    Relay,
 }
 
 /// What a request may do.
@@ -310,13 +337,53 @@ impl Access {
     }
 }
 
+/// The one repository a request through the relay is about.
+#[derive(Clone, Debug)]
+pub struct Scope {
+    /// As the owner enrolled it, never from the request.
+    pub root: PathBuf,
+    /// What every address of its pages begins with: `/r/<id>`.
+    prefix: String,
+    /// The key of the forms: of this device, in this repository. Empty: no form.
+    pub token: String,
+    /// Its viewer runs in safe mode.
+    pub safe: bool,
+}
+
+impl Scope {
+    /// An address of the viewer (`/branch/x`), as this repository has it on the phone.
+    pub fn path(&self, p: &str) -> String {
+        format!("{}{}", self.prefix, local_path(p).unwrap_or("/"))
+    }
+
+    /// The links and forms of a page. An address in the markup is always in double quotes, and in the text of a
+    /// page a quote is `&quot;`: what is found here was written by the viewer.
+    pub fn html(&self, page: &str) -> String {
+        page.replace("href=\"/", &format!("href=\"{}/", self.prefix))
+            .replace("action=\"/", &format!("action=\"{}/", self.prefix))
+    }
+}
+
 thread_local! {
     static CURRENT: Cell<Access> = const { Cell::new(Access::NONE) };
+    static SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
 }
 
 /// Each request runs on a thread of its own; until this is called there it may do nothing.
 pub fn set_current(a: Access) {
     CURRENT.with(|c| c.set(a));
+    SCOPE.with(|s| s.replace(None));
+}
+
+/// [`set_current`] for a request through the relay: its pages are those of `scope`.
+pub fn set_current_in(a: Access, scope: Scope) {
+    set_current(a);
+    SCOPE.with(|s| s.replace(Some(scope)));
+}
+
+/// The repository of the request through the relay this thread answers.
+pub fn scope() -> Option<Scope> {
+    SCOPE.with(|s| s.borrow().clone())
 }
 
 /// The decision about the request this thread answers.
@@ -375,6 +442,8 @@ struct Login {
 pub struct Gate {
     cfg: Config,
     login: Mutex<Login>,
+    /// The keys of forms on phones, by pairing and repository.
+    forms: Mutex<HashMap<(String, String), String>>,
 }
 
 impl Gate {
@@ -382,7 +451,7 @@ impl Gate {
     pub fn new(cfg: Config, now: Now) -> Result<(Gate, Option<String>)> {
         let code = cfg.public_url.as_ref().map(|_| random_hex(16)).transpose()?;
         let login = Login { code: code.clone().map(|c| (c, now)), session: None, failures: VecDeque::new() };
-        Ok((Gate { cfg, login: Mutex::new(login) }, code))
+        Ok((Gate { cfg, login: Mutex::new(login), forms: Mutex::default() }, code))
     }
 
     pub fn public_url(&self) -> Option<&PublicUrl> {
@@ -483,6 +552,154 @@ impl Gate {
         l.session = Some((id.clone(), now));
         Ok(id)
     }
+}
+
+// ---------- the relay ----------
+
+/// Who holds the encrypted session a request came through. It is made from what blindrelay proved by the key of the
+/// device; no header and no address can stand in for it.
+pub struct RelayDevice {
+    key: [u8; 32],
+}
+
+impl RelayDevice {
+    /// `device` as [`HttpHandler`](blindrelay::bridge::HttpHandler) gets it. Its name and kind are its own words, and the rest
+    /// is from when the session began: only the key counts.
+    pub fn proved(device: &DeviceInfo) -> RelayDevice {
+        RelayDevice { key: device.key }
+    }
+}
+
+/// What a request through the relay is for.
+#[derive(Debug)]
+pub enum Place {
+    /// The list of repositories.
+    Chooser,
+    Style,
+    Icon,
+    /// A page or an action of one repository: `path` is the address in its viewer, with the query.
+    Repository {
+        scope: Scope,
+        path: String,
+    },
+}
+
+/// A request through the relay that was let in.
+#[derive(Debug)]
+pub struct RelayAdmitted {
+    pub access: Access,
+    pub place: Place,
+}
+
+/// Before the id of a repository in the addresses on the phone.
+pub const REPOSITORIES: &str = "/r/";
+
+impl Gate {
+    /// The decision about a request through the relay, made before any repository is touched. `state` and `viewers` are read
+    /// for this very request, so what the owner took away is gone at once. `viewers` has a repository once, with the limits of
+    /// all its viewers ([`Store::viewers`](crate::relay::store::Store::viewers)).
+    ///
+    /// `--public-read`, `--public-url` and the login of this server have no say here: a device that is not paired gets
+    /// nothing, and one that is gets what the owner gave its code.
+    pub fn admit_relay(
+        &self,
+        state: &State,
+        viewers: &[Viewer],
+        device: Option<&RelayDevice>,
+        head: &Head,
+        body: &[u8],
+    ) -> std::result::Result<RelayAdmitted, Refusal> {
+        let Some(device) = device.and_then(|d| state.device(&d.key)) else {
+            return refuse(403, "This device has no access. Pair it with a new code.");
+        };
+        // the bridge lets none of these through: whoever sends them wants to be taken for somebody else
+        if head.get("host").is_some() || head.get("cookie").is_some() || head.forwarded() {
+            return refuse(400, "This request names a host or a client of its own.");
+        }
+        let reads = matches!(head.method.as_str(), "GET" | "HEAD");
+        if !reads && head.method != "POST" {
+            return refuse(405, "This method is not allowed.");
+        }
+        let read = Access { via: Via::Relay, logged_in: true, read: true, act: false };
+        let asset = |target: &str| match target.split('?').next() {
+            Some("/style.css") => Some(Place::Style),
+            Some("/favicon.svg" | "/favicon.ico") => Some(Place::Icon),
+            _ => None,
+        };
+        let chooser = || (head.target.split('?').next() == Some("/")).then_some(Place::Chooser);
+        if let Some(place) = asset(&head.target).or_else(chooser) {
+            if !reads {
+                return refuse(405, "This method is not allowed.");
+            }
+            return Ok(RelayAdmitted { access: read, place });
+        }
+        let nothing = "Nothing lives at this address.";
+        let Some(rest) = head.target.strip_prefix(REPOSITORIES) else { return refuse(404, nothing) };
+        let (id, rest) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+        // unknown, never selected and removed look the same
+        let Some(repository) = state.repository(id) else {
+            return refuse(404, "This repository is not open to this device.");
+        };
+        let Some(viewer) = viewers.iter().find(|v| v.root == repository.root) else {
+            return refuse(503, "The viewer of this repository does not run now.");
+        };
+        let path = if rest.starts_with('/') { rest.to_string() } else { format!("/{rest}") };
+        // (its pages have every address in the repository, these too)
+        if let Some(place) = asset(&path).filter(|_| reads) {
+            return Ok(RelayAdmitted { access: read, place });
+        }
+        // only here is it decided that a device may act
+        let act = device.allow == Allow::Act && !viewer.read_only;
+        let token = match act {
+            true => self.form_key(state, &device.grant, id),
+            false => String::new(),
+        };
+        if !reads {
+            if !act {
+                return refuse(
+                    403,
+                    match viewer.read_only {
+                        true => "The viewer of this repository is read-only.",
+                        false => "This device may only read.",
+                    },
+                );
+            }
+            if !from_shell(head) {
+                return refuse(403, "This form was not sent by a page of the viewer.");
+            }
+            let sent = crate::review::form(body).remove("token").unwrap_or_default();
+            if token.is_empty() || !same(&sent, &token) {
+                return refuse(403, "The key of this form is wrong or too old. Load the page again.");
+            }
+        }
+        let scope =
+            Scope { root: repository.root.clone(), prefix: format!("{REPOSITORIES}{id}"), token, safe: viewer.safe };
+        Ok(RelayAdmitted { access: Access { act, ..read }, place: Place::Repository { scope, path } })
+    }
+
+    /// The key of the forms of one pairing in one repository, made when it is first needed. Those of pairings and
+    /// repositories that are gone are forgotten. Empty when there is no randomness: then no form is taken.
+    fn form_key(&self, state: &State, grant: &str, repository: &str) -> String {
+        let mut keys = self.forms.lock().unwrap_or_else(|e| e.into_inner());
+        keys.retain(|(g, r), _| {
+            state.devices.iter().any(|d| d.grant == *g && !d.revoked) && state.repository(r).is_some()
+        });
+        let at = (grant.to_string(), repository.to_string());
+        if let Some(k) = keys.get(&at) {
+            return k.clone();
+        }
+        let Ok(new) = random_hex(16) else { return String::new() };
+        keys.insert(at, new.clone());
+        new
+    }
+}
+
+/// Whether a POST looks as the shell of blindrelay sends a form: it takes away what names a page (`Origin`, `Referer`,
+/// `Sec-*`), so a request that has one came another way. This alone proves nothing; the key of the form does.
+fn from_shell(head: &Head) -> bool {
+    let names_a_page = |k: &str| k == "origin" || k == "referer" || k.starts_with("sec-");
+    let form = head.get("content-type").and_then(|t| t.split(';').next()).unwrap_or("").trim();
+    !head.headers.iter().any(|(k, _)| names_a_page(k)) && form.eq_ignore_ascii_case("application/x-www-form-urlencoded")
 }
 
 /// `Origin` names this server exactly; without one, `Referer` does. A `Referer` that says otherwise is not overlooked.
@@ -861,5 +1078,229 @@ mod tests {
             assert_eq!(back("spruce.example.com", r), None, "{r}");
         }
         assert!(local_path("/\\evil").is_none() && local_path("//evil").is_none() && local_path("evil").is_none());
+    }
+
+    mod relay {
+        use super::*;
+
+        /// What a phone sends for a page and for a form.
+        const FORM: (&str, &str) = ("content-type", "application/x-www-form-urlencoded");
+
+        fn through_bridge(method: &str, path: &str, headers: &[(&str, &str)]) -> Head {
+            let mut r = http::Request::new(vec![]);
+            *r.method_mut() = method.parse().unwrap();
+            *r.uri_mut() = path.parse().unwrap();
+            for (k, v) in headers {
+                r.headers_mut().append(http::HeaderName::from_bytes(k.as_bytes()).unwrap(), v.parse().unwrap());
+            }
+            Head::of_bridge(&r)
+        }
+
+        fn device(n: u8) -> RelayDevice {
+            let info = DeviceInfo {
+                id: "its own word".into(),
+                key: [n; 32],
+                name: "Local".into(),
+                kind: "".into(),
+                revoked: false,
+            };
+            RelayDevice::proved(&info)
+        }
+
+        /// Device 1 reads, 2 and 3 act, 4 was revoked. `aa` and `bb` have a viewer, `cc` one that is read-only, `dd` none.
+        fn owner() -> (State, Vec<Viewer>) {
+            let device = |n: u8, allow: &str| {
+                serde_json::json!({ "id": format!("d{n}"), "key": hex::encode([n; 32]), "name": "Phone", "kind": "", "allow": allow,
+                    "revoked": n == 4, "paired": "2026-01-01T00:00:00Z", "grant": format!("g{n}") })
+            };
+            let repositories =
+                ["aa", "bb", "cc", "dd"].map(|r| serde_json::json!({ "id": r, "root": format!("/nowhere/{r}") }));
+            let state = serde_json::json!({ "enabled": true, "repositories": repositories,
+                "devices": [device(1, "read"), device(2, "act"), device(3, "act"), device(4, "act")] });
+            let viewer = |r: &str| Viewer { root: format!("/nowhere/{r}").into(), read_only: r == "cc", safe: false };
+            (serde_json::from_value(state).unwrap(), ["aa", "bb", "cc"].map(viewer).to_vec())
+        }
+
+        struct Phones {
+            gate: Gate,
+            state: State,
+            viewers: Vec<Viewer>,
+        }
+
+        impl Phones {
+            fn new(gate: Gate) -> Phones {
+                let (state, viewers) = owner();
+                Phones { gate, state, viewers }
+            }
+            fn ask(&self, who: Option<u8>, head: &Head, body: &str) -> std::result::Result<RelayAdmitted, Refusal> {
+                let who = who.map(device);
+                self.gate.admit_relay(&self.state, &self.viewers, who.as_ref(), head, body.as_bytes())
+            }
+            fn status(&self, who: Option<u8>, head: &Head, body: &str) -> u16 {
+                self.ask(who, head, body).map_or_else(|r| r.status, |_| 200)
+            }
+            /// The key in the forms of `repository` for `who`.
+            fn key(&self, who: u8, repository: &str) -> String {
+                match self.ask(Some(who), &through_bridge("GET", &format!("/r/{repository}/"), &[]), "").unwrap().place
+                {
+                    Place::Repository { scope, .. } => scope.token,
+                    p => panic!("{p:?}"),
+                }
+            }
+        }
+
+        #[test]
+        fn only_the_key_of_a_paired_device_opens_anything() {
+            let (public, _, _) = proxied(true, false);
+            for gate in [plain(false), plain(true), public] {
+                let p = Phones::new(gate);
+                for path in ["/", "/style.css", "/r/aa/", "/r/aa/branch/one"] {
+                    let page = through_bridge("GET", path, &[]);
+                    // nobody, a stranger, a revoked one: whatever this server lets guests of the network read
+                    assert_eq!([None, Some(9), Some(4)].map(|who| p.status(who, &page, "")), [403; 3], "{path}");
+                    assert_eq!(p.status(Some(1), &page, ""), 200, "{path}");
+                }
+            }
+            // access was turned off
+            let mut p = Phones::new(plain(true));
+            p.state.enabled = false;
+            assert_eq!(p.status(Some(2), &through_bridge("GET", "/", &[]), ""), 403);
+        }
+
+        #[test]
+        fn no_header_makes_a_relay_request_something_else() {
+            let (gate, code, t) = proxied(true, false);
+            let session = gate.redeem(&loopback(), &code, t).unwrap();
+            let cookie = format!("{SESSION_COOKIE}={session}");
+            let p = Phones::new(gate);
+            let forged = [
+                ("host", "127.0.0.1:7420"),
+                ("host", "spruce.example.com"),
+                ("cookie", cookie.as_str()),
+                ("forwarded", "for=127.0.0.1"),
+                ("via", "1.1 proxy"),
+                ("x-real-ip", "127.0.0.1"),
+                ("x-forwarded-for", "127.0.0.1"),
+                ("x-forwarded-host", "localhost"),
+            ];
+            for h in forged {
+                let page = through_bridge("GET", "/r/aa/", &[h]);
+                assert_eq!(p.status(None, &page, ""), 403, "{h:?} is no identity");
+                assert_eq!(p.status(Some(9), &page, ""), 403, "{h:?} is no identity");
+                assert_eq!(p.status(Some(2), &page, ""), 400, "{h:?}");
+            }
+            for (who, act) in [(1, false), (2, true)] {
+                let a = p.ask(Some(who), &through_bridge("GET", "/r/aa/", &[]), "").unwrap().access;
+                assert_eq!((a.via, a.read, a.act), (Via::Relay, true, act));
+                // the list has no forms
+                assert!(!p.ask(Some(who), &through_bridge("GET", "/", &[]), "").unwrap().access.act);
+            }
+        }
+
+        #[test]
+        fn a_form_needs_the_key_of_its_device_and_repository() {
+            let p = Phones::new(plain(false));
+            let (mine, theirs, elsewhere) = (p.key(2, "aa"), p.key(3, "aa"), p.key(2, "bb"));
+            assert!(mine.len() == 32 && mine != theirs && mine != elsewhere && mine == p.key(2, "aa"));
+            // who may not act gets none
+            assert_eq!([p.key(1, "aa"), p.key(2, "cc")], ["", ""]);
+            let form = through_bridge("POST", "/r/aa/branch/one/merge", &[FORM]);
+            let with = |k: &str| format!("token={k}");
+            assert_eq!(p.status(Some(2), &form, &with(&mine)), 200);
+            for bad in ["", "token=", &with(&theirs), &with(&elsewhere), &with(&"0".repeat(32)), &with(&mine[1..])] {
+                assert_eq!(p.status(Some(2), &form, bad), 403, "{bad}");
+            }
+            assert_eq!(p.status(Some(1), &form, &with(&mine)), 403, "may only read");
+            assert_eq!(p.status(Some(1), &form, "token="), 403, "may only read");
+            let read_only = through_bridge("POST", "/r/cc/branch/one/merge", &[FORM]);
+            assert_eq!(p.status(Some(2), &read_only, "token="), 403, "--read-only");
+            assert_eq!(
+                p.status(Some(2), &through_bridge("POST", "/r/bb/branch/one/merge", &[FORM]), &with(&mine)),
+                403
+            );
+
+            // the right key does not make up for a page of somebody else, nor for a request that is no form
+            for foreign in [
+                ("origin", "https://evil.example"),
+                ("origin", "null"),
+                ("origin", "http://127.0.0.1:7420"),
+                ("referer", "https://evil.example/"),
+                ("sec-fetch-site", "cross-site"),
+            ] {
+                let form = through_bridge("POST", "/r/aa/branch/one/merge", &[FORM, foreign]);
+                assert_eq!(p.status(Some(2), &form, &with(&mine)), 403, "{foreign:?}");
+            }
+            for kind in [None, Some(("content-type", "text/plain")), Some(("content-type", "application/json"))] {
+                let form = through_bridge("POST", "/r/aa/branch/one/merge", kind.as_slice());
+                assert_eq!(p.status(Some(2), &form, &with(&mine)), 403, "{kind:?}");
+            }
+            for method in ["PUT", "DELETE", "PATCH", "OPTIONS"] {
+                assert_eq!(
+                    p.status(Some(2), &through_bridge(method, "/r/aa/", &[FORM]), &with(&mine)),
+                    405,
+                    "{method}"
+                );
+            }
+
+            // the keys of a pairing end with it
+            let mut p = p;
+            p.state.devices[1].grant = "g2-again".into();
+            assert_ne!(p.key(2, "aa"), mine);
+            assert_eq!(p.status(Some(2), &form, &with(&mine)), 403);
+            assert_eq!(p.gate.forms.lock().unwrap().keys().filter(|(g, _)| g == "g2").count(), 0);
+        }
+
+        #[test]
+        fn a_relay_request_is_decided_before_a_repository_is_opened() {
+            let p = Phones::new(plain(true));
+            // none of these folders exists: whatever is answered, none was looked at
+            for (path, status) in [
+                ("/r/aa/", 200),
+                ("/r/dd/", 503),
+                ("/r/ee/", 404),
+                ("/r//nowhere/aa/", 404),
+                ("/r/../aa/", 404),
+                ("/r/AA/", 404),
+                ("/branch/one", 404),
+                ("/relay", 404),
+                ("/login", 404),
+            ] {
+                assert_eq!(p.status(Some(2), &through_bridge("GET", path, &[]), ""), status, "{path}");
+                assert_eq!(p.status(None, &through_bridge("GET", path, &[]), ""), 403, "{path}");
+            }
+            // the owner takes the repository back: the old address is dead for the next request
+            let mut p = p;
+            p.state.repositories.remove(0);
+            assert_eq!(p.status(Some(2), &through_bridge("GET", "/r/aa/", &[]), ""), 404);
+        }
+
+        #[test]
+        fn links_and_redirects_stay_in_the_repository() {
+            let s = Scope { root: "/nowhere".into(), prefix: "/r/aa".into(), token: String::new(), safe: false };
+            assert_eq!(
+                s.html("<a href=\"/branch/x\">href=&quot;/x</a><a href=\"https://x\"><form action=\"/search\">"),
+                "<a href=\"/r/aa/branch/x\">href=&quot;/x</a><a href=\"https://x\"><form action=\"/r/aa/search\">"
+            );
+            assert_eq!(s.path("/branch/x?flash=1"), "/r/aa/branch/x?flash=1");
+            assert_eq!(["//evil.example", "https://evil.example", "/\\evil"].map(|p| s.path(p)), ["/r/aa/"; 3]);
+        }
+
+        #[test]
+        fn access_from_a_phone_is_managed_at_the_computer_alone() {
+            let a = |via, act| Access { via, logged_in: true, read: true, act };
+            for via in [Via::Relay, Via::Proxy, Via::Direct] {
+                for (method, path) in [("GET", "/relay"), ("POST", "/relay/enable"), ("POST", "/relay/pair")] {
+                    let r = crate::relay::page::local(
+                        std::path::Path::new("/nowhere"),
+                        a(via, true),
+                        method,
+                        path,
+                        "",
+                        b"",
+                    );
+                    assert_eq!(r.status, 403, "{via:?} {method} {path}");
+                }
+            }
+        }
     }
 }

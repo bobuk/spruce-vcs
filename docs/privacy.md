@@ -7,7 +7,7 @@ and sends no statistics.
 
 ## What can leave this computer
 
-There are five kinds of data, each with recipients and settings of its own. **A setting only decides about what is sent
+There are six kinds of data, each with recipients and settings of its own. **A setting only decides about what is sent
 from then on**: what was sent stays where it is ([What was already sent](#what-was-already-sent)).
 
 ### Code and history
@@ -73,6 +73,28 @@ from then on**: what was sent stays where it is ([What was already sent](#what-w
 - **Restrict it**: in the agent and at the provider: what it may read, how long data is kept, whether it is used for training.
   **No setting of spruce changes this**, also not `records = "local"`, `journal.mode = "local"` or safe mode.
   `journal.warn_conflicts = false` leaves out the notes about conflicts.
+
+### The viewer on a phone
+
+- **What**: with [access from a phone](teamwork.md#the-viewer-on-a-phone), the pages a paired device opens: code, tasks, and
+  the journal with every prompt and output, also of sessions kept only on this computer.
+- **Who gets it**: the paired device, encrypted from end to end. The service in between learns that this computer and the device
+  are connected, their network addresses, when, and how much is sent; not what, nor the names of repositories and devices.
+  The device gets the name of this computer. Whoever runs the service also gives the phone the page that decrypts: use your own or
+  one you trust.
+- **When**: while access is on and a viewer runs, a connection to the service is open. Pages go when the device asks for them.
+- **By default**: off. Nothing is sent and no address is looked up before `spruce serve relay enable`, nor after
+  `spruce serve relay disable`.
+- **Restrict it**: select only the repositories you need, make codes without `--allow act`, revoke a device you do not use. What a
+  device has shown it may have kept: revoking takes nothing back. No setting of a repository turns this on or changes the
+  service.
+
+The key of this computer, the selected repositories, the paired devices with what they may do, and the codes that wait are in
+one folder for you alone (mode 0700, its files 0600): `~/.local/state/spruce/relay`, on macOS
+`~/Library/Application Support/spruce/relay`, or `$XDG_STATE_HOME/spruce/relay` where that is set. spruce refuses it when others can
+open it or when it is inside a git repository. None of it goes into a repository, a journal, `spruce serve status` or
+`spruce doctor`, and a code that an agent printed is masked in its journal. The folder is a secret like an ssh key: whoever has
+it can pose as this computer. To forget all devices, turn the access off and delete it.
 
 A command you let spruce run has traffic of its own: a new worktree may install packages (`uv`, `npm`, ... by
 `worktree.rules`), and hooks and `worktree.prepare` do what you wrote there.

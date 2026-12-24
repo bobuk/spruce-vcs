@@ -45,6 +45,7 @@
 .compose { border: 1px solid var(--accent); border-radius: var(--radius); background: var(--surface); }
 .card > .compose { border-width: 0; }
 .compose .who { padding: 0; }
+.compose .who code, .lt .who code { min-width: 0; overflow-wrap: anywhere; }
 .compose .who b { color: var(--text); font-weight: 600; }
 .compose label { font-size: 12.5px; color: var(--muted); }
 .compose input[type="number"] {
@@ -63,3 +64,38 @@
 .snip figcaption a { text-decoration: underline; }
 .snip .diff-scroll { max-height: 360px; overflow: auto; border-top: 1px solid var(--border); }
 .snip tr.on td { background: var(--warn-soft); }
+
+/* access from a phone */
+.pairing { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.pairing > div { flex: 1 1 260px; min-width: 0; }
+.pairing p { margin: 0 0 10px; }
+.pairing textarea {
+  width: 100%; font-family: var(--mono); font-size: 12px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; word-break: break-all;
+}
+svg.qr { display: block; width: min(100%, 280px); height: auto; }
+.act.choose { flex-wrap: wrap; padding-top: 14px; }
+.act.choose label { display: flex; align-items: center; gap: 8px; }
+.act.choose input { flex: none; width: auto; margin: 0; }
+.act.choose button { margin-left: auto; }
+form.act:not(:first-child) { padding-top: 12px; }
+.card a.button {
+  display: inline-block; padding: 8px 14px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-2); font-weight: 600;
+}
+
+/* for a finger; a field with smaller text makes the phone zoom in */
+@media (max-width: 680px) {
+  .card button, .at button, .card a.button { min-height: 44px; padding: 8px 16px; }
+  .rform textarea, .act input, .compose input[type="number"] { font-size: 16px; }
+  .compose input[type="number"] { min-height: 44px; }
+  .act { flex-wrap: wrap; }
+  .act.choose label { min-height: 44px; width: 100%; }
+  .act.choose input { width: 20px; height: 20px; }
+  .rform label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+  .rform input[type="checkbox"] { width: 20px; height: 20px; flex: none; margin: 0; }
+  .rform .buttons { gap: 10px; }
+  .rform .buttons button { flex: 1 1 auto; }
+  .compose .buttons a, .lt .who a { padding: 10px 0; }
+  .snip .diff-scroll { max-height: 300px; }
+}

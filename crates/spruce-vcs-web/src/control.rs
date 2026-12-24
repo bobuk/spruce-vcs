@@ -46,7 +46,7 @@ fn alive(pid: u32) -> bool {
     quiet(Command::new("kill").args(["-0", &pid.to_string()])).is_some()
 }
 
-/// `spruce … serve` without a stop/status subcommand. The program path may hold spaces (`ps` prints it unquoted), so
+/// `spruce … serve` without a subcommand. The program path may hold spaces (`ps` prints it unquoted), so
 /// the program is the first word whose file name is exactly `spruce`; a path with spaces must be absolute.
 fn is_server_command(cmd: &str) -> bool {
     let words: Vec<&str> = cmd.split_whitespace().collect();
@@ -58,7 +58,7 @@ fn is_server_command(cmd: &str) -> bool {
     }
     let rest = &words[at + 1..];
     let Some(i) = rest.iter().position(|w| *w == "serve") else { return false };
-    !matches!(rest.get(i + 1), Some(&"stop") | Some(&"status"))
+    !matches!(rest.get(i + 1), Some(&"stop") | Some(&"status") | Some(&"relay"))
 }
 
 fn command_of(pid: u32) -> Option<String> {
@@ -166,6 +166,7 @@ mod tests {
     fn rejects_others() {
         assert!(!is("/Users/x/Library/Application Support/CM/target/debug/spruce serve status"));
         assert!(!is("spruce serve stop"));
+        assert!(!is("spruce serve relay pair"));
         assert!(!is("vim spruce serve"));
         assert!(!is("/usr/bin/sprucex serve"));
         assert!(!is(""));

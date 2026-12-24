@@ -3,7 +3,7 @@
 //! forms and the POSTs alike; a POST needs the per-server CSRF token too. It answers with 303 back to the branch page,
 //! carrying the outcome as a short-lived flash.
 
-use super::auth::{self, Access, same};
+use super::auth::{self, Access, Via, same};
 use super::html::{ago, enc, esc, pill, text};
 use spruce_vcs_core::error::{Error, Result};
 use spruce_vcs_core::journal::{self, Event};
@@ -16,7 +16,7 @@ use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::review::{self, Comment, Verdict};
 use spruce_vcs_core::util::{one_line, short};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 struct Server {
@@ -26,6 +26,8 @@ struct Server {
 
 #[derive(Clone)]
 struct Flash {
+    /// The repository of a request through the relay; `None`: the one of this server.
+    of: Option<PathBuf>,
     ok: bool,
     text: String,
     paths: Vec<String>,
@@ -36,8 +38,12 @@ struct Flash {
 
 impl Flash {
     fn ok(text: String) -> Flash {
-        Flash { ok: true, text, paths: vec![], next: vec![], draft: String::new() }
+        Flash { of: scope_root(), ok: true, text, paths: vec![], next: vec![], draft: String::new() }
     }
+}
+
+fn scope_root() -> Option<PathBuf> {
+    auth::scope().map(|s| s.root)
 }
 
 static SERVER: OnceLock<Server> = OnceLock::new();
@@ -48,8 +54,19 @@ pub fn init() -> Result<()> {
     Ok(())
 }
 
-fn token() -> &'static str {
-    SERVER.get().map(|s| s.token.as_str()).unwrap_or("")
+/// The key of the forms on this page. Through the relay it is the one of the device and the repository, which the
+/// gate has compared already.
+fn token() -> String {
+    match (auth::current().via, auth::scope()) {
+        (Via::Relay, scope) => scope.map(|s| s.token).unwrap_or_default(),
+        _ => SERVER.get().map(|s| s.token.clone()).unwrap_or_default(),
+    }
+}
+
+/// Whether a form carries the key of the pages this visitor gets.
+pub(super) fn good_token(f: &HashMap<String, String>) -> bool {
+    let key = token();
+    !key.is_empty() && f.get("token").is_some_and(|t| same(t, &key))
 }
 
 pub fn form(body: &[u8]) -> HashMap<String, String> {
@@ -82,7 +99,7 @@ pub fn post(root: &Path, path: &str, access: Access, body: &[u8]) -> Resp {
     }
     let Some(srv) = SERVER.get() else { return refuse(403, "forbidden") };
     let f = form(body);
-    if srv.token.is_empty() || !f.get("token").is_some_and(|t| same(t, &srv.token)) {
+    if !good_token(&f) {
         return refuse(403, "forbidden: missing or stale form token; reload the page");
     }
     let segs: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(super::html::pct_decode).collect();
@@ -199,6 +216,14 @@ fn stash(srv: &Server, flash: Flash, path: &str) -> String {
     format!("{path}?flash={id}")
 }
 
+/// The address `path` with what came of an action, for the page there to show.
+pub(super) fn flash_at(done: Result<String>, path: &str) -> String {
+    match SERVER.get() {
+        Some(srv) => stash(srv, done.map_or_else(flash_err, Flash::ok), path),
+        None => path.to_string(),
+    }
+}
+
 /// "Start a branch from here" on a journal step page, for who may act.
 pub fn fork_card(session: &str, step: u64) -> String {
     if !auth::current().act {
@@ -221,14 +246,15 @@ fn flash_err(e: Error) -> Flash {
         .map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect())
         .unwrap_or_default();
     let e = *e.0;
-    Flash { ok: false, text: e.message, paths, next: e.next, draft: String::new() }
+    Flash { of: scope_root(), ok: false, text: e.message, paths, next: e.next, draft: String::new() }
 }
 
 // ---------- rendering ----------
 
 fn flash_of(query: &str) -> Option<Flash> {
     let id = super::html::qparam(query, "flash").filter(|_| auth::current().act)?;
-    SERVER.get().and_then(|s| s.flashes.lock().ok().and_then(|m| m.get(&id).cloned()))
+    let found = SERVER.get().and_then(|s| s.flashes.lock().ok().and_then(|m| m.get(&id).cloned()))?;
+    (found.of == scope_root()).then_some(found)
 }
 
 /// The text of a thread that was refused, to write on.
@@ -258,7 +284,7 @@ pub fn pill_for(repo: &Repo, m: &BranchMeta) -> String {
 }
 
 pub(super) fn hidden_token() -> String {
-    format!("<input type=\"hidden\" name=\"token\" value=\"{}\">", esc(token()))
+    format!("<input type=\"hidden\" name=\"token\" value=\"{}\">", esc(&token()))
 }
 
 fn comment_html(c: &Comment, current_head: &str) -> String {
@@ -496,10 +522,8 @@ pub fn steps_card(repo: &Repo, m: &BranchMeta, sessions: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::Via;
     use spruce_vcs_core::ops::{setup, work};
     use spruce_vcs_core::{Identity, Options};
-    use std::path::PathBuf;
 
     struct World {
         _tmp: tempfile::TempDir,

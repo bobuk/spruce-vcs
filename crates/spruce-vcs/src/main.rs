@@ -1127,6 +1127,52 @@ enum ServeCmd {
     Stop,
     /// Show whether a viewer is running for this repository
     Status,
+    /// Access from a phone: the pages of the selected repositories, through a blindrelay service that cannot read them.
+    /// Off until you turn it on; it opens no port. Without a subcommand: `status`
+    Relay {
+        #[command(subcommand)]
+        cmd: Option<RelayCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum RelayCmd {
+    /// Whether access is on, the connection to the service, and the selected repositories
+    Status,
+    /// Turn access on. The service is `[relay] service` in your personal settings (~/.config/spruce/config.toml); the
+    /// settings of a repository have no say
+    Enable,
+    /// Turn access off: close the connection and take back the codes that wait. Paired devices are kept, revoked ones
+    /// stay revoked
+    Disable,
+    /// Let paired devices open repositories. A device sees one only while its viewer (`spruce serve`) runs, and nobody
+    /// acts in one that was started with --read-only
+    Add {
+        /// Default: this repository
+        paths: Vec<PathBuf>,
+    },
+    /// Close repositories to all devices; old links to them stop working
+    Remove {
+        /// A path, or the id that `status` shows. Default: this repository
+        #[arg(value_name = "PATH|ID")]
+        which: Vec<String>,
+    },
+    /// Make a code for one device, as text and as a QR code. It works once, for 10 minutes, and is shown only here
+    Pair {
+        /// What the device may do: `read` pages, or also `act` as you do: comment, approve, merge, close
+        #[arg(long, default_value = "read", value_parser = ["read", "act"])]
+        allow: String,
+        /// Draw the QR code even when the output is not a terminal
+        #[arg(long)]
+        qr: bool,
+    },
+    /// The paired devices and what each may do
+    Devices,
+    /// Take the access of one device away; its open pages stop working at once
+    Revoke {
+        /// The id that `devices` shows
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1272,7 +1318,39 @@ fn run(cmd: Cmd) -> Result<Out> {
             agent::install(agent, local, global, absolute)
         }
         Cmd::Agent { cmd: AgentCmd::Uninstall { agent, local, global } } => agent::uninstall(agent, local, global),
+        Cmd::Serve { cmd: Some(ServeCmd::Relay { cmd }), .. } => relay(cmd.unwrap_or(RelayCmd::Status)),
         cmd => run_in(&open_repo()?, cmd),
+    }
+}
+
+/// It is about this user and not about one repository: only `add` and `remove` without a path look for one.
+fn relay(cmd: RelayCmd) -> Result<Out> {
+    use spruce_vcs_web::relay::{self, Allow, Qr};
+    match cmd {
+        RelayCmd::Status => relay::status(),
+        RelayCmd::Enable => relay::enable(),
+        RelayCmd::Disable => relay::disable(),
+        RelayCmd::Add { paths } if paths.is_empty() => relay::add(&[open_repo()?]),
+        RelayCmd::Add { paths } => {
+            relay::add(&paths.iter().map(|p| open_at(&cwd().join(p))).collect::<Result<Vec<_>>>()?)
+        }
+        RelayCmd::Remove { which } if which.is_empty() => {
+            relay::remove(&[relay::place(&open_repo()?).to_string_lossy().into_owned()])
+        }
+        RelayCmd::Remove { which } => relay::remove(&which),
+        RelayCmd::Pair { allow, qr } => {
+            let when = *COLOR.get().unwrap_or(&color::When::Auto);
+            let json = JSON.load(std::sync::atomic::Ordering::Relaxed);
+            let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+            let qr = match (qr || terminal) && !json {
+                false => Qr::No,
+                true if color::stdout(when) => Qr::Coloured,
+                true => Qr::Plain,
+            };
+            relay::pair(Allow::parse(&allow).unwrap_or_default(), qr)
+        }
+        RelayCmd::Devices => relay::devices(),
+        RelayCmd::Revoke { id } => relay::revoke(&id),
     }
 }
 
@@ -1442,6 +1520,8 @@ fn prints_contents(cmd: &Cmd) -> bool {
             | Cmd::Completions { .. }
             | Cmd::Branch { cmd: Some(BranchCmd::Interdiff { .. }) }
             | Cmd::Journal { cmd: Some(JournalCmd::Diff { .. }), .. }
+            // (its code is a secret on purpose)
+            | Cmd::Serve { cmd: Some(ServeCmd::Relay { cmd: Some(RelayCmd::Pair { .. }) }), .. }
     )
 }
 
@@ -1823,6 +1903,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         }
         Cmd::Serve { cmd: Some(ServeCmd::Stop), .. } => spruce_vcs_web::stop(repo),
         Cmd::Serve { cmd: Some(ServeCmd::Status), .. } => spruce_vcs_web::status(repo),
+        Cmd::Serve { cmd: Some(ServeCmd::Relay { .. }), .. } => unreachable!("handled in run"),
         Cmd::Serve { cmd: None, port, bind, open, fetch_interval, read_only, public_read, public_url } => {
             // with --json, the address goes out as soon as the server listens (it then serves until stopped)
             let json = JSON.load(std::sync::atomic::Ordering::Relaxed);
@@ -1848,7 +1929,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                     bind,
                     open,
                     fetch_interval,
-                    pricing: pricing::of(repo),
+                    pricing: pricing::of,
                     read_only,
                     public_read,
                     public_url,

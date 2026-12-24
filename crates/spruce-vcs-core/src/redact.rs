@@ -54,6 +54,8 @@ fn builtin() -> &'static [Rule] {
             ("stripe-key", r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}", Check::None),
             ("npm-token", r"\bnpm_[A-Za-z0-9]{36}\b", Check::None),
             ("google-api-key", r"\bAIza[0-9A-Za-z_\-]{35}", Check::None),
+            // what `spruce serve relay pair` prints: whoever has it first gets into the viewer
+            ("relay-code", r"\bspruce1:[A-Za-z0-9_\-]{80,}", Check::None),
             // JSON Web Tokens: header.payload.signature, both JSON parts start with `{"` = `eyJ`
             ("jwt", r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*", Check::None),
             ("bearer-token", r"(?i)\bbearer\s+(?P<secret>[A-Za-z0-9._~+/\-]{8,}=*)", Check::Token),
@@ -244,6 +246,7 @@ mod tests {
             "xapp-1-A0123456789-abcdefghij",
             "https://hooks.slack.com/services/T000/B000/XXXXXXXX",
             "sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+            "spruce1:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_-aa",
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
         ];
         for c in cases {

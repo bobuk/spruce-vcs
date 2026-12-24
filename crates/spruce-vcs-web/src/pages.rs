@@ -10,6 +10,7 @@ use spruce_vcs_core::journal_store::{self, short_id};
 use spruce_vcs_core::meta::{self, BranchMeta, Status};
 use spruce_vcs_core::repo::Repo;
 use spruce_vcs_core::util::{first_line, one_line, short};
+use std::path::Path;
 
 pub(super) type Page = Result<Option<String>>;
 
@@ -31,7 +32,7 @@ pub fn route(repo: &Repo, segs: &[String], query: &str) -> Page {
         ["journal", id, n] | ["session", id, n] => step(repo, id, n, query),
         ["why"] => why(repo, None, query),
         ["why", rest @ ..] => why(repo, Some(rest.join("/")), query),
-        ["usage"] => super::usage::page_html(repo, &repo_name(repo), query),
+        ["usage"] => super::usage::page_html(repo, &repo_name(&repo.root), query),
         ["search"] => super::search::page_html(repo, query),
         ["tree"] => tree(repo, "main", ""),
         ["tree", rev, rest @ ..] => tree(repo, rev, &rest.join("/")),
@@ -79,12 +80,13 @@ pub fn network_setup(public_url: Option<&str>) -> String {
     )
 }
 
-fn repo_name(repo: &Repo) -> String {
-    repo.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into())
+/// A repository is called as its folder.
+pub(super) fn repo_name(root: &Path) -> String {
+    root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into())
 }
 
 pub(super) fn layout(repo: &Repo, active: &str, title: &str, body: String) -> Page {
-    Ok(Some(page(&repo_name(repo), active, title, &body)))
+    Ok(Some(page(&repo_name(&repo.root), active, title, &body)))
 }
 
 // ---------- git data ----------
@@ -517,7 +519,7 @@ fn overview(repo: &Repo) -> Page {
     let (n_sessions, worktrees, sessions_card) = sessions?;
     let remote = repo.git.run(&["remote", "get-url", &repo.remote]).unwrap_or_default();
 
-    let mut body = format!("<div class=\"head\"><h1>{}</h1><div class=\"line\">", esc(&repo_name(repo)));
+    let mut body = format!("<div class=\"head\"><h1>{}</h1><div class=\"line\">", esc(&repo_name(&repo.root)));
     body.push_str(&format!("<span>remote <code>{}</code></span>", esc(&remote)));
     if let Some(c) = commits.first() {
         body.push_str(&format!(
@@ -988,7 +990,7 @@ fn session(repo: &Repo, id: &str) -> Page {
         esc(&s),
         esc(&agent),
         evs.len(),
-        super::usage::session_card(&s, &evs)
+        super::usage::session_card(repo, &s, &evs)
     );
     layout(repo, "Journal", &format!("session {}", short_id(&s)), body)
 }

@@ -67,3 +67,7 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
+# a phone and the relay itself, for `tests/viewer_relay.rs`
+blindrelay = { workspace = true, features = ["bridge", "server"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+rqrr = { version = "0.10", default-features = false }

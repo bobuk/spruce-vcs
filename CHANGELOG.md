@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The viewer on a phone, without an open port.** `spruce serve relay` and the page **Phone** («Доступ с телефона») of the local
+  viewer give paired devices the same pages through a [blindrelay](https://github.com/bobuk/blindrelay) service, encrypted from
+  end to end. Off by default ([how](docs/teamwork.md#the-viewer-on-a-phone)).
+  - `enable`, `disable`, `status`; `add` and `remove` select repositories; `pair` makes a code that works once, with its QR code;
+    `devices`, `revoke`. A device reads unless its code was made with `--allow act`, and nobody acts where the viewer is `--read-only`.
+  - The service is set in `~/.config/spruce/config.toml` (`[relay] service`), new and yours alone. There is no default, and what a
+    repository says about it is not read. Keys and devices are in `~/.local/state/spruce/relay`.
+  - The viewer is easier to use with a finger on a narrow screen: long lines and paths stay in their blocks, the search has a line of
+    its own, buttons and fields are larger.
+  - Journals mask pairing codes (`spruce1:…`).
+  - **CM**: nothing changes. `spruce-vcs-core` has no new item and no new dependency; the network is in `spruce-vcs-web`, where
+    `ServeOpts.pricing` is now a function of the repository (`fn(&Repo) -> Pricing`).
 - **A pull request is closed after its task landed.** `spruce merge` (also `--stack`, `--agent` and the viewer's button) puts
   one comment with the landing commit on the task's GitHub pull request and closes it, once the landing is on the remote's
   `main`. Only an open pull request that is still what was landed; anything else stays as it is, with a warning.

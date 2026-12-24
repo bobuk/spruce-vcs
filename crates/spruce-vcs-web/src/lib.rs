@@ -1,5 +1,6 @@
 //! `spruce serve`: an HTML viewer of the repository, served from git on every request. The only writes are
-//! the review actions on the branch page (POST forms, see `review.rs`). Who may read and act: `auth.rs`.
+//! the review actions on the branch page (POST forms, see `review.rs`). Who may read and act: `auth.rs`. The same pages on a
+//! paired phone, with no port open to the network: `relay.rs`.
 
 mod auth;
 mod checks;
@@ -11,12 +12,14 @@ mod html;
 mod marks;
 mod overlap;
 mod pages;
+pub mod relay;
 mod review;
 mod search;
 mod threads;
 mod usage;
 
 use spruce_vcs_core::error::{Error, GENERAL, Result};
+use spruce_vcs_core::safe;
 use spruce_vcs_core::usage::Pricing;
 use spruce_vcs_core::{Options, Out, Repo};
 use std::io::{Read, Write};
@@ -28,21 +31,27 @@ use std::time::Duration;
 
 pub use control::{status, stop};
 
+/// The model prices of a repository.
+pub type PricingOf = fn(&Repo) -> Pricing;
+
 /// How every request opens the repository, and the model prices for the usage pages.
 struct Ctx {
     opts: Options,
-    pricing: Pricing,
+    pricing: PricingOf,
 }
 
 static CTX: OnceLock<Ctx> = OnceLock::new();
 
 fn open(root: &Path) -> Result<Repo> {
     let opts = CTX.get().map(|c| c.opts.clone()).unwrap_or_else(Options::from_config);
-    Repo::open(root, Options { cwd: None, ..opts })
+    let opts = Options { cwd: None, ..opts };
+    // through the relay it may be the repository of another viewer: as that one was started
+    let safe = auth::scope().is_some_and(|s| s.safe);
+    Repo::open(root, if safe { opts.safe() } else { opts })
 }
 
-fn pricing() -> &'static Pricing {
-    &CTX.get().expect("serve() sets the context").pricing
+fn pricing(repo: &Repo) -> Pricing {
+    (CTX.get().expect("serve() sets the context").pricing)(repo)
 }
 
 /// Called once with the server's address (see `ServeOpts::ready`).
@@ -53,7 +62,8 @@ pub struct ServeOpts {
     pub bind: String,
     pub open: bool,
     pub fetch_interval: u64,
-    pub pricing: Pricing,
+    /// Asked for each repository that is shown: through the relay it can be another one than this server's.
+    pub pricing: PricingOf,
     /// Pages only: POST requests are refused, review and merge forms are not shown, nothing is fetched.
     pub read_only: bool,
     /// Visitors from the network may read everything without a login. They never act.
@@ -116,6 +126,13 @@ pub fn serve(repo: &Repo, o: ServeOpts) -> Result<Out> {
         open_browser(&url);
     }
     let gate = Arc::new(gate);
+    let safe = repo.opts.git_env.iter().any(|(k, v)| k == safe::ENV && safe::truthy(v));
+    let here = root.clone();
+    let me = move || {
+        let root = crate::open(&here).map_or(here, |r| relay::place(&r));
+        relay::store::Viewer { root, read_only, safe }
+    };
+    relay::link::start(me, gate.clone());
     for stream in listener.incoming().flatten() {
         let (root, gate) = (root.clone(), gate.clone());
         std::thread::spawn(move || {
@@ -320,6 +337,9 @@ fn answer(
         let status = if access.via == auth::Via::Proxy { 401 } else { 403 };
         return login_page(gate, access, status, target, None);
     }
+    if path == relay::page::AT || path.starts_with("/relay/") {
+        return relay::page::local(root, access, &head.method, path, query, body);
+    }
     match head.method.as_str() {
         "GET" | "HEAD" if path == "/login" => Resp::see_other("/"),
         "GET" | "HEAD" if path == "/theme" => {
@@ -384,8 +404,10 @@ fn respond(root: &Path, path: &str, query: &str) -> (u16, String) {
 }
 
 fn error_page(title: &str, msg: &str) -> String {
+    // a phone has pages of several repositories: this one says whose it is too
+    let name = auth::scope().map_or_else(|| "spruce".into(), |s| pages::repo_name(&s.root));
     html::page(
-        "spruce",
+        &name,
         "",
         title,
         &format!(

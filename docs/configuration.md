@@ -141,6 +141,21 @@ push = "none"
 headless = ["my-agent", "--yes"]
 ```
 
+## Your personal settings
+
+One setting is about you and this computer, not about a repository: the service for
+[the viewer on a phone](teamwork.md#the-viewer-on-a-phone). It is in a file of its own, `~/.config/spruce/config.toml`
+(`$XDG_CONFIG_HOME/spruce/config.toml` where that is set):
+
+```toml
+[relay]
+service = "relay.example.com"   # HOST or HOST:PORT of a blindrelay service, over TLS. Not set: there is none
+```
+
+`ws://` is taken for a service on this very computer only (`ws://127.0.0.1:7373`). **`[relay]` in `.spruce/config.toml` or
+`.git/spruce/config.toml` does nothing**: a repository can neither turn the access on nor send it to another address.
+Turning it on is no setting: `spruce serve relay enable` or the page **Phone** of the viewer does it.
+
 ## No spruce files in the tree
 
 A repository can keep every spruce file out of its tree: the personal config (`<git common dir>/spruce/config.toml`)

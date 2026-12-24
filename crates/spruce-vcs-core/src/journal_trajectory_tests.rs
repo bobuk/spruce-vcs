@@ -77,7 +77,7 @@ fn compare_gives_deltas_only_when_both_sides_exist() {
         model: model.map(String::from),
         edits,
         edit_reads: reads,
-        edit_read_rate: (edits > 0).then(|| reads as f64 / edits as f64),
+        edit_read_rate: (edits > 0).then_some(reads as f64 / edits as f64),
         ..Default::default()
     };
     let rows = compare(vec![g(Some("m"), 4, 2), g(None, 1, 1)], vec![g(Some("m"), 4, 1)]);

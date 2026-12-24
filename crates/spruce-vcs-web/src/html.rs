@@ -146,36 +146,53 @@ pub fn qparam(query: &str, key: &str) -> Option<String> {
     query.split('&').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| pct_decode(v))
 }
 
+/// A page of a repository. Through the relay its links and forms keep to that repository, and the header leads back to the
+/// list of them; the theme needs a cookie, which there is none there.
 pub fn page(repo_name: &str, active: &str, title: &str, body: &str) -> String {
-    let links = [
+    let scope = super::auth::scope();
+    let mut all = vec![
         ("/", "Overview"),
         ("/history", "History"),
         ("/branches", "Branches"),
         ("/journal", "Journal"),
         ("/tree", "Files"),
-    ]
-    .iter()
-    .map(|(href, label)| {
-        let cls = if *label == active { " class=\"active\"" } else { "" };
-        format!("<a href=\"{href}\"{cls}>{label}</a>")
-    })
-    .collect::<String>();
-    format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+    ];
+    // (managed at the computer only)
+    if super::auth::current().via == super::auth::Via::Local {
+        all.push((super::relay::page::AT, "Phone"));
+    }
+    let links = all
+        .iter()
+        .map(|(href, label)| {
+            let cls = if *label == active { " class=\"active\"" } else { "" };
+            format!("<a href=\"{href}\"{cls}>{label}</a>")
+        })
+        .collect::<String>();
+    // a link out of the repository: put in after the others were made its own
+    const SWITCH: &str = "<a class=\"theme switch\" href=\"/\">Repositories</a>";
+    let (before, after) = (
+        format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{} · {}</title><link rel=\"stylesheet\" href=\"/style.css\"><link rel=\"icon\" href=\"/favicon.svg\">\
          </head><body><header class=\"top\"><div class=\"wrap\"><a class=\"brand\" href=\"/\">{LOGO}<span>spruce</span>\
          <span class=\"sep\">/</span><span>{}</span></a><nav>{links}</nav>\
          <form class=\"search\" action=\"/search\" role=\"search\"><input type=\"search\" name=\"q\" \
-         placeholder=\"Search the journal\" aria-label=\"Search the journal\"></form>{}{}</div></header>\
-         <main class=\"wrap\">{body}</main>\
-         <footer class=\"wrap\">spruce · read straight from git, nothing cached</footer></body></html>",
-        esc(title),
-        esc(repo_name),
-        esc(repo_name),
-        if super::auth::current().guest() { "<a class=\"theme\" href=\"/login\">Log in</a>" } else { "" },
-        theme_switch()
-    )
+         placeholder=\"Search the journal\" aria-label=\"Search the journal\"></form>{}",
+            esc(title),
+            esc(repo_name),
+            esc(repo_name),
+            if super::auth::current().guest() { "<a class=\"theme\" href=\"/login\">Log in</a>" } else { "" },
+        ),
+        format!(
+            "</div></header><main class=\"wrap\">{body}</main>\
+             <footer class=\"wrap\">spruce · read straight from git, nothing cached</footer></body></html>"
+        ),
+    );
+    match scope {
+        None => before + &theme_switch() + &after,
+        Some(s) => s.html(&before) + SWITCH + &s.html(&after),
+    }
 }
 
 /// A page for who may not read the repository: it names nothing of it, and links to nothing.

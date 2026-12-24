@@ -359,13 +359,17 @@ const CONFIG: [&str; 15] = [
     "safe_exceptions",
 ];
 
+/// The settings of the user, below their home: no repository has a say in them.
+const PERSONAL: &str = ".config/spruce/config.toml";
+
 #[test]
 fn every_example_of_a_file_of_spruce_is_one() {
     // each block of TOML in the pages, in the clone's own copy of the file it is for: spruce reads it, and does not refuse it
-    let files: [(&str, &[&str], &[&str]); 3] = [
+    let files: [(&str, &[&str], &[&str]); 4] = [
         ("config.toml", &CONFIG, &["status", "journal sources"]),
         ("people.toml", &["people", "github"], &["verify"]),
         ("verify.toml", &["accept"], &["verify"]),
+        (PERSONAL, &["relay"], &["serve relay enable"]),
     ];
     let mut looked: BTreeMap<&str, usize> = BTreeMap::new();
     for page in ["configuration", "privacy", "teamwork", "ci"] {
@@ -374,14 +378,15 @@ fn every_example_of_a_file_of_spruce_is_one() {
             let file = files.iter().find(|(_, keys, _)| table.keys().all(|k| keys.contains(&k.as_str())));
             let (name, _, readers) = file.unwrap_or_else(|| panic!("{page}: this is none of the files:\n{}", b.text));
             let w = World::new();
-            put(&w.app.join(".git/spruce").join(name), &b.text);
+            let folder = if *name == PERSONAL { w.home.clone() } else { w.app.join(".git/spruce") };
+            put(&folder.join(name), &b.text);
             for command in *readers {
                 w.ok(&w.app, &command.split(' ').collect::<Vec<_>>());
             }
             *looked.entry(name).or_default() += 1;
         }
     }
-    let at_least = [("config.toml", 9), ("people.toml", 3), ("verify.toml", 1)];
+    let at_least = [("config.toml", 9), ("people.toml", 3), ("verify.toml", 1), (PERSONAL, 1)];
     assert!(at_least.iter().all(|(f, n)| looked.get(f) >= Some(n)), "{looked:?}");
     // what is wrong in one is refused: the short id of a key, and a short commit
     for (name, wrong, kind) in [
@@ -394,4 +399,62 @@ fn every_example_of_a_file_of_spruce_is_one() {
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(out.status.code() == Some(2) && said.contains(&format!("\"{kind}\"")), "{name}: {said}");
     }
+}
+
+#[test]
+fn access_from_a_phone_is_told_as_it_is() {
+    let cli = Cli::read();
+    let subs = &cli.commands["serve relay"].1;
+    assert_eq!(subs, &["status", "enable", "disable", "add", "remove", "pair", "devices", "revoke"]);
+    // each command has its row, with every option it has, and its fields in docs/json.md
+    let (table, json) = (Doc::of("docs/commands.md"), Doc::of("docs/json.md"));
+    let fields = json.section("`spruce serve relay`");
+    for s in subs {
+        let start =
+            if s == "status" { "`spruce serve relay [status]".into() } else { format!("`spruce serve relay {s}") };
+        let row = table.text.lines().find(|l| l.starts_with(&format!("| {start}"))).unwrap_or_else(|| panic!("no {s}"));
+        for o in cli.commands[&format!("serve relay {s}")].0.iter().filter(|o| !cli.commands[""].0.contains(*o)) {
+            // (the help of `add` speaks of an option of the viewer)
+            assert!(
+                matches!(o.as_str(), "--help" | "--read-only") || row.contains(o.as_str()),
+                "{s}: nothing about {o}"
+            );
+        }
+        assert!(fields.contains(&format!("`{s}`")), "docs/json.md: no {s}");
+    }
+
+    // the setting: personal, without a default, and nothing in a repository
+    let settings = Doc::of("docs/configuration.md");
+    let text = settings.section("Your personal settings");
+    assert!(text.contains(&format!("`~/{PERSONAL}`")) && text.contains("Not set: there is none"), "{text}");
+    let w = World::new();
+    let turn_on = |w: &World| {
+        let out = w.spruce(&w.app, &["--json", "serve", "relay", "enable"]);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for f in [".spruce/config.toml", ".git/spruce/config.toml"] {
+        assert!(text.contains(&format!("`{f}`")), "{f}");
+        put(&w.app.join(f), "[relay]\nservice = \"relay.example.com\"\n");
+    }
+    assert!(turn_on(&w).contains("relay_no_service"));
+    put(&w.home.join(PERSONAL), "[relay]\nservice = \"relay.example.com\"\n");
+    assert!(turn_on(&w).contains("\"ok\": true"), "{}", turn_on(&w));
+
+    // where the keys are
+    let privacy = Doc::of("docs/privacy.md");
+    let text = privacy.section("The viewer on a phone");
+    let folder = if cfg!(target_os = "macos") {
+        "Library/Application Support/spruce/relay"
+    } else {
+        ".local/state/spruce/relay"
+    };
+    assert!(text.contains(&format!("`~/{folder}`")) && w.home.join(folder).join("state.json").is_file());
+    let guide = Doc::of("docs/teamwork.md");
+    let guide = guide.section("The viewer on a phone");
+    for word in ["revoke ID", "disable", "--allow act", "10 minutes", "--read-only", "Доступ с телефона"]
+    {
+        assert!(guide.contains(word), "{word}");
+    }
+    let news = Doc::of("CHANGELOG.md").text;
+    assert!(news.contains("`spruce serve relay`") && news.contains("#the-viewer-on-a-phone"));
 }

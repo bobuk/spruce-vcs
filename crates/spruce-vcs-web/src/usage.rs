@@ -90,20 +90,20 @@ pub fn overview_card(repo: &Repo) -> String {
     if all.is_empty() {
         return String::new();
     }
-    let rep = usage::report_of(crate::pricing(), &all);
+    let rep = usage::report_of(&crate::pricing(repo), &all);
     // the narrow column gets the totals and models; branches and sessions are on the details page
     let inner = summary(&rep) + &group_table("model", &rep.by_model, 6, |_| None);
     card("Usage · last 7 days", Some(("/usage?since=7d", "details")), inner)
 }
 
 /// Session page: what the session spent, by model and branch.
-pub fn session_card(session: &str, evs: &[(String, Event)]) -> String {
+pub fn session_card(repo: &Repo, session: &str, evs: &[(String, Event)]) -> String {
     let entries = usage::session_entries(session, evs);
     let all = Counted { entries, unmeasured: usage::unmeasured(session, evs, None).into_iter().collect() };
     if all.is_empty() {
         return String::new();
     }
-    let rep = usage::report_of(crate::pricing(), &all);
+    let rep = usage::report_of(&crate::pricing(repo), &all);
     let mut inner = summary(&rep) + &group_table("model", &rep.by_model, 20, |_| None);
     if rep.by_branch.len() > 1 {
         inner.push_str(&group_table("branch", &rep.by_branch, 20, branch_link));
@@ -117,7 +117,7 @@ pub fn branch_card(repo: &Repo, branch: &str, sessions: &[String]) -> String {
     if all.is_empty() {
         return String::new();
     }
-    let rep = usage::report_of(crate::pricing(), &all);
+    let rep = usage::report_of(&crate::pricing(repo), &all);
     let inner = summary(&rep) + &group_table("model", &rep.by_model, 20, |_| None);
     card("Usage", Some((&format!("/usage?branch={}", enc(branch)), "details")), inner)
 }
@@ -131,7 +131,7 @@ pub fn page_html(repo: &Repo, repo_name: &str, query: &str) -> Result<Option<Str
     if let Some(b) = &branch {
         all = all.on_branch(b);
     }
-    let rep = usage::report_of(crate::pricing(), &all);
+    let rep = usage::report_of(&crate::pricing(repo), &all);
     let tabs: String = [("7d", "7 days"), ("30d", "30 days"), ("", "all time")]
         .iter()
         .map(|(v, label)| {

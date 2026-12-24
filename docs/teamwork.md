@@ -707,3 +707,48 @@ the output of the commands they ran**, with whatever these contain: names of cus
 tokens a command printed. This holds for unfinished branches and sessions kept only on this computer too.
 
 `--read-only` holds for everybody: who is logged in reads, nobody acts, and nothing is fetched.
+
+### The viewer on a phone
+
+The same pages on a phone, or in a browser on another computer, without a port that is open to the network, a proxy or a
+certificate. The viewer connects to a [blindrelay](https://github.com/bobuk/blindrelay) service; the phone opens the web page of
+that service and is paired with a code. Everything between the two is encrypted from end to end: **the service passes on what
+it cannot read**. It is off until you turn it on.
+
+1. Write the address of the service into [your personal settings](configuration.md#your-personal-settings). It is yours or that
+   of someone you trust with the page the phone loads; it has to give out the shell of blindrelay built with the prefix
+   `spruce1` ([how](https://github.com/bobuk/blindrelay#your-words-and-your-prefix)), on a host name of its own.
+2. Turn the access on, choose the repositories and start their viewers:
+
+   ```sh
+   spruce serve relay enable
+   spruce serve relay add ~/src/app ~/src/site
+   cd ~/src/app && spruce serve
+   ```
+
+3. Make a code, open the address of the service on the phone, and give it the code:
+
+   ```sh
+   spruce serve relay pair                 # the device may read
+   spruce serve relay pair --allow act     # … and act as you
+   ```
+
+The page **Phone** («Доступ с телефона») in the menu of the viewer does all of this too. It is there for who sits at this
+computer: not for visitors from the network, logged in or not, and not for the phone.
+
+- **One connection for all repositories.** The phone starts with their list; every page names its repository and has the link
+  **Repositories** back to the list. A repository is there while its viewer runs. What you did not select, or removed, is
+  not there, through old links either.
+- **A device reads, unless its code was made with `--allow act`.** Then it comments, requests changes, approves, merges,
+  closes, reopens and forks, and the records name you: give such a code to your own phone only. Nobody acts in a repository
+  while a viewer of it, in whichever worktree, runs with `--read-only`. `--public-read` gives a device nothing.
+- **A code is a key.** It works once and for 10 minutes, and whoever has it first is let in. It is shown to you and never put
+  into an address. Do not send it through a chat, and do not make one from the session of an agent.
+- **A phone is lost**: `spruce serve relay devices` shows the paired ones, `spruce serve relay revoke ID` ends its open pages
+  and lets it in no more. The others stay.
+- **Off again**: `spruce serve relay disable` closes the connection and kills the codes nobody used. After the next `enable` the
+  paired devices are back, each with what it was allowed; the revoked ones are not.
+- **No service, no loss**: at this computer the viewer works as always. `spruce serve relay status` and the page **Phone** say
+  how the connection is and what is wrong.
+
+What the service learns, and where the keys are: [Journals and privacy](privacy.md#the-viewer-on-a-phone).

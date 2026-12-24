@@ -325,7 +325,7 @@ pub fn summarize<'a>(runs: impl IntoIterator<Item = &'a RunStats>) -> Vec<Group>
     }
     by.into_values()
         .map(|(mut g, bytes, fixed)| {
-            g.edit_read_rate = (g.edits > 0).then(|| g.edit_reads as f64 / g.edits as f64);
+            g.edit_read_rate = (g.edits > 0).then_some(g.edit_reads as f64 / g.edits as f64);
             g.result_bytes = Spread::of(bytes);
             g.fixed_tokens = Spread::of(fixed);
             g

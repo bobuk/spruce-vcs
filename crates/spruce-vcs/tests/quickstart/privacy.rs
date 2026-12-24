@@ -6,8 +6,14 @@ use crate::github;
 use crate::world::{Path, PathBuf, Value, World, json, put, read};
 use std::io::Write;
 
-const CATEGORIES: [&str; 5] =
-    ["Code and history", "Task records", "Agent journals", "GitHub data", "What the agent sends to its provider"];
+const CATEGORIES: [&str; 6] = [
+    "Code and history",
+    "Task records",
+    "Agent journals",
+    "GitHub data",
+    "What the agent sends to its provider",
+    "The viewer on a phone",
+];
 const PARTS: [&str; 5] = ["What", "Who gets it", "When", "By default", "Restrict it"];
 
 fn page() -> Doc {
@@ -18,7 +24,7 @@ fn page() -> Doc {
 fn each_kind_of_data_has_its_recipients_triggers_defaults_and_restrictions() {
     let d = page();
     let part = d.section("What can leave this computer");
-    let kinds: Vec<&str> = part.lines().filter_map(|l| l.strip_prefix("### ")).take(5).collect();
+    let kinds: Vec<&str> = part.lines().filter_map(|l| l.strip_prefix("### ")).take(CATEGORIES.len()).collect();
     assert_eq!(kinds, CATEGORIES);
     for c in CATEGORIES {
         let text = d.section(c);

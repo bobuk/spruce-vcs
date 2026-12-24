@@ -54,7 +54,10 @@ impl Env {
             .env("GIT_CONFIG_GLOBAL", &self.gitconfig)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("PATH", path_with_gh())
-            .env("HOME", &self.root);
+            .env("HOME", &self.root)
+            // else what belongs in this HOME would go to the person's own folders
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_CONFIG_HOME");
         c
     }
 

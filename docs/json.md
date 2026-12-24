@@ -1136,6 +1136,23 @@ Stable links into the viewer:
 
 Older links keep working: `/session/<id>`, `/session/<id>/<n>`, `/why?path=<path>&line=<n>`.
 
+## `spruce serve relay`
+
+None of these has a key or, except `pair`, a code in it.
+
+| Command | Fields |
+|---|---|
+| `status` | `enabled` (bool); `connection`: `off`, `no_viewer`, `connecting`, `connected` or `failed`; `problem`: the reason in words, or null; `service`: the address, or null when none can be used; `repositories`: `id`, `name`, `path`, `viewer` (one runs), `read_only` (one was started so; null when none runs); `devices`: how many are paired. |
+| `enable`, `disable` | `enabled`. |
+| `add` | `added`: `id`, `name`, `path` of each repository. |
+| `remove` | `removed`: the same. |
+| `pair` | `code` (**a secret**), `expires` (RFC 3339), `permission`: `read` or `act`. |
+| `devices` | `devices`: `id`, `name` and `kind` (the device's own words), `permission`, `paired` (when), `revoked`. |
+| `revoke` | `revoked`: the device, with the same fields. |
+
+Kinds of errors: `relay_off`, `relay_no_service`, `relay_bad_service`, `relay_bad_settings`, `relay_unsafe_storage`,
+`unknown_repository`, `unknown_device`.
+
 ## `spruce doctor`
 
 One object, whole also when the exit code is not 0: `ok` is `false` then, and `error` has `code` 1 with `kind`

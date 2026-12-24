@@ -145,6 +145,14 @@ spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
 | `spruce serve [--port 7420] [--bind 127.0.0.1] [--open] [--fetch-interval 30] [--read-only] [--public-read] [--public-url URL]` | Start the web viewer for this repository (one per repository; prints the URL if it already runs). `--port 0` takes any free port; with `--json` the URL, port and pid are printed as one JSON line as soon as it listens. `--read-only` serves pages only: no review, merge or close actions, no background fetch. `--public-url https://host[:port]` (default: none) names the HTTPS reverse proxy through which one can log in from the network, `--public-read` (default: off) lets the network read without a login ([the viewer from the network](teamwork.md#the-viewer-from-the-network)). The theme follows the system; the button at the top right switches auto → light → dark and is remembered in a cookie. |
 | `spruce serve status` | Whether a viewer is running for this repository. |
 | `spruce serve stop` | Stop it. |
+| `spruce serve relay [status]` | [The viewer on a phone](teamwork.md#the-viewer-on-a-phone), through a blindrelay service that cannot read it. Whether access is on, the connection (`off`, `no_viewer`, `connecting`, `connected`, `failed` with the reason), the selected repositories, and how many devices are paired. These commands are about you, not about one repository; the viewer has the same under **Phone**. |
+| `spruce serve relay enable` | Turn it on (default: off). It opens no port. The service is `[relay] service` in [your personal settings](configuration.md#your-personal-settings). |
+| `spruce serve relay disable` | Turn it off: the connection is closed when the command returns, and codes that were not used are dead. Paired devices are kept for the next time, revoked ones stay revoked. |
+| `spruce serve relay add [PATH...]` | Let paired devices open these repositories (default: this one). A device sees one only while its viewer runs. |
+| `spruce serve relay remove [PATH\|ID...]` | Close them to all devices (default: this one). Old links stop working, also after another `add`. |
+| `spruce serve relay pair [--allow read\|act] [--qr]` | A code for one device, as text and, on a terminal, as a QR code; `--qr` draws it elsewhere too. It works once, for 10 minutes. `--allow read` (default): the device reads. `--allow act`: it also comments, requests changes, approves, merges, closes, reopens and forks, as you. |
+| `spruce serve relay devices` | The paired devices, what each may do, and which are revoked. |
+| `spruce serve relay revoke ID` | Take the access of one device away. Its open pages stop at once, it cannot connect again without a new code, and the others go on. |
 
 ### Reading files without a clone
 
