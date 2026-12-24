@@ -1,7 +1,0 @@
-# The slides quote Git conflict markers word for word.
-deck.md conflict-marker-size=8
-evidence/session.json conflict-marker-size=8
-*.pdf binary
-*.png binary
-*.mp4 binary
-*.cast -diff
