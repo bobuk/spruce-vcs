@@ -1,10 +1,12 @@
-"""Fault injection for the presentation contract. Run directly with python3."""
+"""Wrong packages that the checks have to refuse. Run directly with python3."""
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.dont_write_bytecode = True
 from slide_environment import ensure_render_dependencies
 
 if __name__ == "__main__":
@@ -13,6 +15,7 @@ if __name__ == "__main__":
 from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 
 import check
+import clips
 from demo import replay
 
 
@@ -24,59 +27,86 @@ class PackageTests(unittest.TestCase):
         shutil.copytree(check.ROOT, self.root)
 
     def change(self, file, old, new):
-        path = self.root/file
+        path = self.root / file
         text = path.read_text()
         self.assertIn(old, text)
         path.write_text(text.replace(old, new, 1))
 
+    def refused(self, why, mode=check.artifacts):
+        with self.assertRaisesRegex(ValueError, why):
+            mode(self.root)
+
     def test_missing_scene(self):
-        self.change("manifest.json", '"collision",', '"missing",')
-        with self.assertRaisesRegex(ValueError, "scene inventory"):
-            check.artifacts(self.root)
+        self.change("evidence/session.json", '"scene": "setup"', '"scene": "missing"')
+        self.refused("scene inventory")
 
     def test_excerpt(self):
-        self.change("evidence/session.json", "conflict in def add_one", "conflict in another declaration")
-        with self.assertRaisesRegex(ValueError, "excerpt source"):
-            check.artifacts(self.root)
+        self.change("evidence/session.json", "would conflict in", "would be fine in")
+        self.refused("excerpt source")
 
     def test_excerpt_order(self):
-        # Line 5 closes "merged", line 10 closes "structural"; the row "]" is a part of both.
-        self.change("manifest.json", '"line": 10,\n          "text": "]"', '"line": 5,\n          "text": "]"')
-        with self.assertRaisesRegex(ValueError, "excerpt order"):
-            check.artifacts(self.root)
+        self.change("deck.md", "also changes shop/pricing.py:\nmerging it with yours would conflict in",
+                    "merging it with yours would conflict in\nalso changes shop/pricing.py:")
+        self.refused("excerpt source")
 
     def test_incorrect_timing(self):
-        self.change("narration-ru.md", "| 39s", "| 93s")
-        with self.assertRaisesRegex(ValueError, "timing/order"):
-            check.artifacts(self.root)
+        self.change("narration-ru.md", "> 00:00 ·", "> 00:07 ·")
+        self.refused("stale times in narration-ru")
+
+    def test_a_beat_without_words(self):
+        self.change("narration-ru.md", "Из основной папки — merge.", "\n\nИз основной папки — merge.\n\n")
+        self.refused("landing needs 4 paragraph")
+
+    def test_recording_of_another_session(self):
+        self.change("casts/undo.cast", "undid", "Undid")
+        self.refused("not of this session")
+
+    def test_stale_clip(self):
+        # The same words at the same time, in another colour: only the picture is old.
+        self.change("casts/why.cast", '{"version": 2', '{"version":  2')
+        self.refused("stale why.mp4")
 
     def test_failed_live_assertion(self):
-        self.change("demo/agent.py", "1 + number", "number + 1")
-        with patch.object(replay, "HERE", self.root/"demo"), self.assertRaisesRegex(ValueError, "post-write warning"):
-            check.replay(self.root)
+        self.change("demo/agent.py", "subtotal(cart) - discount(cart)", "subtotal(cart)")
+        with patch.object(replay, "HERE", self.root / "demo"):
+            self.refused("exit 1|one warning", check.replay)
+
+    def test_changed_behaviour(self):
+        self.change("evidence/session.json", "pulled main into delivery", "left delivery alone")
+        self.refused("capture mismatch.*spruce merge discount", check.replay)
 
     def test_secret_in_transcript(self):
-        self.change("evidence/session.json", "Teaching fixture", "token " + "ghp_" + "X"*30)
-        with self.assertRaisesRegex(ValueError, "privacy"):
-            check.scan((self.root/"evidence/session.json").read_text(), "session.json")
+        self.change("evidence/session.json", "Tea shop", "token " + "ghp_" + "X" * 30)
+        with self.assertRaisesRegex(ValueError, "privacy match in session.json"):
+            check.look(self.root / "evidence/session.json")
+
+    def identity(self, size):
+        image = Image.new("RGB", size, "white")
+        ImageDraw.Draw(image).text((40, 35), "guest" + "@" + "example.org", font=ImageFont.load_default(size=54), fill="black")
+        return image
 
     def test_raster_identity(self):
-        path = self.root/"thumbnails/provenance.png"
-        img = Image.new("RGB", (880, 150), "white")
-        ImageDraw.Draw(img).text((40, 35), "guest" + "@" + "example.org",
-                                 font=ImageFont.load_default(size=54), fill="black")
-        img.save(path)
+        path = self.root / "thumbnails/provenance.png"
+        self.identity((880, 150)).save(path)
         with self.assertRaisesRegex(ValueError, "privacy match in provenance.png"):
-            check.privacy(self.root)
+            check.look(path)
+
+    def test_identity_in_a_video(self):
+        folder = self.root / "frames"
+        folder.mkdir()
+        pictures, seconds = clips.write_list(folder, [(self.identity((1280, 720)), 8)])
+        clips.encode([pictures], self.root / "clips/why.mp4", seconds)
+        with self.assertRaisesRegex(ValueError, "privacy match in why.mp4"):
+            check.look(self.root / "clips/why.mp4")
 
     def test_png_metadata(self):
-        path = self.root/"thumbnails/collision.png"
-        with Image.open(path) as img:
+        path = self.root / "thumbnails/collision.png"
+        with Image.open(path) as image:
             meta = PngImagePlugin.PngInfo()
-            meta.add_text("author", "unknown"+"@"+"example.org")
-            img.save(path, pnginfo=meta)
+            meta.add_text("author", "unknown" + "@" + "example.org")
+            image.save(path, pnginfo=meta)
         with self.assertRaisesRegex(ValueError, "privacy match in collision.png"):
-            check.privacy(self.root)
+            check.look(path)
 
 
 if __name__ == "__main__":

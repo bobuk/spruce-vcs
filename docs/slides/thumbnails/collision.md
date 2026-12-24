@@ -1,3 +1,3 @@
 # Two agents.
 # One line.
-simple.py
+pricing.py

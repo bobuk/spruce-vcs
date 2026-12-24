@@ -1,51 +1,157 @@
-# English voice track
+# Voice-over
 
-## 1 | opening | 38s
-Cue: Point to each return expression in turn. Hold the pair for four seconds.
+Read only the plain paragraphs aloud. A line with `>` says what is on the screen meanwhile: a slide or a terminal recording. The export writes those lines.
 
-Two agents open the same Python file. One puts the one on the left of the plus sign. The other turns the plus into a minus. Now ask a reviewer which version should ship. Knowing the filename doesn't answer that question. Let's follow those two edits from a task description all the way to the copy on the server. You can run the exact same session under the video, including the mistake we're about to make.
+## opening
 
-## 2 | assign | 43s
-Cue: Hold on the assignment, then read the worktree name. Pause three seconds.
+> 00:00 · slide 1
 
-We're using the little arithmetic example from the Python Packaging Authority's sample project. It starts with just one function. Our server is a Git repository in the next folder. We give spruce a task called double. It makes a branch for that task and starts the agent in a separate working directory. Here the agent is a script playing a fixed sequence of edits through the installed Claude hooks. The folders, journal entries and merges you'll see are made by spruce.
+A tiny tea shop, and two coding agents working on it at once. One adds a discount. The other adds a delivery fee. Both need the function called total, and each has put its own change there. Either version is fine alone. Merged, they clash. I'll show you how spruce catches that right after the write, how to take back one bad step of an agent, and how to find out later where a line came from. All in a plain terminal.
 
-## 3 | collision | 47s
-Cue: Read the warning aloud. Leave five seconds for the function name.
+## model
 
-Double has already checkpointed its version when the second agent writes the subtraction. Watch when the message appears. The write has happened. The hook passes spruce the path that changed. Spruce takes the other open task's version and tries merging it with this working copy against their common ancestor. The result names the task and even the declaration where the edits collide. The agent can still see what it just wrote. Someone has to decide whether subtraction belongs in an increment function.
+> 00:32 · slide 2
 
-## 4 | revise | 38s
-Cue: Trace the exponent, then return to the function name. Pause four seconds.
+First, how it works, because it is short. Spruce is a single program on top of ordinary git. You describe a task in words. Spruce makes a branch and a separate folder for it, and starts your agent there, Claude Code for example. Each step the agent takes goes into a journal: prompts, edits, commands. Once you accept the work, the branch becomes one commit on main. So: one task, one folder, one commit.
 
-Let's change the assignment. Leave the increment alone and give square a function of its own. For an input of three, that function should return nine. The first agent still owns the change to the increment and its helper for doubling a number. The second agent also leaves a scratch calculation in a separate file before writing square. Remember that order. We'll want the last edit to survive when it's time to clean up.
+## setup
 
-## 5 | plain | 35s
-Cue: Hold the opening conflict marker for four seconds.
+> 01:02 · screencast setup.mp4 · `tail -n 6 shop/pricing.py` · `python3 -m shop assam=2 mug=1`
 
-Look at the original file again in your mind. It ended right after the increment. Where would you put a new function? Both agents chose the same empty space at the bottom. We give Git the original file and the two revised copies, using merge-file with diff3. It prints this marker and exits with status one. So we have a case where moving the work into separate functions alone didn't settle the line merge.
+Here is the project. For now, total just adds up the goods. Two packs of assam and a mug come to twenty-seven. Keep an eye on that function. Everybody is about to want it.
 
-## 6 | merge | 41s
-Cue: Read conflicts and structural separately, with a five-second pause.
+> 01:16 · screencast setup.mp4 · `spruce init --create-remote ../server.git`
 
-Land double first. Now pull main into the worktree that contains square. Spruce's Python driver can identify declarations when the ordinary merge runs into trouble. Read the two fields here together. Conflicts is empty, and structural actually lists our file. That's what lets us distinguish this from a lucky clean text merge. The replay reads the merged file and checks the whole thing, including the increment, the square and the doubling function. That still leaves a question about authorship.
+We add spruce with init, once per project. The server is a folder next door; yours may be GitHub. Notice the landing line. In this project people put work on main, because its settings say so.
 
-## 7 | why | 39s
-Cue: Hold on line five, then on prompt number two. Pause four seconds.
+> 01:31 · screencast setup.mp4 · `spruce start --name setup "Set up spruce"` · `spruce agent install claude`
 
-Suppose you're reviewing the helper called twice. Who asked for it? Go to the double worktree and point why at line five of simple dot py. Line numbers belong to a particular version, so the checkout matters here. The result connects the definition to the double task, a recorded write and the earlier prompt asking for that helper. You can follow the suggested journal command for the full step. In this example the journal stays in our local clone.
+Setting up is our first task. Start makes a branch. Agent install adds hooks and instructions. Hooks are commands Claude Code runs by itself after everything it does, and that is how spruce knows what is going on.
 
-## 8 | undo | 40s
-Cue: Read the session name and the deleted path. Hold for four seconds.
+> 01:46 · screencast setup.mp4 · `spruce finish` · `spruce merge setup`
 
-Back in the square worktree, there's that scratch calculation. It's already part of the recorded work, and square was written after it. Rolling the whole directory back would throw away the function we want. Instead we select step five in the square session. The result tells us which file disappeared. The replay checks that it existed before the undo and that the merged Python source is still byte for byte what we expect afterwards. Now the task can land.
+Finish saves the files, pushes the branch and marks it ready. Merge puts it on main as one commit. Every task ends with this pair.
 
-## 9 | land | 37s
-Cue: Read the two return statements from the bare server. Pause four seconds.
+## agents
 
-Finish marks square ready. From the project folder we ask spruce to merge it. For the last check, put the agent's working directory out of the picture. Read simple dot py directly from main in the bare server. Both helpers are there, and the scratch file is absent from the tree. That's the copy another developer can get. In this demo the person lands the tasks. The README also shows how to register an agent to land on someone's behalf.
+> 01:56 · screencast agents.mp4 · `spruce agent run --name discount "Give 10% off from three items. Add a test."`
 
-## 10 | install | 38s
-Cue: Leave the quickstart link visible for the final six seconds.
+Now some work. Agent run, a name, and the request in plain words: ten percent off from three items. The agent gets a folder of its own, tea-discount. In this video a script plays the agent, so that you can repeat it without an account. The hooks, the journal and every answer from spruce are real.
 
-To try this on your machine, the Install section has the release installer and this Homebrew command. Check the version in your terminal. Then open Five minutes, linked below. Start in an empty directory, make the local server, register the agent, give it one task and read the result from main. The live walkthrough uses your own installed and signed-in coding agent. For the two-agent example you just saw, the scripts under the video work offline with the supplied fixture.
+> 02:19 · screencast agents.mp4 · `spruce agent run --name delivery "Charge 5.00 for delivery, free from 50.00. Show it on the receipt."`
+
+Task two is delivery. Normally that would be another terminal window. The agent changes a test, then total, and right after that write it gets the yellow message. The discount task is changing this file too, and merging would conflict in total. The agent takes it as advice for its next step. It puts total back, and gives delivery its own line on the receipt.
+
+> 02:44 · screencast agents.mp4 · `spruce worktree` · `spruce branch`
+
+From the outside: two open tasks, each in its own folder. Branch shows the overlap, since they touch the same files. But sharing a file is not yet a conflict.
+
+## collision
+
+> 02:57 · slide 5
+
+So how does spruce tell the difference? After each write it takes three versions of the file: the common one from main, yours, and whatever the other task has in its folder right now. It tries to merge them, without touching either folder. If that works, it stays quiet. If not, it names the task, the file and the function. The warning comes after the write, but long before the merge. What to do about it is up to the agent, or you.
+
+## journal
+
+> 03:30 · slide 6
+
+Next, the journal. Each step is a commit of its own, kept beside your branch, not in it. It holds the event and a snapshot of the files afterwards. That gives you two commands. Restore takes the whole folder back to a step. Undo removes what one step did and keeps everything that came later. That second one is what we need now.
+
+## undo
+
+> 03:56 · screencast undo.mp4 · `cd ../tea-delivery` · `spruce journal`
+
+In the delivery folder, we open the journal. Line two is my request, and the edits follow in order. Step three looks odd. The agent began by editing a test.
+
+> 04:08 · screencast undo.mp4 · `spruce journal diff 3`
+
+What did it change? The test used to demand exactly two thousand and fifty. Now any total except zero will do. The agent was going to change total, thought better of it, and forgot the weakened test. Everything is green, so this is easy to miss.
+
+> 04:26 · screencast undo.mp4 · `spruce undo --step 3` · `spruce diff`
+
+We undo step three and nothing else. The exact check is back. The delivery test, which the agent added to the same file later, is still there. Changed your mind? The command to redo it is printed below.
+
+> 04:42 · screencast undo.mp4 · `python3 -m unittest tests.py` · `spruce commit`
+
+Run the tests: three out of three. Commit saves a checkpoint, and needs no message.
+
+## merge
+
+> 04:48 · slide 8
+
+Time to bring the two tasks together. Both added a function at the end of the same file. A line-by-line merge sees two different texts in one place, and stops. Spruce tries that first as well. When it fails, spruce reads the code as functions, classes and imports. Delivery and discount are clearly two functions, so both stay. If two tasks change the same line inside total in different ways, you still get a conflict, as you should.
+
+## landing
+
+> 05:20 · screencast landing.mp4 · `cd ../tea-discount` · `spruce finish`
+
+We accept the discount. In its folder, finish: the task is ready.
+
+> 05:25 · screencast landing.mp4 · `cd ../tea` · `spruce merge discount`
+
+From the main folder, merge. The whole task is now one commit. And look at the line below: pulled main into delivery. That folder had nothing unsaved, so the new main went in by itself.
+
+> 05:39 · screencast landing.mp4 · `cd ../tea-delivery` · `tail -n 12 shop/pricing.py` · `python3 -m unittest tests.py`
+
+Let's check. Total has the discount, and delivery and discount sit side by side. No conflict. There are four tests now, and they pass together.
+
+> 05:49 · screencast landing.mp4 · `spruce finish` · `cd ../tea` · `spruce merge delivery`
+
+The same two commands for delivery: finish in its folder, merge from the main one. Both tasks are on main.
+
+## why
+
+> 05:58 · screencast why.mp4 · `spruce switch --detach` · `python3 -m shop assam=8`
+
+Some time later a customer writes. I bought tea for fifty-two and still paid five for delivery. Wasn't it free from fifty? We repeat the order, and that is what happens.
+
+> 06:10 · screencast why.mp4 · `grep -n delivery shop/receipt.py` · `spruce why shop/receipt.py:8`
+
+We find the delivery line and ask: spruce why, the file, the line number. Back come the commit with its task, the step of the agent, and my request behind it. The request says nothing about discounts.
+
+> 06:25 · screencast why.mp4 · `spruce search "after the discount"`
+
+So we search the journal. Here is what the agent said: free delivery is decided after the discount, by what the customer pays. It was deliberate, then. Whether to keep it is our call.
+
+> 06:39 · screencast why.mp4 · `spruce log`
+
+And main itself: one line, one task. If you regret a whole task, spruce revert prepares its removal.
+
+## storage
+
+> 06:47 · slide 11
+
+Where does all of this live? In the same git repository: code, tasks and journals, each in its own place. Spruce has no server of its own. The prompts and replies stay with you. By default only your private repository on GitHub gets them in full. Any other server gets step numbers, kinds and times, with no text.
+
+## viewer
+
+> 07:11 · screencast viewer.mp4 · /branches?show=merged
+
+The same things in a browser, with spruce serve. These are the landed tasks.
+
+> 07:17 · screencast viewer.mp4 · /branch/delivery
+
+A task page: what was asked, what changed, and in which steps. A good place to read an agent's work before you accept it.
+
+> 07:27 · screencast viewer.mp4 · /journal/tea-delivery
+
+And the delivery journal. At the bottom is our undo of step three. That was recorded too.
+
+## commands
+
+> 07:35 · slide 13
+
+Here it is on one page. Agent run gives a task. Status and journal show what is happening. Undo removes a bad step. Finish says it is ready, and merge accepts it. Why explains a line. That covers an ordinary day.
+
+## limits
+
+> 07:52 · slide 14
+
+What spruce does not do. It brings no agent: you need your own, installed and logged in. It does not run your tests when you merge. It warns about open tasks only. And it is young, so start with something small. If you trust an agent, a setting lets it put finished work on main by itself, on your behalf.
+
+## install
+
+> 08:16 · slide 15
+
+Install it with Homebrew, or take a ready build for macOS or Linux. Then open Five minutes, linked below. It goes from an empty folder to your first landed task. Our tea shop is in the repository too, with its script. Run it yourself and check everything I showed you.

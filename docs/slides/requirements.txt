@@ -1,3 +1,6 @@
 reportlab==4.4.3
 Pillow==11.3.0
 PyMuPDF==1.26.4
+pymupdf-fonts==1.0.5
+pyte==0.8.2
+imageio-ffmpeg==0.6.0

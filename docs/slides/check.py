@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Focused checks for the recording package. All three modes fail closed."""
+"""Checks of the video package: artifacts (everything is there and fits together), replay (spruce still does what the
+video shows) and privacy (no names, addresses, machines or secrets). Each fails when a tool or a file is missing."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import getpass
 import json
+import os
 from pathlib import Path
 import re
-import shlex
 import socket
 import subprocess
 import sys
@@ -13,90 +15,110 @@ import tempfile
 from urllib.parse import urlparse
 
 sys.dont_write_bytecode = True
-from demo.replay import fresh, require
-from deck_source import ROOT, pages
 from slide_environment import ensure_render_dependencies
 
-SCENES = "opening prepare assign collision revise merge why undo land install".split()
-SLIDES = "opening assign collision revise plain merge why undo land install".split()
+if __name__ == "__main__":
+    ensure_render_dependencies()
+
+from demo.replay import CODES, fresh, require
+from demo.scenes import SCENES
+from timeline import FENCE, LANGUAGES, ROOT, chaptered, manifest, pages, staged, timeline
+
 PUBLIC = "https://github.com/bobuk/spruce-vcs"
-REQUIRED = """README.md deck.md deck.pdf export.sh render.py deck_source.py slide_environment.py requirements.txt manifest.json check.py check_test.py
-narration-en.md narration-ru.md youtube-en.md youtube-ru.md thumbnails/collision.md thumbnails/collision.png
-thumbnails/provenance.md thumbnails/provenance.png demo/replay.py demo/agent.py demo/fixture/LICENSE.txt
-demo/fixture/simple.py evidence/detail.png evidence/overview.png evidence/review.md evidence/session.json""".split()
+REPOSITORY = ROOT.parents[1]
+REQUIRED = """README.md deck.md deck.pdf export.sh render.py clips.py timeline.py slide_environment.py requirements.txt
+manifest.json check.py check_test.py narration-en.md narration-ru.md youtube-en.md youtube-ru.md clips/rough-cut-ru.mp4
+thumbnails/collision.md thumbnails/collision.png thumbnails/provenance.md thumbnails/provenance.png demo/replay.py
+demo/scenes.py demo/agent.py demo/project/shop/pricing.py demo/project/shop/receipt.py demo/project/tests.py
+evidence/overview.png evidence/review.md evidence/session.json""".split()
 
 
-def read(root, name):
-    return (root / name).read_text()
-
-
-def capture(root):
-    return json.loads(read(root, "evidence/session.json"))
-
-
-def narration(root, manifest, lang):
-    name = f"narration-{lang}.md"
-    segments = re.split(r"^## ", read(root, name), flags=re.M)[1:]
-    elapsed = 0
-    chapters = []
-    previous_scene = None
-    for i, (segment, slide) in enumerate(zip(segments, manifest["slides"], strict=True), 1):
-        header, cue, speech = segment.strip().split("\n", 2)
-        ref = slide["narration"][lang]
-        require(ref["file"] == name and ref["entry"] == i and ref["seconds"] > 0, name)
-        require(header == f"{i} | {slide['id']} | {ref['seconds']}s", f"timing/order in {name}")
-        require(cue.startswith("Cue: ") and len(speech.split()) > 20, f"missing speech/cue in {name}")
-        if slide["scene"] != previous_scene:
-            chapters.append((slide["id"], f"{elapsed//60:02}:{elapsed%60:02}"))
-        previous_scene = slide["scene"]
-        elapsed += ref["seconds"]
-    require(360 <= elapsed <= 480, f"running time of {name}")
-    entries = manifest["chapters"][lang]
-    require([(e["slide"], e["start"]) for e in entries] == chapters, f"{lang} chapter boundary")
-    kit = read(root, f"youtube-{lang}.md")
-    require(re.findall(r"^\d\d:\d\d .+$", kit, re.M) == [e["start"]+" "+e["title"] for e in entries], "kit chapters")
-    for link in (PUBLIC+"#install", PUBLIC+"#five-minutes", "thumbnails/collision.png", "thumbnails/provenance.png"):
-        require(f"]({link})" in kit, "missing kit link " + link)
+def records(root):
+    return json.loads((root / "evidence/session.json").read_text())
 
 
 def artifacts(root):
+    for name in REQUIRED:
+        require((root / name).stat().st_size > 0, name)
+    scenes = list(dict.fromkeys(r["scene"] for r in records(root)))
+    require(scenes == list(SCENES), "scene inventory")
+    shots = timeline(root)
+    require([s.id for s in shots if s.kind == "clip"] == [*SCENES, "viewer"], "scene inventory of the slides")
+    require(420 <= sum(s.seconds for s in shots) <= 600, "running time")
+    # The excerpts are looked up here: a row that no command printed stops it.
+    require(json.loads((root / "manifest.json").read_text()) == manifest(root), "stale manifest.json: run export.sh")
+    for lang in LANGUAGES:
+        for name, text in ((f"narration-{lang}.md", staged(lang, root)), (f"youtube-{lang}.md", chaptered(lang, root))):
+            require((root / name).read_text() == text, f"stale times in {name}: run export.sh")
+    recordings(root)
+    slides(root)
+    videos(root, shots)
+    links(root)
+
+
+def recordings(root):
+    """The recordings show the very output that evidence/session.json has."""
+    for scene in SCENES:
+        events = [json.loads(line) for line in (root / f"casts/{scene}.cast").read_text().splitlines()[1:]]
+        shown = [r for r in records(root) if r["scene"] == scene and r.get("shown", True)]
+        parts, open_ = [], False
+        for _, kind, data in events:
+            if kind == "m" and data != "end":
+                open_ = data.endswith("start")
+                if open_:
+                    parts.append("")
+            elif kind == "o" and open_:
+                parts[-1] += data
+        for record, text in zip(shown, parts, strict=True):
+            text = re.sub(r"/tmp/[a-z]{3}(?=/|\b)", "<DEMO>", CODES.sub("", text))
+            require(record["output"].strip() in text, f"{scene}.cast is not of this session: {record['command']}")
+
+
+def slides(root):
     import pymupdf
 
-    for name in REQUIRED:
-        require((root/name).stat().st_size > 0, name)
-    manifest = json.loads(read(root, "manifest.json"))
-    records = capture(root)
-    require(manifest["capture"] == "evidence/session.json" and manifest["scenes"] == SCENES, "scene inventory")
-    require(list(dict.fromkeys(r["scene"] for r in records)) == SCENES[1:-1], "capture scenes")
-    require([s["id"] for s in manifest["slides"]] == SLIDES, "slide inventory")
+    commands = (REPOSITORY / "docs/commands.md").read_text()
+    layout = (REPOSITORY / "docs/teamwork.md").read_text()
     with pymupdf.open(root / "deck.pdf") as pdf:
-        for page, (key, title, body), slide in zip(pdf, pages(read(root, "deck.md")), manifest["slides"], strict=True):
-            require(key == slide["id"] and slide["scene"] == ("merge" if key == "plain" else key), "scene mapping")
-            require(page.rect.width*9 == page.rect.height*16 and title in page.get_text(), f"PDF {key}")
-            prose = body.partition("```")[0].strip()
-            require(" ".join(prose.split()) in " ".join(page.get_text().split()), f"stale PDF body on {key}")
-            blocks = re.findall(r"```\w*\n(.*?)\n```", body, re.S)
-            rows = [line for block in blocks for line in block.splitlines()]
-            reached = {}
-            for row, loc in zip(rows, slide["excerpts"], strict=True):
-                require(row == loc["text"] and row.strip() in page.get_text(), "excerpt " + row)
-                if "record" in loc:
-                    record = records[loc["record"]]
-                    require(key == "opening" or record["scene"] == slide["scene"], "wrong capture scene")
-                    # A short row such as "]" is a part of many lines: the order catches a wrong one.
-                    # Two rows may share a line.
-                    output = (loc["record"], loc["field"])
-                    require(loc["line"] >= reached.get(output, 1), "excerpt order " + row)
-                    reached[output] = loc["line"]
-                    original = record[loc["field"]].splitlines()[loc["line"]-1]
-                else:
-                    require(key == "install" and loc["source"] == "../../README.md", "installation source")
-                    original = read(ROOT, "../../README.md").split("## Install\n")[1].split("## Five minutes")[0]
-                require(row in original, "excerpt source " + row)
-            if key == "install":
-                require([x.get("uri") for x in page.get_links()] == [PUBLIC+"#five-minutes"], "PDF link")
-    for lang in ("en", "ru"):
-        narration(root, manifest, lang)
+        for sheet, page in zip(pdf, pages(root), strict=True):
+            text = " ".join(sheet.get_text().split())
+            require(sheet.rect.width * 9 == sheet.rect.height * 16 and page.title in text, f"stale PDF: {page.id}")
+            for kind, _, body in FENCE.findall(page.body):
+                for cell in re.split(r"[|\n]", body):
+                    # Long labels are broken into rows, so only words are compared.
+                    require(all(word in text for word in cell.split()), f"stale PDF: {page.id}: {cell.strip()}")
+                if kind == "commands":
+                    for name in re.findall(r"^spruce ([a-z]+)", body, re.M):
+                        require(f"`spruce {name}" in commands, f"no such command: {name}")
+                if kind == "refs":
+                    for ref in re.findall(r"^refs/[\w/]+", body, re.M):
+                        require(ref in layout, f"no such ref: {ref}")
+            prose = [line for line in FENCE.sub("", page.body).splitlines() if line and line[0] not in "![-"]
+            require(all(" ".join(line.split()) in text for line in prose), f"stale PDF: {page.id}")
+        found = [x["uri"] for x in pdf[-1].get_links()]
+        require(found == [PUBLIC + "#five-minutes", PUBLIC + "/tree/main/docs/slides"], "PDF links")
+    install = (REPOSITORY / "README.md").read_text().split("## Install\n")[1].split("## Five minutes")[0]
+    require("brew install bobuk-io/tap/spruce" in install, "installation source")
+
+
+def videos(root, shots):
+    from clips import facts, fingerprint
+
+    for shot in shots:
+        if shot.kind == "clip":
+            seconds, size, mark, _ = facts(root / f"clips/{shot.id}.mp4")
+            require(size == "1920x1080" and abs(seconds - shot.seconds) < .3, f"{shot.id}.mp4: {seconds} s, {size}")
+            require(mark == fingerprint(root, shot), f"stale {shot.id}.mp4: run export.sh")
+    seconds, _, mark, _ = facts(root / "clips/rough-cut-ru.mp4")
+    require(abs(seconds - sum(s.seconds for s in shots)) < 1, f"rough-cut-ru.mp4: {seconds} s")
+    require(mark == fingerprint(root, None, "ru"), "stale rough-cut-ru.mp4: run export.sh")
+
+
+def links(root):
+    for lang in LANGUAGES:
+        kit = (root / f"youtube-{lang}.md").read_text()
+        for link in (PUBLIC + "#install", PUBLIC + "#five-minutes", "thumbnails/collision.png", "thumbnails/provenance.png"):
+            require(f"]({link})" in kit, "missing kit link " + link)
     for md in root.rglob("*.md"):
         for link in re.findall(r"\[[^\]]+\]\(([^ )]+)\)", md.read_text()):
             if link.startswith("https://"):
@@ -106,92 +128,110 @@ def artifacts(root):
 
 
 def stable(record):
-    """Mask only named variable fields, never an arbitrary number found in prose or source."""
-    command, out = record["command"], record["output"]
-    if command == "spruce --json why simple.py:5":
-        data = json.loads(out)
-        for obj in (data["step"], data["step"]["prompt"]):
-            require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", obj["time"]), "why timestamp")
-            obj["time"] = "<TIME>"
-        out = json.dumps(data)
-    if command == "spruce why simple.py:5":
-        out = re.sub(r"(?<=session sample-d, )\d{4}-\d\d-\d\d \d\d:\d\d(?=\))", "<TIME>", out)
-    if command.startswith("spruce undo --step"):
-        out = re.sub(r"(?<=sample-square )\([a-f0-9]{10} → [a-f0-9]{10}\)(?=:)", "(<BEFORE> → <AFTER>)", out, count=1)
+    """Only what differs between two honest runs: object ids, the clock, and how long the tests took."""
+    out = record["output"]
+    for pattern, name in ((r"\b[0-9a-f]{7,40}\b", "<ID>"), (r"\b\d{4}-\d\d-\d\d \d\d:\d\d\b", "<TIME>"),
+                          (r"\b\d\d:\d\d:\d\d\b", "<TIME>"), (r"(?<=tests in )\d+\.\d+s", "<SECONDS>")):
+        out = re.sub(pattern, name, out)
     return dict(record, output=out)
 
 
 def replay(root):
-    expected = capture(root)
-    actual = fresh()
-    for i, (left, right) in enumerate(zip(expected, actual, strict=True)):
-        require(stable(left) == stable(right), f"capture mismatch at record {i}: {left['command']}")
+    for i, (left, right) in enumerate(zip(records(root), fresh(), strict=True)):
+        require(stable(left) == stable(right), f"capture mismatch at record {i}: {left['command']}\n{right['output']}")
 
 
 def scan(text, label):
+    text = text.replace("http://127.0.0.1", "").replace("127.0.0.1", "")
+    # Ann is the person of the demo. A terminal may break the address at its edge.
+    text = re.sub(r"\bann@exam[\w.]*", "", text)
     # The login may also be the public GitHub namespace. Exempt only the documented public paths.
-    public_repos = [PUBLIC, PUBLIC.rsplit("/", 1)[0] + "/lorebook", "https://github.com/pypa/sampleproject"]
+    public_repos = [PUBLIC, PUBLIC.rsplit("/", 1)[0] + "/lorebook"]
     for url in re.findall(r"https?://[^\s)\"'<>]+", text):
-        require(any(url == repo or url.startswith((repo+"/", repo+"#")) for repo in public_repos),
-                "unlisted URL in "+label)
+        require(any(url == repo or url.startswith((repo + "/", repo + "#")) for repo in public_repos),
+                "unlisted URL in " + label)
     for repo in public_repos:
         text = text.replace(repo, "")
-    text = text.replace("bobuk-io/tap/spruce", "").replace("guide@example.invalid", "")
-    patterns = [r"[\w.+-]+@[\w.-]+", r"/(?:home|Users)/[\w.-]+", r"\b(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+",
+    text = text.replace("bobuk-io/tap/spruce", "")
+    patterns = [r"[\w.+-]+@[\w-]+\.[\w.-]+", r"/(?:home|Users)/[\w.-]+",
+                r"\b(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+",
                 r"\b(?:gh[pousr]_|github_pat_|sk-|AKIA|AIza)[A-Za-z0-9_-]{12,}", r"-----BEGIN [A-Z ]*PRIVATE KEY",
                 r"\b(?:password|secret|access_token|api_key)\s*[:=]\s*['\"]?[\w/+.-]{5,}",
                 r"\b[\w-]+\.(?:internal|lan|corp)\b", r"\b(?:ssh|git)://", r"\bBearer\s+[A-Za-z0-9._-]{8,}"]
     for local in (getpass.getuser(), socket.gethostname()):
         if len(local) > 2 and local not in ("root", "runner", "user"):
-            patterns.append(r"(?<![\w-])"+re.escape(local)+r"(?![\w-])")
+            patterns.append(r"(?<![\w-])" + re.escape(local) + r"(?![\w-])")
     for pattern in patterns:
-        require(not re.search(pattern, text, re.I), "privacy match in "+label)
+        require(not re.search(pattern, text, re.I), "privacy match in " + label)
 
 
 def ocr(path):
-    out = subprocess.run(["tesseract", str(path), "stdout", "-l", "eng", "--psm", "11"],
-                         capture_output=True, check=True, text=True).stdout
-    require(bool(out.strip()), "unreadable image " + path.name)
-    return out
+    return subprocess.run(["tesseract", str(path), "stdout", "-l", "eng", "--psm", "11"], capture_output=True, check=True,
+                          text=True, env=dict(os.environ, OMP_THREAD_LIMIT="1")).stdout
+
+
+def readable(path, label):
+    text = ocr(path)
+    require(bool(text.strip()), "unreadable image " + label)
+    scan(text, label)
+
+
+def look_png(path):
+    from PIL import Image
+
+    with Image.open(path) as image:
+        image.load()
+        scan(str(image.info) + str(dict(image.getexif())), path.name)
+        require(not image.getexif() and set(image.info) <= {"dpi"}, "unexpected PNG metadata in " + path.name)
+    readable(path, path.name)
+
+
+def look_pdf(path):
+    import pymupdf
+
+    with pymupdf.open(path) as pdf, tempfile.TemporaryDirectory() as tmp:
+        require(pdf.page_count and not pdf.embfile_count(), "empty PDF or attachment")
+        meta = pdf.metadata
+        require(meta["author"] == "spruce" and meta["title"] == "spruce: two agents, one price"
+                and meta["creator"] == meta["producer"] == "ReportLab PDF Library - www.reportlab.com"
+                and meta["subject"] == "unspecified" and not meta["keywords"] and not pdf.get_xml_metadata(),
+                "unexpected PDF metadata")
+        for page in pdf:
+            scan(page.get_text() + str(page.get_links()), path.name)
+            image = Path(tmp) / "slide.png"
+            page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5)).save(image)
+            readable(image, path.name)
+
+
+def look_mp4(path):
+    """A picture every few seconds. The rough cut has the same pictures as the clips, so fewer of it."""
+    import imageio_ffmpeg
+    from clips import facts
+
+    scan(facts(path)[3].replace(str(path), ""), path.name)
+    every = 20 if path.name.startswith("rough-cut") else 4
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-threads", "4", "-i", str(path), "-vf", f"fps=1/{every}",
+                        f"{tmp}/%04d.png"], check=True)
+        frames = sorted(Path(tmp).iterdir())
+        require(bool(frames), "no pictures in " + path.name)
+        for frame in frames:
+            readable(frame, path.name)
+
+
+LOOK = {".png": look_png, ".pdf": look_pdf, ".mp4": look_mp4}
+
+
+def look(path):
+    LOOK.get(path.suffix, lambda p: scan(CODES.sub("", p.read_text()), p.name))(path)
 
 
 def privacy(root):
-    import pymupdf
-    from PIL import Image
-
     for name in REQUIRED:
-        require((root/name).is_file(), name)
-    for row in capture(root):
-        args = shlex.split(row["command"])
-        for key, expected in (("user.name", "Demo Guide"), ("user.email", "guide@example.invalid")):
-            if key in args:
-                require(args[-1] == expected, "unexpected Git identity")
-    for path in sorted(root.rglob("*")):
-        if path.is_dir() or "__pycache__" in path.parts:
-            continue
-        name = path.name
-        if path.suffix == ".png":
-            with Image.open(path) as img:
-                img.load()
-                scan(str(img.info) + str(dict(img.getexif())), name)
-                require(not img.getexif() and set(img.info) <= {"dpi"}, "unexpected PNG metadata in "+name)
-            scan(ocr(path), name)
-        elif path.suffix == ".pdf":
-            with pymupdf.open(path) as pdf, tempfile.TemporaryDirectory() as td:
-                require(pdf.page_count and not pdf.embfile_count(), "empty PDF or attachment")
-                require(pdf.metadata["author"] == "spruce", "unexpected PDF author")
-                require(pdf.metadata["title"] == "Two agents, one file" and
-                        pdf.metadata["creator"] == pdf.metadata["producer"] == "ReportLab PDF Library - www.reportlab.com"
-                        and pdf.metadata["subject"] == "unspecified" and not pdf.metadata["keywords"]
-                        and not pdf.get_xml_metadata(), "unexpected PDF metadata")
-                scan(str(pdf.metadata), name)
-                for page in pdf:
-                    scan(page.get_text() + str(page.get_links()), name)
-                    image = Path(td)/"slide.png"
-                    page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5)).save(image)
-                    scan(ocr(image), name)
-        else:
-            scan(path.read_text(), name)
+        require((root / name).is_file(), name)
+    paths = [p for p in sorted(root.rglob("*")) if p.is_file() and "__pycache__" not in p.parts]
+    with ThreadPoolExecutor(min(os.cpu_count() or 2, 12)) as pool:
+        list(pool.map(look, paths))
 
 
 if __name__ == "__main__":
@@ -199,7 +239,5 @@ if __name__ == "__main__":
     modes = {"artifacts": artifacts, "replay": replay, "privacy": privacy}
     parser.add_argument("mode", choices=modes)
     mode = parser.parse_args().mode
-    if mode != "replay":
-        ensure_render_dependencies()
     modes[mode](ROOT)
     print(mode, "passed")
