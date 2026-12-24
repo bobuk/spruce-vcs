@@ -1,5 +1,9 @@
 # Security of spruce
 
+Please report a security problem privately: open a
+[security advisory](https://github.com/bobuk/spruce-vcs/security/advisories/new) in this repository. Do not
+open a public issue for it.
+
 spruce is a program on your computer on top of git. It has no server of its own and sends no
 statistics. [docs/privacy.md](docs/privacy.md) says in detail what leaves the computer; this page says
 what spruce trusts and what it protects.
