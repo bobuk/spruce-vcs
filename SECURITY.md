@@ -17,13 +17,19 @@ what spruce trusts and what it protects.
 
 ## Not trusted
 
-- **What the project's files ask for.** Where journals go is read from the personal config only: a
-  commit of somebody else must not choose it.
+- **An address for journals in the project's files.** The address of the journal repository,
+  `journal.remote`, is read from the personal config only: a commit of somebody else must not choose it.
+  It is the only journal setting with this rule, see the next item.
+- **Other journal settings of the project.** The committed `.spruce/config.toml` can set `journal.push` and
+  `journal.mode`. `push = "all"` there sends prompts and replies in full, also to a public or unknown
+  server. (The line that `spruce init` wrote up to 0.9.2 does not count.) The same key in
+  `.git/spruce/config.toml` wins. To be safe whatever the project says, set `journal.push` in that personal
+  config, for example to `"metadata"` or `"none"` ([docs/privacy.md](docs/privacy.md#public-repositories)).
 - **The config of a repository that is not yours.** `.spruce/config.toml` is committed with the code and can
   name commands that spruce runs: what it launches as the agent, and what prepares a new worktree. Read it
   before you start a task there, as you would read a Makefile.
 - **A server that is public or cannot be asked.** It gets short metadata, never prompts or replies,
-  unless you choose otherwise.
+  unless `journal.push` says otherwise, in your config or in the project's.
 - **An agent's right to land.** Agents land only where the config on `main` allows it, and
   `spruce verify` checks every landing on `main` against `.spruce/people.toml`.
 - **A page in your browser.** The viewer listens on 127.0.0.1 by default; its forms need a token and a
@@ -43,9 +49,10 @@ what spruce trusts and what it protects.
 
 ## What counts as a security problem
 
-Prompts, replies or snapshots get to a server that should have metadata only; a file of the project
-sends journals to a place you did not choose, or makes spruce run a command that no setting names; safe mode lets a refused kind of file
-through; `spruce verify` accepts a landing that the policy on `main` forbids; a page on another site
-acts through the viewer.
+Prompts, replies or snapshots get to a server that should have metadata only by the settings in force; a
+file of the project chooses the address of the journal repository, or makes spruce run a command that no
+setting names; safe mode lets a refused kind of file through; `spruce verify` accepts a landing that the
+policy on `main` forbids; a page on another site acts through the viewer.
 
-An agent that you started and that reads your files is not one: that is how it works.
+These are not, they work as documented: an agent that you started reads your files; `journal.push` or
+`journal.mode` in the project's config counts where your personal config does not set it.
