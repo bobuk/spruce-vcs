@@ -1,0 +1,1 @@
+SECURITY.md: what is trusted, what is not, what is decided
