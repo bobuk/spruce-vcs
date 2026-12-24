@@ -5,4 +5,12 @@ created = "2026-12-24T05:10:20Z"
 base = "cd26e7e5cc7c0ef51053fbe8a61ae40d21c93138"
 status = "open"
 head = "6ab71d36480a6ab9c3971efc9bfbfb60d9eea90b"
+ready_head = "6ab71d36480a6ab9c3971efc9bfbfb60d9eea90b"
 external_id = "slides#04"
+
+[[revisions]]
+n = 1
+head = "6ab71d36480a6ab9c3971efc9bfbfb60d9eea90b"
+base = "cd26e7e5cc7c0ef51053fbe8a61ae40d21c93138"
+time = "2026-12-24T05:10:31Z"
+desc = "4518f493cdc2a791"
