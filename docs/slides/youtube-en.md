@@ -9,16 +9,16 @@ A script plays the agent, so you can repeat everything without an account or a n
 [The tea shop and its script](https://github.com/bobuk/spruce-vcs/tree/main/docs/slides)
 
 00:00 Two agents, one function
-00:32 How spruce works
-01:02 Set it up
-01:56 Hand out two tasks
-02:57 Where the warning comes from
-03:30 Take back one step
-04:48 Merge functions, not lines
-05:58 Where did this line come from?
-06:47 Where it is all kept
-07:35 Commands for every day
-07:52 What spruce does not do
-08:16 Install
+00:26 How spruce works
+00:52 Set it up
+01:42 Hand out two tasks
+02:37 Where the warning comes from
+03:08 Take back one step
+04:20 Merge functions, not lines
+05:26 Where did this line come from?
+06:12 Where it is all kept
+06:56 Commands for every day
+07:11 What spruce does not do
+07:35 Install
 
 [Collision cover](thumbnails/collision.png) · [Provenance cover](thumbnails/provenance.png)

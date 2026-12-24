@@ -60,8 +60,9 @@ def stages(scene):
     return [f"screencast {scene}.mp4 · " + " · ".join(f"`{s.command}`" for s in beat.steps) for beat in SCENES[scene]]
 
 
-def timeline(root=ROOT):
-    scripts = {lang: narration(lang, root) for lang in LANGUAGES}
+def timeline(root=ROOT, languages=tuple(LANGUAGES)):
+    """The pictures wait for the slowest of these languages. The clips are made for all of them."""
+    scripts = {lang: narration(lang, root) for lang in languages}
     shots, now = [], 0.0
     for number, page in enumerate(pages(root), 1):
         clip = page.id in SCENES or page.id == "viewer"
@@ -72,7 +73,7 @@ def timeline(root=ROOT):
             if len(script.get(page.id, ())) != len(stage):
                 raise ValueError(f"narration-{lang}.md: {page.id} needs {len(stage)} paragraph(s)")
         for i, what in enumerate(stage):
-            spoken = max(len(scripts[lang][page.id][i].split()) / rate for lang, rate in LANGUAGES.items())
+            spoken = max(len(scripts[lang][page.id][i].split()) / LANGUAGES[lang] for lang in languages)
             seconds = round(max(least[i], spoken + (.7 if clip else 1.4)) * 20) / 20
             parts.append(Part(round(now, 2), seconds, what))
             now += seconds

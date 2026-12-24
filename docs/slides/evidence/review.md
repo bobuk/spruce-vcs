@@ -10,4 +10,4 @@
 
 **Style.** Colours and covers are those of the first version, which the owner liked. The viewer of spruce has the same ones.
 
-**Voice.** Both scripts were read against the clips, beat by beat. Times assume 2.35 words per second in Russian and 2.6 in English. Nobody has read them aloud yet.
+**Voice.** Both scripts were read against the clips, beat by beat. Times assume 2.35 words per second in Russian and 2.6 in English. Nobody has read them aloud yet. Read alone, the Russian script takes 7:49 and the English one 7:51; the video waits for the slower one in every beat and takes 7:57.

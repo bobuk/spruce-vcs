@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 import check
 import clips
 from demo import replay
+from timeline import narration
 
 
 class PackageTests(unittest.TestCase):
@@ -52,6 +53,20 @@ class PackageTests(unittest.TestCase):
     def test_incorrect_timing(self):
         self.change("narration-ru.md", "> 00:00 ·", "> 00:07 ·")
         self.refused("stale times in narration-ru")
+
+    def test_running_time_of_each_language(self):
+        for lang in check.LANGUAGES:
+            path = self.root / f"narration-{lang}.md"
+            text = path.read_text()
+            spoken = [p for parts in narration(lang, self.root).values() for p in parts]
+            short = text
+            for paragraph in spoken:
+                short = short.replace(paragraph, "Word.", 1)
+            # The other language is as it was, so with a short one the video as a whole still fits.
+            for changed in (short, text.replace(spoken[0], spoken[0] + " word" * 100, 1)):
+                path.write_text(changed)
+                self.refused(f"running time of narration-{lang}")
+            path.write_text(text)
 
     def test_a_beat_without_words(self):
         self.change("narration-ru.md", "Из основной папки — merge.", "\n\nИз основной папки — merge.\n\n")
