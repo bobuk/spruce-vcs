@@ -44,7 +44,10 @@ def artifacts(root):
     require(scenes == list(SCENES), "scene inventory")
     shots = timeline(root)
     require([s.id for s in shots if s.kind == "clip"] == [*SCENES, "viewer"], "scene inventory of the slides")
-    require(420 <= sum(s.seconds for s in shots) <= 600, "running time")
+    # Each language alone, with its pauses, and then the video, which waits for the slower one in every beat.
+    for name, length in (*((f"narration-{lang}.md", timeline(root, (lang,))) for lang in LANGUAGES), ("the video", shots)):
+        seconds = sum(s.seconds for s in length)
+        require(360 <= seconds <= 480, f"running time of {name}: {seconds:.0f} s, not 360 to 480")
     # The excerpts are looked up here: a row that no command printed stops it.
     require(json.loads((root / "manifest.json").read_text()) == manifest(root), "stale manifest.json: run export.sh")
     for lang in LANGUAGES:
