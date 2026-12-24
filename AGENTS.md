@@ -13,6 +13,7 @@ a CM slot on its own branch, and CM's merge train lands it on `main` once the ch
 - Do not install the binary into `~/.local/bin` from a slot: a person does that after a landing (below).
 - Your report (the last commit message and the Ticket's report) is in English, in three parts: **What** (the change
   and why), **Checked** (what was run and its result), **Left** (what is not done).
+- Read SECURITY.md before you propose a protection or report a weak place: it says what is trusted and what is already decided.
 
 ## Checks
 
