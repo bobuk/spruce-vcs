@@ -1,6 +1,6 @@
 //! Branch metadata lives in `refs/spruce/branches/<name>`: one commit per event,
 //! tree = branch.toml + description.md (+ review.toml, see `review.rs`; pr.toml and its attachments, see `pr`;
-//! agent_landing.toml, see `agent_landing`),
+//! agent_landing.toml, see `agent_landing`; revert.toml, see `ops/revert.rs`),
 //! parents = [previous meta, branch head].
 
 use crate::error::{Error, INTEGRITY, Result, USAGE};
@@ -31,7 +31,8 @@ impl Status {
 /// Readers accept every version up to this one; a newer one is an integrity error (upgrade spruce).
 pub const FORMAT: u32 = 1;
 
-/// A landing of the branch that was reverted (`spruce op undo` of its merge); the branch was reopened or closed.
+/// A landing of the branch that was reverted: by `spruce op undo` of its merge, which reopened or closed the branch, or by
+/// a landed `spruce revert`, after which the branch stays merged.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Reverted {
     pub merged_as: String,

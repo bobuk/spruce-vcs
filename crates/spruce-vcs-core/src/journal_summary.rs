@@ -547,7 +547,8 @@ fn brought(
     wanted: &mut Wanted,
 ) -> Result<bool> {
     let id = |c: &&str| c.len() >= 4 && c.bytes().all(|b| b.is_ascii_hexdigit());
-    let reverted = m.reverted.iter().map(|r| r.merged_as.as_str());
+    // (a task that `spruce revert` undid still says what it landed as)
+    let reverted = m.reverted.iter().map(|r| r.merged_as.as_str()).filter(|r| m.merged_as.as_deref() != Some(r));
     let landed: Vec<&str> = m.merged_as.as_deref().into_iter().chain(reverted).filter(id).collect();
     let mut commits: Vec<String> = landed.iter().map(|c| c.to_string()).collect();
     let head = m.ready_head.as_deref().unwrap_or(&m.head);

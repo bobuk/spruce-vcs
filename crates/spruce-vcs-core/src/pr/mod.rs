@@ -5,6 +5,7 @@
 //! `pr-file-<sha256>.<ext>` beside it, so it travels with the other records. A review that requests changes (or
 //! approves) also becomes a spruce review comment by `github:@login`. Threads on lines go both ways (`threads.rs`).
 
+pub(crate) mod close;
 pub mod cmd;
 mod data;
 pub(crate) mod gh;
@@ -12,6 +13,7 @@ mod ops;
 mod sync;
 mod threads;
 
+pub use close::{Completion, CompletionState};
 pub use data::{
     Attachment, Discussion, LineComment, PrCheck, PrComment, PrCommit, PrEvent, PrMessage, PrReview, PrThread,
 };
@@ -141,6 +143,8 @@ pub struct PrSynced {
     pub unsent: Vec<Unsent>,
     /// Changes are requested on the task, as `spruce review` and the merge policy see it.
     pub changes_requested: bool,
+    /// What became of the PR of the task's landings that waited to be completed.
+    pub pr_completion: Vec<Completion>,
 }
 
 /// The discussion kept in meta commit `commit` (`None`: none there).
@@ -213,25 +217,61 @@ fn meta_commit(repo: &Repo, branch: &str) -> Result<String> {
     repo.git.rev(&meta::meta_ref(branch)).ok_or_else(|| meta::not_found(branch))
 }
 
-/// `Co-authored-by` values for the authors of the PR's commits: one per distinct email, without `skip_email` (the
-/// one who lands it). A hidden or missing email becomes GitHub's `<id>+<login>@users.noreply.github.com`.
+/// The address by which GitHub credits an account whose email nobody sees.
+fn hidden_email(login: &str, id: Option<u64>) -> String {
+    let id = id.map(|id| format!("{id}+")).unwrap_or_default();
+    format!("{id}{login}@users.noreply.github.com")
+}
+
+/// The login in an address of [`hidden_email`].
+fn login_of(email: &str) -> Option<String> {
+    let user = email.trim().strip_suffix("@users.noreply.github.com")?;
+    Some(user.split_once('+').map_or(user, |(_, l)| l).to_lowercase())
+}
+
+/// `Co-authored-by` values for the authors of the PR's commits, then the one who opened the PR when no commit is theirs:
+/// each person once (by email, and by login where GitHub knows it), without `skip_email` (the one who lands it). A hidden
+/// or missing email becomes GitHub's `<id>+<login>@users.noreply.github.com`.
 pub fn co_authors(d: &Discussion, skip_email: &str) -> Vec<String> {
-    let mut seen: Vec<String> = vec![skip_email.trim().to_lowercase()];
+    credited(d, skip_email, None)
+}
+
+/// [`co_authors`]; `opener`: the name of who opened the PR from the task `spruce pr open` was run on (then its login
+/// says nothing new when a commit, or the lander, has that name).
+fn credited(d: &Discussion, skip_email: &str, opener: Option<(&str, &str)>) -> Vec<String> {
+    let skip = skip_email.trim().to_lowercase();
+    let low = |l: &Option<String>| l.as_ref().map(|l| l.to_lowercase());
+    // the logins the lander has: other commits of theirs may have another address
+    let mut logins: Vec<String> = login_of(&skip).into_iter().collect();
+    logins.extend(d.commits.iter().filter(|c| c.email.trim().to_lowercase() == skip).filter_map(|c| low(&c.login)));
+    let mut emails = vec![skip];
     let mut out = vec![];
     for c in &d.commits {
-        let email = match (&c.login, c.user_id) {
+        let own = |x: &&PrCommit| c.login.is_some() && low(&x.login) == low(&c.login) && x.email.contains('@');
+        // (of one account a commit with an address tells more than one without)
+        let c = if c.email.contains('@') { c } else { d.commits.iter().find(own).unwrap_or(c) };
+        let email = match &c.login {
             _ if c.email.contains('@') => c.email.trim().to_string(),
-            (Some(login), Some(id)) => format!("{id}+{login}@users.noreply.github.com"),
-            (Some(login), None) => format!("{login}@users.noreply.github.com"),
-            (None, _) => continue,
+            Some(login) => hidden_email(login, c.user_id),
+            None => continue,
         };
-        let key = email.to_lowercase();
-        if seen.contains(&key) {
+        let login = low(&c.login).or_else(|| login_of(&email));
+        if emails.contains(&email.to_lowercase()) || login.as_ref().is_some_and(|l| logins.contains(l)) {
             continue;
         }
-        seen.push(key);
+        emails.push(email.to_lowercase());
+        logins.extend(login);
         let name = if c.name.trim().is_empty() { c.login.clone().unwrap_or_default() } else { c.name.clone() };
         out.push(format!("{} <{email}>", name.trim()));
+    }
+    let known = opener.is_some_and(|(opener, lander)| {
+        let is = |n: &str| n.trim() == opener.trim();
+        is(lander) || d.commits.iter().any(|c| is(&c.name))
+    });
+    // ("ghost": GitHub's name for an account that is gone)
+    let author = d.author.trim();
+    if !known && !author.is_empty() && author != "ghost" && !logins.contains(&author.to_lowercase()) {
+        out.push(format!("{author} <{}>", hidden_email(author, d.author_id)));
     }
     out
 }
@@ -239,11 +279,29 @@ pub fn co_authors(d: &Discussion, skip_email: &str) -> Vec<String> {
 /// The trailers a landing of a task with PR `pr` (discussion `d`) carries: `PR: owner/name#n` and
 /// `Co-authored-by` per author of its commits but the lander (`lander_email`).
 pub fn trailers_of(pr: &PrRef, d: Option<&Discussion>, lander_email: &str) -> Vec<(String, String)> {
+    trailers_with(pr, d, lander_email, None)
+}
+
+fn trailers_with(
+    pr: &PrRef,
+    d: Option<&Discussion>,
+    lander_email: &str,
+    opener: Option<(&str, &str)>,
+) -> Vec<(String, String)> {
+    // (never synced: the PR's author is in the task's record all the same)
+    let bare = || Discussion { author: pr.author.clone(), ..Discussion::default() };
+    let d = d.cloned().unwrap_or_else(bare);
     let mut t = vec![("PR".to_string(), pr.key())];
-    if let Some(d) = d {
-        t.extend(co_authors(d, lander_email).into_iter().map(|a| ("Co-authored-by".to_string(), a)));
-    }
+    t.extend(credited(&d, lander_email, opener).into_iter().map(|a| ("Co-authored-by".to_string(), a)));
     t
+}
+
+/// [`trailers_of`] the task `m` when `lander` (`Name <email>`) lands it.
+pub(crate) fn trailers_for(m: &meta::BranchMeta, d: Option<&Discussion>, lander: &str) -> Vec<(String, String)> {
+    let Some(pr) = &m.pr else { return vec![] };
+    // (only `pr open` names where the PR's branch is pushed: whose task it is opened it)
+    let opener = pr.remote.as_ref().map(|_| (m.author.as_str(), lander.split('<').next().unwrap_or_default()));
+    trailers_with(pr, d, &email_of(lander), opener)
 }
 
 /// The email part of `Name <email>`.
@@ -265,10 +323,16 @@ impl Repo {
         self.op_noted("pr open", &args, || ops::open(self, gh, branch, o))
     }
 
-    /// Bring the PR's discussion into the task's metadata (`pr.toml`, attachments, verdicts); only what is new.
+    /// Bring the PR's discussion into the task's metadata (`pr.toml`, attachments, verdicts); only what is new. Before
+    /// that, what a landing of the task through [`MergeOpts::gh`](crate::MergeOpts) still owes the PR is done
+    /// ([`PrSynced::pr_completion`]; what fails is a warning): nothing for a landing that another program made.
     pub fn pr_sync(&self, gh: &Gh, branch: &str) -> Result<PrSynced> {
         let args = vec!["pr_sync".to_string(), branch.to_string()];
-        self.op_noted("pr sync", &args, || sync::sync(self, gh, branch))
+        self.op_noted("pr sync", &args, || {
+            // (first: then the record has the comment, and the PR as closed)
+            let pr_completion = close::complete(self, gh, close::Which::Task(branch));
+            Ok(PrSynced { pr_completion, ..sync::sync(self, gh, branch)? })
+        })
     }
 
     /// The PR of a task (no fetch); `None`: it has none.
@@ -284,9 +348,12 @@ impl Repo {
     /// The trailers a landing of `branch` carries for its PR (`PR`, `Co-authored-by`), for a program that lands a
     /// copy of the branch itself; empty when the task has no PR.
     pub fn pr_trailers(&self, branch: &str) -> Result<Vec<(String, String)>> {
-        let Some(pr) = self.pr_of(branch)? else { return Ok(vec![]) };
+        let m = self.branch(branch)?;
+        if m.pr.is_none() {
+            return Ok(vec![]);
+        }
         let d = self.pr_discussion(branch)?;
-        Ok(trailers_of(&pr, d.as_ref(), &email_of(&self.identity_string())))
+        Ok(trailers_for(&m, d.as_ref(), &self.identity_string()))
     }
 
     /// Answer on the PR: a comment, or with `to` a reply to that comment (in its thread for a line comment); then

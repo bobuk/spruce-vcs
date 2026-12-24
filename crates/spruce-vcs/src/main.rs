@@ -17,6 +17,7 @@ mod transcripts;
 use clap::{CommandFactory, Parser, Subcommand};
 use spruce_vcs_core::error::Result;
 use spruce_vcs_core::ops::{branch, merge, revert, review, setup, undo, work, worktree, worktree_gc};
+use spruce_vcs_core::pr::Gh;
 use spruce_vcs_core::{
     NewCheck, Options, Out, Outcome, Repo, journal, journal_gc, journal_prune, journal_store, journal_stream,
     lockmerge, mark_follow, marks, records, remote_read, search, sparse, usage, why,
@@ -1594,18 +1595,14 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
                 Some(b) => b,
                 None => repo.require_branch()?,
             };
-            match agent {
-                Some(_) if override_reason.is_some() => Err(merge::no_agent_override(&name)),
-                Some(a) => merge::merge_stack_as_agent(repo, name, &a),
-                None => merge::merge_stack_with(repo, name, override_reason),
-            }
+            merge::merge_stack_completing(repo, name, override_reason, agent.as_deref(), Some(&Gh::from_env()))
         }
         Cmd::Merge { branch, dry_run, offline, override_reason, agent, head, .. } => {
             let name = match branch {
                 Some(b) => b,
                 None => repo.require_branch()?,
             };
-            let gh = Some(gh());
+            let gh = Some(Gh::from_env());
             let opts = merge::MergeOpts { dry_run, offline, override_reason, head, gh, ..Default::default() };
             merge::merge_as(repo, name, &opts, agent.as_deref())
         }
@@ -1811,7 +1808,7 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
         Cmd::Op { cmd } => match cmd.unwrap_or(OpCmd::Log { n: None }) {
             OpCmd::Log { n } => spruce_vcs_core::oplog::log_cmd(repo, n),
             OpCmd::Show { n } => spruce_vcs_core::oplog::show_cmd(repo, n),
-            OpCmd::Undo { n, force } => spruce_vcs_core::oplog::undo(repo, n, force),
+            OpCmd::Undo { n, force } => spruce_vcs_core::oplog::undo_with(repo, n, force, Some(&Gh::from_env())),
         },
         Cmd::Log { n } => spruce_vcs_core::ops::history::log(repo, n),
         Cmd::Verify => spruce_vcs_core::ops::history::verify(repo),
@@ -1878,17 +1875,9 @@ fn run_cmd(repo: &Repo, cmd: Cmd) -> Result<Out> {
     }
 }
 
-/// The `gh` spruce runs: `$SPRUCE_GH`, else `gh` from `PATH`.
-fn gh() -> spruce_vcs_core::pr::Gh {
-    match std::env::var_os("SPRUCE_GH").filter(|p| !p.is_empty()) {
-        Some(p) => spruce_vcs_core::pr::Gh { program: PathBuf::from(p), env: vec![] },
-        None => spruce_vcs_core::pr::Gh::default(),
-    }
-}
-
 fn pr_cmd(repo: &Repo, cmd: PrCmd) -> Result<Out> {
     use spruce_vcs_core::pr::cmd as pr;
-    let gh = gh();
+    let gh = Gh::from_env();
     match cmd {
         PrCmd::Adopt { number, remote, name } => pr::adopt_cmd(repo, &gh, number, remote, name),
         PrCmd::Open { task, remote, title, body, body_file, draft, base } => {

@@ -29,6 +29,8 @@ committed can be found again.
 
 - `spruce op undo` of a **landing** does not wait for you: it lands the opposite change on the server's `main` at once and
   opens the task again. Use `spruce revert` when somebody should look first.
+- The GitHub pull request of a landing that is undone stays closed. spruce corrects [its own
+  comment](github.md#after-the-landing) there; whether to open the pull request again is up to you.
 - `spruce restore PATH`, without `--step`, throws away the uncommitted changes of that file. Nothing keeps them.
 
 ## A merge conflict

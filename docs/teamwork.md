@@ -61,7 +61,8 @@ Spruce-Journal: <agent session id>    # one per session that worked on the branc
 head*: the flag records the head sha, so any later push makes the branch not-ready again. `spruce merge` lands only what
 the [merge policy](#merge-policy) allows: a branch that is ready and has no open change request. It squashes the
 branch onto `main` with a single atomic push (it does not need a working copy and retries when `main` moved), closes
-the branch and deletes `refs/heads/<branch>`. Agents publish; a human runs `spruce merge`, or, where main allows it, a
+the branch and deletes `refs/heads/<branch>` (not when it is the source of a [pull
+request](github.md#after-the-landing), which GitHub would close without a word). Agents publish; a human runs `spruce merge`, or, where main allows it, a
 registered agent runs `spruce merge --agent <its address>` after the project's checks ([Landings by
 agents](#landings-by-agents)). Nothing else lands: not `spruce finish`, not a push, not a hook at the end of a turn.
 `spruce close` abandons a branch (`spruce branch reopen` brings it back); `spruce revert <task>` undoes a merged task

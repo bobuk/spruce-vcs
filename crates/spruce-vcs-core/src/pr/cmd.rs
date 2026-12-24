@@ -39,6 +39,7 @@ fn synced_human(s: &PrSynced) -> String {
     let sent = if s.sent > 0 { format!("; sent {} message(s) and resolution(s)", s.sent) } else { String::new() };
     let asked = if s.changes_requested { "; changes requested" } else { "" };
     let mut human = format!("{} {} ({}): {new}{skipped}{sent}{asked}", s.branch, s.pr.key(), s.state.as_str());
+    human.push_str(&super::close::lines(&s.pr_completion));
     for u in &s.unsent {
         human.push_str(&format!("\n  not sent: {} of thread {}: {}", u.message, u.thread, u.reason));
     }

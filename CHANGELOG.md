@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- **A pull request is closed after its task landed.** `spruce merge` (also `--stack`, `--agent` and the viewer's button) puts
+  one comment with the landing commit on the task's GitHub pull request and closes it, once the landing is on the remote's
+  `main`. Only an open pull request that is still what was landed; anything else stays as it is, with a warning.
+  - What is due is kept in the clone before the push. When GitHub does not answer the landing stands, a warning names
+    `spruce pr sync TASK`, and the next `spruce merge` tries again too; there is one comment however often it is tried.
+  - When a `spruce revert` of the task lands, or `spruce op undo` undoes the landing, spruce's comment says so, and what still
+    waited is not closed. The reverted task now has `reverted` in its record after a landed `spruce revert` too, also one that
+    another program landed and recorded with `branch_merged`; the task of a revert has a new file `revert.toml` in its record.
+  - New settings: `pr.close_after_merge` (default `true`) and `pr.delete_branch_after_merge` (default `false`).
+  - **The source branch of a pull request stays on the remote** when its task lands. A task opened with `spruce pr open` from the
+    project's own repository lost its branch before. The copy that `spruce pr adopt` makes (`pr-N`) goes as before, and so
+    do branches of tasks without a pull request.
+  - `Co-authored-by` names who opened the pull request too, also when none of its commits is theirs, and one person once.
+  - JSON gains `pr_completion` in `merge`, `merge --stack`, `op undo` and `pr sync` (there in `synced`), and `author_id` in the
+    `discussion` of `pr show`.
+  - **CM**: nothing changes at a landing, and nothing has to. `Repo::branch_merge` completes a pull request only with
+    `MergeOpts.gh` set and `local_only` off; CM's landings, `branch_merged` and `pr_trailers` write nothing to GitHub, and
+    no later `pr_sync` or landing does it for them: closing the pull request stays with CM.
+    - `Repo::pr_trailers` may return one more `Co-authored-by`: who opened the pull request.
+    - `Repo::branch_merge` keeps the pull request's source branch on the remote: delete it yourself where you want that.
+    - New public items: `config::Pr` and `Config.pr`, `pr::{Completion, CompletionState}`, `PrSynced.pr_completion`,
+      `Discussion.author_id`, `Gh::{from_env, viewer, api_patch}`, `oplog::undo_with`, `ops::merge::merge_stack_completing`.
+      Struct literals of `Config`, `PrSynced` and `Discussion` need `..Default::default()`.
+
 ## 0.10.0
 
 - **Full journals stay in the clone where none are sent.** With `journal.push = "none"` a fetch deleted a full journal here

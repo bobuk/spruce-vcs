@@ -83,7 +83,8 @@ fn serve(gh: &Gh, sha: &str) {
         json!({ "number": 7, "title": "Add greeting", "state": "open", "html_url": "https://github.com/o/n/pull/7",
                 "user": who("contrib", 11), "created_at": "2026-12-01T10:00:00Z",
                 "body": "Says hello.\n\n![shot](https://github.com/user-attachments/assets/img1)",
-                "head": { "ref": "greet", "sha": sha, "repo": { "full_name": "contrib/n" } }, "base": { "ref": "main" } }),
+                "head": { "ref": "greet", "sha": sha, "repo": { "full_name": "contrib/n" } },
+                "base": { "ref": "main", "repo": { "full_name": "o/n" } } }),
     );
     gh.json(
         "12-comments",
@@ -175,7 +176,11 @@ fn a_pr_from_adopt_to_landing() {
     let msg = env.git(&a, &["log", "-1", "--format=%B", &commit]);
     assert!(msg.contains("PR: o/n#7") && msg.contains("Co-authored-by: Contributor <c@example.com>"), "{msg}");
     let calls = std::fs::read_to_string(gh.dir.join("calls.log")).unwrap();
-    assert_eq!(calls.lines().filter(|c| *c == "api repos/o/n/pulls/7").count(), 4, "adopt, its sync, a sync per merge");
+    assert_eq!(
+        calls.lines().filter(|c| *c == "api repos/o/n/pulls/7").count(),
+        5,
+        "adopt, its sync, a sync per merge, the end"
+    );
 
     let v = gh.ok(&env, &a, &["log"]);
     assert_eq!(v["commits"][0]["pr"]["number"], 7, "{v}");

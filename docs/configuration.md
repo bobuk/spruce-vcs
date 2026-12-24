@@ -60,6 +60,10 @@ required_approvals = 0      # reviewers who must approve the commit that lands; 
 required_checks = []        # checks whose last result at that commit must be a success; a personal config can only add some
 agent = true                # agents registered in .spruce/people.toml (role = "agent", on_behalf_of a person there) may land
 
+[pr]
+close_after_merge = true    # after a landing, comment on the task's GitHub pull request and close it
+delete_branch_after_merge = false  # then also delete the pull request's source branch, when it is in the same repository
+
 [paths]
 rules = []                  # "<class> <pattern>", first match wins, before the built-in rules: cache | local | hidden | source
 
@@ -118,6 +122,8 @@ headless = ["claude", "-p", "--permission-mode", "auto"]  # what `spruce agent r
 | `merge.required_approvals` | `0` | How many different reviewers must approve the very commit a landing takes ([merge policy](teamwork.md#merge-policy)). A whole number, 0 or more, else `bad_merge_policy` (exit 2). The highest of the project's, `main`'s and the personal config counts. |
 | `merge.required_checks` | `[]` | Names of the checks whose last recorded result at the very commit a landing takes must be a success ([docs/ci.md](ci.md#required-checks)). A list of names, else `bad_merge_policy` (exit 2). Those of the project's, `main`'s and the personal config add up. |
 | `merge.agent` | not set | `true`: agents registered in `.spruce/people.toml` [may land](teamwork.md#landings-by-agents) with `spruce merge --agent`. `false` or not set: people land. `spruce init` writes `true` into the config of a new project. Only the config on `main` can allow it; a personal `false` forbids it in this clone. Neither `true` nor `false`: `bad_merge_policy` (exit 2). |
+| `pr.close_after_merge` | `true` | After `spruce merge` put a task on the remote's `main`, comment on its GitHub pull request with the landing commit and close it ([After the landing](github.md#after-the-landing)). `false`: neither, also not for landings that still wait for it; a comment that is there is still corrected when its landing is reverted. |
+| `pr.delete_branch_after_merge` | `false` | After that, delete the pull request's source branch: only in the pull request's own repository, never in a fork, and only while it is at the head that landed. Without `close_after_merge` nothing is deleted. |
 | `locks.required` | `[]` | Gitignore-like globs of paths a branch must hold a lock on (`spruce lock`) to checkpoint, finish or merge a change to them. |
 | `agent.command` | `["claude"]` | Command `spruce agent run` launches; extra args after `--` and then the task are appended. |
 | `agent.headless` | `["claude", "-p", "--permission-mode", "auto"]` | Command for `spruce agent run --detach`. |

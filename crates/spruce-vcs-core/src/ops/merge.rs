@@ -7,6 +7,7 @@ use crate::meta::{self, BranchMeta, Status, meta_ref};
 use crate::output::Out;
 use crate::owners::{self, PathOwners};
 use crate::policy::{self, PolicyOverride};
+use crate::pr::{Completion, close};
 use crate::repo::{RefUpdate, Repo};
 use crate::review::Own;
 use crate::safe::quarantine::Quarantine;
@@ -38,7 +39,9 @@ pub struct MergeOpts {
     pub local_only: bool,
     /// Sync the task's PR (`spruce pr sync`) through this gh before landing; `None`: no sync (the PR trailers
     /// come from what was synced before). Skipped for `dry_run`, `offline` and `local_only`; a failed sync does not
-    /// stop the landing.
+    /// stop the landing. With it the landing also completes the PR once it is on the remote's main: one comment with the
+    /// landing commit, then the PR is closed (`[pr]` in the config; never with a local main); what fails is a warning and
+    /// is tried again by the next such landing or `pr sync`. `None`: the PR is left to the caller, now and later.
     pub gh: Option<crate::pr::Gh>,
     /// Land although the merge policy (see [`crate::policy`]) does not allow it: why, in one line. Only a missing ready,
     /// an open change request and missing general approvals are let past, never the path owners; the reason and which of
@@ -98,6 +101,8 @@ pub(crate) struct Landed {
     pub merged: Merged,
     /// An agent landed it (in a dry run: would), and for whom; `None`: landed in the usual way.
     pub by_agent: Option<AgentLanding>,
+    /// What became of the pull requests of this landing, and of earlier ones that waited.
+    completed: Vec<Completion>,
     title: String,
     pulled: Option<super::autopull::Report>,
 }
@@ -129,7 +134,13 @@ pub fn merge_in(repo: &Repo, name: String, opts: &MergeOpts) -> Result<Out> {
 /// [`crate::agent_landing`]). It takes no [override](MergeOpts::override_reason), and [`MergeOpts::head`] then is what the
 /// published head must be, not another one to land.
 pub fn merge_as(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>) -> Result<Out> {
-    let Landed { merged: r, by_agent, title, pulled } = land(repo, &name, opts, agent)?;
+    let landed = land(repo, &name, opts, agent)?;
+    told(repo, name, opts, agent, landed)
+}
+
+/// What a landing prints, and its JSON.
+fn told(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>, landed: Landed) -> Result<Out> {
+    let Landed { merged: r, by_agent, completed, title, pulled } = landed;
     let by = |what: &str| by_agent.as_ref().map(|a| format!("\n{what} by {}", a.human())).unwrap_or_default();
     let over = |what: &str| {
         let o = r.policy_override.as_ref();
@@ -175,9 +186,9 @@ pub fn merge_as(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>
             (None, None) => format!("spruce merge {name}"),
         }));
     };
-    Ok(Out::new(
+    let out = Out::new(
         format!(
-            "merged {name} into {} as {}: {title}{}{}{}{}",
+            "merged {name} into {} as {}: {title}{}{}{}{}{}",
             repo.main,
             short(&squash),
             if r.structural.is_empty() {
@@ -187,14 +198,21 @@ pub fn merge_as(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>
             },
             over("overrode"),
             by("landed"),
+            close::lines(&completed),
             pulled.map(|p| p.human()).unwrap_or_default()
         ),
         json!({ "merged": name, "commit": squash, "was_ready": r.ready, "stat": r.stat, "journals": r.journals,
                 "auto_pull": r.auto_pull, "structural": r.structural, "tree": r.tree, "main_before": r.main_before,
                 "head": r.head, "policy_override": r.policy_override, "path_owners": r.path_owners,
-                "agent_landing": by_agent }),
-    )
-    .next("spruce start \"<summary>\""))
+                "agent_landing": by_agent, "pr_completion": completed }),
+    );
+    Ok(retries(out, &completed).next("spruce start \"<summary>\""))
+}
+
+/// The commands that try the completion of pull requests again.
+pub(crate) fn retries(out: Out, completed: &[Completion]) -> Out {
+    let pending = completed.iter().filter(|c| c.state == crate::pr::CompletionState::Pending);
+    pending.filter_map(|c| c.retry.clone()).fold(out, Out::next)
 }
 
 /// A trailer git reads as one: a key of letters, digits and `-`; a value on one line.
@@ -218,8 +236,24 @@ fn delete_branch(name: &str, head: &str) -> RefUpdate {
     RefUpdate { src: None, dst: format!("refs/heads/{name}"), expect: Some(head.to_string()) }
 }
 
-/// The landing itself: the typed result, the description's first line and the auto-pull report.
+/// The landing itself: the typed result, the description's first line and the auto-pull report. Then, with
+/// [`MergeOpts::gh`], the pull requests that wait for one.
 pub(crate) fn land(repo: &Repo, name: &str, opts: &MergeOpts, agent: Option<&str>) -> Result<Landed> {
+    let mut landed = land_only(repo, name, opts, agent, opts.gh.is_some())?;
+    if let (Some(gh), Some(squash)) = (&opts.gh, &landed.merged.commit) {
+        landed.completed = if opts.local_only {
+            vec![]
+        } else if opts.offline {
+            close::later(repo, squash, "GitHub was not asked (--offline)")
+        } else {
+            close::complete(repo, gh, close::Which::All { own: std::slice::from_ref(squash) })
+        };
+    }
+    Ok(landed)
+}
+
+/// [`land`] without the completion of pull requests. `completes`: the caller sees to it, so what is due is written down.
+fn land_only(repo: &Repo, name: &str, opts: &MergeOpts, agent: Option<&str>, completes: bool) -> Result<Landed> {
     if name == repo.main {
         return Err(Error::new(USAGE, "usage", "name the branch to merge into main"));
     }
@@ -232,7 +266,7 @@ pub(crate) fn land(repo: &Repo, name: &str, opts: &MergeOpts, agent: Option<&str
         check_agent_opts(name, opts)?;
     }
     let name = name.to_string();
-    repo.holding(|| land_now(repo, name, opts, agent))
+    repo.holding(|| land_now(repo, name, opts, agent, completes && !opts.local_only))
 }
 
 /// `--override` with `--agent`.
@@ -289,6 +323,14 @@ struct Landing {
     squash: String,
     ups: Vec<RefUpdate>,
     sessions: Vec<String>,
+    /// The landing that this one reverts.
+    reverts: Option<String>,
+}
+
+/// The published branch `name` is, or may be, the one its task's pull request comes from: GitHub closes that when the
+/// branch goes. (A task made from a pull request has a copy of its own, `pr-<n>`.)
+fn is_pr_source(m: &BranchMeta) -> bool {
+    m.pr.as_ref().is_some_and(|pr| pr.head_branch.as_ref().is_none_or(|b| *b == m.name))
 }
 
 /// The landing `r` of the task `m`, whose record is the commit `old`; `by`: the agent that makes it. No ref moves.
@@ -324,11 +366,17 @@ fn landing(
         RefUpdate { src: Some(squash.clone()), dst: main, expect: Some(r.main_before.clone()) },
         RefUpdate { src: Some(record), dst: meta_ref(name), expect: Some(old.to_string()) },
     ];
-    // the published branch is deleted when it is the landed head (a given head may be unpublished)
-    if !opts.local_only && (opts.head.is_none() || repo.remote_head(name).as_ref() == Some(head)) {
+    // a revert is told in the record of what it reverts, by the same push that puts it on main
+    let reverts = super::revert::of(repo, old);
+    if let Some(commit) = &reverts {
+        ups.extend(super::revert::note(repo, commit, &squash)?.filter(|u| u.dst != meta_ref(name)));
+    }
+    // the published branch is deleted when it is the landed head (a given head may be unpublished); the source of a pull
+    // request is not the landing's to delete (see `pr/close.rs`)
+    if !opts.local_only && !is_pr_source(m) && (opts.head.is_none() || repo.remote_head(name).as_ref() == Some(head)) {
         ups.push(delete_branch(name, head));
     }
-    Ok(Landing { squash, ups, sessions })
+    Ok(Landing { squash, ups, sessions, reverts })
 }
 
 /// Who would get what from the landing `r`, or why it would be refused after all (a dry run says only whether it merges
@@ -350,6 +398,9 @@ fn would_send(
     let mut sent = crate::preview::of(&look, ups, None)?;
     if m.pr.is_some() && opts.gh.is_some() {
         sent.note("what is new in the task's PR on GitHub is taken into its record first");
+        if repo.config.pr.close_after_merge && !repo.is_local_main() {
+            sent.note("after the landing the PR gets one comment with its commit on main and is closed");
+        }
     }
     if opts.auto_pull && repo.config.worktree.auto_pull {
         let open = super::autopull::published(repo, &r.branch);
@@ -395,7 +446,7 @@ fn described(m: &BranchMeta) -> Result<()> {
     Ok(())
 }
 
-fn land_now(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>) -> Result<Landed> {
+fn land_now(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>, completes: bool) -> Result<Landed> {
     // (one publication for all of its tries)
     let _publication = repo.publication();
     let no_fetch = opts.offline || opts.local_only;
@@ -496,7 +547,7 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>) ->
         };
         let title = first_line(&m.description).to_string();
         if opts.dry_run {
-            return Ok(Landed { merged: r, by_agent: by, title, pulled: None });
+            return Ok(Landed { merged: r, by_agent: by, completed: vec![], title, pulled: None });
         }
         described(&m)?;
         if !opts.local_only {
@@ -505,7 +556,9 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>) ->
             crate::journal_sync::check(repo)?;
             crate::locks::check_release(repo, std::slice::from_ref(&name))?;
         }
-        let Landing { squash, mut ups, sessions } = landing(repo, opts, (&m, &old), &r, by.as_ref())?;
+        let Landing { squash, mut ups, sessions, reverts } = landing(repo, opts, (&m, &old), &r, by.as_ref())?;
+        // on the disk before the push: this process may not live to see its answer
+        let due = completes.then(|| close::prepare(repo, (&m, &old), &r, &squash));
         let written = if opts.local_only {
             // the local branch goes in the same transaction when it is the landed head and no worktree has it
             let checked_out = || super::worktree::all(repo).iter().any(|w| w.branch.as_deref() == Some(name.as_str()));
@@ -525,6 +578,9 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>) ->
         };
         match written {
             Ok(()) => {
+                if let Some(reverted) = &reverts {
+                    close::cancel(repo, reverted, &squash);
+                }
                 cleanup_local(repo, &name, &head);
                 if !opts.local_only {
                     crate::locks::try_release(repo, &name)?;
@@ -538,10 +594,20 @@ fn land_now(repo: &Repo, name: String, opts: &MergeOpts, agent: Option<&str>) ->
                 r.commit = Some(squash);
                 r.journals = sessions;
                 r.auto_pull = pulled.json();
-                return Ok(Landed { merged: r, by_agent: by, title, pulled: Some(pulled) });
+                return Ok(Landed { merged: r, by_agent: by, completed: vec![], title, pulled: Some(pulled) });
             }
-            Err(e) if e.slug == "remote_moved" => last = Some(e),
-            Err(e) => return Err(e),
+            Err(e) if e.slug == "remote_moved" => {
+                due.into_iter().for_each(|d| d.refused(repo));
+                last = Some(e);
+            }
+            // (of any other failure nobody can tell whether the remote took it: what is due stays, and is due only when a
+            // fetch finds the commit on main)
+            Err(e) => {
+                if crate::safe::is_refusal(&e) {
+                    due.into_iter().for_each(|d| d.refused(repo));
+                }
+                return Err(e);
+            }
         }
     }
     let main = repo.main_head();
@@ -804,9 +870,9 @@ fn message(
     for s in sessions {
         msg.push_str(&format!("Spruce-Journal: {s}\n"));
     }
-    if let Some(pr) = &m.pr {
+    if m.pr.is_some() {
         let d = crate::pr::discussion_at(repo, record);
-        for (k, v) in crate::pr::trailers_of(pr, d.as_ref(), &crate::pr::email_of(&by)) {
+        for (k, v) in crate::pr::trailers_for(m, d.as_ref(), &by) {
             if !opts.trailers.iter().any(|(ok, ov)| ok.eq_ignore_ascii_case(&k) && ov.trim() == v) {
                 msg.push_str(&format!("{k}: {v}\n"));
             }
@@ -872,17 +938,52 @@ pub fn merge_stack(repo: &Repo, name: String) -> Result<Out> {
 
 /// [`merge_stack`] with an [override](MergeOpts::override_reason) of the merge policy for every branch that needs one.
 pub fn merge_stack_with(repo: &Repo, name: String, override_reason: Option<String>) -> Result<Out> {
+    merge_stack_completing(repo, name, override_reason, None, None)
+}
+
+/// [`merge_stack_with`], or with `agent` [`merge_stack_as_agent`], that also completes the pull requests of the landed
+/// branches through `gh`, as [`MergeOpts::gh`] does for one landing. They are not synced before: `pr sync` does that.
+pub fn merge_stack_completing(
+    repo: &Repo,
+    name: String,
+    override_reason: Option<String>,
+    agent: Option<&str>,
+    gh: Option<&crate::pr::Gh>,
+) -> Result<Out> {
+    if agent.is_some() && override_reason.is_some() {
+        return Err(no_agent_override(&name));
+    }
     let opts = MergeOpts { override_reason, ..MergeOpts::default() };
-    stack_as(repo, name, opts, None)
+    let mut own = vec![];
+    let landed = stack_as(repo, name, opts, agent, gh.is_some(), &mut own);
+    // (also those below one that did not land)
+    let completed = match gh {
+        Some(gh) if !own.is_empty() => close::complete(repo, gh, close::Which::All { own: &own }),
+        _ => vec![],
+    };
+    landed.map(|mut out| {
+        out.human.push_str(&close::lines(&completed));
+        out.data["pr_completion"] = json!(completed);
+        let next = std::mem::take(&mut out.next);
+        next.into_iter().fold(retries(out, &completed), Out::next)
+    })
 }
 
 /// [`merge_stack`] by a registered agent (see [`merge_as`]): every branch as it is when this begins, all of them or, as far
 /// as can be known before the first, none.
 pub fn merge_stack_as_agent(repo: &Repo, name: String, agent: &str) -> Result<Out> {
-    stack_as(repo, name, MergeOpts::default(), Some(agent))
+    merge_stack_completing(repo, name, None, Some(agent), None)
 }
 
-fn stack_as(repo: &Repo, name: String, mut opts: MergeOpts, agent: Option<&str>) -> Result<Out> {
+/// `completes`: as for [`land_only`]; `own` gets the landing commits.
+fn stack_as(
+    repo: &Repo,
+    name: String,
+    mut opts: MergeOpts,
+    agent: Option<&str>,
+    completes: bool,
+    own: &mut Vec<String>,
+) -> Result<Out> {
     policy::check_reason(repo, opts.override_reason.as_deref())?;
     repo.fetch()?;
     let chain = crate::stack::chain(repo, &name)?;
@@ -895,7 +996,11 @@ fn stack_as(repo: &Repo, name: String, mut opts: MergeOpts, agent: Option<&str>)
         if agent.is_some() {
             opts.head = Some(head);
         }
-        let out = merge_as(repo, b.clone(), &opts, agent).map_err(|mut e| {
+        let one = land_only(repo, b, &opts, agent, completes).and_then(|l| {
+            own.extend(l.merged.commit.clone());
+            told(repo, b.clone(), &opts, agent, l)
+        });
+        let out = one.map_err(|mut e| {
             // the ones before it are on main
             if !landed.is_empty() {
                 if e.data.is_null() {

@@ -381,6 +381,11 @@ pub(crate) fn checked_out_in(repo: &Repo, refname: &str) -> Option<std::path::Pa
 /// (`force`: local refs are put back anyway). Main on the remote is never rewound: its change is undone by landing a
 /// revert, and a branch that operation landed is reopened.
 pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
+    undo_with(repo, n, force, None)
+}
+
+/// [`undo`]; `gh`: what spruce said on GitHub about a landing that this takes back is corrected right away.
+pub fn undo_with(repo: &Repo, n: Option<u64>, force: bool, gh: Option<&crate::pr::Gh>) -> Result<Out> {
     // (what safe mode asks before is part of the publication)
     let _publication = repo.publication();
     let all = list(repo, None)?;
@@ -406,6 +411,15 @@ pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
         .iter()
         .find(|c| c.scope == Scope::Remote && c.name == main_remote && !repo.is_local_main())
         .cloned();
+    // that a landing reverted another task stays in that task's record: main keeps both commits
+    let mut target = target;
+    if let Some(by) = main_change.as_ref().and_then(|c| c.after.as_deref()) {
+        target.refs.retain(|c| {
+            let sides = c.before.as_deref().zip(c.after.as_deref());
+            let noted = |(b, a): (&str, &str)| crate::ops::revert::is_note(repo, b, a, by);
+            !(c.name.starts_with("refs/spruce/branches/") && sides.is_some_and(noted))
+        });
+    }
     // every ref must still be where the operation left it
     let moved: Vec<String> = target
         .refs
@@ -475,9 +489,11 @@ pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
             crate::journal_sync::check(repo)?;
             let landing = revert_on_main(repo, &target, mc)?;
             notes.push(format!("landed {} on {}", short(&landing), repo.main));
-            for (c, after, m) in landed {
+            for (c, _, m) in landed {
                 let reopen = c.before.is_some();
-                reopen_reverted(repo, &m, after, &landing, reopen)?;
+                // (its record says already that it was reverted, since the push that did it)
+                let now = meta::read(&repo.git, &m.name)?.ok_or_else(|| meta::not_found(&m.name))?;
+                reopen_reverted(repo, &m, now, &landing, reopen)?;
                 notes.push(format!("{} {}", if reopen { "reopened" } else { "closed" }, m.name));
                 skip_meta.push(c.name.clone());
             }
@@ -519,11 +535,19 @@ pub fn undo(repo: &Repo, n: Option<u64>, force: bool) -> Result<Out> {
         repo.update_local(&plain)?;
         Ok(())
     })?;
+    let completed = match gh {
+        Some(gh) if main_change.is_some() => {
+            crate::pr::close::complete(repo, gh, crate::pr::close::Which::All { own: &[] })
+        }
+        _ => vec![],
+    };
     let mut human = format!("undid operation {} ({} {})", target.seq, target.op, target.args.join(" "));
     for n in &notes {
         human.push_str(&format!("\n  {n}"));
     }
-    Ok(Out::new(human, json!({ "undid": target.seq, "op": target.op, "notes": notes })).next("spruce op log"))
+    human.push_str(&crate::pr::close::lines(&completed));
+    let data = json!({ "undid": target.seq, "op": target.op, "notes": notes, "pr_completion": completed });
+    Ok(crate::ops::merge::retries(Out::new(human, data), &completed).next("spruce op log"))
 }
 
 /// Undo a change of main on the remote by landing its reverse as a task of its own (a proper landing: trailers,
@@ -622,7 +646,8 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
             format!("undoing operation {} changes {}, which needs {who}: revert it as a task", op.seq, repo.main);
         return Err(e);
     }
-    let mc = meta::write(&repo.git, &m, std::slice::from_ref(&commit), "start")?;
+    let reverts = crate::ops::revert::names(repo, after)?;
+    let mc = meta::write_with(&repo.git, &m, std::slice::from_ref(&commit), "start", &[reverts])?;
     repo.push(&[
         RefUpdate { src: Some(commit.clone()), dst: format!("refs/heads/{name}"), expect: None },
         RefUpdate { src: Some(mc), dst: meta_ref(&name), expect: None },
@@ -633,10 +658,18 @@ fn revert_on_main(repo: &Repo, op: &Op, mc: &RefChange) -> Result<String> {
 
 /// A branch whose landing was reverted: open again (or closed, when the undone operation made it), with the
 /// reverted landing remembered so `verify` accepts it.
-fn reopen_reverted(repo: &Repo, m: &BranchMeta, old: &str, revert: &str, reopen: bool) -> Result<()> {
-    let mut nm = m.clone();
-    nm.reverted
-        .push(meta::Reverted { merged_as: m.merged_as.clone().unwrap_or_default(), reverted_by: revert.to_string() });
+fn reopen_reverted(
+    repo: &Repo,
+    m: &BranchMeta,
+    (now, old): (BranchMeta, String),
+    revert: &str,
+    reopen: bool,
+) -> Result<()> {
+    let mut nm = now;
+    let merged_as = m.merged_as.clone().unwrap_or_default();
+    if !nm.reverted.iter().any(|r| r.merged_as == merged_as) {
+        nm.reverted.push(meta::Reverted { merged_as, reverted_by: revert.to_string() });
+    }
     nm.merged_as = None;
     nm.merged_by = None;
     nm.ready_head = None;
@@ -649,8 +682,8 @@ fn reopen_reverted(repo: &Repo, m: &BranchMeta, old: &str, revert: &str, reopen:
         nm.status = Status::Closed;
         nm.closed_reason = Some("its landing was undone".into());
     }
-    let c = meta::write(&repo.git, &nm, &[old.to_string(), m.head.clone()], &format!("reverted by {}", short(revert)))?;
-    ups.insert(0, RefUpdate { src: Some(c), dst: meta_ref(&m.name), expect: Some(old.to_string()) });
+    let c = meta::write(&repo.git, &nm, &[old.clone(), m.head.clone()], &format!("reverted by {}", short(revert)))?;
+    ups.insert(0, RefUpdate { src: Some(c), dst: meta_ref(&m.name), expect: Some(old) });
     repo.push(&ups)
 }
 

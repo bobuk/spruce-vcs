@@ -942,6 +942,7 @@
       "satisfied": "bool"
     },
     "policy_override": "null",
+    "pr_completion": [],
     "recommended_next_commands": [
       "string"
     ],
@@ -1047,6 +1048,54 @@
       "string"
     ],
     "ok": "bool",
+    "pr_completion": [],
+    "recommended_next_commands": [
+      "string"
+    ]
+  },
+  "merge --stack with a pull request": {
+    "landings": [
+      {
+        "agent_landing": "null",
+        "branch": "string",
+        "commit": "string",
+        "path_owners": "null",
+        "policy_override": "null"
+      }
+    ],
+    "merged": [
+      "string"
+    ],
+    "ok": "bool",
+    "pr_completion": [
+      {
+        "branch": "string",
+        "branch_deleted": "bool",
+        "comment": "string",
+        "commit": "string",
+        "pr": "string",
+        "retry": "null",
+        "state": "string",
+        "url": "string",
+        "why": "string"
+      }
+    ],
+    "publication": {
+      "journal": {
+        "generated_setting": "bool",
+        "push": "string",
+        "source": "string"
+      },
+      "notice": "null",
+      "push_urls": [
+        "string"
+      ],
+      "reason": "null",
+      "records": "string",
+      "remote": "string",
+      "repository": "string",
+      "visibility": "string"
+    },
     "recommended_next_commands": [
       "string"
     ]
@@ -1069,6 +1118,7 @@
     "ok": "bool",
     "path_owners": "null",
     "policy_override": "null",
+    "pr_completion": [],
     "recommended_next_commands": [
       "string"
     ],
@@ -1190,6 +1240,57 @@
       "string"
     ]
   },
+  "merge with a pull request": {
+    "agent_landing": "null",
+    "auto_pull": {
+      "skipped": [],
+      "updated": []
+    },
+    "commit": "string",
+    "head": "string",
+    "journals": [],
+    "main_before": "string",
+    "merged": "string",
+    "ok": "bool",
+    "path_owners": "null",
+    "policy_override": "null",
+    "pr_completion": [
+      {
+        "branch": "string",
+        "branch_deleted": "bool",
+        "comment": "null",
+        "commit": "string",
+        "pr": "string",
+        "retry": "string",
+        "state": "string",
+        "url": "string",
+        "why": "string"
+      }
+    ],
+    "publication": {
+      "journal": {
+        "generated_setting": "bool",
+        "push": "string",
+        "source": "string"
+      },
+      "notice": "null",
+      "push_urls": [
+        "string"
+      ],
+      "reason": "null",
+      "records": "string",
+      "remote": "string",
+      "repository": "string",
+      "visibility": "string"
+    },
+    "recommended_next_commands": [
+      "string"
+    ],
+    "stat": "string",
+    "structural": [],
+    "tree": "string",
+    "was_ready": "bool"
+  },
   "op log": {
     "ok": "bool",
     "ops": [
@@ -1218,6 +1319,110 @@
     "recommended_next_commands": [
       "string"
     ]
+  },
+  "op undo": {
+    "notes": [
+      "string"
+    ],
+    "ok": "bool",
+    "op": "string",
+    "pr_completion": [
+      {
+        "branch": "string",
+        "branch_deleted": "bool",
+        "comment": "string",
+        "commit": "string",
+        "pr": "string",
+        "retry": "null",
+        "state": "string",
+        "url": "string",
+        "why": "null"
+      }
+    ],
+    "publication": {
+      "journal": {
+        "generated_setting": "bool",
+        "push": "string",
+        "source": "string"
+      },
+      "notice": "null",
+      "push_urls": [
+        "string"
+      ],
+      "reason": "null",
+      "records": "string",
+      "remote": "string",
+      "repository": "string",
+      "visibility": "string"
+    },
+    "recommended_next_commands": [
+      "string"
+    ],
+    "undid": "number"
+  },
+  "pr sync": {
+    "branch": "string",
+    "ok": "bool",
+    "publication": {
+      "journal": {
+        "generated_setting": "bool",
+        "push": "string",
+        "source": "string"
+      },
+      "notice": "null",
+      "push_urls": [
+        "string"
+      ],
+      "reason": "null",
+      "records": "string",
+      "remote": "string",
+      "repository": "string",
+      "visibility": "string"
+    },
+    "recommended_next_commands": [
+      "string"
+    ],
+    "synced": {
+      "branch": "string",
+      "changes_requested": "bool",
+      "checks": "number",
+      "comments": "number",
+      "commits": "number",
+      "events": "number",
+      "files": "number",
+      "files_skipped": "number",
+      "head": "string",
+      "line_comments": "number",
+      "pr": {
+        "author": "string",
+        "head_branch": "string",
+        "head_repo": "string",
+        "host": "string",
+        "number": "number",
+        "repo": "string",
+        "url": "string"
+      },
+      "pr_completion": [
+        {
+          "branch": "string",
+          "branch_deleted": "bool",
+          "comment": "string",
+          "commit": "string",
+          "pr": "string",
+          "retry": "null",
+          "state": "string",
+          "url": "string",
+          "why": "string"
+        }
+      ],
+      "review_decision": "null",
+      "reviews": "number",
+      "sent": "number",
+      "state": "string",
+      "threads": "number",
+      "unsent": [],
+      "verdicts": "number"
+    }
   },
   "publication": {
     "journal": {

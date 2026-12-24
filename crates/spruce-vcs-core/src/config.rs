@@ -76,6 +76,10 @@ agent = true                # agents registered in .spruce/people.toml (role = "
                             # verified work with `spruce merge --agent`; false: only people land. Only main's own file
                             # allows it, a personal config can only say false
 
+[pr]
+close_after_merge = true    # a task with a pull request landed: comment on it with the landing commit and close it
+delete_branch_after_merge = false   # then delete its source branch too, in this repository only and while it is what landed
+
 [paths]
 rules = []                  # "<class> <pattern>", first match wins, before the built-in rules (`spruce explain PATH`):
                             # cache (cloned into new worktrees) | local (copied, never snapshotted) | hidden | source;
@@ -101,6 +105,7 @@ pub struct Config {
     pub worktree: Worktree,
     pub locks: Locks,
     pub merge: Merge,
+    pub pr: Pr,
     pub git: GitSection,
     /// `[pricing."<model>"]`: USD per million tokens, over the caller's built-in table (see usage.rs)
     pub pricing: std::collections::BTreeMap<String, crate::usage::PriceOverride>,
@@ -124,6 +129,22 @@ pub struct Merge {
 impl Default for Merge {
     fn default() -> Self {
         Merge { structural: "builtin".into(), required_approvals: 0, required_checks: vec![] }
+    }
+}
+
+/// `[pr]`: what a landing does with the task's pull request (see `pr/close.rs`).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Pr {
+    /// Comment on it with the landing commit and close it.
+    pub close_after_merge: bool,
+    /// Then delete its source branch, when that is in the same repository and still is what landed.
+    pub delete_branch_after_merge: bool,
+}
+
+impl Default for Pr {
+    fn default() -> Self {
+        Pr { close_after_merge: true, delete_branch_after_merge: false }
     }
 }
 

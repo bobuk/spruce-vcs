@@ -67,7 +67,7 @@ pub(crate) fn fetch(repo: &Repo, gh: &Gh, pr: &PrRef) -> Option<Vec<Remote>> {
 
 const MARK: &str = "<!-- spruce:";
 
-fn mark(id: &str) -> String {
+pub(super) fn mark(id: &str) -> String {
     format!("{MARK}{id} -->")
 }
 
