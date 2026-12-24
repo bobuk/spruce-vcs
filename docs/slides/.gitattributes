@@ -1,3 +1,7 @@
-# The lesson quotes a seven-character Git conflict marker verbatim.
+# The slides quote Git conflict markers word for word.
 deck.md conflict-marker-size=8
-deck.pdf binary
+evidence/session.json conflict-marker-size=8
+*.pdf binary
+*.png binary
+*.mp4 binary
+*.cast -diff

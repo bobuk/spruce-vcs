@@ -1,11 +1,13 @@
-# Recording review
+# Review of the package
 
-**Story.** The opening shows the two actual expressions before introducing the tool. A named assignment establishes which checkout owns the change. The collision excerpt follows the write and identifies add_one. The second assignment restores the increment and moves the exercise to square. The same-path clean result and the incompatible return statement answer different questions. The ending follows the server read with the README installation option and the Five minutes link.
+**What was wrong before.** The first version showed an exercise with `add_one` and `square`, answered only why one would want spruce, had no recordings, and its script was easy to miss.
 
-**Evidence.** The line-merge comparison uses the same three files as the spruce example. Record 18 exits one with markers. Record 21 returns conflicts empty and simple.py in structural. Records 22–24 identify the originating prompt, then delete scratch.txt. Records 27–28 read main from the bare server. Record numbers are zero-based in [the transcript](session.json). No comparison of speed, models or competing products is used.
+**Story.** Each clip follows or leads into a slide that says how the thing works: the trial merge, the journal, merging by declaration, the refs. The agent's slip in step 3 is found in the journal and taken back; the later question of a customer is answered from the same journal.
 
-**Voice.** Reviewed both scripts against the ten pages. The English opening addresses a reviewer choosing a version. The Russian opening frames an evening acceptance decision. Both explain the timing of the hook and use their own idiom and read holds. Chapter starts use each language's elapsed time. The narrated durations are production targets.
+**Evidence.** The scenario proves what is said: one warning after the write that names `def total`; undo that brings the exact test back and leaves `test_delivery`; the same three versions stopping `git merge-file`; both functions and all four tests on the server's `main`; `why` leading to step 6 and its request. See [replay.py](../demo/replay.py).
 
-**Style reference.** The author's public lorebook README introduces the tool with a concrete task, short headings and annotated terminal commands. The deck borrows this command-led editorial treatment. The palette and cover illustrations were designed for this video. Personal channel fit still needs the owner's judgment. [Reference at the inspected revision](https://github.com/bobuk/lorebook/blob/5277fe4e731c9e549deac4c27f6b1cabc8224aff/README.md).
+**Pictures.** The [contact sheet](overview.png) and pictures of every clip were looked at in full size. Nothing is cut off. Code on the slides is at least 17 points on a page 960 points wide; the terminal has 78 columns, and what matters stays bright while the rest is dimmed. This was judged on a screen, not on a phone.
 
-**Visual inspection.** Viewed the [exported contact sheet](overview.png), [full-size provenance slide](detail.png) and both rendered covers. The warnings and code sit inside their panels, both return expressions use distinct operators, and the dense prompt fits on one line. The final link has room below the install command. The contact sheet is for sequence review. The final physical phone check should use the PDF itself. Compare the [collision cover](../thumbnails/collision.png) and the [provenance cover](../thumbnails/provenance.png) at thumbnail size.
+**Style.** Colours and covers are those of the first version, which the owner liked. The viewer of spruce has the same ones.
+
+**Voice.** Both scripts were read against the clips, beat by beat. Times assume 2.35 words per second in Russian and 2.6 in English. Nobody has read them aloud yet.
