@@ -1,0 +1,8 @@
+format = 1
+name = "cm/prclose-01"
+author = "CM"
+created = "2026-12-24T00:01:18Z"
+base = "49f21d4c70081542357a25a0322010ef819d8d2a"
+status = "open"
+head = "b15db3e6d420f53740776d5d63dc4a6daa9de157"
+external_id = "prclose#01"
