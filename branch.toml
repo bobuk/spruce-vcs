@@ -3,9 +3,11 @@ name = "direct/security"
 author = "Grigory Bakunov"
 created = "2026-12-24T04:38:39Z"
 base = "cd26e7e5cc7c0ef51053fbe8a61ae40d21c93138"
-status = "open"
-head = "cd26e7e5cc7c0ef51053fbe8a61ae40d21c93138"
+status = "merged"
+head = "efdc35248ab7ea48be5be30a2d575b09e9537ff8"
 ready_head = "424fdbf101801eb6289b51361b50b8b695616e92"
+merged_as = "f31cf5ab319688a5e1c461e5bda35ab56fe51a37"
+merged_by = "CM <cm@localhost>"
 
 [[revisions]]
 n = 1
