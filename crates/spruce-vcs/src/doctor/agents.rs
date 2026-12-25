@@ -4,7 +4,7 @@
 use super::machine::{Compared, compared, found_program, program_of};
 use super::*;
 use crate::agent::{CLAUDE, CLAUDE_LOCAL, OLD_SKILLS, SKILL};
-use crate::agents::{Adapter, Own, codex, cursor, gemini};
+use crate::agents::{ADAPTERS, Adapter, Own, codex, cursor, gemini};
 use std::os::fd::AsRawFd;
 
 /// The agents doctor knows, with the names of their programs.
@@ -586,16 +586,16 @@ pub fn remind(cache: &Path) {
     let dirs = cwd.ancestors().find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok());
     let dirs = dirs.and_then(|d| spruce_vcs_core::gitfiles::worktree_dirs(d, &[]));
     let root = dirs.as_ref().map(|(r, _)| r.as_path());
+    let path = |a: &Adapter, dir: Option<&Path>| a.skill_dir_in(dir).ok().map(|d| d.join("SKILL.md"));
+    // the user's: of every agent `spruce agent install` knows, also those doctor does not check
     let mut old: Vec<PathBuf> = vec![];
-    for (a, _) in &AGENTS {
-        for dir in [None, root] {
-            let path = a.skill_dir_in(dir).ok().map(|d| d.join("SKILL.md"));
-            let mine = dir.is_none();
-            old.extend(path.filter(|p| !old.contains(p) && text_of(p) == Text::Old && !(mine && super::fix::renew(p))));
-            if root.is_none() {
-                break;
-            }
-        }
+    for a in std::iter::once(&CLAUDE).chain(ADAPTERS) {
+        old.extend(path(a, None).filter(|p| !old.contains(p)));
+    }
+    old.retain(|p| text_of(p) == Text::Old && !super::fix::renew(p));
+    // the project's: only told of
+    for (a, _) in AGENTS.iter().filter(|_| root.is_some()) {
+        old.extend(path(a, root).filter(|p| !old.contains(p) && text_of(p) == Text::Old));
     }
     if old.is_empty() {
         return;
@@ -603,7 +603,7 @@ pub fn remind(cache: &Path) {
     let now = test_value("now").unwrap_or_else(|| {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
     });
-    // only what an agent that is used here reads
+    // only what an agent that is used here reads, of those `--fix` handles
     let found = look(root);
     let used = |a: &Found, p: &Path| {
         a.skills.iter().any(|s| s.path == p && s.state == Text::Old && (a.is_here() || a.installed_in(s.scope)))

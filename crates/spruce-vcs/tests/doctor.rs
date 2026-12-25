@@ -1846,6 +1846,38 @@ fn an_ordinary_command_renews_the_old_instructions_of_the_user() {
 }
 
 #[test]
+fn an_ordinary_command_renews_the_old_instructions_of_antigravity_too() {
+    let w = World::new().with_agents();
+    install(&w, "antigravity", "--global");
+    install(&w, "antigravity", "");
+    let name = ".gemini/config/skills/spruce/SKILL.md";
+    let (path, project) = (w.home.join(name), w.app.join(".agents/skills/spruce/SKILL.md"));
+    let now = read(&path);
+    let log = || assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 0, "`spruce doctor --fix` does not handle it");
+    std::fs::write(&path, OLD).unwrap();
+    w.spruce(&w.app, &["--json", "log"]);
+    assert_eq!(read(&path), OLD);
+    log();
+    assert_eq!((read(&path), read(&project)), (now.clone(), now));
+    let beside = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+    assert_eq!(beside, 1, "no copy and no temporary file");
+    // one that was changed by hand, one git tracks and a link stay, and nothing is said
+    let mine = format!("{OLD}mine");
+    std::fs::write(&path, &mine).unwrap();
+    log();
+    assert_eq!(read(&path), mine);
+    std::fs::write(&path, OLD).unwrap();
+    w.git(&w.home, &["init", "-q"]);
+    w.git(&w.home, &["add", "-f", name]);
+    log();
+    assert_eq!(read(&path), OLD);
+    w.git(&w.home, &["rm", "-q", "--cached", name]);
+    kept_elsewhere(&w, &path, "antigravity.md");
+    log();
+    assert!(path.is_symlink() && read(&path) == OLD);
+}
+
+#[test]
 fn a_reminder_once_a_day() {
     let mut w = World::new().with_agents();
     install(&w, "claude", "--global");

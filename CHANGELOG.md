@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Antigravity's instructions stay current by themselves too.** An ordinary command now also replaces the copy of
+  `spruce agent install antigravity --global` that an older spruce installed and nobody changed.
+
 ## 0.11.0
 
 - **The instructions of agents stay current by themselves.** An ordinary command (not with `--json`, in hooks or in merge
