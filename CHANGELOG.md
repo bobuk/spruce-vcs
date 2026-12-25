@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
 
 - **The instructions of agents stay current by themselves.** An ordinary command (not with `--json`, in hooks or in merge
   drivers) replaces your own copy (`spruce agent install … --global`) that an older spruce installed and nobody changed. A

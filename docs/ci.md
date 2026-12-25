@@ -86,7 +86,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # optional: the action deepens a shallow clone itself
-      - uses: bobuk/spruce-vcs@v0.10.0 # a release tag (or a commit sha)
+      - uses: bobuk/spruce-vcs@v0.11.0 # a release tag (or a commit sha)
         with:
           version: latest # or the number of a release
 ```

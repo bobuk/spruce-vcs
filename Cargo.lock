@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "spruce-vcs"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "blindrelay",
  "chrono",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "spruce-vcs-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "gix-glob",
@@ -1966,7 +1966,7 @@ dependencies = [
 
 [[package]]
 name = "spruce-vcs-merge"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "spruce-vcs-py"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "pyo3",
  "serde",
@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "spruce-vcs-web"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "blindrelay",
  "chrono",
