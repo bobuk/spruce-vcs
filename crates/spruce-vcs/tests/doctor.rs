@@ -1808,12 +1808,51 @@ fn reminders(out: &Output) -> usize {
     err.lines().filter(|l| l.contains(REMINDER)).count()
 }
 
+/// Instructions a person keeps elsewhere: a link to them is left alone, so they stay old.
+fn kept_elsewhere(w: &World, path: &Path, name: &str) {
+    let real = w.root.join(name);
+    std::fs::rename(path, &real).unwrap();
+    std::os::unix::fs::symlink(real, path).unwrap();
+}
+
+#[test]
+fn an_ordinary_command_renews_the_old_instructions_of_the_user() {
+    let w = World::new().with_agents();
+    install(&w, "claude", "--global");
+    install(&w, "codex", "--global");
+    install(&w, "cursor", "");
+    let (one, shared, project) = (w.home.join(AGENTS[0].2), w.home.join(AGENTS[1].2), w.app.join(AGENTS[3].2));
+    let now = read(&one);
+    let mine = format!("{OLD}mine");
+    std::fs::write(&one, OLD).unwrap();
+    std::fs::write(&shared, &mine).unwrap();
+    // what programs read changes nothing
+    w.spruce(&w.app, &["--json", "log"]);
+    assert_eq!(read(&one), OLD);
+    assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 0);
+    assert_eq!((read(&one), read(&shared)), (now.clone(), mine), "one that was changed by hand stays");
+    let beside = std::fs::read_dir(one.parent().unwrap()).unwrap().count();
+    assert_eq!(beside, 1, "no copy and no temporary file");
+    // those of a project are its files: only said
+    std::fs::write(&project, OLD).unwrap();
+    assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 1);
+    assert_eq!(read(&project), OLD);
+    // and what git tracks is the person's to commit, also at home
+    w.git(&w.home, &["init", "-q"]);
+    std::fs::write(&one, OLD).unwrap();
+    w.git(&w.home, &["add", "-f", AGENTS[0].2]);
+    w.spruce(&w.app, &["log"]);
+    assert_eq!(read(&one), OLD);
+}
+
 #[test]
 fn a_reminder_once_a_day() {
     let mut w = World::new().with_agents();
     install(&w, "claude", "--global");
     install(&w, "codex", "--global");
     let (one, shared) = (w.home.join(AGENTS[0].2), w.home.join(AGENTS[1].2));
+    kept_elsewhere(&w, &one, "one.md");
+    kept_elsewhere(&w, &shared, "shared.md");
     let day = 24 * 60 * 60;
     let at = |w: &mut World, t: u64| w.set("SPRUCE_TEST_DOCTOR", format!("now={t}"));
     at(&mut w, 1_800_000_000);
@@ -1869,8 +1908,12 @@ fn a_reminder_once_a_day() {
     assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 0);
     // after the update there is nothing to say
     at(&mut w, 1_800_000_000 + 3 * day);
-    w.fix();
+    for p in [&one, &shared] {
+        std::fs::remove_file(p).unwrap();
+        std::fs::write(p, OLD).unwrap();
+    }
     assert_eq!(reminders(&w.spruce(&w.app, &["log"])), 0);
+    assert!(read(&one) != OLD && read(&shared) != OLD);
 }
 
 #[test]
@@ -1896,6 +1939,7 @@ fn a_reminder_that_cannot_be_noted_changes_nothing() {
     let mut w = World::new().with_agents();
     install(&w, "claude", "--global");
     let good = w.spruce(&w.app, &["log"]);
+    kept_elsewhere(&w, &w.home.join(AGENTS[0].2), "one.md");
     std::fs::write(w.home.join(AGENTS[0].2), OLD).unwrap();
     // the folder for it is a file
     std::fs::write(w.root.join("file"), "").unwrap();

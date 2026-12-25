@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The instructions of agents stay current by themselves.** An ordinary command (not with `--json`, in hooks or in merge
+  drivers) replaces your own copy (`spruce agent install … --global`) that an older spruce installed and nobody changed. A
+  project's copy, a link, a file git tracks and one changed by hand stay; the reminder once a day is now about those.
 - **The viewer on a phone, without an open port.** `spruce serve relay` and the page **Phone** («Доступ с телефона») of the local
   viewer give paired devices the same pages through a [blindrelay](https://github.com/bobuk/blindrelay) service, encrypted from
   end to end. Off by default ([how](docs/teamwork.md#the-viewer-on-a-phone)).

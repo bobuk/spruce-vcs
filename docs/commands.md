@@ -84,8 +84,9 @@ comes with the command that stops that one.
 Exit codes: 0 with nothing worse than warnings, 6 when everything in the way is the network or a login, 1 otherwise. The
 report is complete in each case. For `--json` see [docs/json.md](json.md#spruce-doctor).
 
-Other commands remind you, at most once a day for each installation, when the instructions of an agent are from an older
-spruce: one line on stderr, never with `--json`, in hooks or in merge drivers.
+Other commands keep your own instructions of agents (`--global`) current by themselves: a copy an older spruce installed
+and nobody changed is replaced. A project's copy, a link and a file git tracks stay; of those they remind you, at most once
+a day for each installation: one line on stderr. Neither happens with `--json`, in hooks or in merge drivers.
 
 ### Working on a task
 

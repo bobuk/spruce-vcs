@@ -578,8 +578,9 @@ fn duplicate(f: &Facts, a: &Found, places: &[&Hooks]) -> Check {
 /// How long a reminder is enough.
 const AGAIN: u64 = 24 * 60 * 60;
 
-/// On an ordinary command: say on stderr, at most once a day for an installation, that the instructions of an agent are
-/// those of an older spruce. Only their files are read; whatever goes wrong is nobody's concern.
+/// On an ordinary command: instructions an older spruce installed for this user, and nobody changed, become those of this
+/// one ([`super::fix::renew`]). Of the ones that stay old (a project's, a link, a file git tracks) it says on stderr, at
+/// most once a day for an installation, that they are. Whatever goes wrong is nobody's concern.
 pub fn remind(cache: &Path) {
     let cwd = crate::cwd();
     let dirs = cwd.ancestors().find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok());
@@ -589,7 +590,8 @@ pub fn remind(cache: &Path) {
     for (a, _) in &AGENTS {
         for dir in [None, root] {
             let path = a.skill_dir_in(dir).ok().map(|d| d.join("SKILL.md"));
-            old.extend(path.filter(|p| !old.contains(p) && text_of(p) == Text::Old));
+            let mine = dir.is_none();
+            old.extend(path.filter(|p| !old.contains(p) && text_of(p) == Text::Old && !(mine && super::fix::renew(p))));
             if root.is_none() {
                 break;
             }

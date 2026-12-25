@@ -163,6 +163,12 @@ fn instructions(path: &Path) -> Done {
     write(path, SKILL.as_bytes())
 }
 
+/// Instructions of an older spruce for this user, by themselves: true when they are current now. No copy is made, as their
+/// text is one spruce wrote. What `--fix` leaves alone stays here too.
+pub fn renew(path: &Path) -> bool {
+    free(path).is_ok() && text_of(path) == Text::Old && setup::replace(path, SKILL.as_bytes()).is_ok()
+}
+
 fn hooks(f: &Facts, a: &Adapter, path: &Path) -> Done {
     free(path)?;
     let now = agents::Hooks { scope: "", path: path.into(), state: state_of(a, path) };
