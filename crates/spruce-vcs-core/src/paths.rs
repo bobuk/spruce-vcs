@@ -184,6 +184,24 @@ pub fn is_secret(path: &[u8], is_dir: bool) -> bool {
     named.iter().any(|p| glob_matches(p, path, is_dir)) && !not.iter().any(|p| glob_matches(p, path, is_dir))
 }
 
+/// The pattern that names the ordinary `*.env` file `path` (relative to the root) and nothing else: `/<path>`. The
+/// only kind of secret name safe mode lets a rule of the project take back (see `safe.rs`). `None`: another kind of
+/// secret name too (`.env`, `.env.*`, a key, below `.ssh`, ..., in any case), or a path that no pattern says literally.
+pub(crate) fn exact_env_pattern(path: &str) -> Option<String> {
+    let literal = !path.chars().any(|c| matches!(c, '*' | '?' | '[' | ']' | '\\' | '\u{fffd}') || c.is_control());
+    if !literal || !path.ends_with(".env") || path.split('/').any(|c| matches!(c, "" | "." | "..")) {
+        return None;
+    }
+    let lower = path.to_ascii_lowercase();
+    let lower = lower.as_bytes();
+    let below_secret = lower.iter().enumerate().any(|(i, c)| *c == b'/' && is_secret(&lower[..i], true));
+    static OTHERS: OnceLock<Vec<Pattern>> = OnceLock::new();
+    let others =
+        OTHERS.get_or_init(|| globs(&SECRET_FILES.iter().copied().filter(|p| *p != "*.env").collect::<Vec<_>>()));
+    let other = others.iter().any(|p| glob_matches(p, lower, false));
+    (!below_secret && !other).then(|| format!("/{path}"))
+}
+
 impl PathRule {
     /// `"<class> <pattern>"`.
     pub fn parse(text: &str, origin: Origin) -> std::result::Result<PathRule, String> {
@@ -222,6 +240,12 @@ impl PathRule {
 #[serde(default)]
 struct Section {
     rules: Vec<String>,
+}
+
+/// `[paths] rules` of one config file; none when they are not a list of texts, as for [`PathRules::lenient`].
+pub(crate) fn own_rules(config: &toml::Value) -> Vec<String> {
+    let section = config.get("paths").and_then(|v| v.clone().try_into::<Section>().ok());
+    section.unwrap_or_default().rules
 }
 
 /// What decided a path's class.
@@ -313,6 +337,26 @@ impl PathRules {
         }
         rules.extend(built_in.rules);
         (PathRules { rules, exempt: Default::default() }, bad)
+    }
+
+    /// These rules with `own` in the place of those of `[paths] rules`.
+    pub(crate) fn with_own(&self, own: &[String]) -> PathRules {
+        let origin = || Origin::Config { file: PathBuf::from(crate::config::PATH), line: None };
+        let own = own.iter().filter_map(|r| PathRule::parse(r, origin()).ok());
+        let rest = self.rules.iter().filter(|r| !matches!(r.origin, Origin::Config { .. })).cloned();
+        PathRules { rules: own.chain(rest).collect(), exempt: self.exempt.clone() }
+    }
+
+    /// The rule that decides the class of the file `path` is `source <pattern>` of `[paths] rules`, exactly.
+    pub(crate) fn decided_by_source(&self, path: &str, pattern: &str) -> bool {
+        self.classify(path, false).rule.map(|r| &self.rules[r]).is_some_and(|r| {
+            r.class == Class::Source && r.pattern == pattern && matches!(r.origin, Origin::Config { .. })
+        })
+    }
+
+    /// No folder on the way to `path` has a class other than `source`: a rule for the path itself can count.
+    pub(crate) fn reaches(&self, path: &str) -> bool {
+        path.rsplit_once('/').is_none_or(|(dir, _)| self.classify(dir, true).class == Class::Source)
     }
 
     /// Fill in the config lines the project's rules are on: the first line of `.spruce/config.toml` under `root`, or

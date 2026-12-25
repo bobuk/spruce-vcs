@@ -1190,3 +1190,251 @@ fn the_page_names_the_limits() {
         assert!(text.contains(must), "docs/privacy.md, Safe mode: {must:?}");
     }
 }
+
+// ---- the project's own rule for one `*.env` file ------------------------------------------------------------------
+
+impl World {
+    /// The project's config with these rules for paths.
+    fn rules(&self, rules: &[&str]) {
+        let config = self.a.join(".spruce/config.toml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        let (head, rest) = text.split_once("[paths]\nrules = ").expect("[paths] of a new config");
+        let rest = rest.split_once(']').unwrap().1;
+        std::fs::write(&config, format!("{head}[paths]\nrules = {}{rest}", json!(rules))).unwrap();
+    }
+
+    /// `spruce safe check` as text and as JSON, which say the same: (exit code, text, `safe`).
+    fn check(&self, history: bool) -> (i32, String, Value) {
+        let args = if history { &["safe", "check", "--history"][..] } else { &["safe", "check"] };
+        let text = self.run(args).silent();
+        let json = self.run(&[&["--json"], args].concat()).silent();
+        assert_eq!(text.code, json.code, "{}{}", text.err, json.out);
+        (text.code, format!("{}{}", text.out, text.err), json.json()["safe"].clone())
+    }
+}
+
+/// What `safe.source_exemptions` has for these files.
+fn exempt(paths: &[&str]) -> Value {
+    let one = |p: &&str| json!({ "path": p, "rule": format!("source /{p}"), "config": ".spruce/config.toml" });
+    paths.iter().map(one).collect()
+}
+
+#[test]
+fn exact_source_cli_and_history() {
+    let w = World::new();
+    w.personal("safe = true\n");
+    let first = |v: &Value| (v["safe"]["findings"][0]["path"].clone(), v["safe"]["findings"][0]["rule"].clone());
+    let name = (json!("release.env"), json!("path/secret-file"));
+    let secret = (json!("release.env"), json!("secret/github-token"));
+    // refused by its name, and told what would help
+    w.write("release.env", "VERSION=1.0.0\n");
+    let v = w.refused(&["commit"]);
+    assert_eq!(first(&v), name);
+    let said = v["safe"]["findings"][0]["remediation"].as_str().unwrap();
+    assert!(said.contains("\"source /release.env\" first in [paths] rules of .spruce/config.toml"), "{said}");
+    let (code, _, v) = w.check(false);
+    assert_eq!((code, &v["source_exemptions"]), (1, &json!([])));
+    // the rule and a token in one change
+    w.rules(&["source /release.env", "source /version.env"]);
+    w.write("release.env", format!("T={}\n", token()));
+    assert_eq!(first(&w.refused(&["commit"])), secret);
+    let (code, text, v) = w.check(false);
+    assert_eq!((code, &v["status"], &v["source_exemptions"]), (1, &json!("findings"), &exempt(&["release.env"])));
+    assert_eq!(v["findings"].as_array().unwrap().len(), 1, "{v:#}");
+    let line = "release.env: name allowed by \"source /release.env\" in .spruce/config.toml";
+    assert!(text.contains(line), "{text}");
+    // other bytes in the index than in the worktree
+    w.git(&["add", "release.env"]);
+    w.write("release.env", "VERSION=1.0.0\n");
+    let (code, _, v) = w.check(false);
+    assert_eq!((code, &v["findings"][0]["rule"]), (1, &secret.1));
+    w.write("n.txt", "n\n");
+    assert_eq!(first(&w.refused(&["commit", "n.txt"])), secret);
+    w.git(&["add", "release.env"]);
+    // clean: committed and pushed, and reported without being a finding
+    w.write("version.env", "BUILD=7\n");
+    for history in [false, true] {
+        let (code, text, v) = w.check(history);
+        assert_eq!((code, &v["status"], &v["findings"]), (0, &json!("clean"), &json!([])), "{v:#}");
+        assert_eq!(v["source_exemptions"], exempt(&["release.env", "version.env"]), "{v:#}");
+        assert!(text.contains("clean: ") && text.contains(line), "{text}");
+        assert!(!text.contains("BUILD") && !v.to_string().contains("BUILD"), "a value of the file: {text} {v}");
+        w.ok(&["commit"]);
+        w.ok(&["push"]);
+    }
+    assert_eq!(w.env.git(&w.remote, &["show", "t1:release.env"]), "VERSION=1.0.0");
+    // the history shows who said so, and the rules of now decide about it
+    let log = ["log", "-p", "-S", "source /release.env", "--format=%s", "t1", "--", ".spruce/config.toml"];
+    assert!(w.git(&log).lines().any(|l| l.starts_with('+') && l.contains("source /release.env")));
+    w.write("release.env", "VERSION=1.0.1\n");
+    w.ok(&["commit"]);
+    w.write("release.env", "VERSION=1.0.2\n");
+    w.rules(&["source /version.env"]);
+    assert_eq!(first(&w.refused(&["commit"])), name);
+    assert_eq!(first(&w.refused(&["push"])), name);
+    let (code, _, v) = w.check(true);
+    assert_eq!((code, &v["source_exemptions"]), (1, &exempt(&["version.env"])));
+    assert!(v["findings"].as_array().unwrap().iter().all(|f| (&f["path"], &f["rule"]) == (&name.0, &name.1)), "{v:#}");
+    w.rules(&["source /release.env", "source /version.env"]);
+    assert_eq!(w.check(true).0, 0);
+    // a token in an old commit, made by hand: the push of the clean tip is refused, and nothing is sent
+    w.write("release.env", format!("T={}\n", token()));
+    w.git(&["commit", "-qam", "by hand"]);
+    let bad = w.git(&["rev-parse", "HEAD"]);
+    w.write("release.env", "VERSION=1.0.3\n");
+    w.ok(&["commit"]);
+    let v = w.refused(&["push"]);
+    assert_eq!(first(&v), secret);
+    assert_eq!(w.check(false).0, 0);
+    let (code, text, v) = w.check(true);
+    assert_eq!((code, &v["source_exemptions"]), (1, &exempt(&["release.env", "version.env"])));
+    assert!(bad.starts_with(v["findings"][0]["revision"].as_str().unwrap()) && text.contains(line), "{v:#} {text}");
+    w.git(&["reset", "-q", "--hard", "HEAD~2"]);
+
+    // a name with a token in it is masked wherever it is shown, and no rule is made of it
+    let odd = format!("{}.env", token());
+    w.write(&odd, "x\n");
+    w.rules(&[]);
+    let (code, _, v) = w.check(false);
+    assert_eq!(code, 1);
+    assert!(
+        v["findings"].as_array().unwrap().iter().all(|f| !f["remediation"].as_str().unwrap().contains("source /["))
+    );
+    w.rules(&[&format!("source /{odd}")]);
+    let (code, _, v) = w.check(false);
+    let all: Vec<_> = v["findings"].as_array().unwrap().iter().filter(|f| f["path"] == "[hidden]").collect();
+    assert!(code == 1 && all.len() == 1 && all[0]["rule"] == secret.1, "{v:#}");
+    assert_eq!(v["source_exemptions"], exempt(&["[hidden]"]));
+}
+
+#[test]
+fn exact_source_documentation_contract() {
+    let read = |p: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(p)).unwrap();
+    let one_line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let between = |t: &str, from: &str, to: &str| {
+        let rest = t.split_once(from).unwrap_or_else(|| panic!("no {from:?}")).1.to_string();
+        rest.split_once(to).map_or(rest.clone(), |(a, _)| a.to_string())
+    };
+    let privacy = between(&read("docs/privacy.md"), "\n### An `.env` file that holds no secrets\n", "\n### ");
+    let paths = between(&read("docs/configuration.md"), "\n## Path classes\n", "\n## ");
+    let w = World::new();
+    // the rules in `backticks` of a cell
+    let spans = |cell: &str| -> Vec<String> { cell.split('`').skip(1).step_by(2).map(String::from).collect() };
+    let rows = |t: &str, rule: usize| -> Vec<Vec<String>> {
+        let cells = |l: &str| l.trim_matches('|').split('|').map(|c| c.trim().to_string()).collect::<Vec<_>>();
+        t.lines()
+            .filter(|l| l.starts_with("| "))
+            .map(cells)
+            .filter(|c| c[rule].contains("`source /") || c[rule].contains("`source "))
+            .collect()
+    };
+    let findings = |files: &[&str]| -> Value {
+        files.iter().for_each(|f| w.write(f, "VERSION=1\n"));
+        let v = w.check(false).2;
+        files.iter().for_each(|f| std::fs::remove_file(w.a.join(f)).unwrap());
+        v
+    };
+
+    // every row of both tables does what it says
+    let files = ["release.env", "deploy/release.env", ".env", ".env.prod", "server.pem", ".ssh/x.env"];
+    let mut tried = 0;
+    for row in rows(&privacy, 0) {
+        for rule in spans(&row[0]) {
+            w.rules(&[&rule]);
+            let want = if row[1].starts_with("nothing") { json!([]) } else { exempt(&[&spans(&row[1])[0]]) };
+            let v = findings(&files);
+            assert_eq!(v["source_exemptions"], want, "{rule}");
+            let left = files.len() - want.as_array().unwrap().len();
+            assert_eq!(v["findings"].as_array().unwrap().len(), left, "{rule}: {v:#}");
+            tried += 1;
+        }
+    }
+    assert_eq!(tried, 13, "the rules of docs/privacy.md");
+    let files = ["config/dev.env", ".env", "config/server.key"];
+    let mut tried = 0;
+    // (the first table there is about the classes)
+    for row in rows(&paths, 1) {
+        for rule in spans(&row[1]) {
+            let own = row[0] == "`.spruce/config.toml`";
+            w.rules(
+                if own { std::slice::from_ref(&rule) } else { &[] }
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+            );
+            w.personal(&if own { String::new() } else { format!("[paths]\nrules = [\"{rule}\"]\n") });
+            let want = if row[2].starts_with("takes") { exempt(&["config/dev.env"]) } else { json!([]) };
+            assert_eq!(findings(&files)["source_exemptions"], want, "{rule}, {}", row[0]);
+            tried += 1;
+        }
+    }
+    assert_eq!(tried, 8, "the rules of docs/configuration.md");
+    w.personal("");
+
+    // the examples
+    let example = |t: &str| -> Vec<String> {
+        let block = between(t, "```toml\n", "```");
+        let v: toml::Table = toml::from_str(&block).unwrap();
+        v["paths"]["rules"].as_array().unwrap().iter().map(|r| r.as_str().unwrap().to_string()).collect()
+    };
+    for (page, files) in [(&privacy, &["deploy/version.env", "release.env"][..]), (&paths, &["config/dev.env"])] {
+        w.rules(&example(page).iter().map(String::as_str).collect::<Vec<_>>());
+        let v = findings(files);
+        assert_eq!((&v["status"], &v["source_exemptions"]), (&json!("clean"), &exempt(files)));
+    }
+
+    // the commands that show a new rule: at once, and once it is committed
+    w.rules(&["source /release.env"]);
+    let block = between(&privacy, "```sh\n", "```");
+    let shows: Vec<bool> = block
+        .lines()
+        .map(|command| {
+            if command.starts_with("git log") {
+                w.ok(&["commit"]);
+            }
+            let out = w.env.cmd("sh", &w.a, &["-c", command]).output().unwrap();
+            assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
+            let out = String::from_utf8(out.stdout).unwrap();
+            out.lines().any(|l| l.starts_with("+rules = ") && l.contains("source /release.env"))
+        })
+        .collect();
+    assert_eq!(shows, [true, true], "{block}");
+
+    // what must be told
+    let (privacy, paths) = (one_line(&privacy), one_line(&paths));
+    for must in [
+        "Only the name is let through",
+        "The content, the format and the size of the file are looked at as before",
+        "adds the rule together with a token or a private key in the file is refused",
+        "Only the project can say it",
+        "that git tracks the file already lets nothing through",
+        "go by the config in the worktree now, not by the one each commit had",
+        "A secret in an old version of the file is found either way",
+        "spruce cannot prove who wrote it",
+        "`safe.source_exemptions`",
+    ] {
+        assert!(privacy.contains(must), "docs/privacy.md: {must:?}");
+    }
+    for must in [
+        "Its content is still looked at",
+        "`--history` goes by the rules of now",
+        "cannot prove who wrote a rule",
+        "privacy.md#an-env-file-that-holds-no-secrets",
+    ] {
+        assert!(paths.contains(must), "docs/configuration.md: {must:?}");
+    }
+    let changes = read("CHANGELOG.md");
+    let entry =
+        changes.split("\n- **").find(|e| e.starts_with("Safe mode takes an `.env` file")).expect("CHANGELOG.md");
+    let entry = one_line(entry);
+    for must in
+        ["source /release.env", "safe.source_exemptions", "project_path_rules", "**CM**", "are looked at as before"]
+    {
+        assert!(entry.contains(must), "CHANGELOG.md: {must:?}");
+    }
+    let json = read("docs/json.md");
+    for field in ["", "[].path", "[].rule", "[].config"] {
+        assert!(json.contains(&format!("| `safe.source_exemptions{field}` |")), "docs/json.md: {field}");
+    }
+}

@@ -109,7 +109,10 @@ pub fn cmd(repo: Result<Repo>, cmd: &SafeCmd) -> Result<Out> {
         }
         let mut e = safe::scrub_error(e);
         let failure = json!({ "what": e.slug, "reason": e.message });
-        let safe = json!({ "status": "inspection_failed", "history": history, "findings": [], "failures": [failure] });
+        let safe = json!({
+            "status": "inspection_failed", "history": history, "findings": [], "failures": [failure],
+            "source_exemptions": [],
+        });
         match &mut e.data {
             Value::Object(o) => {
                 o.insert("safe".into(), safe);

@@ -5,7 +5,7 @@
 use super::history::{self, Placed};
 use super::quarantine::Quarantine;
 use super::stage::Private;
-use super::{BLOCKED, Batch, Guard, NOT_INSPECTED, Policy, Report, Stats, Status};
+use super::{BLOCKED, Batch, Guard, NOT_INSPECTED, Policy, Report, SourceExemption, Stats, Status};
 use crate::error::{Error, GENERAL, INTEGRITY, Result};
 use crate::git::Git;
 use crate::journal::{self, Event};
@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub struct Audit {
     pub report: Report,
+    /// The files whose names only a `source /<path>` rule of the project lets through, each once; they are no
+    /// findings.
+    pub source_exemptions: Vec<SourceExemption>,
     /// The history was walked, not the worktree.
     pub history: bool,
     /// Refs walked (`HEAD` with them, and every session of a journal kept in ordinary files); 0 for the worktree.
@@ -28,10 +31,12 @@ pub struct Audit {
 }
 
 impl Audit {
-    /// `{safe: {status, findings, failures, history, refs, bytes_inspected, contents_inspected, checks_reused}}`
+    /// `{safe: {status, findings, failures, source_exemptions, history, refs, bytes_inspected, contents_inspected,
+    /// checks_reused}}`
     pub fn json(&self) -> serde_json::Value {
         let mut v = self.report.json();
         if let (Some(o), Ok(serde_json::Value::Object(stats))) = (v.as_object_mut(), serde_json::to_value(self.stats)) {
+            o.insert("source_exemptions".into(), json!(self.source_exemptions));
             o.insert("history".into(), json!(self.history));
             o.insert("refs".into(), json!(self.refs));
             o.extend(stats);
@@ -43,14 +48,20 @@ impl Audit {
     pub fn out(&self) -> Result<crate::Out> {
         let what = if self.history { format!("the history of {} refs", self.refs) } else { "the worktree".into() };
         let (found, failed) = (self.report.findings.len(), self.report.failures.len());
+        let exempt = self.source_exemptions.iter();
+        let exempt: Vec<String> =
+            exempt.map(|e| format!("  {}: name allowed by \"{}\" in {}", e.path, e.rule, e.config)).collect();
         let (slug, code, head) = match self.report.status() {
-            Status::Clean => return Ok(crate::Out::new(format!("clean: {what}"), self.json())),
+            Status::Clean => {
+                let lines = [vec![format!("clean: {what}")], exempt].concat();
+                return Ok(crate::Out::new(lines.join("\n"), self.json()));
+            }
             Status::Findings => (BLOCKED, GENERAL, format!("{found} finding(s) in {what}")),
             Status::InspectionFailed => {
                 (NOT_INSPECTED, INTEGRITY, format!("{failed} thing(s) in {what} not inspected, {found} finding(s)"))
             }
         };
-        let lines: Vec<String> = self.report.lines().into_iter().map(|l| format!("  {l}")).collect();
+        let lines: Vec<String> = self.report.lines().into_iter().map(|l| format!("  {l}")).chain(exempt).collect();
         Err(Error::new(code, slug, format!("{head}\n{}", lines.join("\n"))).data(self.json()))
     }
 }
@@ -71,8 +82,9 @@ impl Repo {
             candidates(self, &git, &mut batch)?;
             0
         };
+        let source_exemptions = batch.source_exemptions();
         let report = batch.report();
-        Ok(Audit { report, history, refs, stats: guard.stats() })
+        Ok(Audit { report, source_exemptions, history, refs, stats: guard.stats() })
     }
 }
 

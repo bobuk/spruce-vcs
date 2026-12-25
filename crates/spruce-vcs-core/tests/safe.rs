@@ -3505,3 +3505,316 @@ fn a_later_step_is_asked_about_what_is_rarely_wrong_too() {
     let landing = r.op_log(None).unwrap().into_iter().find(|o| o.op == "merge").unwrap().seq;
     w.refused(|| r.op_undo(Some(landing), false));
 }
+
+// ---- the project's own rule for one `*.env` file -----------------------------------------------------------------
+
+/// `[paths] rules` of a config file.
+fn path_rules(rules: &[&str]) -> String {
+    format!("\n[paths]\nrules = {}\n", json!(rules))
+}
+
+impl World {
+    /// The project's config with these rules for paths.
+    fn project(&self, rules: &[&str]) {
+        let config = DEFAULT_CONFIG.replace("[paths]\nrules = []", &format!("[paths]\nrules = {}", json!(rules)));
+        assert!(rules.is_empty() || config != DEFAULT_CONFIG);
+        self.write(".spruce/config.toml", config);
+    }
+
+    /// (path, rule) of the findings of `spruce safe check` now, and the paths let through by a rule of the project.
+    fn checked(&self, history: bool) -> (Vec<(String, String)>, Vec<String>) {
+        let a = self.off_or_on().safe_check(history).unwrap();
+        assert!(a.report.failures.is_empty(), "{:?}", a.report.failures);
+        let found = a.report.findings.into_iter().map(|f| (f.path.or(f.record).unwrap(), f.rule)).collect();
+        for e in &a.source_exemptions {
+            assert_eq!((&e.rule, e.config.as_str()), (&format!("source /{}", e.path), ".spruce/config.toml"));
+        }
+        (found, a.source_exemptions.into_iter().map(|e| e.path).collect())
+    }
+}
+
+fn secret_name(path: &str) -> (String, String) {
+    (path.to_string(), "path/secret-file".to_string())
+}
+
+#[test]
+fn exact_source_policy_matrix() {
+    let w = World::new();
+    // (the files, the project's rules, the files of them that pass)
+    type Case<'a> = (&'a [&'a str], &'a [&'a str], &'a [&'a str]);
+    let cases: &[Case] = &[
+        // one file each, from the root, and none of its namesakes
+        (
+            &["release.env", "version.env"],
+            &["source /release.env", "source /version.env"],
+            &["release.env", "version.env"],
+        ),
+        (&["release.env", "sub/release.env", "version.env"], &["source /release.env"], &["release.env"]),
+        (&["release.env", "conf/release.env"], &["source /conf/release.env"], &["conf/release.env"]),
+        (&["Release.env"], &["source /release.env"], &[]),
+        (&["release.env"], &["source /Release.env"], &[]),
+        (
+            &["my release.env", "a{b}!.env"],
+            &["source /my release.env", "source /a{b}!.env"],
+            &["a{b}!.env", "my release.env"],
+        ),
+        // rules that say more, less or something else
+        (&["release.env"], &[], &[]),
+        (&["release.env"], &["source *.env"], &[]),
+        (&["release.env"], &["source /*.env"], &[]),
+        (&["release.env"], &["source /release.en?"], &[]),
+        (&["release.env"], &["source /[r]elease.env"], &[]),
+        (&["release.env"], &["source /release\\.env"], &[]),
+        (&["release.env"], &["source /release.env/"], &[]),
+        (&["release.env"], &["source release.env"], &[]),
+        (&["release.env"], &["source secret"], &[]),
+        (&["release.env"], &["source /./release.env", "source /x/../release.env", "source //release.env"], &[]),
+        (&["config/release.env"], &["source config/"], &[]),
+        (&["config/release.env"], &["source /config/"], &[]),
+        (&["config/release.env"], &["source config/release.env"], &[]),
+        (&["config/release.env"], &["source /config//release.env", "source /config/./release.env"], &[]),
+        // (a name that is itself a pattern has no literal rule)
+        (&["a[b].env", "a*.env"], &["source /a[b].env", "source /a*.env"], &[]),
+        // the first rule that matches decides
+        (&["release.env"], &["source *.env", "source /release.env"], &[]),
+        (&["release.env"], &["source /release.env", "hidden *.env"], &["release.env"]),
+        (&["release.env"], &["hidden *.env", "source /release.env"], &[]),
+        // and so does a folder on the way
+        (&["config/release.env"], &["hidden config/", "source /config/release.env"], &[]),
+        (&["config/release.env"], &["source /config/release.env", "hidden config/"], &[]),
+        (
+            &["config/release.env"],
+            &["source config/", "hidden config/", "source /config/release.env"],
+            &["config/release.env"],
+        ),
+        (&["dist/release.env"], &["source /dist/release.env"], &[]),
+        (&["dist/release.env"], &["source /dist/", "source /dist/release.env"], &["dist/release.env"]),
+    ];
+    for (files, rules, pass) in cases {
+        w.project(rules);
+        files.iter().for_each(|f| w.write(f, "VERSION=1.2.3\n"));
+        let (found, exempt) = w.checked(false);
+        let mut want: Vec<_> = files.iter().filter(|f| !pass.contains(f)).map(|f| secret_name(f)).collect();
+        want.sort();
+        assert_eq!(found, want, "{rules:?}");
+        assert_eq!(exempt, *pass, "{rules:?}");
+        files.iter().for_each(|f| std::fs::remove_file(w.dir.join(f)).unwrap());
+    }
+
+    // every other name of a secret stays one, whatever rule names it, and in any case
+    let kept = [
+        ".env",
+        ".ENV",
+        "sub/.env",
+        ".env.local",
+        ".Env.Prod",
+        ".env.env",
+        "RELEASE.ENV",
+        ".envrc",
+        "a.pem",
+        "a.KEY",
+        "a.p12",
+        "a.pfx",
+        "a.jks",
+        "a.keystore",
+        "id_rsa",
+        "ID_RSA.env",
+        "id_dsa.env",
+        "id_ecdsa",
+        "id_ed25519.env",
+        ".npmrc",
+        ".pypirc",
+        ".netrc",
+        "_netrc",
+        ".git-credentials",
+        ".htpasswd",
+        "credentials.json",
+        ".aws/x.env",
+        ".ssh/deep/x.env",
+        ".gnupg/x.env",
+        "sub/.AWS/x.env",
+    ];
+    let rules: Vec<String> = [".aws/", ".AWS/", ".ssh/", ".gnupg/"]
+        .map(|d| format!("source {d}"))
+        .into_iter()
+        .chain(kept.iter().map(|k| format!("source /{k}")))
+        .collect();
+    w.project(&rules.iter().map(String::as_str).collect::<Vec<_>>());
+    for k in &kept {
+        // (one by one: a file system may not tell .env from .ENV)
+        w.write(k, "X=1\n");
+        let a = w.off().safe_check(false).unwrap();
+        let of = |f: &safe::Finding| (f.path.clone().unwrap(), f.rule.clone());
+        assert_eq!(a.report.findings.iter().map(of).collect::<Vec<_>>(), [secret_name(k)]);
+        assert!(a.source_exemptions.is_empty(), "{k}: {:?}", a.source_exemptions);
+        // nobody is told of a rule that would not help
+        assert!(!a.report.findings[0].remediation.contains("source"), "{k}: {}", a.report.findings[0].remediation);
+        std::fs::remove_file(w.dir.join(k)).unwrap();
+    }
+    // examples and public keys need no rule, and none is reported
+    w.project(&["source /release.env.example"]);
+    for f in ["release.env.example", ".env.example", "x.env.template", "id_rsa.pub"] {
+        w.write(f, "X=\n");
+    }
+    assert_eq!(w.checked(false), (vec![], vec![]));
+
+    // what the refusal says to write is what lets the file through
+    w.project(&["hidden *.env"]);
+    w.write("conf/release.env", "VERSION=1.2.3\n");
+    let e = w.refused(|| commit(&w.on()));
+    let said = e.data["safe"]["findings"][0]["remediation"].as_str().unwrap();
+    for part in ["conf/release.env", "\"source /conf/release.env\" first in [paths] rules of .spruce/config.toml"] {
+        assert!(said.contains(part), "{said}");
+    }
+    w.project(&["source /conf/release.env", "hidden *.env"]);
+    assert_eq!(w.checked(false), (vec![], vec!["conf/release.env".to_string()]));
+    // a folder that is left out makes the rule useless
+    w.project(&["hidden conf/"]);
+    let a = w.off().safe_check(false).unwrap();
+    assert!(!a.report.findings[0].remediation.contains("source"), "{:?}", a.report);
+
+    // the personal config alone gives nothing; with rules of its own it can take away what the project gives
+    let personal = |rules: &[&str]| w.personal(&path_rules(rules));
+    let rule = "source /conf/release.env";
+    let refused = (vec![secret_name("conf/release.env")], vec![]);
+    let passes = (vec![], vec!["conf/release.env".to_string()]);
+    for (project, own, want) in [
+        (&[][..], &[rule][..], &refused),
+        (&["source *.env"], &[rule], &refused),
+        (&["hidden *.env", rule], &[rule], &refused),
+        (&[rule], &["cache .cache/"], &refused),
+        (&[rule], &["hidden *.env", rule], &refused),
+        (&[rule], &["cache .cache/", rule], &passes),
+    ] {
+        w.project(project);
+        personal(own);
+        assert_eq!(w.checked(false), *want, "{project:?}, personal {own:?}");
+    }
+    let a = {
+        w.project(&[]);
+        w.off().safe_check(false).unwrap()
+    };
+    assert!(a.report.findings[0].remediation.contains("in those of the personal config"), "{:?}", a.report);
+    // nor does it when the project's file is only a link to it
+    #[cfg(unix)]
+    {
+        personal(&[rule]);
+        std::fs::remove_file(w.dir.join(".spruce/config.toml")).unwrap();
+        std::os::unix::fs::symlink("../.git/spruce/config.toml", w.dir.join(".spruce/config.toml")).unwrap();
+        assert_eq!(w.checked(false), refused);
+        std::fs::remove_file(w.dir.join(".spruce/config.toml")).unwrap();
+    }
+    w.personal("");
+
+    // a tracked file is no exception, and the old keys and [safe_rules] go on as before
+    w.project(&[]);
+    commit(&w.off()).unwrap().unwrap();
+    assert_eq!(w.checked(false), refused);
+    w.project(&[rule]);
+    w.personal("[[safe_rules.paths]]\nid = \"no-env\"\npattern = \"*.env\"\n");
+    let custom = ("conf/release.env".to_string(), "custom/no-env".to_string());
+    assert_eq!(w.checked(false), (vec![custom], passes.1.clone()));
+    w.personal("[worktree]\ncopy = [\"conf\"]\n");
+    assert_eq!(w.checked(false), refused, "a folder of the old key is on the way");
+    // an exception for a content needs no rule, and is not reported as one
+    w.project(&[]);
+    w.personal(&except("path", "conf/release.env", "path/secret-file", "VERSION=1.2.3\n"));
+    assert_eq!(w.checked(false), (vec![], vec![]));
+    w.write("conf/release.env", "VERSION=1.2.4\n");
+    assert_eq!(w.checked(false).0, refused.0);
+}
+
+#[test]
+fn exact_source_content_and_cache() {
+    let w = World::new();
+    w.personal("safe = true\n");
+    let (rule, name) = ("source /release.env", || "release.env".to_string());
+    let on = || w.off_or_on();
+    // (once for each content of the history)
+    let is = |e: &Error, rule: &str| {
+        let all: BTreeSet<_> = found(e).into_iter().collect();
+        assert_eq!(all, BTreeSet::from([("release.env".to_string(), rule.to_string())]));
+    };
+    let key = s("-----BEGIN ~RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAxyz\n-----END RSA PRIVATE KEY-----\n");
+    let bad: [(Vec<u8>, &str); 4] = [
+        (format!("T={}\n", token()).into_bytes(), "secret/github-token"),
+        (key.into_bytes(), "secret/private-key"),
+        (b"\x7fELF\0\x01\x02".to_vec(), "format/elf"),
+        (vec![b'\n'; 20_001], "limit/file-size"),
+    ];
+    w.personal("safe = true\n[safe_rules]\nmax_file_bytes = 20000\n");
+    // the rule and what it does not cover come in one change
+    w.project(&[rule]);
+    for (content, broken) in &bad {
+        w.write("release.env", content);
+        is(&w.refused(|| commit(&on())), broken);
+        is(&w.refused(|| on().journal_record(snapshot(&w))), broken);
+        assert_eq!(w.checked(false), (vec![("release.env".into(), broken.to_string())], vec![name()]));
+    }
+    // safe contents come and go without a word in the config
+    for n in 1..3 {
+        w.write("release.env", format!("VERSION=1.2.{n}\n"));
+        assert_eq!(w.checked(false), (vec![], vec![name()]));
+        commit(&on()).unwrap().expect("committed");
+        assert_eq!(w.git(&["show", "HEAD:release.env"]), format!("VERSION=1.2.{n}"));
+    }
+    on().journal_record(snapshot(&w)).unwrap();
+    // the index and the worktree have different bytes: both are looked at
+    let two = ["VERSION=1.2.9\n".to_string(), format!("T={}\n", token())];
+    for (staged, there) in [(&two[0], &two[1]), (&two[1], &two[0])] {
+        w.write("release.env", staged);
+        w.git(&["add", "release.env"]);
+        w.write("release.env", there);
+        assert_eq!(w.checked(false), (vec![("release.env".into(), "secret/github-token".into())], vec![name()]));
+        // what a commit of another file takes is the index, and a commit of all of it the worktree
+        w.write("other.txt", "x\n");
+        let other = || work::commit_in(&on(), &["other.txt".into()], false);
+        if staged == &two[1] {
+            is(&w.refused(other), "secret/github-token");
+        } else {
+            is(&w.refused(|| commit(&on())), "secret/github-token");
+        }
+        w.git(&["reset", "-q", "--hard"]);
+        std::fs::remove_file(w.dir.join("other.txt")).unwrap();
+    }
+
+    // everything is known to be clean now: without the rule the name is refused again, wherever it is looked at
+    on().safe_check(true).unwrap();
+    let push = |r: &Repo| work::push(r, false);
+    w.project(&[]);
+    let stats = on().safe_check(false).unwrap().stats;
+    assert!(stats.checks_reused > 0, "{stats:?}");
+    for _ in 0..2 {
+        is(&w.refused(|| commit(&on())), "path/secret-file");
+        is(&w.refused(|| on().journal_record(snapshot(&w))), "path/secret-file");
+        is(&w.refused(|| push(&on())), "path/secret-file");
+        assert_eq!(w.checked(false), (vec![secret_name("release.env")], vec![]));
+        assert_eq!(w.checked(true).1, Vec::<String>::new());
+        assert!(w.checked(true).0.iter().all(|f| *f == secret_name("release.env")));
+    }
+    // and with it again it is let through, all of it, by the rules of now
+    w.project(&[rule]);
+    assert_eq!(w.checked(true), (vec![], vec![name()]));
+    // a secret in an old commit still stops the push of a clean tip
+    w.write("release.env", &two[1]);
+    let before = w.git(&["rev-parse", "HEAD"]);
+    w.git(&["add", "-A"]);
+    w.git(&["commit", "-qm", "by hand"]);
+    w.write("release.env", "VERSION=2.0.0\n");
+    commit(&on()).unwrap().unwrap();
+    is(&w.refused(|| push(&on())), "secret/github-token");
+    assert_eq!(w.checked(false), (vec![], vec![name()]));
+    assert_eq!(w.checked(true), (vec![("release.env".into(), "secret/github-token".into())], vec![name()]));
+    w.git(&["reset", "-q", "--soft", &before]);
+    commit(&on()).unwrap().unwrap();
+    push(&on()).unwrap();
+    assert_eq!(git(&w.remote, &["show", "refs/heads/t1:release.env"]), "VERSION=2.0.0");
+
+    // an attachment of a journal step with that name is a record, not the project's file
+    let w = World::new();
+    w.project(&[rule]);
+    let mut rec = Rec::new("end", "", json!({}));
+    rec.attach.push(("release.env".into(), b"VERSION=1\n".to_vec()));
+    journal::record(&w.on(), "s1", "x", rec).unwrap();
+    assert_eq!(w.checked(true), (vec![], vec![]));
+}

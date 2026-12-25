@@ -1710,6 +1710,13 @@
       ],
       "history": "bool",
       "refs": "number",
+      "source_exemptions": [
+        {
+          "config": "string",
+          "path": "string",
+          "rule": "string"
+        }
+      ],
       "status": "string"
     }
   },

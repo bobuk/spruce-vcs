@@ -1102,12 +1102,16 @@ and there is an `error` too, as for every failure.
 | `safe.findings[].source` | string | The journal source that has it (`spruce journal sources`), when it is not in the project's git database. `revision` is then a commit of that source's database, or `<session>:<step>` for `local`. |
 | `safe.findings[].remediation` | string | What to do. |
 | `safe.failures` | array of object | What could not be looked at: `what`, `reason`, and `revision`, `source` as above. |
+| `safe.source_exemptions` | array of object | Files whose names only the project's own rule lets through ([docs/privacy.md](privacy.md#an-env-file-that-holds-no-secrets)), each once. They are no findings and do not change `status`; what is wrong with their content is in `findings`. `[]`: none. |
+| `safe.source_exemptions[].path` | string | The file, from the root; masked like the path of a finding. |
+| `safe.source_exemptions[].rule` | string | The rule as `paths.rules` has it: `source /release.env`; masked like the path. |
+| `safe.source_exemptions[].config` | string | The config file that has the rule, from the root: `.spruce/config.toml`. |
 | `safe.history` | bool | `--history`. |
 | `safe.refs` | number | `--history`: refs looked at, `HEAD` and the sessions of the source `local` with them. |
 | `safe.bytes_inspected`, `safe.contents_inspected` | number | What the detectors read. |
 | `safe.checks_reused` | number | Contents known to be clean from earlier checks. |
 
-An operation safe mode refuses has the same `safe` next to its `error`, without the counters.
+An operation safe mode refuses has the same `safe` next to its `error`, with `status`, `findings` and `failures` only.
 
 ## `spruce serve`
 

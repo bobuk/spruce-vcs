@@ -77,20 +77,20 @@ const BRANCHES: &str = "refs/spruce/branches/";
 pub(super) fn files(git: &Git, files: Vec<Placed>, batch: &mut Batch<'_>) -> Result<()> {
     let mut todo: BTreeMap<String, Vec<Placed>> = BTreeMap::new();
     let mut known: HashMap<String, bool> = HashMap::new();
-    // clean contents under names that are refused, unless they are those of records
+    // clean contents under names that a rule is about, unless they are those of records
     let mut named = vec![];
     // the commits it matters for whether they are spruce's own
     let mut asked = BTreeSet::new();
     let guard = batch.guard;
-    let refused = crate::util::par_map(&files, 256, |f| guard.name_is_refused(&f.path));
-    for (f, refused) in files.into_iter().zip(refused) {
+    let matters = crate::util::par_map(&files, 256, |f| guard.name_matters(&f.path));
+    for (f, matters) in files.into_iter().zip(matters) {
         let clean = *known.entry(f.id.clone()).or_insert_with(|| guard.object_is_clean("file", &f.id));
-        if refused {
+        if matters {
             asked.extend(f.rev.clone());
         }
         if !clean || batch.name_needs_content(&f.path) {
             todo.entry(f.id.clone()).or_default().push(f);
-        } else if refused {
+        } else if matters {
             named.push(f);
         }
     }
@@ -173,7 +173,7 @@ pub(super) fn files(git: &Git, files: Vec<Placed>, batch: &mut Batch<'_>) -> Res
         for ((id, _, data), clean) in objects.into_iter().zip(clean) {
             for f in &todo[&id] {
                 batch.at(f.rev.as_deref());
-                if (!clean || batch.name_is_refused(&f.path)) && records.has(f)? {
+                if (!clean || batch.name_matters(&f.path)) && records.has(f)? {
                     batch.record_name(&f.path);
                     batch.record(&String::from_utf8_lossy(&f.path), &data);
                     if clean {

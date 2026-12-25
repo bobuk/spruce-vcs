@@ -405,6 +405,11 @@ fn json_shapes_are_stable_and_documented() {
     // a check that finds a file and a message in the history and a file in a journal elsewhere, and misses another there
     let secret = format!("gh{}_{}", 'p', "Zt8Qw2".repeat(6));
     std::fs::write(dir.join("bad.txt"), &secret).unwrap();
+    // and a file whose name the project lets through
+    let config = std::fs::read_to_string(dir.join(".spruce/config.toml")).unwrap();
+    let rule = "[paths]\nrules = [\"source /release.env\"]";
+    std::fs::write(dir.join(".spruce/config.toml"), config.replace("[paths]\nrules = []", rule)).unwrap();
+    std::fs::write(dir.join("release.env"), "VERSION=1\n").unwrap();
     env.ok(&dir, &["commit"]);
     env.git(&dir, &["commit", "-q", "--allow-empty", "-m", &secret]);
     std::fs::write(dir.join(".git/spruce/config.toml"), "[journal]\nmode = \"local\"\n").unwrap();

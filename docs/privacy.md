@@ -533,7 +533,7 @@ same way, and stop the push or the landing they belong to.
 
 | Rule | What |
 |---|---|
-| `path/secret-file` | Names that hold secrets: `.env`, `*.pem`, `id_rsa`, `.npmrc`, `.aws/`, `.ssh/`, ... (the pattern `secret` of the [path classes](configuration.md#path-classes); `.env.example` and the like are fine) |
+| `path/secret-file` | Names that hold secrets: `.env`, `*.pem`, `id_rsa`, `.npmrc`, `.aws/`, `.ssh/`, ... (the pattern `secret` of the [path classes](configuration.md#path-classes); `.env.example` and the like are fine). The project can let one ordinary `*.env` file through [by its exact path](#an-env-file-that-holds-no-secrets) |
 | `path/local-rule` | Paths the project's own `[paths]` rules class as `local` |
 | `secret/...` | Private keys, tokens of known services, passwords in URLs and connection strings, `password = "..."` and the like. References such as `$PASSWORD`, `${{ secrets.X }}` or `os.environ["X"]` and evident placeholders are fine |
 | `format/...` | Executables (`elf`, `macho`, `pe`), archives (`zip`, `tar`, `gzip`, `7z`, `rar`), by name or by content, and any other binary (`unknown-binary`). PNG, JPEG, GIF and WebP images pass when the text inside them does |
@@ -586,6 +586,61 @@ A text in a record is named by its place there, as `locks.toml#lock[0].reason` o
 reads them: a secret that only shows when escapes such as `\/` or `\n` are resolved is a finding of its own, without a
 line, beside those the text shows.
 
+### An `.env` file that holds no secrets
+
+Some projects keep settings that are no secret, such as a version number, in a file called `release.env`. A rule in
+`[paths]` of the project's own `.spruce/config.toml` that says of exactly this file that it is `source` lets its **name**
+through. It names no hash, so the file may change:
+
+```toml
+[paths]
+rules = [
+  "source /release.env",        # this file at the root, and no other
+  "source /deploy/version.env", # this one in deploy/
+]
+```
+
+| Rule | What it lets through |
+|---|---|
+| `source /release.env` | `release.env` at the root; not `deploy/release.env`, not `Release.env` |
+| `source *.env`, `source /*.env` | nothing: a pattern is not one file |
+| `source config/`, `source /config/` | nothing: a folder is not one file |
+| `source release.env` | nothing: without the `/` at the start it is any `release.env` |
+| `source /./release.env`, `source //release.env` | nothing: not the path as git has it |
+| `source secret` | nothing |
+| `source /.env`, `source /.env.prod`, `source /server.pem`, `source /.ssh/x.env` | nothing: these names are always refused |
+
+- **Only the name is let through.** The content, the format and the size of the file are looked at as before, each time.
+  A change that adds the rule together with a token or a private key in the file is refused.
+- **Only for names that end in `.env`** and match nothing else on the list of secret names. `.env`, `.env.*`, keys, key
+  stores, credential files and everything below `.aws/`, `.ssh/` and `.gnupg/` stay refused, in capitals too. For them there
+  is `[[safe_exceptions]]`, for one content.
+- **The rule must decide.** As for every [path class](configuration.md#path-classes) the first rule that matches wins: with
+  `hidden *.env` or `source *.env` before it, the exact rule lets nothing through, nor does it below a folder whose class is not
+  `source`. `local` rules and `[[safe_rules.paths]]` refuse the file as ever.
+- **Only the project can say it.** A rule in the personal config alone, a built-in rule, or that git tracks the file
+  already lets nothing through, nor does a `.spruce/config.toml` that is a link to another file. A personal `paths.rules` replaces
+  the project's list, so it can take the permission away.
+- **The rules of now count, for the past too.** `--history` and the look at old commits before a push go by the config in
+  the worktree now, not by the one each commit had: with the rule, old commits with a clean `release.env` pass; without it
+  they are refused again. A secret in an old version of the file is found either way.
+
+`spruce safe check` and `--history` list every file such a rule let through, with the rule and its config file, apart from
+the findings and without changing `clean` (`safe.source_exemptions` [in `--json`](json.md#spruce-safe-check---history)).
+
+The rule counts as soon as it is in the file, committed or not, and spruce cannot prove who wrote it: a person, an agent
+and a merged branch look the same. What shows a new one is the diff of the config, so review it as you would review code:
+
+```sh
+git diff origin/main -- .spruce/config.toml                 # what this branch changes, not committed yet too
+git log -p -S 'source /release.env' -- .spruce/config.toml  # the commits that added or removed the rule
+```
+
+(Where main is a local branch, `main` stands for `origin/main`.) The author git names there is what the commit says, no proof either. Where that matters, let
+[path owners](teamwork.md#path-owners-spruceowners) approve changes of `.spruce/config.toml`.
+
+### What cannot be inspected
+
 What could not be inspected (an unreadable file, a missing object, a shallow clone) is refused too, and no exception
 covers it; nor does one cover `format/unreadable-image-text`, a picture whose compressed text cannot be read. A new or
 changed file with a `filter` in `.gitattributes` that has a program, such as git-lfs, is refused the same way: the
@@ -606,7 +661,8 @@ Both work with safe mode off and only read, also when `.git` cannot be written (
 the temporary folder of the system while they run): run them before turning it on. The exit code is 0 when clean, 1 when
 something was found, 8 when something could not be inspected (another one but 0 when the check could not start at all).
 With `--json`: `safe.status` (`clean`, `findings`, `inspection_failed`), `safe.findings` (`path` or `record`, `line`,
-`rule`, `revision`, `source`, `remediation`), `safe.failures`, and what the check cost
+`rule`, `revision`, `source`, `remediation`), `safe.failures`, `safe.source_exemptions` (`path`, `rule`, `config`: files whose
+[names a rule of the project lets through](#an-env-file-that-holds-no-secrets)), and what the check cost
 ([every field](json.md#spruce-safe-check---history)).
 
 Clean results are remembered in `<git dir>/spruce/safe/` as hashes, never contents, and only for the same policy and
@@ -633,7 +689,8 @@ It guards what goes through spruce, and is a net, not a proof:
   a rule everyone must follow needs a check on the server or in CI.
 - **Agents and hooks can do anything their user can**: send a file elsewhere, print it, call git. Safe mode passes on to
   the processes spruce starts, and holds for the spruce commands they run, nothing more.
-- **Whoever may change the config may change the policy.** An agent that edits `.spruce/config.toml` can add an exception:
+- **Whoever may change the config may change the policy.** An agent that edits `.spruce/config.toml` can add an exception,
+  or a [rule for an `.env` file](#an-env-file-that-holds-no-secrets), and spruce cannot tell who wrote it:
   review changes to that file, and put `safe = true` into the personal config where a branch must not turn it off.
 - **What comes in is not checked**: `fetch`, `clone` and the pull request heads spruce fetches store what others
   published. It is looked at when spruce is about to publish or land it.

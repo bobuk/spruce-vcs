@@ -112,6 +112,10 @@ pub struct Config {
     /// The whole merged config, for sections that programs using spruce-vcs-core define themselves.
     #[serde(skip)]
     pub raw: toml::Table,
+    /// `[paths] rules` of the project's own file (`.spruce/config.toml` in the worktree) alone; `raw` has those in
+    /// force, which may be the personal config's. Only these can let a file with a secret name through safe mode.
+    #[serde(skip)]
+    pub project_path_rules: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -288,6 +292,7 @@ impl Config {
     pub fn load_with(root: &Path, common_dir: &Path, safe: bool) -> Result<Config> {
         let mut merged = toml::Value::Table(Default::default());
         let (mut safe, mut remote_ignored) = (safe, false);
+        let mut project_path_rules = vec![];
         let mut joined: Vec<(&str, Option<&str>, Vec<toml::Value>)> = vec![
             ("safe_exceptions", None, vec![]),
             ("safe_rules", Some("paths"), vec![]),
@@ -344,6 +349,10 @@ impl Config {
                 let part = v.get(*section).and_then(|s| key.map_or(Some(s), |k| s.get(k)));
                 list.extend(part.and_then(|l| l.as_array()).into_iter().flatten().cloned());
             }
+            // (a link to another file, such as the personal one, shows none of its rules in the project's history)
+            if !personal && root.canonicalize().is_ok_and(|r| p.canonicalize().is_ok_and(|p| p == r.join(PATH))) {
+                project_path_rules = crate::paths::own_rules(&v);
+            }
             if !personal && let Some(j) = v.get_mut("journal").and_then(|j| j.as_table_mut()) {
                 remote_ignored = j.remove("remote").is_some();
             }
@@ -383,6 +392,7 @@ impl Config {
             }
         })?;
         c.journal.remote_ignored = remote_ignored;
+        c.project_path_rules = project_path_rules;
         if let toml::Value::Table(t) = merged {
             c.raw = t;
         }

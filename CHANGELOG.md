@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Safe mode takes an `.env` file that the project names exactly.** `"source /release.env"` in `[paths] rules` of
+  `.spruce/config.toml` lets the name of this one file through, with no hash to keep current
+  ([how](docs/privacy.md#an-env-file-that-holds-no-secrets)). Its content, format and size are looked at as before.
+  - Patterns, folders, a path without the `/` at the start and a rule in the personal config alone let nothing through. `.env`,
+    `.env.*`, keys, credential files and `.aws/`, `.ssh/`, `.gnupg/` stay refused. A refusal of an ordinary `*.env` file says
+    which rule would let it through.
+  - `spruce safe check` and `--history` list the files let through; JSON gains `safe.source_exemptions` (`path`, `rule`,
+    `config`), the library `safe::Audit::source_exemptions` and `safe::SourceExemption`.
+  - A project that has such a rule already, for snapshots, gets this with the update: look at `[paths] rules`.
+  - **CM**: nothing to change for the calls it makes. `config::Config` has a new public field `project_path_rules` and
+    `safe::Audit` a new `source_exemptions`: only code that writes out every field of one of them has to add it.
 - **Antigravity's instructions stay current by themselves too.** An ordinary command now also replaces the copy of
   `spruce agent install antigravity --global` that an older spruce installed and nobody changed.
 

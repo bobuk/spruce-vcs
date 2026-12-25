@@ -182,7 +182,7 @@ what git checks out, and what journal snapshots leave out:
 ```toml
 [paths]
 rules = [
-  "source config/dev.env",     # first match wins: this one is not a secret
+  "source /config/dev.env",    # first match wins: this one is not a secret
   "local config/*.yaml",       # copied into new worktrees, never snapshotted
   "cache .cache/",             # cloned copy-on-write into new worktrees
   "hidden scratch/",           # neither
@@ -210,6 +210,21 @@ of class `local`. A new worktree gets what `git ls-files --others --ignored --di
 (a folder ignored whole is one entry) whose class is `cache` or `local`, never over a path it has, and never into a
 folder it lacks (one outside its sparse paths). `spruce explain PATH` tells the class of a path and why.
 `spruce start --worktree --json` lists the local files a new worktree got in `prepared.copied`, next to `cloned`.
+
+In [safe mode](privacy.md#safe-mode) `source /config/dev.env`, the exact path of one file from the root, also lets the
+**name** of that file through, which `path/secret-file` refuses otherwise. Its content is still looked at. Everything else
+does not:
+
+| In `paths.rules` of | Rule | Safe mode |
+|---|---|---|
+| `.spruce/config.toml` | `source /config/dev.env` | takes `config/dev.env`, no other file |
+| `.spruce/config.toml` | `source config/dev.env`, `source *.env`, `source config/`, `source secret` | goes on refusing it |
+| `.spruce/config.toml` | `source /.env`, `source /config/server.key` | goes on refusing them: only an ordinary `*.env` name can be let through |
+| the personal config alone | `source /config/dev.env` | goes on refusing it |
+
+`--history` goes by the rules of now, for old commits too. spruce cannot prove who wrote a rule; the diff and the history of
+`.spruce/config.toml` show when it came. The details are in
+[An `.env` file that holds no secrets](privacy.md#an-env-file-that-holds-no-secrets).
 
 ## Lock files merge without conflicts
 

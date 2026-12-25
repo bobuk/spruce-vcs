@@ -43,7 +43,7 @@ pub(crate) mod stage;
 
 use crate::config::Config;
 use crate::error::{Error, GENERAL, INTEGRITY, Result, USAGE};
-use crate::paths::{Class, Origin, PathRules, is_secret};
+use crate::paths::{Class, Origin, PathRules, exact_env_pattern, is_secret};
 use detect::{Format, Found};
 use gix_glob::Pattern;
 use regex::Regex;
@@ -70,6 +70,9 @@ pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const BLOCKED: &str = "safe_blocked";
 /// The slug of a refusal: something could not be inspected.
 pub const NOT_INSPECTED: &str = "safe_not_inspected";
+
+/// The rule for names that hold secrets.
+const SECRET_NAME: &str = "path/secret-file";
 
 /// A value of [`ENV`] that turns safe mode on.
 pub fn truthy(v: &str) -> bool {
@@ -260,6 +263,10 @@ pub(crate) struct Policy {
     exceptions: HashSet<Exception>,
     /// The project's own `local` path rules: files of one machine, never to be shared.
     local: PathRules,
+    /// All path rules in force.
+    paths: PathRules,
+    /// The same with only the project's file asked for `[paths] rules`, when the personal config has others: these.
+    project: Option<PathRules>,
     version: [u8; 32],
 }
 
@@ -335,7 +342,10 @@ impl Policy {
             }
         }
         // the project's own rules only: the built-in `local secret` is `path/secret-file`
-        let mut local = PathRules::lenient(config);
+        let paths = PathRules::lenient(config);
+        let own = crate::paths::own_rules(&toml::Value::Table(config.raw.clone()));
+        let project = (own != config.project_path_rules).then(|| paths.with_own(&config.project_path_rules));
+        let mut local = paths.clone();
         local.rules.retain(|r| matches!(r.origin, Origin::Config { .. }) && r.pattern != "secret");
         let mut h = Sha256::new();
         h.update(format!("spruce-safe {detector} {max_file_bytes}\n"));
@@ -348,7 +358,8 @@ impl Policy {
         for (id, re) in &contents {
             h.update(format!("content {id} {}\n", re.as_str()));
         }
-        Ok(Policy { max_file_bytes, names, contents, blocked, exceptions, local, version: h.finalize().into() })
+        let version = h.finalize().into();
+        Ok(Policy { max_file_bytes, names, contents, blocked, exceptions, local, paths, project, version })
     }
 
     /// (id, pattern, where it stands) of the entries of `[[safe_rules.<key>]]`.
@@ -398,16 +409,50 @@ impl Policy {
         Ok(Exception { record, name: name.into(), rule: rule.into(), sha256: sha.to_ascii_lowercase() })
     }
 
+    /// The rule of the project that says of exactly this `*.env` file that it is source: `source /<path>`, deciding in
+    /// the project's file alone and among the rules in force. The personal config can take that away, not give it.
+    fn source_rule(&self, path: &[u8]) -> Option<String> {
+        let path = std::str::from_utf8(path).ok()?;
+        let pattern = exact_env_pattern(path)?;
+        let decides = |r: &PathRules| r.decided_by_source(path, &pattern);
+        (decides(&self.paths) && self.project.as_ref().is_none_or(decides)).then(|| format!("source {pattern}"))
+    }
+
+    /// What would let the refused name `path` through, when a rule can (see [`Policy::source_rule`]).
+    fn source_advice(&self, path: &str) -> Option<String> {
+        let pattern = exact_env_pattern(path)?;
+        if !self.paths.reaches(path) || self.project.as_ref().is_some_and(|p| !p.reaches(path)) {
+            return None;
+        }
+        // (quoted as TOML writes it too)
+        let rule = serde_json::Value::from(format!("source {pattern}"));
+        let too = if self.project.is_some() { ", and in those of the personal config, which replace them" } else { "" };
+        Some(format!(
+            "or, when {path} holds nothing secret, put {rule} first in [paths] rules of {}{too}: its content is still \
+             checked",
+            crate::config::PATH
+        ))
+    }
+
     /// The rules the name of a file breaks, whatever it holds.
     fn name_rules(&self, path: &[u8]) -> Vec<String> {
+        self.judge_name(path).0
+    }
+
+    /// [`Policy::name_rules`], and the rule of the project without which `path/secret-file` would be one of them.
+    fn judge_name(&self, path: &[u8]) -> (Vec<String>, Option<String>) {
         let mut found = BTreeSet::new();
+        let mut source = None;
         let lower = path.to_ascii_lowercase();
         let dirs = || path.iter().enumerate().filter(|(_, c)| **c == b'/').map(|(i, _)| i);
         if is_secret(path, false)
             || is_secret(&lower, false)
             || dirs().any(|i| is_secret(&path[..i], true) || is_secret(&lower[..i], true))
         {
-            found.insert("path/secret-file".to_string());
+            source = self.source_rule(path);
+            if source.is_none() {
+                found.insert(SECRET_NAME.to_string());
+            }
         }
         let text = String::from_utf8_lossy(path);
         let verdict = self.local.classify(&text, false);
@@ -427,7 +472,7 @@ impl Policy {
         }
         // a secret written into the name itself
         found.extend(detect::secrets(&text, &self.contents).into_iter().map(|(_, r)| r));
-        found.into_iter().collect()
+        (found.into_iter().collect(), source)
     }
 
     fn excepts(&self, record: bool, name: &str, rule: &str, sha256: &str) -> bool {
@@ -478,6 +523,18 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub remediation: String,
+}
+
+/// A file whose name `path/secret-file` would refuse, but for the project's own rule for exactly this file. Only the
+/// name was let through: what else is wrong with the file is a [`Finding`] all the same.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct SourceExemption {
+    /// The file, from the root of the worktree, masked as [`Finding::path`] is.
+    pub path: String,
+    /// The rule as `[paths] rules` has it: `source /release.env`; masked like the path.
+    pub rule: String,
+    /// The config file with the rule, from the root of the worktree: `.spruce/config.toml`.
+    pub config: String,
 }
 
 /// Something that could not be looked at: never taken for clean, never excepted.
@@ -572,7 +629,8 @@ impl Report {
     }
 }
 
-fn remediation(rule: &str, history: bool) -> String {
+/// `advice`: another way out for this very file.
+fn remediation(rule: &str, history: bool, advice: Option<String>) -> String {
     let now = match rule.split_once('/').map_or(rule, |(g, _)| g) {
         _ if rule == detect::UNREADABLE => "save the picture again without its compressed text, which cannot be read",
         "path" => "keep the file out of git (.gitignore) and share an example without values instead",
@@ -580,10 +638,11 @@ fn remediation(rule: &str, history: bool) -> String {
         "limit" => "keep the file out of the repository, or raise safe_rules.max_file_bytes",
         _ => "remove the value and read it from the environment or a secret store",
     };
+    let now = advice.map_or(now.to_string(), |a| format!("{now}; {a}"));
     if history {
         return format!("revoke the credential if it is one; history keeps it until it is rewritten; then {now}");
     }
-    now.to_string()
+    now
 }
 
 /// A refusal for a reason that is no finding: git or a file did not let the exact bytes be checked first.
@@ -787,8 +846,11 @@ impl Guard {
         found
     }
 
-    fn name_is_refused(&self, path: &[u8]) -> bool {
-        !self.policy.name_rules(path).is_empty()
+    /// The name breaks a rule for files, or would but for a rule of the project: it matters whether it is a file's or
+    /// a record's.
+    fn name_matters(&self, path: &[u8]) -> bool {
+        let (rules, source) = self.policy.judge_name(path);
+        !rules.is_empty() || source.is_some()
     }
 
     /// Nothing is forbidden in this text, by itself.
@@ -832,7 +894,8 @@ impl Guard {
 
     /// Start checking what one operation is about to write.
     pub(crate) fn batch(&self) -> Batch<'_> {
-        Batch { guard: self, report: Report::default(), revision: None, source: None, files: vec![] }
+        let (report, exempt) = (Report::default(), BTreeSet::new());
+        Batch { guard: self, report, exempt, revision: None, source: None, files: vec![] }
     }
 
     /// A name for a finding: control characters escaped, the parts that hold a secret hidden.
@@ -913,6 +976,8 @@ fn tree_entries(data: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
 pub(crate) struct Batch<'a> {
     guard: &'a Guard,
     report: Report,
+    /// The files whose names only a rule of the project let through.
+    exempt: BTreeSet<SourceExemption>,
     /// The commit being looked at, in a walk of history.
     revision: Option<String>,
     /// The journal source being looked at, when it is not the project's git database.
@@ -968,7 +1033,10 @@ impl Batch<'_> {
             }
             let label = label.get_or_insert_with(|| self.guard.label(name.as_bytes())).clone();
             let (path, rec) = if record { (None, Some(label)) } else { (Some(label), None) };
-            let remediation = remediation(&f.rule, self.revision.is_some());
+            // (a name that is not shown as it is is not repeated in an advice either)
+            let shown = path.as_deref().filter(|p| f.rule == SECRET_NAME && *p == name);
+            let advice = shown.and_then(|p| policy.source_advice(p));
+            let remediation = remediation(&f.rule, self.revision.is_some(), advice);
             let (line, rule, revision, source) = (f.line, f.rule, self.revision.clone(), self.source.clone());
             self.report.findings.push(Finding { path, record: rec, line, rule, revision, source, remediation });
         }
@@ -986,24 +1054,35 @@ impl Batch<'_> {
 
     /// The name of a file; `bytes`: its content, when an exception may need it.
     pub(crate) fn file_name(&mut self, path: &[u8], bytes: Option<&[u8]>) {
-        let found = self.guard.policy.name_rules(path).into_iter().map(|rule| Found { line: None, rule }).collect();
+        let (found, source) = self.guard.policy.judge_name(path);
+        if source.is_some() {
+            let label = self.guard.label(path);
+            let (rule, config) = (format!("source /{label}"), crate::config::PATH.to_string());
+            self.exempt.insert(SourceExemption { path: label, rule, config });
+        }
+        let found = found.into_iter().map(|rule| Found { line: None, rule }).collect();
         let sha = || bytes.map(Guard::sha).unwrap_or_default();
         if self.found(false, &String::from_utf8_lossy(path), found, sha) {
             self.approve(path, bytes);
         }
     }
 
-    /// The name breaks a rule for files.
-    pub(crate) fn name_is_refused(&self, path: &[u8]) -> bool {
-        self.guard.name_is_refused(path)
+    /// See [`Guard::name_matters`].
+    pub(crate) fn name_matters(&self, path: &[u8]) -> bool {
+        self.guard.name_matters(path)
     }
 
-    /// What is said of a file `path` is not what is said of a record with this name: a rule for names forbids it, or an
-    /// exception is for the record.
+    /// The files let through so far by a rule of the project for their names.
+    pub(crate) fn source_exemptions(&self) -> Vec<SourceExemption> {
+        self.exempt.iter().cloned().collect()
+    }
+
+    /// What is said of a file `path` is not what is said of a record with this name: a rule for names is about it, or
+    /// an exception is for the record.
     pub(crate) fn record_or_file(&self, path: &[u8]) -> bool {
         // (records are at the top of their trees)
         let excepted = |e: &Exception| e.record && e.name.split('#').next().map(str::as_bytes) == Some(path);
-        !path.contains(&b'/') && (self.guard.policy.exceptions.iter().any(excepted) || self.name_is_refused(path))
+        !path.contains(&b'/') && (self.guard.policy.exceptions.iter().any(excepted) || self.name_matters(path))
     }
 
     /// The name breaks a rule for which an exception on this path exists: the content must be read to tell.
