@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
 - **Safe mode takes an `.env` file that the project names exactly.** `"source /release.env"` in `[paths] rules` of
   `.spruce/config.toml` lets the name of this one file through, with no hash to keep current
