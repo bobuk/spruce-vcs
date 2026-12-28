@@ -344,7 +344,6 @@ fn new_merged_task(repo: &Repo, sha: &str, number: u64) -> Result<String> {
         name = format!("{name}-{}", rand_hex(4));
     }
     let message = repo.git.run(&["log", "-1", "--format=%B", sha])?;
-    let committer = repo.git.run(&["log", "-1", "--format=%cn <%ce>", sha])?;
     let base = repo.git.rev(&format!("{sha}^")).unwrap_or_else(|| sha.to_string());
     let m = BranchMeta {
         format: meta::FORMAT,
@@ -355,7 +354,7 @@ fn new_merged_task(repo: &Repo, sha: &str, number: u64) -> Result<String> {
         status: Status::Merged,
         head: sha.to_string(),
         merged_as: Some(sha.to_string()),
-        merged_by: Some(committer.trim().to_string()),
+        merged_by: crate::landing::lander_of(&repo.git, sha)?,
         description: message.trim().to_string(),
         ..Default::default()
     };

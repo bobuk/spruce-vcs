@@ -189,6 +189,11 @@ pub fn log_attributed(repo: &Repo, limit: Option<usize>) -> Result<Vec<Attribute
     log_from(&repo.git, &main, limit)
 }
 
+/// Who landed `commit`, as [`log`] says it.
+pub(crate) fn lander_of(git: &Git, commit: &str) -> Result<Option<String>> {
+    Ok(log_from(git, commit, Some(1))?.pop().map(|a| a.landing.merged_by))
+}
+
 /// `log` from commit `main`.
 fn log_from(git: &Git, main: &str, limit: Option<usize>) -> Result<Vec<Attributed<Landing>>> {
     let fmt = format!("--format={FMT}");

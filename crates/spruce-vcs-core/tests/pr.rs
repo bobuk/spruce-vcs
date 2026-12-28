@@ -566,6 +566,23 @@ fn attach_keeps_a_discussion_for_a_commit_landed_outside() {
 }
 
 #[test]
+fn attach_takes_who_landed_from_the_trailer_before_the_committer() {
+    for (trailer, by) in [("\n\nSpruce-Merged-By: CM <cm@example.com>", Some("CM <cm@example.com>")), ("", None)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, _, sha) = world(tmp.path());
+        let f = FakeGh::new(tmp.path());
+        serve_pr7(&f, &sha);
+        let tree = format!("{sha}^{{tree}}");
+        let c = git(&repo.root, &["commit-tree", &tree, "-p", &sha, "-m", &format!("Landed{trailer}")]);
+        git(&repo.root, &["push", "-q", "origin", &format!("{c}:refs/heads/main")]);
+        repo.pr_attach(&f.gh(), &c, "https://github.com/o/n/pull/7").unwrap();
+        let committer = git(&repo.root, &["log", "-1", "--format=%cn <%ce>", &c]);
+        assert_ne!(committer, "CM <cm@example.com>");
+        assert_eq!(repo.branch("pr-7").unwrap().merged_by.as_deref(), Some(by.unwrap_or(&committer)));
+    }
+}
+
+#[test]
 fn attachments_over_the_cap_keep_only_the_link() {
     let tmp = tempfile::tempdir().unwrap();
     let (repo, _, sha) = world(tmp.path());

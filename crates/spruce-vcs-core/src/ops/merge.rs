@@ -8,7 +8,7 @@ use crate::output::Out;
 use crate::owners::{self, PathOwners};
 use crate::policy::{self, PolicyOverride};
 use crate::pr::{Completion, close};
-use crate::repo::{RefUpdate, Repo};
+use crate::repo::{Identity, RefUpdate, Repo};
 use crate::review::Own;
 use crate::safe::quarantine::Quarantine;
 use crate::util::{first_line, short};
@@ -47,6 +47,11 @@ pub struct MergeOpts {
     /// an open change request and missing general approvals are let past, never the path owners; the reason and which of
     /// them it was go into the record of the landing.
     pub override_reason: Option<String>,
+    /// Author and committer of the squash commit on main, when that is not who lands it. `None`: this repository's
+    /// identity, as for everything else. Only that commit changes: the record commit, its `merged_by` and
+    /// `Spruce-Merged-By` stay with who lands. What git would not take as a name, or an empty email, is `bad_identity`
+    /// before anything is written. `signing_key` is not used: a landing is not signed.
+    pub commit_as: Option<Identity>,
 }
 
 impl Default for MergeOpts {
@@ -62,6 +67,7 @@ impl Default for MergeOpts {
             local_only: false,
             gh: None,
             override_reason: None,
+            commit_as: None,
         }
     }
 }
@@ -261,6 +267,9 @@ fn land_only(repo: &Repo, name: &str, opts: &MergeOpts, agent: Option<&str>, com
         return Err(Error::new(USAGE, "remote_main", "a local landing needs a local main (`main = \"local\"`)"));
     }
     check_trailers(&opts.trailers)?;
+    if let Some(who) = &opts.commit_as {
+        repo.git.check_identity(who)?;
+    }
     policy::check_reason(repo, opts.override_reason.as_deref())?;
     if agent.is_some() {
         check_agent_opts(name, opts)?;
@@ -347,7 +356,8 @@ fn landing(
     // (the record its path owners were asked about)
     let review = r.path_owners.as_ref().filter(|o| !o.paths.is_empty()).map(|_| old.to_string());
     let msg = message(repo, m, (old, head), &sessions, review.as_deref(), opts, by);
-    let squash = repo.git.commit_tree(&r.tree, std::slice::from_ref(&r.main_before), &msg)?;
+    let git = opts.commit_as.as_ref().map_or_else(|| repo.git.clone(), |who| repo.git.acting_as(who));
+    let squash = git.commit_tree(&r.tree, std::slice::from_ref(&r.main_before), &msg)?;
     let mut nm = m.clone();
     nm.status = Status::Merged;
     nm.merged_as = Some(squash.clone());

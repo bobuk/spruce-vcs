@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.13.0
+
+- **A program that lands can say whose commit it is.** `MergeOpts.commit_as: Option<Identity>` is the author and committer of
+  the squash commit on main, for `Repo::branch_merge` and `branch_merge_as_agent`, with a push or `local_only`. `None`: the
+  identity the repository was opened with, as before.
+  - Only that commit changes. The record under `refs/spruce/branches/*`, `merged_by`, the trailers and git's config stay with
+    who lands, and `spruce log` and `spruce verify` name them as before: they go by `Spruce-Merged-By`.
+  - A name git refuses, or an empty email, is the error `bad_identity` before anything is written; safe mode looks at both.
+    `Identity.signing_key` is not used there: a landing is not signed.
+  - The command line has no flag for it, and `spruce merge --stack` lands by its own identity.
+  - **CM**: to land in the name of the owner of the clone, pass `commit_as: Some(Identity { name, email, signing_key: None })`
+    to `branch_merge` and keep opening the repository as CM. A `MergeOpts` that writes out every field needs
+    `commit_as: None`; one that ends with `..MergeOpts::default()` builds as it is. `Options`, `Identity` and `Adopt` did not
+    change, and nothing was renamed or removed.
+- `spruce pr attach` of a commit that has `Spruce-Merged-By` records that as who landed it, not the committer.
+
 ## 0.12.0
 
 - **Safe mode takes an `.env` file that the project names exactly.** `"source /release.env"` in `[paths] rules` of

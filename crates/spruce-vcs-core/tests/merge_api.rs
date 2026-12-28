@@ -300,3 +300,139 @@ fn a_tool_step_without_a_snapshot() {
     assert_eq!((e.kind.as_str(), e.snapshot.as_ref()), ("tool", None));
     assert_eq!(repo.journal("run-1").unwrap().len(), 1);
 }
+
+// ---- the squash commit by someone else (`commit_as`)
+
+const CM: &str = "CM <cm@example.com>";
+const OWNER: &str = "Olga Owner <olga@example.com>";
+
+fn as_owner(o: MergeOpts) -> MergeOpts {
+    let who = Identity { name: "Olga Owner".into(), email: "olga@example.com".into(), signing_key: None };
+    MergeOpts { commit_as: Some(who), ..o }
+}
+
+/// Author and committer of a commit, as git has them.
+fn people(dir: &Path, commit: &str) -> [String; 2] {
+    ["%an <%ae>", "%cn <%ce>"].map(|f| git(dir, &["log", "-1", &format!("--format={f}"), commit]))
+}
+
+/// `commit` is by `who`, the record of `task` and all that says who landed it by CM; `verify` and `log` say so too.
+fn landed_by_cm(work: &Path, repo: &Repo, commit: &str, who: &str) {
+    assert_eq!(people(work, commit), [who, who], "the commit on main");
+    assert_eq!(people(work, "refs/spruce/branches/task"), [CM, CM], "the record");
+    assert_eq!(repo.branch("task").unwrap().merged_by.as_deref(), Some(CM));
+    let by = git(work, &["log", "-1", "--format=%(trailers:key=Spruce-Merged-By,valueonly)", commit]);
+    assert_eq!(by, CM);
+    let l = &repo.log(Some(1)).unwrap()[0];
+    assert_eq!((l.commit.as_str(), l.merged_by.as_str(), l.merged_by_source.as_str()), (commit, CM, "trailer"));
+    let report = repo.verify().unwrap();
+    assert_eq!(report.violations, 0, "{:?}", report.checked);
+    let c = &report.checked[0];
+    assert_eq!((c.landing.merged_by.as_str(), c.role.as_deref()), (CM, Some("external_agent")));
+    assert_eq!(c.on_behalf_of.as_deref(), Some("Pat <pat@example.com>"));
+}
+
+/// [`world`] whose people file knows CM and its sponsor, and not the owner of the clone; the record is published.
+fn world_with_people(tmp: &Path) -> (PathBuf, PathBuf, Repo) {
+    let (work, remote, repo) = world(tmp);
+    std::fs::create_dir_all(work.join(".spruce")).unwrap();
+    let people = "[[people]]\nname = \"Pat\"\nemail = \"pat@example.com\"\n\n[[people]]\nname = \"CM\"\n\
+                  email = \"cm@example.com\"\nrole = \"external_agent\"\non_behalf_of = \"pat@example.com\"\n";
+    move_main(&work, ".spruce/people.toml", people);
+    git(&work, &["push", "-q", "origin", "main", "refs/spruce/branches/task"]);
+    git(&work, &["fetch", "-q", "origin"]);
+    (work, remote, repo)
+}
+
+/// The message of a landing without what differs from one repository to the next.
+fn message(work: &Path, commit: &str) -> String {
+    let all = git(work, &["log", "-1", "--format=%B", commit]);
+    all.lines().filter(|l| !l.starts_with("Spruce-Head:")).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn commit_as_changes_the_commit_on_main_and_nothing_else() {
+    let push = || MergeOpts { head: Some("task".into()), ..MergeOpts::default() };
+    for o in [local(), push()] {
+        let mut messages = vec![];
+        for (o, who) in [(o.clone(), CM), (as_owner(o.clone()), OWNER)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (work, remote, repo) = world_with_people(tmp.path());
+            let config = git(&work, &["config", "--local", "-l"]);
+            let commit = repo.branch_merge("task", &o).unwrap().commit.unwrap();
+            landed_by_cm(&work, &repo, &commit, who);
+            if !o.local_only {
+                assert_eq!(people(&remote, "refs/spruce/branches/task"), [CM, CM], "the published record");
+            }
+            assert_eq!(git(&work, &["config", "--local", "-l"]), config);
+            messages.push(message(&work, &commit));
+        }
+        assert_eq!(messages[0], messages[1], "no trailer differs");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn commit_as_holds_when_main_moves_during_the_push() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (work, remote, _) = world_with_people(tmp.path());
+    let repo = Repo::open(&work, Options { main: Some(Main::Remote("origin/main".into())), ..opts() }).unwrap();
+    // someone else's commit reaches the remote's main during the first push
+    let other = branch(&work, "other", "main", "c.txt", "c\n");
+    git(&work, &["push", "-q", "origin", "other"]);
+    let (hook, mark) = (work.join(".git/hooks/pre-push"), tmp.path().join("raced"));
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = format!(
+        "#!/bin/sh\n[ -e '{mark}' ] && exit 0\ntouch '{mark}'\n\
+         env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git --git-dir='{}' update-ref refs/heads/main {other}\n",
+        remote.display(),
+        mark = mark.display()
+    );
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let r =
+        repo.branch_merge("task", &as_owner(MergeOpts { head: Some("task".into()), ..MergeOpts::default() })).unwrap();
+    assert!(mark.exists(), "the first attempt got as far as its push");
+    assert_eq!(r.main_before, other, "landed by a later attempt");
+    let commit = r.commit.unwrap();
+    assert_eq!(git(&remote, &["rev-parse", "main"]), commit);
+    assert_eq!(people(&remote, &commit), [OWNER, OWNER]);
+    assert_eq!(people(&remote, "refs/spruce/branches/task"), [CM, CM]);
+    assert_eq!(repo.log(Some(1)).unwrap()[0].merged_by, CM);
+}
+
+#[test]
+fn commit_as_refuses_what_is_no_identity_before_anything_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (work, _, repo) = world(tmp.path());
+    let state = || git(&work, &["for-each-ref"]) + &git(&work, &["count-objects", "-v"]);
+    let before = state();
+    let ok = "olga@example.com";
+    for (name, email) in [("", ok), (" ", ok), ("<>", ok), ("a\0b", ok), ("Olga", ""), ("Olga", "<>"), ("Olga", "a\0b")]
+    {
+        for dry_run in [false, true] {
+            let who = Identity { name: name.into(), email: email.into(), signing_key: None };
+            let e = repo.branch_merge("task", &MergeOpts { commit_as: Some(who), dry_run, ..local() }).unwrap_err();
+            assert_eq!(e.slug(), "bad_identity", "{name:?} {email:?}: {e:?}");
+            assert_eq!(state(), before, "{name:?} {email:?}");
+        }
+    }
+    repo.branch_merge("task", &as_owner(local())).unwrap();
+}
+
+#[test]
+fn safe_mode_looks_at_commit_as_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (work, _, _) = world(tmp.path());
+    let repo = Repo::open(&work, opts().safe()).unwrap();
+    let main = git(&work, &["rev-parse", "main"]);
+    let token = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    let who = Identity { name: token.clone(), email: "olga@example.com".into(), signing_key: None };
+    let e = repo.branch_merge("task", &MergeOpts { commit_as: Some(who), ..local() }).unwrap_err();
+    assert_eq!(e.slug(), "safe_blocked", "{e:?}");
+    assert!(!format!("{e:?}").contains(&token));
+    assert_eq!(git(&work, &["rev-parse", "main"]), main);
+    let commit = repo.branch_merge("task", &as_owner(local())).unwrap().commit.unwrap();
+    assert_eq!(people(&work, &commit), [OWNER, OWNER]);
+}

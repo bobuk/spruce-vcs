@@ -1014,6 +1014,7 @@ fn literals_of_programs_still_build() {
         local_only: false,
         gh: None,
         override_reason: None,
+        commit_as: None,
     };
     let revision = "c0ffee".to_string();
     let _ = BranchMeta {

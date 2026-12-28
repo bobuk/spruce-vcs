@@ -1,4 +1,5 @@
-use crate::error::{Error, ErrorKind, GENERAL, NETWORK, Result};
+use crate::error::{Error, ErrorKind, GENERAL, NETWORK, Result, USAGE};
+use crate::repo::Identity;
 use crate::safe::hold::Target;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -207,6 +208,30 @@ impl Git {
             g.fast = None;
         }
         g
+    }
+
+    /// This runner with `who` as author and committer of the commits it makes; nothing else changes.
+    pub(crate) fn acting_as(&self, who: &Identity) -> Git {
+        self.with_env("GIT_AUTHOR_NAME", &who.name)
+            .with_env("GIT_AUTHOR_EMAIL", &who.email)
+            .with_env("GIT_COMMITTER_NAME", &who.name)
+            .with_env("GIT_COMMITTER_EMAIL", &who.email)
+    }
+
+    /// Commits can be made as `who`: git itself is asked (what it takes for a name differs by version). An empty email,
+    /// which git lets through, is refused too.
+    pub(crate) fn check_identity(&self, who: &Identity) -> Result<()> {
+        let bad =
+            |why: &str| Error::new(USAGE, "bad_identity", format!("no commit can be made by this identity: {why}"));
+        if who.name.contains('\0') || who.email.contains('\0') {
+            return Err(bad("it has a NUL character"));
+        }
+        self.check("commit", format!("author {} <{}>\n\n", who.name, who.email).as_bytes())?;
+        let written = self.acting_as(who).run(&["var", "GIT_COMMITTER_IDENT"]).map_err(|e| bad(&e.message))?;
+        if written.contains(" <> ") {
+            return Err(bad("the email is empty"));
+        }
+        Ok(())
     }
 
     /// One more variable that git itself does not read: nothing `fast` knows changes.
